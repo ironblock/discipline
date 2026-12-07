@@ -20,43 +20,102 @@ use crate::formats::regimen::{Regimen, Value};
 
 use super::phase::PhaseGraph;
 
-/// The keys a regimen may carry for the meditation controller.
-///
-/// Written out so a misspelling in a regimen is a key nobody reads rather
-/// than a trigger nobody notices is missing. Nothing checks for unknown keys:
-/// a regimen carries far more than this module's business.
-pub const MEDITATION_EVERY_TURNS: &str = "meditation_every_turns";
-/// The byte count at which the working set fires a meditation.
-pub const MEDITATION_AT_WORKING_SET_BYTES: &str = "meditation_at_working_set_bytes";
-/// The fraction of the serving context the trunk may reach before a served
-/// session meditations, written as a decimal in (0, 1].
-pub const MEDITATION_AT_CONTEXT_FRACTION: &str = "meditation_at_context_fraction";
+levers! {
+    /// The count of operator turns after which a meditation fires.
+    pub MEDITATION_EVERY_TURNS = "meditation_every_turns";
 
-/// The compaction depth (#552): how many estimated tokens of the old
-/// trunk's most recent whole turns a served meditation keeps after the refill.
-/// Absent or 0 is the total refill (#505).
-pub const MEDITATION_TAIL_TOKENS: &str = "meditation_tail_tokens";
-/// What a served meditation's refill carries of the tool outputs it compacts away
-/// (#553): `evict` (the default), `reference`, `salient` or `keep`, read
-/// leniently -- any other value is unset.
-pub const MEDITATION_TOOL_OUTPUTS: &str = "meditation_tool_outputs";
-/// What a served meditation's refill carries (#936): `render` (the default),
-/// working memory rendered; or `native_summary`, a compaction summary the
-/// model writes with the vote's prompt, and what Qwen Code puts beside it
-/// ([`super::native`]). Read leniently: any other value is the default.
-pub const MEDITATION_CARRY: &str = "meditation_carry";
-/// What a declared meditation does with an empty working memory (#942):
-/// `refuse` (the default), the product's own, which keeps a person's session
-/// from a refill that carries nothing; or `refill`, an experiment's, which
-/// refills anyway, carrying nothing, so a run whose interviews captured
-/// nothing still crosses its refill.
-pub const MEDITATION_EMPTY: &str = "meditation_empty";
-/// The automatic meditation (#617): on unless the regimen says `"off"`. Before
-/// every trunk request a served session that keeps working memory and knows
-/// its window refills the trunk when the prompt would leave less than the
-/// [`native_reserve`] of the window -- plus, with interview forks on, a
-/// fork's room (#931).
-pub const MEDITATION_WINDOW: &str = "meditation_window";
+    /// The byte count at which the working set fires a meditation.
+    pub MEDITATION_AT_WORKING_SET_BYTES = "meditation_at_working_set_bytes";
+
+    /// The fraction of the serving context the trunk may reach before a served
+    /// session meditations, written as a decimal in (0, 1].
+    pub MEDITATION_AT_CONTEXT_FRACTION = "meditation_at_context_fraction";
+
+    /// The compaction depth (#552): how many estimated tokens of the old
+    /// trunk's most recent whole turns a served meditation keeps after the refill.
+    /// Absent or 0 is the total refill (#505).
+    pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
+
+    /// What a served meditation's refill carries of the tool outputs it compacts away
+    /// (#553): `evict` (the default), `reference`, `salient` or `keep`, read
+    /// leniently -- any other value is unset.
+    pub MEDITATION_TOOL_OUTPUTS = "meditation_tool_outputs";
+
+    /// What a served meditation's refill carries (#936): `render` (the default),
+    /// working memory rendered; or `native_summary`, a compaction summary the
+    /// model writes with the vote's prompt, and what Qwen Code puts beside it
+    /// ([`super::native`]). Read leniently: any other value is the default.
+    pub MEDITATION_CARRY = "meditation_carry";
+
+    /// What a declared meditation does with an empty working memory (#942):
+    /// `refuse` (the default), the product's own, which keeps a person's session
+    /// from a refill that carries nothing; or `refill`, an experiment's, which
+    /// refills anyway, carrying nothing, so a run whose interviews captured
+    /// nothing still crosses its refill.
+    pub MEDITATION_EMPTY = "meditation_empty";
+
+    /// The automatic meditation (#617): on unless the regimen says `"off"`. Before
+    /// every trunk request a served session that keeps working memory and knows
+    /// its window refills the trunk when the prompt would leave less than the
+    /// [`native_reserve`] of the window -- plus, with interview forks on, a
+    /// fork's room (#931).
+    pub MEDITATION_WINDOW = "meditation_window";
+
+    /// A meditation's audit (#504): `"on"` (or `true`) puts the dogma's pinned audit
+    /// ask over working memory before the refill and folds its answer; off by
+    /// default.
+    pub MEDITATION_AUDIT = "meditation_audit";
+
+    /// The notes one audit fork asks over: an audit over more is split into
+    /// chunks of this many, each its own fork, the operator's changed notes in
+    /// the first. A whole number above 0; [`AUDIT_CHUNK_NOTES_DEFAULT`] unless
+    /// declared.
+    pub MEDITATION_AUDIT_CHUNK_NOTES = "meditation_audit_chunk_notes";
+
+    /// How many of an audit's chunks may be in flight at once: a whole number
+    /// above 0, 1 -- one after another -- unless declared. The chunks overlap
+    /// no further than the trunk's server batches (its entry's
+    /// `served_max_batch_size`) and its pool holds them, and only on the lines
+    /// route: through the record tools (#610) a chunk's patches may supersede
+    /// another chunk's note, so there they run one at a time
+    /// ([`Served::audit_concurrency`]).
+    pub MEDITATION_AUDIT_CONCURRENCY = "meditation_audit_concurrency";
+
+    /// A meditation's pre-warm (#504): `"on"` (or `true`) sends the refilled trunk
+    /// once, with an output cap of one, so the next ask finds it cached; off by
+    /// default, and never after a `window` meditation, whose request warms it.
+    pub MEDITATION_WARM = "meditation_warm";
+
+    /// Whether a meditation refills over an operator change no audit addressed
+    /// (#150): `"carry"`, the default, refills and carries the change to the
+    /// next meditation; `"refuse"` re-asks the reconciling audit once over the
+    /// changes left, then holds the meditation for the operator. `"refuse"` needs
+    /// [`MEDITATION_AUDIT`] on: only an audit addresses a change.
+    pub RECONCILE_GATE = "reconcile_gate";
+
+    /// The render budget (#565): estimated tokens the meditation's render may run to.
+    /// Read leniently: absent, or anything but a positive integer, is no budget.
+    pub RENDER_BUDGET_TOKENS = "render_budget_tokens";
+
+    /// What the render does past its budget (#565): `"tier"` (the default) or
+    /// `"elide"`.
+    pub RENDER_OVER_BUDGET = "render_over_budget";
+
+    /// The phase library a session runs in (#787): `starter`, `user`, or a
+    /// directory of phase documents.
+    pub PHASE_LIBRARY = "phase_library";
+
+    /// The library's phase the session starts in (#787).
+    pub STARTING_PHASE = "starting_phase";
+
+    /// The ordered list of phases (#563), replaced by [`PHASE_LIBRARY`] and
+    /// [`STARTING_PHASE`] (#787): refused, naming them.
+    pub PHASES = "phases";
+
+    /// The table of allowed transitions (#563), replaced likewise.
+    pub PHASE_TRANSITIONS = "phase_transitions";
+}
+
 /// The least the native reserve keeps, in tokens (#931): Qwen Code's
 /// `SUMMARY_RESERVE` of 20,000 and its 13,000 beside it
 /// (`qc:packages/core/src/services/chatCompressionService.ts:58,109-124` at
@@ -81,39 +140,12 @@ pub fn native_reserve(window: u64) -> u64 {
     };
     window - line
 }
-/// A meditation's audit (#504): `"on"` (or `true`) puts the dogma's pinned audit
-/// ask over working memory before the refill and folds its answer; off by
-/// default.
-pub const MEDITATION_AUDIT: &str = "meditation_audit";
-/// The notes one audit fork asks over: an audit over more is split into
-/// chunks of this many, each its own fork, the operator's changed notes in
-/// the first. A whole number above 0; [`AUDIT_CHUNK_NOTES_DEFAULT`] unless
-/// declared.
-pub const MEDITATION_AUDIT_CHUNK_NOTES: &str = "meditation_audit_chunk_notes";
 /// The notes an audit fork asks over unless the regimen says: the most whose
 /// reasoning and answer fit a 32,768 cap in the T1 runs' audits (2026-10-11
 /// and 12). At 69 and 95 notes, reasoning ran 13-15k tokens and the answer
 /// 7-8 a note, inside the cap; at 231 to 517 notes, reasoning alone took the
 /// whole cap and four answers never began.
 pub const AUDIT_CHUNK_NOTES_DEFAULT: usize = 100;
-/// How many of an audit's chunks may be in flight at once: a whole number
-/// above 0, 1 -- one after another -- unless declared. The chunks overlap
-/// no further than the trunk's server batches (its entry's
-/// `served_max_batch_size`) and its pool holds them, and only on the lines
-/// route: through the record tools (#610) a chunk's patches may supersede
-/// another chunk's note, so there they run one at a time
-/// ([`Served::audit_concurrency`]).
-pub const MEDITATION_AUDIT_CONCURRENCY: &str = "meditation_audit_concurrency";
-/// A meditation's pre-warm (#504): `"on"` (or `true`) sends the refilled trunk
-/// once, with an output cap of one, so the next ask finds it cached; off by
-/// default, and never after a `window` meditation, whose request warms it.
-pub const MEDITATION_WARM: &str = "meditation_warm";
-/// Whether a meditation refills over an operator change no audit addressed
-/// (#150): `"carry"`, the default, refills and carries the change to the
-/// next meditation; `"refuse"` re-asks the reconciling audit once over the
-/// changes left, then holds the meditation for the operator. `"refuse"` needs
-/// [`MEDITATION_AUDIT`] on: only an audit addresses a change.
-pub const RECONCILE_GATE: &str = "reconcile_gate";
 
 /// Whether `regimen` turns `key` on: `"on"` or `true`.
 fn on(regimen: &Regimen, key: &str) -> bool {
@@ -123,24 +155,6 @@ fn on(regimen: &Regimen, key: &str) -> bool {
         _ => false,
     }
 }
-
-/// The render budget (#565): estimated tokens the meditation's render may run to.
-/// Read leniently: absent, or anything but a positive integer, is no budget.
-pub const RENDER_BUDGET_TOKENS: &str = "render_budget_tokens";
-
-/// What the render does past its budget (#565): `"tier"` (the default) or
-/// `"elide"`.
-pub const RENDER_OVER_BUDGET: &str = "render_over_budget";
-/// The phase library a session runs in (#787): `starter`, `user`, or a
-/// directory of phase documents.
-pub const PHASE_LIBRARY: &str = "phase_library";
-/// The library's phase the session starts in (#787).
-pub const STARTING_PHASE: &str = "starting_phase";
-/// The ordered list of phases (#563), replaced by [`PHASE_LIBRARY`] and
-/// [`STARTING_PHASE`] (#787): refused, naming them.
-pub const PHASES: &str = "phases";
-/// The table of allowed transitions (#563), replaced likewise.
-pub const PHASE_TRANSITIONS: &str = "phase_transitions";
 
 /// When this session's meditations fire.
 #[derive(Debug, Clone, PartialEq, Eq)]

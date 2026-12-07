@@ -1376,24 +1376,120 @@ impl ToolLine {
     }
 }
 
-/// The regimen key naming the rules that warrant a fork in the capture gap
-/// (#374, ruled 5985110649): a list of the log's [`log::Warrant`] words,
-/// `read` and `scoping`. A drive-read key, like
-/// [`tool_loop::APPROVAL_POLICY`]: the regimen format does not register it.
-/// Absent or empty, no fork ever fires.
-pub const INTERVIEW_WARRANT: &str = "interview_warrant";
+levers! {
+    /// The regimen key naming the rules that warrant a fork in the capture gap
+    /// (#374, ruled 5985110649): a list of the log's [`log::Warrant`] words,
+    /// `read` and `scoping`. A drive-read key, like
+    /// [`tool_loop::APPROVAL_POLICY`]: the regimen format does not register it.
+    /// Absent or empty, no fork ever fires.
+    pub INTERVIEW_WARRANT = "interview_warrant";
 
-/// The regimen key naming the warrants evaluated and never fired (#1021):
-/// each would-be fork is a `fork.shadowed` line, at no decode cost, so a
-/// manual session can score the automated policy against the operator's.
-pub const INTERVIEW_SHADOW: &str = "interview_shadow";
+    /// The regimen key naming the warrants evaluated and never fired (#1021):
+    /// each would-be fork is a `fork.shadowed` line, at no decode cost, so a
+    /// manual session can score the automated policy against the operator's.
+    pub INTERVIEW_SHADOW = "interview_shadow";
 
-/// The regimen key saying how the shadows appear while the operator drives
-/// (#1031): `hidden`, logged only, or `chips`, each offered on the step it
-/// names as a suggestion the operator accepts or rejects. Absent, `hidden`.
-/// Recorded on the start line: while chips are shown, the operator's own
-/// forks are no longer independent of the automation.
-pub const INTERVIEW_SHADOW_OFFER: &str = "interview_shadow_offer";
+    /// The regimen key saying how the shadows appear while the operator drives
+    /// (#1031): `hidden`, logged only, or `chips`, each offered on the step it
+    /// names as a suggestion the operator accepts or rejects. Absent, `hidden`.
+    /// Recorded on the start line: while chips are shown, the operator's own
+    /// forks are no longer independent of the automation.
+    pub INTERVIEW_SHADOW_OFFER = "interview_shadow_offer";
+
+    /// When a fork's result reaches the trunk: `meditation` (the default, at the
+    /// next meditation), `advisory` or `imperative`. Any other value is refused.
+    pub FORK_DELIVERY = "fork_delivery";
+
+    /// How often an interview fork fires (#564): `gap` (the default, at most one
+    /// in each gap), `per_call`, `per_class` or `turn_boundary`.
+    pub INTERVIEW_CADENCE = "interview_cadence";
+
+    /// When an interview fork is cut from the trunk (#782): `gap`, after the
+    /// turn settles and the default; or `during_turn`, after a step's tool
+    /// results, while the trunk goes on.
+    pub INTERVIEW_TIMING = "interview_timing";
+
+    /// The regimen key for the shown output, in characters, an `evidence` fork
+    /// needs (#783).
+    pub EVIDENCE_MIN_CHARS = "evidence_min_chars";
+
+    /// The regimen key for the `evidence` forks one step fires at most (#783).
+    pub EVIDENCE_PER_STEP = "evidence_per_step";
+
+    /// The regimen key for the steps the surprise path waits after the trio
+    /// (#783).
+    pub TROUBLE_COOLDOWN_STEPS = "trouble_cooldown_steps";
+
+    /// The regimen key for the steps between `open` forks (#783).
+    pub OPEN_EVERY_STEPS = "open_every_steps";
+
+    /// The regimen key for the read fork's output threshold, in bytes (#564).
+    pub INTERVIEW_THRESHOLD_BYTES = "interview_threshold_bytes";
+
+    /// The regimen key for the mechanical lane in the live loop (#784).
+    pub MECHANICAL_CAPTURE = "mechanical_capture";
+
+    /// The regimen key for skipping a fork the turn's self-capture already
+    /// recorded (#611).
+    pub INTERVIEW_SKIP_SELF_RECORDED = "interview_skip_self_recorded";
+
+    /// The regimen key for whether the operator may move the phase alone
+    /// (#788).
+    pub OPERATOR_UNILATERAL = "operator_unilateral";
+
+    /// Whether the model is offered tools to update working memory itself
+    /// (#609): `on` or `true`. Off by default.
+    pub SELF_CAPTURE = "self_capture";
+
+    /// The regimen key for the self-capture reminder's cadence (#609).
+    pub SELF_CAPTURE_CADENCE = "self_capture_cadence";
+
+    /// The regimen key for the self-capture contract set (#609's c2).
+    pub SELF_CAPTURE_CONTRACT = "self_capture_contract";
+
+    /// What a fork sees of the trunk (#567): the whole trunk (the default),
+    /// `last_turn`, or `last:N` for the last N turns.
+    pub FORK_VIEW = "fork_view";
+
+    /// The regimen key for the role the interview asks in (#599).
+    pub INTERVIEW_ROLE = "interview_role";
+
+    /// The set of asks an interview fork sends (#595), by its name in the dogma.
+    /// Absent or unknown, the dogma's default set.
+    pub FORK_ASKS = "fork_asks";
+
+    /// The regimen key for the tools-route audit set: `t1` or `t2`, the default.
+    pub AUDIT_ASKS = "audit_asks";
+
+    /// How an interview fork answers (#610): `fields`, prose fields parsed from
+    /// its text and the default; or `tools`, tool calls.
+    pub CAPTURE_MODALITY = "capture_modality";
+
+    /// The regimen key for a fork's tail (#406): the output cap a fork's call
+    /// is clamped from, in place of the session's.
+    pub FORK_TAIL_TOKENS = "fork_tail_tokens";
+
+    /// The regimen key for [`FORK_BACKLOG_DEFAULT`]'s bound (#822).
+    pub FORK_BACKLOG = "fork_backlog";
+
+    /// The regimen key that turns the refutation interview on (#878): `on`, or
+    /// `true`; off unless declared.
+    pub REFUTATION_INTERVIEW = "refutation_interview";
+
+    /// The regimen key for the steps a failed command waits after the last
+    /// failed command's refutation fork (#878): a whole number above 0. Cooled,
+    /// as `trouble`'s errors were not: those were T1's measured overcollector.
+    pub REFUTATION_FAILED_COOLDOWN_STEPS = "refutation_failed_cooldown_steps";
+
+    /// The regimen key for the steps the operator's message waits after the last
+    /// operator message's refutation fork (#878): a whole number above 0.
+    pub REFUTATION_OPERATOR_COOLDOWN_STEPS = "refutation_operator_cooldown_steps";
+
+    /// The regimen key for how many live notes a refutation interview offers
+    /// (#878): those most like its trigger's text, by `note_dedupe`'s TF-IDF
+    /// cosine; a whole number above 0. Its cost is interviews times this.
+    pub REFUTATION_CANDIDATES = "refutation_candidates";
+}
 
 /// How the shadows appear while the operator drives (#1031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1484,9 +1580,6 @@ pub fn interview_shadow(regimen: &Regimen) -> Result<Vec<log::Warrant>, String> 
         })
         .collect()
 }
-
-/// The regimen key for the fork delivery lever.
-pub const FORK_DELIVERY: &str = "fork_delivery";
 
 /// The fork delivery lever's state the regimen declares: `meditation` (the
 /// default, today's behaviour), `advisory` or `imperative`.
@@ -1777,9 +1870,6 @@ impl Cadence {
     }
 }
 
-/// The regimen key for the interview cadence (#564).
-pub const INTERVIEW_CADENCE: &str = "interview_cadence";
-
 /// When a fork a step warrants runs (#782).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Timing {
@@ -1806,20 +1896,6 @@ impl Timing {
         }
     }
 }
-
-/// The regimen key for the interview timing (#782).
-pub const INTERVIEW_TIMING: &str = "interview_timing";
-
-/// The regimen key for the shown output, in characters, an `evidence` fork
-/// needs (#783).
-pub const EVIDENCE_MIN_CHARS: &str = "evidence_min_chars";
-/// The regimen key for the `evidence` forks one step fires at most (#783).
-pub const EVIDENCE_PER_STEP: &str = "evidence_per_step";
-/// The regimen key for the steps the surprise path waits after the trio
-/// (#783).
-pub const TROUBLE_COOLDOWN_STEPS: &str = "trouble_cooldown_steps";
-/// The regimen key for the steps between `open` forks (#783).
-pub const OPEN_EVERY_STEPS: &str = "open_every_steps";
 
 /// The step warrants among `rules`, with the numbers the regimen declares,
 /// each the predecessor's default when it declares none (#783).
@@ -1965,9 +2041,6 @@ pub fn interview_timing(regimen: &Regimen) -> Result<Timing, String> {
     }
 }
 
-/// The regimen key for the read fork's output threshold, in bytes (#564).
-pub const INTERVIEW_THRESHOLD_BYTES: &str = "interview_threshold_bytes";
-
 /// The cadence the regimen declares, leniently: a state's word, or `gap`.
 #[must_use]
 pub fn interview_cadence(regimen: &Regimen) -> Cadence {
@@ -1985,9 +2058,6 @@ pub fn interview_cadence(regimen: &Regimen) -> Cadence {
     .unwrap_or_default()
 }
 
-/// The regimen key for the mechanical lane in the live loop (#784).
-pub const MECHANICAL_CAPTURE: &str = "mechanical_capture";
-
 /// Whether the regimen turns mechanical capture on, leniently: `true` or
 /// `"on"`; anything else is off.
 #[must_use]
@@ -1998,10 +2068,6 @@ pub fn mechanical_capture(regimen: &Regimen) -> bool {
         _ => false,
     }
 }
-
-/// The regimen key for skipping a fork the turn's self-capture already
-/// recorded (#611).
-pub const INTERVIEW_SKIP_SELF_RECORDED: &str = "interview_skip_self_recorded";
 
 /// Whether the regimen skips self-recorded forks, leniently: `true` or
 /// `"on"`; anything else is off.
@@ -2052,10 +2118,6 @@ pub fn declare_self_capture(shape: &mut RequestShape, interview: Option<&Intervi
     }
 }
 
-/// The regimen key for whether the operator may move the phase alone
-/// (#788).
-pub const OPERATOR_UNILATERAL: &str = "operator_unilateral";
-
 /// Whether the regimen lets the operator move the phase alone (#788): true
 /// unless it says `operator_unilateral = false`.
 ///
@@ -2069,15 +2131,6 @@ pub fn operator_unilateral(regimen: &Regimen) -> Result<bool, String> {
         Some(_) => Err(format!("`{OPERATOR_UNILATERAL}` is not true or false")),
     }
 }
-
-/// The regimen key that turns self-capture on (#609).
-pub const SELF_CAPTURE: &str = "self_capture";
-
-/// The regimen key for the self-capture reminder's cadence (#609).
-pub const SELF_CAPTURE_CADENCE: &str = "self_capture_cadence";
-
-/// The regimen key for the self-capture contract set (#609's c2).
-pub const SELF_CAPTURE_CONTRACT: &str = "self_capture_contract";
 
 /// The self-capture contract set the regimen names, leniently: a set by
 /// its name, or else [`crate::dogma::capture::DEFAULT`], `c1`.
@@ -2165,9 +2218,6 @@ impl ForkView {
     }
 }
 
-/// The regimen key for what a fork sees of the trunk (#567).
-pub const FORK_VIEW: &str = "fork_view";
-
 /// The fork view the regimen declares, leniently: `"last_turn"`, or
 /// `"last:N"` with N a positive whole number; anything else is the trunk.
 #[must_use]
@@ -2196,9 +2246,6 @@ fn viewed(trunk: &[Message], head: usize, view: ForkView) -> Vec<Message> {
     let turns = crate::meditation::render::last_turns(&trunk[head..], n as usize);
     trunk[..head].iter().chain(turns).cloned().collect()
 }
-
-/// The regimen key for the role the interview asks in (#599).
-pub const INTERVIEW_ROLE: &str = "interview_role";
 
 /// The interview role the regimen declares, leniently: `"system"` or
 /// `"developer"`, or else `user`.
@@ -2232,15 +2279,6 @@ pub fn primed(head: &str, priming: Option<&str>) -> String {
         None => head.to_owned(),
     }
 }
-
-/// The regimen key for the fork ask set (#595).
-pub const FORK_ASKS: &str = "fork_asks";
-
-/// The regimen key for the tools-route audit set: `t1` or `t2`, the default.
-pub const AUDIT_ASKS: &str = "audit_asks";
-
-/// The regimen key for how a fork answers (#610).
-pub const CAPTURE_MODALITY: &str = "capture_modality";
 
 /// How the regimen has a fork answer (#610): `fields`, the default when it
 /// says nothing, or `tools`.
@@ -14030,10 +14068,6 @@ fn turn_over(template: &RequestShape, state: &mut State) {
 /// (#588): Qwen Code's 4,000.
 pub const CLAMP_FLOOR: u64 = 4_000;
 
-/// The regimen key for a fork's tail (#406): the output cap a fork's call
-/// is clamped from, in place of the session's.
-pub const FORK_TAIL_TOKENS: &str = "fork_tail_tokens";
-
 /// A fork's output cap unless the regimen declares one (#826): sized for
 /// what an interview answers. Across three agent-driven T1 runs (two on the
 /// floor, one on the 3090 line, 2026-10-11/12), 511 fork answers sent with
@@ -14251,9 +14285,6 @@ struct DeclaredMeditation {
 /// cut short, and on a two-slot server (one spare) the queue drains in
 /// three fork calls after the turn.
 pub const FORK_BACKLOG_DEFAULT: usize = 3;
-
-/// The regimen key for [`FORK_BACKLOG_DEFAULT`]'s bound (#822).
-pub const FORK_BACKLOG: &str = "fork_backlog";
 
 /// The bound the regimen declares on the forks waiting for a slot (#822):
 /// a whole number, 0 or more; [`FORK_BACKLOG_DEFAULT`] when it declares
@@ -15766,26 +15797,8 @@ fn verdict_gates(
     }
 }
 
-/// The regimen key that turns the refutation interview on (#878): `on`, or
-/// `true`; off unless declared.
-pub const REFUTATION_INTERVIEW: &str = "refutation_interview";
-
-/// The regimen key for the steps a failed command waits after the last
-/// failed command's refutation fork (#878): a whole number above 0. Cooled,
-/// as `trouble`'s errors were not: those were T1's measured overcollector.
-pub const REFUTATION_FAILED_COOLDOWN_STEPS: &str = "refutation_failed_cooldown_steps";
-
-/// The regimen key for the steps the operator's message waits after the last
-/// operator message's refutation fork (#878): a whole number above 0.
-pub const REFUTATION_OPERATOR_COOLDOWN_STEPS: &str = "refutation_operator_cooldown_steps";
-
 /// Each cooldown when undeclared: `trouble`'s (#783).
 pub const REFUTATION_COOLDOWN_DEFAULT: u64 = 3;
-
-/// The regimen key for how many live notes a refutation interview offers
-/// (#878): those most like its trigger's text, by `note_dedupe`'s TF-IDF
-/// cosine; a whole number above 0. Its cost is interviews times this.
-pub const REFUTATION_CANDIDATES: &str = "refutation_candidates";
 
 /// The notes offered when undeclared.
 pub const REFUTATION_CANDIDATES_DEFAULT: u64 = 8;

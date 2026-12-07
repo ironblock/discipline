@@ -63,8 +63,12 @@ pub const GREP: &str = "grep";
 /// The file-name search tool's name.
 pub const GLOB: &str = "glob";
 
-/// The regimen key of the edit lever (#1150).
-pub const EDIT_REQUIRES_SHOWN: &str = "edit_requires_shown";
+levers! {
+    /// Whether `edit` refuses a file whose text the context does not show
+    /// (#1150): `on`, or `off`, the default. It exists because a model edits its
+    /// files from memory after a refill.
+    pub EDIT_REQUIRES_SHOWN = "edit_requires_shown";
+}
 
 /// Whether `edit` refuses a file whose text the context does not show
 /// (#1150): `on`, or `off`, the default.

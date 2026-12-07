@@ -35,10 +35,13 @@ use std::collections::BTreeMap;
 use crate::formats::interview::FieldKind;
 use crate::formats::regimen::{self, Regimen};
 
-/// The regimen key that turns the lever on: `true` or `"on"`.
-pub const NOTE_DEDUPE: &str = "note_dedupe";
-/// The regimen key for the cosine a merge needs: a number above 0, at most 1.
-pub const NOTE_DEDUPE_THRESHOLD: &str = "note_dedupe_threshold";
+levers! {
+    /// The regimen key that turns the lever on: `true` or `"on"`.
+    pub NOTE_DEDUPE = "note_dedupe";
+
+    /// The regimen key for the cosine a merge needs: a number above 0, at most 1.
+    pub NOTE_DEDUPE_THRESHOLD = "note_dedupe_threshold";
+}
 /// The threshold when the regimen names none: the study's.
 pub const THRESHOLD_DEFAULT: &str = "0.40";
 

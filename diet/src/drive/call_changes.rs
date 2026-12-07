@@ -53,8 +53,12 @@ use crate::meditation::changed;
 
 pub mod block;
 
-/// The regimen key of the per-call changes lever (#1149).
-pub const CALL_CHANGES: &str = "call_changes";
+levers! {
+    /// Whether each `bash`, `edit` and `write` result ends with the files the
+    /// call changed (#1149): `on`, or `off`, the default. It exists because a
+    /// model patches its files from memory after a refill.
+    pub CALL_CHANGES = "call_changes";
+}
 
 /// Whether each `bash`, `edit` and `write` result says what the call changed
 /// (#1149): `on`, or `off`, the default.

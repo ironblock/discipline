@@ -35,8 +35,10 @@ use pest_derive::Parser;
 use crate::formats::record::json::Decimal;
 use crate::formats::record::{Budget, Count, ReasoningControl};
 
-/// The table a regimen declares its reasoning controls under.
-const REASONING: &str = "reasoning";
+levers! {
+    /// The table a regimen declares its reasoning controls under.
+    REASONING = "reasoning";
+}
 /// The instruction level, inside [`REASONING`].
 const EFFORT: &str = "effort";
 /// The hard cap, inside [`REASONING`].

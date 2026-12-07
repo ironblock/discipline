@@ -149,14 +149,16 @@ pub fn window(
         })
 }
 
-/// The regimen key declaring the session's context window, in tokens
-/// (#1008): the harness's budget, never the engine's allocation. Its name and
-/// sense are Pi's `contextWindow` (`models.json`; compaction at
-/// `contextTokens > contextWindow - reserveTokens`): `OpenCode` 2 names it
-/// `limit.context`, and Qwen Code's `contextWindowSize` breaks the tie
-/// toward Pi's. All three trust the declared value; here it never exceeds a
-/// window the server reports ([`in_force`]).
-pub const CONTEXT_WINDOW: &str = "context_window";
+levers! {
+    /// The regimen key declaring the session's context window, in tokens
+    /// (#1008): the harness's budget, never the engine's allocation. Its name and
+    /// sense are Pi's `contextWindow` (`models.json`; compaction at
+    /// `contextTokens > contextWindow - reserveTokens`): `OpenCode` 2 names it
+    /// `limit.context`, and Qwen Code's `contextWindowSize` breaks the tie
+    /// toward Pi's. All three trust the declared value; here it never exceeds a
+    /// window the server reports ([`in_force`]).
+    pub CONTEXT_WINDOW = "context_window";
+}
 
 /// The window a regimen declares under [`CONTEXT_WINDOW`], or `None`.
 ///

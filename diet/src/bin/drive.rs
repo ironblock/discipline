@@ -86,6 +86,9 @@ const CHECK: &str = "check";
 /// The scenario runner's subcommand (#760).
 const SCENARIO: &str = "scenario";
 
+/// The subcommand that lists the levers a regimen may bind.
+const LEVERS: &str = "levers";
+
 /// The registry serve reads its substrate's entries from (#926): the
 /// built-in one, or, under `--rehearse-as`, the built-in one with the canned
 /// hosted substrate's table declaring the rung's. Set once, at start.
@@ -3299,6 +3302,9 @@ fn usage() -> String {
     );
     out.push_str("       (a scenario under k regimens, each one lever from the baseline, N\n");
     out.push_str("       times each, in a Williams order; #932, diet/scenarios/README.md)\n");
+    out.push_str("       diet-drive levers [--in REGIMEN.toml ...]\n");
+    out.push_str("       (every lever a regimen may bind; with --in, which of those regimens\n");
+    out.push_str("       bind each one)\n");
     out.push_str("       diet-drive table DIR [--seed S]\n");
     out.push_str("       (a batch's receipts per arm and each arm's deltas against the\n");
     out.push_str("       baseline, as DIR/table.md\n");
@@ -4457,6 +4463,40 @@ fn with_profile_flags(args: &mut Vec<String>) -> Result<(), ExitCode> {
     }
 }
 
+/// `diet-drive levers`: every lever a regimen may bind, from the doc comment
+/// beside each key (`diet::levers`). With `--in FILE...`, which of those
+/// regimens bind each lever, which levers none of them binds, and which of
+/// their keys no module declares. Exits 1 when a key is declared by no
+/// module.
+fn levers(args: &[String]) -> ExitCode {
+    let Some((flag, files)) = args.split_first() else {
+        print!("{}", diet::levers::listing());
+        return ExitCode::SUCCESS;
+    };
+    if flag != "--in" || files.is_empty() {
+        eprintln!("usage: diet-drive levers [--in REGIMEN.toml ...]");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let mut read = Vec::new();
+    for file in files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        };
+        match diet::formats::regimen::parse(&text) {
+            Ok(regimen) => read.push((file.as_str(), regimen)),
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        }
+    }
+    let sorted = diet::levers::bound(read.iter().map(|(name, regimen)| (*name, regimen)));
+    print!("{}", sorted.report());
+    if sorted.undeclared.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_INPUT)
+    }
+}
+
 /// `serve`, `replay` or `check`, run, when `args` names one.
 fn subcommand(args: &[String]) -> Option<ExitCode> {
     if args.first().map(String::as_str) == Some(SERVE) {
@@ -4506,6 +4546,7 @@ fn main() -> ExitCode {
     // and the assembler it hands to runs with the environment it was given.
     match args.first().map(String::as_str) {
         Some(SCENARIO) => return scenario(&args[1..]),
+        Some(LEVERS) => return levers(&args[1..]),
         Some(PAIR) => return pair(&args[1..]),
         Some(ARMS) => return arms(&args[1..]),
         Some(TABLE) => return table(&args[1..]),

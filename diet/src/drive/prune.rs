@@ -31,12 +31,14 @@ use crate::formats::regimen::{self, Regimen};
 /// The tool's name.
 pub const PRUNE_OUTPUT: &str = "prune_output";
 
-/// The regimen key that offers the tool: `on` or `off` (the default).
-pub const MODEL_PRUNING: &str = "model_pruning";
+levers! {
+    /// The regimen key that offers the tool: `on` or `off` (the default).
+    pub MODEL_PRUNING = "model_pruning";
 
-/// The regimen key for when a prune is applied: `next` (the default) or
-/// `turn_end`.
-pub const PRUNE_MEDITATION: &str = "prune_meditation";
+    /// The regimen key for when a prune is applied: `next` (the default) or
+    /// `turn_end`.
+    pub PRUNE_MEDITATION = "prune_meditation";
+}
 
 /// The tool's description. Draft model-facing text: nobody turns the lever
 /// on until the maintainer approves it.

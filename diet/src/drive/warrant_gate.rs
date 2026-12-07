@@ -23,10 +23,14 @@ use std::time::{Duration, Instant};
 
 use crate::formats::regimen::{Regimen, Value};
 
-/// The regimen key choosing the gate: `regex` or `classifier`.
-pub const WARRANT_GATE: &str = "warrant_gate";
-/// The regimen table the classifier's settings live in.
-pub const WARRANT_CLASSIFIER: &str = "warrant_classifier";
+levers! {
+    /// The regimen key choosing the gate: `regex` or `classifier`.
+    pub WARRANT_GATE = "warrant_gate";
+
+    /// The table of the classifier's settings, read when [`WARRANT_GATE`] is
+    /// `classifier`: its endpoint, its model and its windows.
+    pub WARRANT_CLASSIFIER = "warrant_classifier";
+}
 
 /// A class a probe fires: the trouble trio's three, or `open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

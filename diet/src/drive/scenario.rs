@@ -2799,17 +2799,19 @@ pub struct Sealed {
     pub phrase: Option<String>,
 }
 
-/// The regimen key for what a declared meditation does to its session
-/// (#948).
-pub const REFILL_SESSION: &str = "refill_session";
+levers! {
+    /// The regimen key for what a declared meditation does to its session
+    /// (#948).
+    pub REFILL_SESSION = "refill_session";
 
-/// The regimen key for the parts a sealed session seals (#948): the
-/// scenario header's `seal` parts, as `sealed = ["source", "docs"]`.
-pub const SEALED: &str = "sealed";
+    /// The regimen key for the parts a sealed session seals (#948): the
+    /// scenario header's `seal` parts, as `sealed = ["source", "docs"]`.
+    pub SEALED = "sealed";
 
-/// The regimen key for what a sealed session is told at its first ask
-/// (#948): the user's intent, stated, never a seal met in silence.
-pub const SEALED_NOTICE: &str = "sealed_notice";
+    /// The regimen key for what a sealed session is told at its first ask
+    /// (#948): the user's intent, stated, never a seal met in silence.
+    pub SEALED_NOTICE = "sealed_notice";
+}
 
 /// The parts a regimen seals ([`SEALED`]), and its notice
 /// ([`SEALED_NOTICE`]): both under `refill_session = "sealed"` and neither

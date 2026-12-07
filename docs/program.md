@@ -19,6 +19,8 @@
 
 Each lever has states; the current build sits at one of them; the experiments move them.
 
+Each regimen key is declared beside the code that reads it, with a comment that says what it does. `diet-drive levers` prints them all, and `diet-drive levers --in REGIMEN.toml ...` says which of those regimens bind each one and which keys none of them binds. Where this table and that list disagree, the list is right.
+
 | lever | states | current | notes |
 |---|---|---|---|
 | **compaction depth** | none (never meditate) · a tail of *N* tokens kept after the refill · total (*N* = 0) | total by default; `meditation_tail_tokens` keeps whole turns, newest first, up to *N* (#579); a tail that keeps no turn tells the operator so (#700, #701); `none` built (#932): no meditation fires; a declared one is logged `meditation.skipped` | depth is measured in tokens kept (chars/4, as all three other harnesses estimate). The default stays 0, because Pi (~20,000) and OpenCode 2 (~8,000 at `055d95bb`) differ and Qwen Code keeps none. A tail starts at a user message, since Qwen's template needs one. `[unsettled]` whether partial compaction is ever better than total; the 0-1-n sweep is the experiment |

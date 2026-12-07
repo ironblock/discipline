@@ -22,27 +22,66 @@ use crate::formats::regimen::{self, Regimen};
 /// beside a quantization label is neither. Reading them and calling the result
 /// an identity is the one thing the ruling excludes, so this program stopped
 /// reading them rather than keep two keys whose only use was to be misread.
-pub const SUBSTRATE_KEYS: &[&str] = &["substrate_reasoning", "substrate_hardware"];
+pub const SUBSTRATE_KEYS: &[&str] = &[SUBSTRATE_REASONING, SUBSTRATE_HARDWARE];
 
-/// The key a regimen declares a provider path's cache lifetime under.
-///
-/// OPTIONAL, unlike [`SUBSTRATE_KEYS`], and the difference is the point.
-/// Those four are facts the record REQUIRES, so a regimen missing one is
-/// refused rather than defaulted. A cache lifetime is not required: a
-/// substrate nobody has documented a lifetime for has none to declare, and
-/// inventing thirty minutes for it would make every miss under it read as a
-/// provider expiry -- which is the estimate #79 replaces, restated as a
-/// default. Undeclared reaches the census as `ttl_undeclared`, naming the
-/// substrate.
-///
-/// Two spellings, and no others: a whole number of SECONDS, or the word
-/// `"none"` for a path that caches nothing. The word is the regimen's own
-/// spelling for a declared absence, matching `budget_tokens = "none"` one
-/// table over.
-pub const CACHE_TTL_KEY: &str = "substrate_cache_ttl";
+levers! {
+    /// The name of the arm a session runs: what this regimen is trying. The
+    /// record's start row carries it. Required.
+    pub ARM = "arm";
 
-/// The regimen key for where the interview fork runs (#570).
-pub const EXTRACTION_SEAT: &str = "extraction_seat";
+    /// The version of the dogma the session is held to: the pinned set of
+    /// templates and fork asks (`crate::dogma`). Required.
+    pub DOGMA_VERSION = "dogma_version";
+
+    /// The served model, by its id in the registry of substrates. Required.
+    pub SUBSTRATE = "substrate";
+
+    /// Whether the served model reasons: one of `Reasoning::ALL`'s words.
+    /// Required, and held against the `[reasoning]` table.
+    pub SUBSTRATE_REASONING = "substrate_reasoning";
+
+    /// The fingerprint of the hardware that serves the model. Required, and
+    /// held against the registry's fingerprint for the substrate.
+    pub SUBSTRATE_HARDWARE = "substrate_hardware";
+
+    /// The table of sampler settings every request carries: temperature,
+    /// `top_p` and the like. Required, and never empty.
+    pub SAMPLER = "sampler";
+
+    /// The key a regimen declares a provider path's cache lifetime under.
+    ///
+    /// OPTIONAL, unlike [`SUBSTRATE_KEYS`], and the difference is the point.
+    /// Those four are facts the record REQUIRES, so a regimen missing one is
+    /// refused rather than defaulted. A cache lifetime is not required: a
+    /// substrate nobody has documented a lifetime for has none to declare, and
+    /// inventing thirty minutes for it would make every miss under it read as a
+    /// provider expiry -- which is the estimate #79 replaces, restated as a
+    /// default. Undeclared reaches the census as `ttl_undeclared`, naming the
+    /// substrate.
+    ///
+    /// Two spellings, and no others: a whole number of SECONDS, or the word
+    /// `"none"` for a path that caches nothing. The word is the regimen's own
+    /// spelling for a declared absence, matching `budget_tokens = "none"` one
+    /// table over.
+    pub CACHE_TTL_KEY = "substrate_cache_ttl";
+
+    /// Where the interview fork runs (#570): `warm`, on the trunk's own server
+    /// and the default; or `offboard:<registry id>`, on a second server.
+    pub EXTRACTION_SEAT = "extraction_seat";
+
+    /// The regimen's key for the output cap (#569): the `max_tokens` every
+    /// request carries, at the top level beside `tool_surface`.
+    pub MAX_OUTPUT_TOKENS = "max_output_tokens";
+
+    /// The longest silence a streamed call sits through, in milliseconds (#569).
+    /// `0` turns it off.
+    pub STREAM_IDLE_TIMEOUT_MS = "stream_idle_timeout_ms";
+
+    /// Whether the head's first line carries a nonce (#932): `per_run`, or
+    /// `off`, the default. With it, no run reads the server's cache of the run
+    /// before.
+    pub HEAD_NONCE = "head_nonce";
+}
 
 /// Where the interview fork runs: `warm`, on the trunk's own server, the
 /// default and the only arrangement before #570; or `offboard:<registry id>`,
@@ -125,13 +164,13 @@ pub fn regime_of(regimen: &Regimen, endpoint_given: bool) -> Result<Regime, Stri
         }
     };
 
-    let arm = text("arm");
-    let id = text("substrate");
+    let arm = text(ARM);
+    let id = text(SUBSTRATE);
     let reasoning_written = text(SUBSTRATE_KEYS[0]);
     let hardware_fingerprint = text(SUBSTRATE_KEYS[1]);
 
-    let Some(regimen::Value::Integer(dogma_version)) = regimen.get("dogma_version") else {
-        missing.push("dogma_version");
+    let Some(regimen::Value::Integer(dogma_version)) = regimen.get(DOGMA_VERSION) else {
+        missing.push(DOGMA_VERSION);
         return Err(complaint(&missing));
     };
     if !missing.is_empty() {
@@ -153,7 +192,7 @@ pub fn regime_of(regimen: &Regimen, endpoint_given: bool) -> Result<Regime, Stri
         ));
     };
 
-    let sampler = match regimen.get("sampler") {
+    let sampler = match regimen.get(SAMPLER) {
         Some(regimen::Value::Table(table)) if !table.is_empty() => table
             .iter()
             .map(|(key, value)| (key.clone(), sampled(value)))
@@ -565,10 +604,6 @@ fn sampled(value: &regimen::Value) -> Value {
     }
 }
 
-/// The regimen's key for the output cap (#569): the `max_tokens` every
-/// request carries, at the top level beside `tool_surface`.
-pub const MAX_OUTPUT_TOKENS: &str = "max_output_tokens";
-
 /// The output cap when neither `--max-output-tokens` nor the regimen names
 /// one (#569), by the harness vote (#931): Pi sends a local model's
 /// `maxTokens`, 16,384 unless its definition says otherwise
@@ -606,10 +641,6 @@ pub fn output_cap(flag: Option<u32>, regimen: Option<&Regimen>) -> (u32, &'stati
             (cap, "regimen")
         })
 }
-
-/// The longest silence a streamed call sits through, in milliseconds (#569).
-/// `0` turns it off.
-pub const STREAM_IDLE_TIMEOUT_MS: &str = "stream_idle_timeout_ms";
 
 /// [`STREAM_IDLE_TIMEOUT_MS`] undeclared: 300 s, by the vote. Pi bounds a
 /// stream by `httpIdleTimeoutMs`, 300 000 (undici's `headersTimeout` and
@@ -958,9 +989,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
     ])
 }
 
-/// The regimen key of the head nonce lever (#932).
-pub const HEAD_NONCE: &str = "head_nonce";
-
 /// Whether a session's head carries a nonce on its first line (#932):
 /// `per_run`, or `off`, the default.
 ///
@@ -1266,7 +1294,7 @@ fn meditation_triggers(regimen: &Regimen) -> String {
 /// The reasoning state lever's word: the substrate's reasoning state, with
 /// the effort its `reasoning` table names when it names one.
 fn reasoning_lever(regimen: &Regimen) -> String {
-    match (regimen.get("substrate_reasoning"), regimen.get("reasoning")) {
+    match (regimen.get(SUBSTRATE_REASONING), regimen.get("reasoning")) {
         (Some(regimen::Value::String(state)), Some(regimen::Value::Table(table))) => {
             match table.get("effort") {
                 Some(regimen::Value::String(effort)) => format!("{state}:effort:{effort}"),

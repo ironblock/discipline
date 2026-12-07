@@ -32,8 +32,12 @@
 
 use crate::capture::collector::literal;
 
-/// The regimen key for the lever.
-pub const ARCHIVE_RECALL: &str = "archive_recall";
+levers! {
+    /// Whether an ask recalls the entries that a meditation archived (#566):
+    /// `literal`, by the ask's anchors matched whole; or `off`, the default. Any
+    /// other value reads as `off`.
+    pub ARCHIVE_RECALL = "archive_recall";
+}
 
 /// How many items a recall carries, at most.
 pub const TOP: usize = 3;
