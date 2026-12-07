@@ -130,7 +130,6 @@ pub mod standard;
 pub mod table;
 pub mod template_roles;
 pub mod tool_loop;
-pub mod warrant_gate;
 pub mod warrants;
 
 use std::cell::Cell;

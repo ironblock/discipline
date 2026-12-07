@@ -1663,8 +1663,6 @@ impl<'a> Walk<'a> {
             | Line::TrunkClamped { .. }
             | Line::TrunkWaited { .. }
             | Line::RequestRetried { .. }
-            // The step warrants' gate: its forks' rows name what fired.
-            | Line::WarrantGated { .. }
             // The operator's flag, and a model patch refused over the
             // operator's entry (#150): the meditation row names what was carried.
             | Line::Flag { .. }

@@ -26,26 +26,6 @@ export function the<K extends LogLine['kind']>(kind: K, match: Readonly<Record<s
   return line;
 }
 
-/** The warrant gate's lines (#850), by the request of the step they decided. */
-export const GATED: ReadonlyMap<number, readonly Line<'warrant.gated'>[]> = all('warrant.gated').reduce(
-  (steps, line) => steps.set(line.request, [...(steps.get(line.request) ?? []), line]),
-  new Map<number, Line<'warrant.gated'>[]>(),
-);
-
-/** The step whose gate fired exactly PROBES, by its request's seq. */
-export function firedStep(...probes: string[]): number {
-  const want = [...probes].sort().join(' ');
-  const step = [...GATED].find(([, lines]) => lines.filter((l) => l.fired === true).map((l) => l.probe).sort().join(' ') === want);
-  if (step === undefined) throw new Error(`moments: no step's gate fired exactly ${want}`);
-  return step[0];
-}
-
-/** The first step the gate decided with nothing fired. */
-export const QUIET_STEP: number = [...GATED].find(([, lines]) => lines.every((l) => l.outcome === 'decided' && l.fired !== true))![0];
-
-/** A step's gate latency as logged: its slowest probe's. */
-export const latencyOf = (step: number): number => Math.max(...(GATED.get(step) ?? []).map((l) => l.latency_ms));
-
 /** A meditation's audit run in chunks (#854): each audit's forks, chunk order, grouped by the trunk line they cut at. */
 export const CHUNKED_AUDITS: readonly (readonly Line<'fork'>[])[] = [
   ...all('fork', { lane: 'audit' })

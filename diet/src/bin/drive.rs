@@ -204,8 +204,6 @@ fn serve_usage() -> String {
     out.push_str("--run JSON names which repeat of which script the session is, as\n");
     out.push_str("`scenario --repeat` passes it: {script_sha256, repeat, of}, and a batch's\n");
     out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
-    out.push_str("--classifier-endpoint URL (a canned substrate's only, as `scenario` passes\n");
-    out.push_str("it) scores the warrant gate's steps on the scenario's canned classifier.\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
@@ -295,8 +293,6 @@ struct ServeArgs {
     /// `--shown-root REAL=SHOWN`, each: what a scenario on a canned
     /// substrate shows its model in place of where it ran.
     shown_roots: Vec<String>,
-    /// `--classifier-endpoint`: a scenario's canned classifier (#862).
-    classifier_endpoint: Option<String>,
     /// `--run`: which repeat of which script the session is (#910), as JSON.
     run: Option<String>,
     /// `--sandbox-unix-socket PATH`, each: a socket of the run's own its
@@ -370,36 +366,6 @@ fn shown_roots_for(
     Ok(roots)
 }
 
-/// `--classifier-endpoint` taken by the warrant gate (#862): refused unless
-/// the substrate is canned -- a real model's steps are scored where its
-/// regimen says -- and unless the regimen gates by a classifier.
-fn classifier_endpoint_for(
-    given: Option<&str>,
-    regime: Option<&diet::formats::record::Regime>,
-    interview: Option<&mut Interview>,
-) -> Result<(), String> {
-    let Some(endpoint) = given else {
-        return Ok(());
-    };
-    if !canned_substrate(regime) {
-        return Err(
-            "--classifier-endpoint is a scenario's, and only a canned substrate takes it: a real \
-             model's steps are scored where its regimen says"
-                .to_owned(),
-        );
-    }
-    match interview.map(|interview| &mut interview.warrant_gate) {
-        Some(diet::drive::warrant_gate::WarrantGate::Classifier(classifier)) => {
-            classifier.served_at(endpoint)
-        }
-        _ => Err(
-            "--classifier-endpoint names a classifier, and the regimen gates no step by a \
-             classifier"
-                .to_owned(),
-        ),
-    }
-}
-
 /// Where an offboard extraction seat is reached, as `serve`'s flags say.
 #[derive(Default)]
 struct SeatArgs {
@@ -457,7 +423,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut seat = SeatArgs::default();
     let mut ui = None;
     let mut shown_roots = Vec::new();
-    let mut classifier_endpoint = None;
     let mut run = None;
     let mut rehearse_as = None;
     let mut sandbox_unix_sockets = Vec::new();
@@ -519,9 +484,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--shown-root" {
             shown_roots.push(value.clone());
-            true
-        } else if flag == "--classifier-endpoint" {
-            classifier_endpoint = Some(value.clone());
             true
         } else if flag == "--run" {
             run = Some(value.clone());
@@ -618,7 +580,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         seat,
         ui,
         shown_roots,
-        classifier_endpoint,
         run,
         rehearse_as,
         sandbox_unix_sockets,
@@ -699,7 +660,6 @@ fn serve(args: &[String]) -> ExitCode {
         seat,
         ui,
         shown_roots,
-        classifier_endpoint,
         run,
         rehearse_as,
         sandbox_unix_sockets,
@@ -1041,13 +1001,6 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(interview) => interview,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    if let Err(why) = classifier_endpoint_for(
-        classifier_endpoint.as_deref(),
-        regime.as_ref(),
-        interview.as_mut(),
-    ) {
-        return fail(EXIT_USAGE, &why);
-    }
     // What the model's calls run under, opened now: a confinement that
     // cannot open refuses before any request is made or anything binds
     // (#298 point 8).
@@ -1996,10 +1949,6 @@ fn serving_interview(
     // The requests it batches at once, which an audit's chunks overlap no
     // further than.
     let served_batch = served_batch(&regime.substrates[0].id);
-    // The step warrants' gate: the patterns, or a classifier the regimen
-    // names in full.
-    let warrant_gate =
-        diet::drive::warrant_gate::read(&read).map_err(|why| format!("{path}: {why}"))?;
     // #783: the warrants that look at what a step produced.
     let step = session::step_warrants(&read, &rules).map_err(|why| format!("{path}: {why}"))?;
     // #1021: the warrants evaluated and never fired, and theirs among the
@@ -2128,7 +2077,6 @@ fn serving_interview(
             fork_slots,
             fork_backlog,
             prefix_pages,
-            warrant_gate,
             pool_chunk,
             served_batch,
             step,
@@ -3937,7 +3885,7 @@ fn script_usage() -> String {
          (head.md), the regimen (regimen.toml: --regimen, the one the run ran\n\
          under) and each attached file (files/). `diet-drive scenario` plays it;\n\
          the script fixes the inputs, not what comes back. --canned takes\n\
-         another scenario's `reply` and `classify` lines and its worktree `seed`\n\
+         another scenario's `reply` lines and its worktree `seed`\n\
          (copied under seed/), for a replay on the canned substrate.\n\
          --recording is where the run's attached files were kept, the log's\n\
          directory unless given. A move the format cannot express is refused,\n\

@@ -3,7 +3,7 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 
 import { PHASES } from '../App.tsx';
 import { AUTHORED } from '../drive/examples.ts';
-import { CHUNKED_AUDITS, GATED, MERGE, QUIET_STEP, WHOLE_AUDITS, firedStep, latencyOf } from '../drive/moments.ts';
+import { CHUNKED_AUDITS, MERGE, WHOLE_AUDITS } from '../drive/moments.ts';
 import { placed, recordedAt } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
@@ -94,24 +94,6 @@ export const Condensed: Story = {
   args: { condensed: true },
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelectorAll('.ex-bar')).toHaveLength(forks.length);
-  },
-};
-
-/** The warrant gate on each step (#850, #862): which probes fired and how strongly, or that none did -- as logged. */
-export const WarrantGate: Story = {
-  name: '4 · the warrant gate on each step',
-  play: async ({ canvasElement }) => {
-    const gate = (step: number) => canvasElement.querySelector<HTMLElement>(`.ex-trunk [data-id="${step}"] .ex-gate`);
-    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk .ex-gate')).toHaveLength(GATED.size));
-    // The missing-file step: three probes fired, strongest first; the background build's: one.
-    const missing = firedStep('constraint', 'decision', 'gotcha');
-    await expect([gate(missing)?.textContent, gate(missing)?.dataset['fired']]).toEqual(['gate · gotcha 0.93 · decision 0.71 · constraint 0.64', '']);
-    await expect(gate(missing)?.closest<HTMLElement>('.ex-stat')?.title).toBe(
-      `decided by canned-scenario-classifier@0000000000000000000000000000000000000000 · threshold 0.5 · compute none · ${latencyOf(missing)} ms\nconstraint 0.64 fired · decision 0.71 fired · gotcha 0.93 fired · open 0.04`,
-    );
-    await expect(gate(firedStep('open'))?.textContent).toBe('gate · open 0.88');
-    // A quiet step: decided, nothing fired.
-    await expect([gate(QUIET_STEP)?.textContent, gate(QUIET_STEP)?.dataset['fired']]).toEqual(['gate · quiet · ≤ 0.04', undefined]);
   },
 };
 

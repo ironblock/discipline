@@ -57,7 +57,6 @@ interview_shadow_offer = "hidden"
 mechanical_capture = "on"
 capture_modality = "fields"
 fork_asks = "v6"
-warrant_gate = "regex"
 refutation_interview = "off"
 fork_delivery = "meditation"
 

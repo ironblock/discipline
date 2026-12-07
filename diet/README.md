@@ -113,7 +113,7 @@ The block is in the result's shown text, so the log carries it and the projectio
 - **The log:** a fork's line names the step's `tool_call` it was `cut` at and `timing: during_turn`, and each trunk request names how many forks were in flight `beside` it.
 - **Refused at start:** serve refuses the timing when nothing warrants a fork at a step (a call's warrant, or a step warrant below), or when the registry declares fewer than 2 `serving_slots` for the trunk's server (or none for a seat). The start row's cadence names `during-turn`.
 
-**Shadow warrants** (#1021, log v32): a regimen's `interview_shadow` names warrants that are evaluated and never fired: `scoping`, `read`, `evidence`, `trouble`, `open`, none of them also in `interview_warrant`. Each is evaluated where the real warrant is, on the patterns (no classifier call), with counts of its own, and each fork it would have cut is a `fork.shadowed` line: the turn, the trunk request, the warrant, its trigger and its ask, and from log v34 the question it would have asked. The start row's `interview_shadow` names them.
+**Shadow warrants** (#1021, log v32): a regimen's `interview_shadow` names warrants that are evaluated and never fired: `scoping`, `read`, `evidence`, `trouble`, `open`, none of them also in `interview_warrant`. Each is evaluated where the real warrant is, on the patterns, with counts of its own, and each fork it would have cut is a `fork.shadowed` line: the turn, the trunk request, the warrant, its trigger and its ask, and from log v34 the question it would have asked. The start row's `interview_shadow` names them.
 
 **Shadow suggestions** (#1031, log v34): `interview_shadow_offer` is `hidden` (the default: logged only) or `chips`: each shadow is offered on the step it names, and the operator answers with the command `suggestion` (`accept` or `reject`). Accepted, its fork fires as the operator's, at the shadow's trunk request with the shadow's ask; rejected, it is declined. Each answer is a `suggestion` line naming the shadow, the outcome and, accepted, the fork; a shadow not answered before the next turn or the session's end is logged `unanswered`. The start row's `interview_shadow_offer` says which mode ran, and the record's sidecar counts each warrant's fires (shadows logged) and acts (accepted), two numbers.
 
@@ -127,34 +127,6 @@ The block is in the result's shown text, so the log carries it and the projectio
 - **`evidence`:** a call to `read` or `bash` whose shown result is at least `evidence_min_chars` (3000) characters. The first `evidence_per_step` (2) in call order each fire the pinned EVIDENCE ask, filled with the call (`bash of <command>`) and its size. A directory listing never forks, and an output a fork already covered this turn forks no second time.
 - **`trouble`:** a call that ran and exited non-zero or timed out, or a standard tool that reported its own failure, or a `bash` call whose shown output matches the predecessor's error pattern. A standard tool's result quotes content, so its text is never read for an error (#894). Or: the step's reasoning and text matching its surprise pattern, at most once every `trouble_cooldown_steps` (3) steps. An error always fires. It fires three forks, the pinned GOTCHAS, DECISIONS and CONSTRAINTS asks.
 - **`open`:** every `open_every_steps` (10) steps, counted across the session, it fires the pinned OPEN_NEXT ask.
-
-**The step warrants' gate** (`warrant_gate`, approved for testing 2026-10-14). By default it is `regex`, #783's patterns, unchanged. With `warrant_gate = "classifier"`, a step's `trouble` and `open` forks fire on scores from a Sidekick classifier (`POST /v1/classify`, `format = "nli"`). The classifier only gates: it never writes into working memory.
-- **No product defaults.** `[warrant_classifier]` names all of these, or serve refuses to start:
-  - the endpoint;
-  - the model and its revision;
-  - the compute units;
-  - the truncation side;
-  - the timeout;
-  - the windowing (`prose_window_sentences`, `prose_window_chars`, `output_tail_chars`);
-  - `windowing`: the issue whose windowing rule the thresholds were fit on (#902), `899` for this build. A regimen naming another is refused, the refusal naming both: thresholds fit on other windows need a refit, as #900 refit #899's. The start row's `warrant_gate` word carries it (`classifier:<model>@<revision>:windowing-899`);
-  - the windows one request carries (`batch`, the model's `max_batch`).
-- **Probes.** Each `[warrant_classifier.<name>]` table is a probe. It names:
-  - its `class` (`gotcha`, `decision`, `constraint` or `open`);
-  - its `input`: `prose`, `output`, `both`, `previous_prose` or `previous_output`, the last being the output a step's prose answers;
-  - its `hypotheses`, sent whole as candidate labels with the template `{}`;
-  - its `aggregate` (`max` or `mean`);
-  - its `threshold`.
-- **Scoring.** Each hypothesis scores the max over the probe's windows, scored independently (`multi_label`). The probe's score is the max or mean over its hypotheses. Its class fires at or above the threshold.
-- **What fires.** A trouble fork asks only the trio classes that fired, with no cooldown. `open` fires on its class when a probe gates it; otherwise it fires on its cadence. `evidence` is unchanged.
-- **Windows.** They are the trouble-detector register's, but for one rule:
-  - prose split into sentences after `.`, `!` or `?`, never after a colon (#899), and packed into windows of at most 3 sentences and 400 characters;
-  - each call's output as `$ <arguments>` and its last 800 characters, plus the first error-looking line.
-- **Holding the session.** The classifier is called with the session's lock released. A stop meanwhile drops the decision as `stale`.
-- **Logging.** Every probe's decision is a `warrant.gated` line: the step's trunk request, the class, score and threshold, whether it fired, the model, revision and compute units, and the latency.
-- **Fallback.** A classifier that is unreachable, errors, times out or serves another model, revision or compute units than declared drops that step back to the patterns. The fallback is logged with its reason, and the turn never fails.
-- **Replay.** A recorded run's decisions replay from its log, keyed by the step's trunk request, without the classifier.
-- **No convention to follow.** No harness this one follows gates its side calls with a classifier.
-
 
 A step fires its evidence forks, then the trio, then open. They run in the gap, or, under `interview_timing = "during_turn"`, cut at the step; a final answer's always run in the gap. Each fork names its warrant (`why`), its pinned ask (`ask`) and the step or call that fired it (`trigger`: `evidence:<call>`, `trouble:<request>`, `open:<request>`). The start row's `fork_warrant` names each step warrant with its numbers.
 

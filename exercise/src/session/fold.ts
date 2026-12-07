@@ -148,17 +148,6 @@ export interface Meter {
   readonly ppRate?: number;
 }
 
-/** One probe of the warrant gate on a step (#850): its score, and whether it cleared the threshold. */
-export interface GateProbe {
-  readonly probe: string;
-  readonly score: number;
-  readonly fired: boolean;
-}
-
-/**
- * The warrant gate's decision on a step (#850, `warrant.gated`): each probe the classifier scored, against the
- * threshold, and who scored it. `fallback` or `stale` in place of `decided`: the classifier did not decide, and why.
- */
 /**
  * The logged line an operator's gesture names (#1021): its `seq`, and its text exactly as serve matches a keep's span
  * against it -- an ask's or an answer's text as written, a tool result as the model was shown it.
@@ -204,24 +193,11 @@ export interface Correction {
   readonly answer?: 'accepted' | 'rejected' | 'unanswered';
 }
 
-export interface Gate {
-  readonly outcome: string;
-  readonly probes: readonly GateProbe[];
-  readonly threshold?: number;
-  readonly reason?: string;
-  readonly model: string;
-  readonly computeUnits: string;
-  /** The slowest probe's. */
-  readonly latencyMs: number;
-}
-
 export interface AssistantNode extends Provenance, Generation {
   readonly kind: 'assistant';
   /** Its request's `seq`: what its answer, its tool calls and its side calls name. */
   readonly id: string;
   readonly turn: number;
-  /** The warrant gate's decision on this step (#850), when the regimen gates with a classifier. */
-  readonly gate?: Gate;
   /** Its `response` line (#1021), once it answered: what the operator forks at, or keeps a span of. */
   readonly logged?: LoggedText;
   /** The forks shadow warrants would have cut at this step (#1021), never sent. */
@@ -648,22 +624,6 @@ interface GenerationBuilder {
   failed?: LineOf<'request.failed'>;
 }
 
-/** A step's gate lines, one per probe (#850), as the step's gate: the scores are the classifier's decimal strings. */
-function gateOf(lines: readonly LineOf<'warrant.gated'>[]): Gate {
-  const first = lines[0]!;
-  const threshold = lines.find((l) => l.threshold !== undefined)?.threshold;
-  const reason = lines.find((l) => l.reason !== undefined)?.reason;
-  return {
-    outcome: first.outcome,
-    probes: lines.flatMap((l) => (l.probe !== undefined && l.score !== undefined ? [{ probe: l.probe, score: Number(l.score), fired: l.fired === true }] : [])),
-    ...(threshold !== undefined ? { threshold: Number(threshold) } : {}),
-    ...(reason !== undefined ? { reason } : {}),
-    model: first.model,
-    computeUnits: first.compute_units,
-    latencyMs: Math.max(...lines.map((l) => l.latency_ms)),
-  };
-}
-
 /** G, drawn; a request that names no slot (v0's never do) is on UNNAMED: the trunk's, or its fork's side slot. */
 function generation(g: GenerationBuilder, unnamed: number): Generation {
   const { request, response, cancelled, failed } = g;
@@ -792,8 +752,6 @@ export function fold(written: readonly LogLine[]): Session {
   // Background jobs' ends, by job (#614); calls warned near their timeout, by `<request>/<call id>` (#613).
   const backgroundEnds = new Map<string, LineOf<'background.ended'>>();
   const nearTimeouts = new Map<string, LineOf<'timeout.near'>>();
-  // The warrant gate's lines (#850), by the request of the step they decided.
-  const gated = new Map<number, LineOf<'warrant.gated'>[]>();
   const shadows = new Map<number, Shadowed[]>();
   // The refused changes' chips (#1050), by the trunk request they were made at: a fork's at its cut, a trunk
   // capture's at the request its `capture` line names, else the trunk's latest.
@@ -1146,10 +1104,6 @@ export function fold(written: readonly LogLine[]): Session {
       // A trunk request's output cap clamped beside the forks in flight (#782): drawn on no node yet.
       case 'trunk.clamped':
         break;
-      // A step's warrant-gate decision (#850): one line per probe, onto the step it decided (#862).
-      case 'warrant.gated':
-        gated.set(e.request, [...(gated.get(e.request) ?? []), e]);
-        break;
       // A meditation held for the operator (#150's gate): it waits on them until the next meditation line, the refill.
       case 'meditation.held':
         held = { atTurn: e.at_turn, reason: e.reason, unaddressed: e.unaddressed };
@@ -1406,7 +1360,6 @@ export function fold(written: readonly LogLine[]): Session {
             turn: g.request.turn,
             ...generation(g, trunkSlot),
             ...(outOf(g.request.turn, g.request.seq) ? { outOfContext: outOf(g.request.turn, g.request.seq)! } : {}),
-            ...(gated.has(g.request.seq) ? { gate: gateOf(gated.get(g.request.seq)!) } : {}),
             ...(g.response ? { logged: loggedOf(g.response) } : {}),
             ...(shadows.has(g.request.seq) ? { shadowed: shadows.get(g.request.seq)! } : {}),
             ...(corrections.has(g.request.seq) ? { corrections: corrections.get(g.request.seq)! } : {}),

@@ -8,7 +8,6 @@
 # - `meditation_tail_tokens` is unset, so 0, the total refill (that run kept a 4,000-token tail);
 # - `meditation_audit` is off, and with it `reconcile_gate = "refuse"`, which needs the audit: only what is ready
 #   and tested (the maintainer's rule, 2026-11-02);
-# - the step warrants' gate is declared `regex`; the classifier gate is not ready.
 # Kept from that run, and from the T1 qwen38 regimen (drafts/t1-session-one-qwen38.regimen.toml): the sandbox, host
 # network, reads everywhere, approvals off, the chrome-devtools passthrough, and xhigh reasoning. Unchanged from it
 # (docs/trajectories/t1.md): the reference is read-only; step 4 tells the model to start a new project in its working
@@ -56,7 +55,6 @@ interview_timing = "during_turn"
 mechanical_capture = "on"
 capture_modality = "fields"
 fork_asks = "v4"
-warrant_gate = "regex"
 refutation_interview = "off"
 fork_delivery = "meditation"
 

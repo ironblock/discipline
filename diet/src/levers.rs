@@ -75,7 +75,6 @@ pub const GROUPS: &[&[Lever]] = &[
     crate::drive::served::LEVERS,
     crate::drive::session::LEVERS,
     crate::drive::tool_loop::LEVERS,
-    crate::drive::warrant_gate::LEVERS,
     crate::formats::regimen::LEVERS,
     crate::isolation::policy::LEVERS,
     crate::meditation::policy::LEVERS,
