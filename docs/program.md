@@ -2,21 +2,7 @@
 
 *The system, its levers, and what is known about each. Read before any session. Short on purpose: a lever gets a paragraph; anything longer is a link to a results directory. Threads are the transcript; this file is the state.*
 
-*Lines marked `[unsettled]` are questions, not facts. Who may change which line is in [`AGENTS.parked.md`](AGENTS.parked.md).*
-
-## The North Star
-
-> Exercise is a useful harness that can implement Diet's regimens successfully, and the joint capabilities demonstrate the thesis of ephemeral interview forks producing quantitatively better results than unattended 'native' harness use.
-
-*The maintainer, 2026-10-20. The test that would show it is #932.*
-
-## 0. The premise
-
-Context is a working set, not a transcript. Locally, prefill is the only cost that scales badly with the working set; decode is flat. So the game is prefix stability and a small, curated working set, with durable artifacts replacing the disposable transcript.
-
-From the frontier side, KV, not compute, decides how many developers a node serves. **The working-set discipline is the admission condition for self-hosting, not an optimisation.**
-
-**The hypothesis** (the maintainer, 2026-10-09): "a small model with limited context can 'hill climb' a difficult problem by creating a better and better starting point, with git as the status and the summary as the 'continually improving brief' that each compacted session starts from."
+*Lines marked `[unsettled]` are questions, not facts. What Discipline is for, and why, is in the [`README`](../README.md).*
 
 ## 1. The components
 
@@ -66,7 +52,7 @@ Each lever has states; the current build sits at one of them; the experiments mo
 | **interview routing and cadence** | per tool-output class · per call · at the turn boundary · an evidence threshold · skip what the model just recorded itself (#611) | one fork per gap by default; per class, per call, turn boundary and a byte threshold built (#620); the self-recorded skip built, off (#644) | the predecessor noted capture as cliff-shaped, a 1.5× threshold change moving capture 7× (#16); its intent, not a result here; #564 |
 | **render budget** | none · tier or elide old pointers past a size | none by default; tier and elide built (#594) | #565 |
 | **fork memory share** | a main slot, with forks borrowing a bounded tail | a fork's tail clamped to the window and refused unsent below the floor; cache displacement logged (#637); the main share deferred until two sessions share a server | #406 |
-| **archive recall** | literal · embedding · off | off by default; literal built (#605); embedding parked until after v0.1.0 (#602) | the sense bakeoff was inconclusive, a word decided by a one-row control veto whose vetoed cell clears all three bounds on recomputation (`docs/experiments.md`, erratum in its directory); #566 |
+| **archive recall** | literal · embedding · off | off by default; literal built (#605); embedding removed ([`removed.md`](removed.md)) | the sense bakeoff was inconclusive, a word decided by a one-row control veto whose vetoed cell clears all three bounds on recomputation (`docs/experiments.md`, erratum in its directory); #566 |
 | **fork input view** | the whole warm trunk · the last turn · the last *N* turns | the whole warm trunk by default; the last turn and the last *N* turns built (#603) | a narrower view pays a prefill; #567 |
 | **interview role** | user · system · developer, where the served template supports it | user by default; system and developer where the served template renders them (#606, #635) | the maintainer, 2026-10-09: "consider asking the interview question as something other than 'user' role when supported". The floor's Qwen3.8 template allows a system message only at the beginning and has no developer role, so only user runs there. Replaces the fork delivery site lever (#568), whose position-0 state appended to the system message. the predecessor's #21 kept the ask last and moved only an instruction: at the end of the ask it scored +0.222 (p 0.0023); a priming paragraph in the system message scored +0.056, a sham's score, unless the ask was also wrapped in `<interview>` tags (+0.222). Its intent, not a result here; #599 |
 | **step and output limits** | `max_steps` · the output cap, as regimen settings | regimen settings, a flag overriding (#587); the cap is clamped to the context window (#590) | an 8,192-token cap killed an xhigh write step on the 3.8; T1 runs 32,768; #569 |

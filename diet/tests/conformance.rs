@@ -392,8 +392,7 @@ mod formats {
         phase,
         record,
         regimen,
-        shell,
-        verdict
+        shell
     );
 
     /// A format in [`FORMATS`] with no module here is a format nobody can run

@@ -16,8 +16,7 @@
 //! `core/client.ts:4589-4600`), and that is the shape `literal` takes here.
 //! Any other value -- `embedding` among them, which is parked out of v0.1.0
 //! -- reads as `off`, and the start row names the value it fell back from.
-//! The embedding meditation stays where it is (`capture::sense::Embedder`),
-//! unwired.
+//! The embedding code is removed (`docs/removed.md`).
 //!
 //! **When it fires:** at each ask once a meditation has archived something. The
 //! ask is the query; the [`TOP`] best items go as one note after the ask, in

@@ -185,8 +185,8 @@ pub fn object(pair: &Pair<'_, Rule>) -> Result<BTreeMap<String, Value>, ValueErr
 /// both here. Two answers to "why is this not a line" is the same defect as
 /// two answers to what a number is, which is the law this module opens with.
 ///
-/// `Clone`, `PartialEq` and `Eq` because `capture::sense::DataError` embeds
-/// this and derives them; the boxed pest error carries all three, since pest
+/// `Clone`, `PartialEq` and `Eq` because `capture::sense::DataError` (removed,
+/// `docs/removed.md`) embedded this and derived them; the boxed pest error carries all three, since pest
 /// derives `Clone, Debug, Eq, Hash, PartialEq` on `Error<R>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineError {
@@ -209,7 +209,7 @@ pub enum LineError {
     /// them. Silently taking the first would lose the rest.
     ///
     /// Reachable today only from this module's own tests. Its only caller,
-    /// [`line`], is reached from `capture::sense::rows`, which hands it
+    /// [`line`], was reached from `capture::sense::rows` (removed), which handed it
     /// `str::lines()` output -- and a piece of `str::lines()` cannot hold a
     /// newline, so a second line cannot arrive there. That is a fact about
     /// `rows` rather than about this variant, and it arrived with the reader
@@ -223,7 +223,7 @@ impl fmt::Display for LineError {
         match self {
             // Both sides worded these. Theirs is kept verbatim because it is
             // pinned from OUTSIDE this file: `capture::sense`'s data-error
-            // tests assert `line 1: not an object line`. Ours' longer
+            // tests (removed) asserted `line 1: not an object line`. Ours' longer
             // sentence, the one carrying "a crash is not a verdict", is on
             // `TooDeep`'s doc comment, where it is a reason and not a string.
             Self::TooDeep { depth, limit } => write!(
