@@ -2,7 +2,7 @@
 
 *The system, its levers, and what is known about each. Read before any session. Short on purpose: a lever gets a paragraph; anything longer is a link to a results directory. Threads are the transcript; this file is the state.*
 
-*Lines marked `[unsettled]` are questions, not facts. Who may change which line is in [`AGENTS.md`](AGENTS.md).*
+*Lines marked `[unsettled]` are questions, not facts. Who may change which line is in [`AGENTS.parked.md`](AGENTS.parked.md).*
 
 ## The North Star
 

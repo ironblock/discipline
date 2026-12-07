@@ -1,6 +1,6 @@
 # Releases
 
-*The program's initiatives, the milestones (epics) inside each, what each open milestone means as an observable, and the evidence that it happened. A definition or row changes only with the maintainer's approval ([`AGENTS.md`](AGENTS.md)). How milestones and tags work is in `CONTRIBUTING.md`, Milestones.*
+*The program's initiatives, the milestones (epics) inside each, what each open milestone means as an observable, and the evidence that it happened. A definition or row changes only with the maintainer's approval ([`AGENTS.parked.md`](AGENTS.parked.md)). How milestones and tags work is in `CONTRIBUTING.md`, Milestones.*
 
 ## Initiatives
 

@@ -2,7 +2,7 @@
 
 *Each test run or wanted, as a row: what lever it moves, what instrument measures it, and where it stands. The gap this file fills: until now these lived in four people's and sessions' memories. A row with a result links its directory; a wanted row names the piece it waits on.*
 
-*Who may change which line is in [`AGENTS.md`](AGENTS.md).*
+*Who may change which line is in [`AGENTS.parked.md`](AGENTS.parked.md).*
 
 ## Two kinds of row
 
