@@ -2,8 +2,6 @@
 
 *Who posts here and how to tell them apart, which file holds each rule, and what went wrong before. Most comments in this repository were written by model sessions acting for the maintainer under a prefix; this file says how to read them.*
 
-*Who may change which line is in [`AGENTS.parked.md`](AGENTS.parked.md).*
-
 ## Who posts
 
 One GitHub identity (the maintainer's) posts for every session until the agents have their own account, which the maintainer approved on 2026-10-09. Prefixes tell the sessions apart:
