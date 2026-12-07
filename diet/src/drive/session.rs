@@ -9109,7 +9109,9 @@ fn standard_call<S>(
     // before it runs; the file it names is marked when no text of it is in
     // the context.
     let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
-    let counted = writes.then(|| count_before(tools)).flatten();
+    if writes {
+        hooks_before(tools);
+    }
     // #1150: an `edit` of a file whose text the context does not show is
     // refused before it runs, as the edit's own failure.
     let (line, shown) = match unshown_edit(shared, tools, sent, call) {
@@ -9119,7 +9121,10 @@ fn standard_call<S>(
     let named = super::standard::shown_file(&call.name, &call.arguments)
         .filter(|_| writes)
         .map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
-    let shown = shown.map(|shown| count_after(shared, tools, (counted, sent), named, shown));
+    let shown = match shown {
+        Some(shown) if writes => Some(hooks_after(shared, tools, sent, named.as_ref(), shown)),
+        shown => shown,
+    };
     (line, shown)
 }
 
@@ -9749,9 +9754,9 @@ fn one_call<S: Streaming>(
             shared.changed.notify_all();
         }
     };
-    // #1149: the worktree counted just before the call runs, after any
-    // prompt to the user, so the call is charged with what it changes.
-    let counted = count_before(tools);
+    // The call hooks, just before the call runs and after any prompt to the
+    // user.
+    hooks_before(tools);
     // A stop reaches a running call: its whole process group is killed, and
     // the turn settles `cancelled` (#551). Its timeout ends it alone (#613).
     let finished = tools.confinement.run_promotable(
@@ -9834,20 +9839,16 @@ fn one_call<S: Streaming>(
         }
         Err(not_run) => never_ran(tools, line, &run, &not_run),
     };
-    let shown = shown.map(|shown| count_after(shared, tools, (counted, sent), None, shown));
+    let shown = shown.map(|shown| hooks_after(shared, tools, sent, None, shown));
     (line, shown)
 }
 
-/// The worktree counted just before a `bash`, `edit` or `write` call runs
-/// (#1149): `None` with the lever off; otherwise whether it was listed.
-fn count_before(tools: &Tools) -> Option<bool> {
-    let tree = tools.call_changes.as_ref()?;
-    Some(
-        tree.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before()
-            .is_ok(),
-    )
+/// The call hooks, just before a `bash`, `edit` or `write` call runs
+/// ([`super::call_hook`]).
+fn hooks_before(tools: &Tools) {
+    for hook in &tools.call_hooks {
+        hook.before();
+    }
 }
 
 /// What the context sends as a step's calls run (#1149, #1150): the request
@@ -9875,86 +9876,49 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// `shown`, a call's result after the output cap, with the block of what it
-/// changed in the worktree since [`count_before`] (#1149): the files and
-/// their lines, or none; a file an `edit` or `write` wrote outside the
-/// working directory, as not counted. Then those of them, and the file an
-/// `edit` or `write` names (`named`, with whether it succeeded), whose text
-/// the context `sent` does not show ([`shown_files`]); the call's own
-/// successful `write` or `edit` shows its file. Unchanged with the lever off.
-fn count_after<S>(
+/// `shown`, a call's result after the output cap, as each call hook leaves
+/// it ([`super::call_hook`]). A hook may ask which files' text the context
+/// `sent` shows ([`shown_files`]); `named` is the file an `edit` or `write`
+/// names, with whether it succeeded. Unchanged when no hook is on.
+fn hooks_after<S>(
     shared: &Shared<S>,
     tools: &Tools,
-    (counted, sent): (Option<bool>, Sent<'_>),
-    named: Option<(String, bool)>,
+    sent: Sent<'_>,
+    named: Option<&(String, bool)>,
     shown: String,
 ) -> String {
-    use super::call_changes::block::{self, Block};
-    use super::call_changes::{Entry, Keys};
-    let (Some(counted), Some(tree)) = (counted, tools.call_changes.as_ref()) else {
+    if tools.call_hooks.is_empty() {
         return shown;
+    }
+    let shown_now = || {
+        let keys = super::call_changes::Keys::of(&tools.worktree);
+        let state = shared.lock();
+        shown_files(&state, &keys, sent).into_keys().collect()
     };
-    let entries = if counted {
-        tree.lock().unwrap_or_else(PoisonError::into_inner).after()
-    } else {
-        Err(String::new())
+    let finished = super::call_hook::Finished {
+        named: named.map(|(file, wrote)| (file.as_str(), *wrote)),
+        shown_files: &shown_now,
     };
-    let Ok(entries) = entries else {
-        return block::appended(&shown, &Block::Unlisted);
-    };
-    let keys = Keys::of(&tools.worktree);
-    let state = shared.lock();
-    let mut seen: BTreeSet<std::path::PathBuf> =
-        shown_files(&state, &keys, sent).into_keys().collect();
-    drop(state);
-    let mut marked: Vec<std::path::PathBuf> = entries
+    tools
+        .call_hooks
         .iter()
-        .filter_map(Entry::file)
-        .map(|file| keys.key(file))
-        .collect();
-    let mut outside = Vec::new();
-    if let Some((file, wrote)) = named {
-        let key = keys.key(&file);
-        // Outside the working directory, named as not counted when it was
-        // written; a failed one changed nothing.
-        if wrote {
-            seen.insert(key.clone());
-            if !keys.inside(&key) {
-                outside.push(keys.named(&key));
-            }
-        }
-        marked.push(key);
-    }
-    let mut not_shown: Vec<String> = Vec::new();
-    for key in marked.iter().filter(|key| !seen.contains(*key)) {
-        let name = keys.named(key);
-        if !not_shown.contains(&name) {
-            not_shown.push(name);
-        }
-    }
-    block::appended(
-        &shown,
-        &Block::Counted {
-            entries: &entries,
-            outside: &outside,
-            not_shown: &not_shown,
-        },
-    )
+        .fold(shown, |shown, hook| hook.after(&finished, shown))
 }
 
 /// A call that returned while still running, in the background or moved
-/// there (#614): with the lever on, its result says its changes were not
-/// counted (#1149), never that it changed no file.
+/// there (#614): each call hook sees its result as one still running.
 fn still_running(
     tools: &Tools,
     line: ToolLine,
     shown: Option<String>,
 ) -> (ToolLine, Option<String>) {
-    use super::call_changes::block::{self, Block};
     let shown = match shown {
-        Some(shown) if tools.call_changes.is_some() && line.background.is_some() => {
-            Some(block::appended(&shown, &Block::StillRunning))
-        }
+        Some(shown) if line.background.is_some() => Some(
+            tools
+                .call_hooks
+                .iter()
+                .fold(shown, |shown, hook| hook.still_running(shown)),
+        ),
         shown => shown,
     };
     (line, shown)
@@ -22935,7 +22899,7 @@ pub(in crate::drive) mod tests {
             background: false,
             timeout_ms: None,
             shown_roots: crate::drive::shown::ShownRoots::none(),
-            call_changes: None,
+            call_hooks: Vec::new(),
             edit_requires_shown: false,
         }
     }
@@ -24536,7 +24500,13 @@ pub(in crate::drive) mod tests {
         tools.approvals_off = true;
         tools.surface = surface;
         tools.read_tool = surface.read_tool();
-        tools.call_changes = on.then(|| Mutex::new(crate::drive::call_changes::Tree::new(tree)));
+        tools.call_hooks = on
+            .then(|| {
+                Box::new(crate::drive::call_changes::Counting::new(tree))
+                    as Box<dyn crate::drive::call_hook::CallHook>
+            })
+            .into_iter()
+            .collect();
         let mut shape = looping();
         shape.tools = surface.tools();
         (shape, tools)

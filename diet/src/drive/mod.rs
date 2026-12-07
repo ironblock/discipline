@@ -99,6 +99,7 @@ pub mod archive;
 pub mod attach;
 pub mod background;
 pub mod call_changes;
+pub mod call_hook;
 pub mod canned;
 pub mod carry;
 pub mod engine;

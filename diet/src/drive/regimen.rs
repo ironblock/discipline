@@ -814,7 +814,7 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         .map_or_else(|_| undeclared(), |delivery| delivery.tag().to_owned());
     let text_fallback = text_fallback_lever(regimen);
     let pruning = crate::drive::prune::lever(regimen);
-    BTreeMap::from([
+    let mut levers = BTreeMap::from([
         ("compaction_depth".to_owned(), depth),
         ("meditation_trigger".to_owned(), triggers),
         (
@@ -942,8 +942,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("substrate_rung".to_owned(), word("substrate")),
         ("tool_surface".to_owned(), surface),
         ("background_commands".to_owned(), background_lever(regimen)),
-        // #1149: each `bash`, `edit` and `write` result says what it changed.
-        ("call_changes".to_owned(), call_changes_lever(regimen)),
         // #1150: `edit` refuses a file whose text the context does not show.
         (
             "edit_requires_shown".to_owned(),
@@ -986,7 +984,12 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("failed_turns_on_the_trunk".to_owned(), "kept".to_owned()),
         ("subagent".to_owned(), "harness".to_owned()),
         ("model_pruning".to_owned(), pruning),
-    ])
+    ]);
+    // Each call hook's lever, by its own word ([`crate::drive::call_hook`]).
+    for lever in crate::drive::call_hook::HOOKS {
+        levers.insert(lever.key.to_owned(), call_hook_lever(regimen, lever));
+    }
+    levers
 }
 
 /// Whether a session's head carries a nonce on its first line (#932):
@@ -1198,11 +1201,12 @@ fn background_lever(regimen: &Regimen) -> String {
         )
 }
 
-/// The per-call changes lever's word (#1149): `on` or `off`; undeclared
-/// where the regimen runs no commands, or for a value serve refuses.
-fn call_changes_lever(regimen: &Regimen) -> String {
+/// A call hook's lever's word ([`crate::drive::call_hook`]): the lever's
+/// own; undeclared where the regimen runs no commands, or for a value serve
+/// refuses.
+fn call_hook_lever(regimen: &Regimen, lever: &crate::drive::call_hook::HookLever) -> String {
     match crate::drive::tool_loop::declared(regimen) {
-        Ok(Some(declared)) => if declared.call_changes { "on" } else { "off" }.to_owned(),
+        Ok(Some(_)) => (lever.word)(regimen).map_or_else(|_| UNDECLARED.to_owned(), str::to_owned),
         _ => UNDECLARED.to_owned(),
     }
 }

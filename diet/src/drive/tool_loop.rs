@@ -1686,9 +1686,6 @@ pub struct Declared {
     /// The default timeout of a call, in milliseconds (#613); `None`,
     /// none.
     pub timeout_ms: Option<u64>,
-    /// `call_changes = "on"`: each `bash`, `edit` and `write` result says
-    /// what the call changed in the worktree (#1149).
-    pub call_changes: bool,
     /// `edit_requires_shown = "on"`: `edit` refuses a file whose text the
     /// context does not show (#1150).
     pub edit_requires_shown: bool,
@@ -1852,7 +1849,8 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             ));
         }
     };
-    let call_changes = super::call_changes::call_changes(regimen)?;
+    // A call hook's lever with a value it does not take is refused at start.
+    super::call_hook::check(regimen)?;
     let edit_requires_shown = super::standard::edit_requires_shown(regimen)?;
     // Only a surface with `edit` has an edit to refuse (#1150).
     if edit_requires_shown && surface != ToolSurface::Standard {
@@ -1874,7 +1872,6 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             surface,
             background: background_commands(regimen),
             timeout_ms: bash_timeout_ms(regimen),
-            call_changes,
             edit_requires_shown,
         }));
     };
@@ -1902,7 +1899,6 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
         surface,
         background: background_commands(regimen),
         timeout_ms: bash_timeout_ms(regimen),
-        call_changes,
         edit_requires_shown,
     }))
 }
@@ -2461,9 +2457,9 @@ pub struct Tools {
     /// The roots the model is shown in place of where it ran: a scenario's
     /// on a canned substrate (`--shown-root`); none, otherwise.
     pub shown_roots: super::shown::ShownRoots,
-    /// The worktree as last counted, when each `bash`, `edit` and `write`
-    /// result says what the call changed (#1149); `None`, the default, off.
-    pub call_changes: Option<std::sync::Mutex<super::call_changes::Tree>>,
+    /// The call hooks the regimen turned on ([`super::call_hook`]): each
+    /// acts just before a `bash`, `edit` or `write` call and on its result.
+    pub call_hooks: Vec<Box<dyn super::call_hook::CallHook>>,
     /// Whether `edit` refuses a file whose text the context does not show
     /// (#1150); off, the default.
     pub edit_requires_shown: bool,
@@ -3680,7 +3676,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                call_changes: false,
                 edit_requires_shown: false,
             }))
         );
@@ -3697,7 +3692,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                call_changes: false,
                 edit_requires_shown: false,
             }))
         );
@@ -3710,10 +3704,11 @@ pub(in crate::drive) mod tests {
         assert!(read("approval = \"none\"\ntool_call_text_fallback = \"yes\"\n").is_err());
         // #1149: the per-call changes, `off` unless declared `on`, and
         // refused at start for any other word, commands or none.
-        let on = read("approval = \"none\"\ncall_changes = \"on\"\n")
-            .expect("declared")
-            .expect("runs commands");
-        assert!(on.call_changes);
+        assert!(
+            read("approval = \"none\"\ncall_changes = \"on\"\n")
+                .expect("declared")
+                .is_some()
+        );
         assert!(read("approval = \"none\"\ncall_changes = \"yes\"\n").is_err());
         assert!(read("call_changes = \"yes\"\n").is_err());
         // #1150: the edit lever likewise, and only where the surface offers

@@ -2361,10 +2361,9 @@ fn serving_tools(
         .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     allowed.extend(stored);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    // #1149: off unless the regimen turns it on; counted at the first call.
-    let call_changes = declared
-        .call_changes
-        .then(|| std::sync::Mutex::new(diet::drive::call_changes::Tree::new(&worktree)));
+    // The call hooks the regimen turns on, over this worktree.
+    let call_hooks = diet::drive::call_hook::hooks(&read, &worktree)
+        .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     Ok(Some(Tools {
         confinement,
         // What the writable directories hold as the session opens (#830).
@@ -2393,7 +2392,7 @@ fn serving_tools(
         timeout_ms: declared.timeout_ms,
         // Set once the substrate is known to be canned (`--shown-root`).
         shown_roots: diet::drive::shown::ShownRoots::none(),
-        call_changes,
+        call_hooks,
         // #1150: off unless the regimen turns it on.
         edit_requires_shown: declared.edit_requires_shown,
     }))
