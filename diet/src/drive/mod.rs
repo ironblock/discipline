@@ -102,6 +102,7 @@ pub mod call_changes;
 pub mod call_hook;
 pub mod canned;
 pub mod carry;
+pub mod edit_requires_shown;
 pub mod engine;
 pub mod grade;
 pub mod hosted;

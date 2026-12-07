@@ -9109,12 +9109,14 @@ fn standard_call<S>(
     // before it runs; the file it names is marked when no text of it is in
     // the context.
     let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
-    if writes {
+    // A hook may refuse the call before it runs, as the call's own failure.
+    let refused = if writes {
         hooks_before(tools);
-    }
-    // #1150: an `edit` of a file whose text the context does not show is
-    // refused before it runs, as the edit's own failure.
-    let (line, shown) = match unshown_edit(shared, tools, sent, call) {
+        hook_refusal(shared, tools, sent, call)
+    } else {
+        None
+    };
+    let (line, shown) = match refused {
         Some(refused) => standard_line(tools, (turn, request), call, refused),
         None => standard_ran(tools, cancel, (turn, request), call),
     };
@@ -9128,29 +9130,42 @@ fn standard_call<S>(
     (line, shown)
 }
 
-/// The refusal of an `edit` of a file whose text the context `sent` does not
-/// show (#1150), with `edit_requires_shown` on: the one rule of
-/// [`shown_files`], #1149's. `None` with the lever off, for any other call,
-/// for arguments that name no file, and for a file that is not there: the
-/// edit reports those itself, as Qwen Code's check lets a missing file
-/// through to the edit.
-fn unshown_edit<S>(
+/// The first call hook's refusal of `call`, an `edit` or a `write`, before
+/// it runs ([`super::call_hook::CallHook::refuses`]). A hook may ask which
+/// files' text the context `sent` shows ([`shown_files`]). `None` when no
+/// hook is on, or none refuses.
+fn hook_refusal<S>(
     shared: &Shared<S>,
     tools: &Tools,
     sent: Sent<'_>,
     call: &Call,
 ) -> Option<super::standard::Done> {
-    if !tools.edit_requires_shown || call.name != super::standard::EDIT {
+    if tools.call_hooks.is_empty() {
         return None;
     }
-    let file = super::standard::shown_file(&call.name, &call.arguments)?;
+    let file = super::standard::shown_file(&call.name, &call.arguments);
+    let shown_now = || shown_keys(shared, tools, sent);
+    let starting = super::call_hook::Starting {
+        tool: &call.name,
+        file: file.as_deref(),
+        shown_files: &shown_now,
+    };
+    tools
+        .call_hooks
+        .iter()
+        .find_map(|hook| hook.refuses(&starting))
+}
+
+/// The files whose text the context `sent` shows, each by its key
+/// ([`shown_files`]).
+fn shown_keys<S>(
+    shared: &Shared<S>,
+    tools: &Tools,
+    sent: Sent<'_>,
+) -> std::collections::BTreeSet<std::path::PathBuf> {
     let keys = super::call_changes::Keys::of(&tools.worktree);
-    let key = keys.key(&file);
-    std::fs::symlink_metadata(&key).ok()?;
     let state = shared.lock();
-    let shown = shown_files(&state, &keys, sent).contains_key(&key);
-    drop(state);
-    (!shown).then(|| super::standard::unshown(&file))
+    shown_files(&state, &keys, sent).into_keys().collect()
 }
 
 /// [`standard_call`]'s run: its line, and its result under the session's
@@ -9890,11 +9905,7 @@ fn hooks_after<S>(
     if tools.call_hooks.is_empty() {
         return shown;
     }
-    let shown_now = || {
-        let keys = super::call_changes::Keys::of(&tools.worktree);
-        let state = shared.lock();
-        shown_files(&state, &keys, sent).into_keys().collect()
-    };
+    let shown_now = || shown_keys(shared, tools, sent);
     let finished = super::call_hook::Finished {
         named: named.map(|(file, wrote)| (file.as_str(), *wrote)),
         shown_files: &shown_now,
@@ -22900,7 +22911,6 @@ pub(in crate::drive) mod tests {
             timeout_ms: None,
             shown_roots: crate::drive::shown::ShownRoots::none(),
             call_hooks: Vec::new(),
-            edit_requires_shown: false,
         }
     }
 
@@ -25542,7 +25552,13 @@ pub(in crate::drive) mod tests {
         acts: Vec<Vec<Step>>,
     ) -> Session<Canned> {
         let (shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-        tools.edit_requires_shown = on;
+        if on {
+            tools
+                .call_hooks
+                .push(Box::new(crate::drive::edit_requires_shown::Shown::new(
+                    tree,
+                )));
+        }
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -39706,7 +39722,13 @@ pub(in crate::drive) mod tests {
         let dir = scratch("edit-carried-recording");
         let open = |acts: Vec<Vec<Step>>, on: bool| {
             let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
-            tools.edit_requires_shown = on;
+            if on {
+                tools
+                    .call_hooks
+                    .push(Box::new(crate::drive::edit_requires_shown::Shown::new(
+                        &tree,
+                    )));
+            }
             shape.limits.context_window = Some(100_000);
             let mut interview = interviewing(&[]);
             interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);

@@ -942,11 +942,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("substrate_rung".to_owned(), word("substrate")),
         ("tool_surface".to_owned(), surface),
         ("background_commands".to_owned(), background_lever(regimen)),
-        // #1150: `edit` refuses a file whose text the context does not show.
-        (
-            "edit_requires_shown".to_owned(),
-            edit_requires_shown_lever(regimen),
-        ),
         ("bash_timeout".to_owned(), timeout_lever(regimen)),
         ("stream_deadline".to_owned(), stream_deadline_lever(regimen)),
         ("tool_call_text_fallback".to_owned(), text_fallback),
@@ -1207,20 +1202,6 @@ fn background_lever(regimen: &Regimen) -> String {
 fn call_hook_lever(regimen: &Regimen, lever: &crate::drive::call_hook::HookLever) -> String {
     match crate::drive::tool_loop::declared(regimen) {
         Ok(Some(_)) => (lever.word)(regimen).map_or_else(|_| UNDECLARED.to_owned(), str::to_owned),
-        _ => UNDECLARED.to_owned(),
-    }
-}
-
-/// The edit lever's word (#1150): `on` or `off`; undeclared where the
-/// regimen runs no commands, or for a value serve refuses.
-fn edit_requires_shown_lever(regimen: &Regimen) -> String {
-    match crate::drive::tool_loop::declared(regimen) {
-        Ok(Some(declared)) => if declared.edit_requires_shown {
-            "on"
-        } else {
-            "off"
-        }
-        .to_owned(),
         _ => UNDECLARED.to_owned(),
     }
 }

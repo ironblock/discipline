@@ -16,7 +16,7 @@
 //! * **rules** -- neither requires a read before an edit or an absolute
 //!   path, so neither does this by default; a relative path resolves
 //!   against the worktree. A read before an edit is a lever, off by default
-//!   (`edit_requires_shown`, #1150): on, `edit` refuses a file whose text
+//!   ([`super::edit_requires_shown`], #1150): on, `edit` refuses a file whose text
 //!   the context does not show, as Qwen Code's prior-read check refuses one
 //!   unread (`qc:packages/core/src/tools/priorReadEnforcement.ts`, 296-316
 //!   at `c0c697c8`). Its scope is narrower than Qwen Code's: `write` over an
@@ -62,31 +62,6 @@ pub const EDIT: &str = "edit";
 pub const GREP: &str = "grep";
 /// The file-name search tool's name.
 pub const GLOB: &str = "glob";
-
-levers! {
-    /// Whether `edit` refuses a file whose text the context does not show
-    /// (#1150): `on`, or `off`, the default. It exists because a model edits its
-    /// files from memory after a refill.
-    pub EDIT_REQUIRES_SHOWN = "edit_requires_shown";
-}
-
-/// Whether `edit` refuses a file whose text the context does not show
-/// (#1150): `on`, or `off`, the default.
-///
-/// # Errors
-///
-/// When the key holds anything else: serve refuses it at start.
-pub fn edit_requires_shown(regimen: &crate::formats::regimen::Regimen) -> Result<bool, String> {
-    use crate::formats::regimen::Value;
-    match regimen.get(EDIT_REQUIRES_SHOWN) {
-        None => Ok(false),
-        Some(Value::String(word)) if word == "off" => Ok(false),
-        Some(Value::String(word)) if word == "on" => Ok(true),
-        Some(other) => Err(format!(
-            "`{EDIT_REQUIRES_SHOWN}` is {other:?}: it is `on`, or `off`"
-        )),
-    }
-}
 
 /// The most lines a read shows (Pi and `OpenCode` 2).
 const READ_MAX_LINES: usize = 2000;

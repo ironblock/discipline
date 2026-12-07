@@ -1686,9 +1686,6 @@ pub struct Declared {
     /// The default timeout of a call, in milliseconds (#613); `None`,
     /// none.
     pub timeout_ms: Option<u64>,
-    /// `edit_requires_shown = "on"`: `edit` refuses a file whose text the
-    /// context does not show (#1150).
-    pub edit_requires_shown: bool,
 }
 
 /// The tool surface lever (#557): the tools the model is offered.
@@ -1851,15 +1848,6 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
     };
     // A call hook's lever with a value it does not take is refused at start.
     super::call_hook::check(regimen)?;
-    let edit_requires_shown = super::standard::edit_requires_shown(regimen)?;
-    // Only a surface with `edit` has an edit to refuse (#1150).
-    if edit_requires_shown && surface != ToolSurface::Standard {
-        return Err(format!(
-            "`{} = \"on\"` refuses `edit` calls, and this surface offers no `edit` tool: give \
-             it `{TOOL_SURFACE} = \"standard\"`, or leave the lever off",
-            super::standard::EDIT_REQUIRES_SHOWN
-        ));
-    }
     let Some(value) = regimen.get(ALLOWED_COMMANDS) else {
         // Approvals off runs commands with no allow set to seed.
         return Ok(approvals_off.then(|| Declared {
@@ -1872,7 +1860,6 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             surface,
             background: background_commands(regimen),
             timeout_ms: bash_timeout_ms(regimen),
-            edit_requires_shown,
         }));
     };
     let regimen::Value::Array(items) = value else {
@@ -1899,7 +1886,6 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
         surface,
         background: background_commands(regimen),
         timeout_ms: bash_timeout_ms(regimen),
-        edit_requires_shown,
     }))
 }
 
@@ -2460,9 +2446,6 @@ pub struct Tools {
     /// The call hooks the regimen turned on ([`super::call_hook`]): each
     /// acts just before a `bash`, `edit` or `write` call and on its result.
     pub call_hooks: Vec<Box<dyn super::call_hook::CallHook>>,
-    /// Whether `edit` refuses a file whose text the context does not show
-    /// (#1150); off, the default.
-    pub edit_requires_shown: bool,
 }
 
 vocabulary! {
@@ -3676,7 +3659,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                edit_requires_shown: false,
             }))
         );
         // The approval lever's `none`: commands run with no allow set.
@@ -3692,7 +3674,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                edit_requires_shown: false,
             }))
         );
         assert!(read("approval = \"ask\"\n").is_err());
@@ -3713,12 +3694,13 @@ pub(in crate::drive) mod tests {
         assert!(read("call_changes = \"yes\"\n").is_err());
         // #1150: the edit lever likewise, and only where the surface offers
         // `edit`: `bash` alone has none to refuse.
-        let on = read(
-            "approval = \"none\"\ntool_surface = \"standard\"\nedit_requires_shown = \"on\"\n",
-        )
-        .expect("declared")
-        .expect("runs commands");
-        assert!(on.edit_requires_shown);
+        assert!(
+            read(
+                "approval = \"none\"\ntool_surface = \"standard\"\nedit_requires_shown = \"on\"\n",
+            )
+            .expect("declared")
+            .is_some()
+        );
         assert!(read("approval = \"none\"\nedit_requires_shown = \"on\"\n").is_err());
         assert!(
             read("approval = \"none\"\nedit_requires_shown = \"off\"\n").is_ok(),
