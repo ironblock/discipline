@@ -38,20 +38,15 @@ use crate::formats::regimen::{self, Regimen};
 levers! {
     /// The regimen key that turns the lever on: `true` or `"on"`.
     pub NOTE_DEDUPE = "note_dedupe";
-
-    /// The regimen key for the cosine a merge needs: a number above 0, at most 1.
-    pub NOTE_DEDUPE_THRESHOLD = "note_dedupe_threshold";
 }
-/// The threshold when the regimen names none: the study's.
+/// The cosine a merge needs: the study's.
 pub const THRESHOLD_DEFAULT: &str = "0.40";
 
-/// The lever as a regimen declares it: off, or on at a threshold.
+/// The lever as a regimen declares it: off, or on at [`THRESHOLD_DEFAULT`].
 ///
 /// # Errors
 ///
-/// `note_dedupe` that is neither a boolean nor `on` or `off`; a threshold that
-/// is not a number above 0 and at most 1; or a threshold with the lever off,
-/// which would say a merge happens that never does.
+/// `note_dedupe` that is neither a boolean nor `on` or `off`.
 pub fn declared(regimen: &Regimen) -> Result<Option<String>, String> {
     let on = match regimen.get(NOTE_DEDUPE) {
         None => false,
@@ -59,44 +54,15 @@ pub fn declared(regimen: &Regimen) -> Result<Option<String>, String> {
         Some(regimen::Value::String(word)) if word == "on" || word == "off" => word == "on",
         Some(_) => return Err(format!("`{NOTE_DEDUPE}` is `true`, `false`, `on` or `off`")),
     };
-    let threshold = match regimen.get(NOTE_DEDUPE_THRESHOLD) {
-        None => None,
-        Some(regimen::Value::Float(decimal)) => Some(decimal.as_str().to_owned()),
-        Some(regimen::Value::Integer(n)) => Some(n.to_string()),
-        Some(_) => Some(String::new()),
-    };
-    if let Some(threshold) = &threshold
-        && !threshold
-            .parse::<f64>()
-            .is_ok_and(|value| value > 0.0 && value <= 1.0)
-    {
-        return Err(format!(
-            "`{NOTE_DEDUPE_THRESHOLD}` is a number above 0 and at most 1"
-        ));
-    }
-    if !on {
-        return match threshold {
-            Some(_) => Err(format!(
-                "`{NOTE_DEDUPE_THRESHOLD}` is set but `{NOTE_DEDUPE}` is off: no merge would \
-                 happen at it"
-            )),
-            None => Ok(None),
-        };
-    }
-    Ok(Some(
-        threshold.unwrap_or_else(|| THRESHOLD_DEFAULT.to_owned()),
-    ))
+    Ok(on.then(|| THRESHOLD_DEFAULT.to_owned()))
 }
 
 /// The lever's word for the session's start: `off`, or `tfidf:` and the
-/// threshold, with `:default` when the regimen names none.
+/// threshold.
 #[must_use]
 pub fn lever(regimen: &Regimen) -> String {
     match declared(regimen) {
         Ok(None) => "off".to_owned(),
-        Ok(Some(threshold)) if regimen.get(NOTE_DEDUPE_THRESHOLD).is_none() => {
-            format!("tfidf:{threshold}:default")
-        }
         Ok(Some(threshold)) => format!("tfidf:{threshold}"),
         // Refused at start on its own account.
         Err(_) => crate::drive::regimen::UNDECLARED.to_owned(),
@@ -327,29 +293,15 @@ mod tests {
     }
 
     #[test]
-    fn the_lever_is_off_unless_declared_and_refuses_a_bad_threshold() {
+    fn the_lever_is_off_unless_declared() {
         let read = |text: &str| declared(&regimen::parse(text).expect("a regimen"));
         let word = |text: &str| lever(&regimen::parse(text).expect("a regimen"));
         assert_eq!(read(""), Ok(None));
         assert_eq!(word(""), "off");
         assert_eq!(read("note_dedupe = true\n"), Ok(Some("0.40".to_owned())));
-        assert_eq!(word("note_dedupe = true\n"), "tfidf:0.40:default");
-        assert_eq!(
-            read("note_dedupe = \"on\"\nnote_dedupe_threshold = 0.55\n"),
-            Ok(Some("0.55".to_owned()))
-        );
-        assert_eq!(
-            word("note_dedupe = \"on\"\nnote_dedupe_threshold = 0.55\n"),
-            "tfidf:0.55"
-        );
-        for bad in [
-            "note_dedupe = 3\n",
-            "note_dedupe = \"yes\"\n",
-            "note_dedupe = true\nnote_dedupe_threshold = 0\n",
-            "note_dedupe = true\nnote_dedupe_threshold = 1.5\n",
-            "note_dedupe = true\nnote_dedupe_threshold = \"0.4\"\n",
-            "note_dedupe_threshold = 0.5\n",
-        ] {
+        assert_eq!(word("note_dedupe = true\n"), "tfidf:0.40");
+        assert_eq!(word("note_dedupe = \"on\"\n"), "tfidf:0.40");
+        for bad in ["note_dedupe = 3\n", "note_dedupe = \"yes\"\n"] {
             assert!(read(bad).is_err(), "{bad} is refused");
         }
     }

@@ -1391,23 +1391,6 @@ levers! {
     /// results, while the trunk goes on.
     pub INTERVIEW_TIMING = "interview_timing";
 
-    /// The regimen key for the shown output, in characters, an `evidence` fork
-    /// needs (#783).
-    pub EVIDENCE_MIN_CHARS = "evidence_min_chars";
-
-    /// The regimen key for the `evidence` forks one step fires at most (#783).
-    pub EVIDENCE_PER_STEP = "evidence_per_step";
-
-    /// The regimen key for the steps the surprise path waits after the trio
-    /// (#783).
-    pub TROUBLE_COOLDOWN_STEPS = "trouble_cooldown_steps";
-
-    /// The regimen key for the steps between `open` forks (#783).
-    pub OPEN_EVERY_STEPS = "open_every_steps";
-
-    /// The regimen key for the read fork's output threshold, in bytes (#564).
-    pub INTERVIEW_THRESHOLD_BYTES = "interview_threshold_bytes";
-
     /// The regimen key for the mechanical lane in the live loop (#784).
     pub MECHANICAL_CAPTURE = "mechanical_capture";
 
@@ -1422,9 +1405,6 @@ levers! {
     /// Whether the model is offered tools to update working memory itself
     /// (#609): `on` or `true`. Off by default.
     pub SELF_CAPTURE = "self_capture";
-
-    /// The regimen key for the self-capture reminder's cadence (#609).
-    pub SELF_CAPTURE_CADENCE = "self_capture_cadence";
 
     /// The regimen key for the self-capture contract set (#609's c2).
     pub SELF_CAPTURE_CONTRACT = "self_capture_contract";
@@ -1447,30 +1427,13 @@ levers! {
     /// its text and the default; or `tools`, tool calls.
     pub CAPTURE_MODALITY = "capture_modality";
 
-    /// The regimen key for a fork's tail (#406): the output cap a fork's call
-    /// is clamped from, in place of the session's.
-    pub FORK_TAIL_TOKENS = "fork_tail_tokens";
-
-    /// The regimen key for [`FORK_BACKLOG_DEFAULT`]'s bound (#822).
-    pub FORK_BACKLOG = "fork_backlog";
-
     /// The regimen key that turns the refutation interview on (#878): `on`, or
     /// `true`; off unless declared.
     pub REFUTATION_INTERVIEW = "refutation_interview";
 
-    /// The regimen key for the steps a failed command waits after the last
-    /// failed command's refutation fork (#878): a whole number above 0. Cooled,
-    /// as `trouble`'s errors were not: those were T1's measured overcollector.
-    pub REFUTATION_FAILED_COOLDOWN_STEPS = "refutation_failed_cooldown_steps";
-
     /// The regimen key for the steps the operator's message waits after the last
     /// operator message's refutation fork (#878): a whole number above 0.
     pub REFUTATION_OPERATOR_COOLDOWN_STEPS = "refutation_operator_cooldown_steps";
-
-    /// The regimen key for how many live notes a refutation interview offers
-    /// (#878): those most like its trigger's text, by `note_dedupe`'s TF-IDF
-    /// cosine; a whole number above 0. Its cost is interviews times this.
-    pub REFUTATION_CANDIDATES = "refutation_candidates";
 }
 
 /// How the shadows appear while the operator drives (#1031).
@@ -1722,9 +1685,6 @@ pub struct Interview {
     pub view: Option<ForkView>,
     /// When a fork fires, and on what (#564): one per gap, the default.
     pub cadence: Cadence,
-    /// The output size, in bytes, a read must reach to fork (#564); `None`,
-    /// the default, gates nothing.
-    pub threshold_bytes: Option<u64>,
     /// Whether a fork the turn's own self-capture already recorded is
     /// skipped (#611); off, the default.
     pub skip_self_recorded: bool,
@@ -1744,8 +1704,8 @@ pub struct Interview {
     /// How a fork answers (#610): in fields, the default, or through the
     /// self-capture tools.
     pub capture: crate::dogma::asks::Modality,
-    /// The output cap a fork's call is clamped from (#406): the regimen's
-    /// `fork_tail_tokens`, or `None`, the session's.
+    /// The output cap a fork's call is clamped from (#406), in place of
+    /// [`FORK_TAIL_DEFAULT`]: `None` in a served session. Only a test sets it.
     pub fork_tail: Option<u32>,
     /// Whether the model is offered `prune_output`, and when its prunes
     /// are applied (#612); `None`, the default, offers nothing.
@@ -1758,8 +1718,8 @@ pub struct Interview {
     /// the gap. [`fork_slots`] reads it at start.
     pub fork_slots: u32,
     /// The forks cut during the turn that may wait for a slot (#822):
-    /// past it, the oldest queued are dropped, newest kept. [`fork_backlog`]
-    /// reads it at start.
+    /// past it, the oldest queued are dropped, newest kept.
+    /// [`FORK_BACKLOG_DEFAULT`] in a served session.
     pub fork_backlog: usize,
     /// Whether the trunk's server shares a prefix's pages between
     /// concurrent requests (#797): its entry's `served_prefix_shared`.
@@ -1876,43 +1836,15 @@ impl Timing {
     }
 }
 
-/// The step warrants among `rules`, with the numbers the regimen declares,
-/// each the predecessor's default when it declares none (#783).
-///
-/// # Errors
-///
-/// A number that is not a positive whole number, naming its key.
-pub fn step_warrants(
-    regimen: &Regimen,
-    rules: &[log::Warrant],
-) -> Result<crate::drive::warrants::StepWarrants, String> {
-    let defaults = crate::drive::warrants::StepWarrants::DEFAULTS;
-    let count = |key: &str, default: u64| -> Result<u64, String> {
-        match regimen.get(key) {
-            None => Ok(default),
-            Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => {
-                u64::try_from(*n).map_err(|_| format!("`{key}` is too large"))
-            }
-            Some(_) => Err(format!("`{key}` is not a positive whole number")),
-        }
-    };
-    let small = |key: &str, default: u32| -> Result<u32, String> {
-        count(key, u64::from(default))
-            .and_then(|n| u32::try_from(n).map_err(|_| format!("`{key}` is too large")))
-    };
-    Ok(crate::drive::warrants::StepWarrants {
+/// The step warrants among `rules`, each with its numbers (#783).
+#[must_use]
+pub fn step_warrants(rules: &[log::Warrant]) -> crate::drive::warrants::StepWarrants {
+    crate::drive::warrants::StepWarrants {
         evidence: rules.contains(&log::Warrant::Evidence),
         trouble: rules.contains(&log::Warrant::Trouble),
         open: rules.contains(&log::Warrant::Open),
-        evidence_min_chars: count(EVIDENCE_MIN_CHARS, defaults.evidence_min_chars)?,
-        evidence_per_step: usize::try_from(small(
-            EVIDENCE_PER_STEP,
-            u32::try_from(defaults.evidence_per_step).unwrap_or(u32::MAX),
-        )?)
-        .unwrap_or(usize::MAX),
-        trouble_cooldown_steps: small(TROUBLE_COOLDOWN_STEPS, defaults.trouble_cooldown_steps)?,
-        open_every_steps: small(OPEN_EVERY_STEPS, defaults.open_every_steps)?,
-    })
+        ..crate::drive::warrants::StepWarrants::DEFAULTS
+    }
 }
 
 /// The forks a session runs at once during the turn (#782), from the
@@ -1975,7 +1907,7 @@ pub fn timing_and_slots(
                 Cadence::PerClass | Cadence::PerCall
             );
         // Or a warrant that looks at what a step produced (#783).
-        let content = step_warrants(regimen, &rules).is_ok_and(|warrants| warrants.any());
+        let content = step_warrants(&rules).any();
         if !per_call && !content {
             return Err(format!(
                 "`{INTERVIEW_TIMING} = \"during_turn\"` cuts the forks a step warrants, and \
@@ -2059,16 +1991,6 @@ pub fn interview_skip_self_recorded(regimen: &Regimen) -> bool {
     }
 }
 
-/// The threshold the regimen declares, leniently: a positive whole number of
-/// bytes, or none.
-#[must_use]
-pub fn interview_threshold_bytes(regimen: &Regimen) -> Option<u64> {
-    match regimen.get(INTERVIEW_THRESHOLD_BYTES) {
-        Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => Some(n.unsigned_abs()),
-        _ => None,
-    }
-}
-
 /// `shape`'s tools with self-capture's after them, when `interview` has it
 /// on (#609): declared from the first request and never changed. With it off
 /// `shape` is left exactly as it was.
@@ -2124,9 +2046,8 @@ pub fn self_capture_contract(regimen: &Regimen) -> &'static crate::dogma::captur
 }
 
 /// Self-capture as the regimen declares it, leniently (#609): on for
-/// `self_capture = true` or `"on"`, with `self_capture_cadence` silent
-/// turns between reminders when it is a positive whole number, else the
-/// module's default; off otherwise.
+/// `self_capture = true` or `"on"`, with the module's default silent turns
+/// between reminders; off otherwise.
 #[must_use]
 pub fn self_capture(regimen: &Regimen) -> Option<crate::capture::tools::Cadence> {
     use crate::capture::tools::Cadence;
@@ -2139,15 +2060,7 @@ pub fn self_capture(regimen: &Regimen) -> Option<crate::capture::tools::Cadence>
     if !on {
         return None;
     }
-    let every = match regimen.get(SELF_CAPTURE_CADENCE) {
-        Some(Word::Integer(n)) if *n > 0 => u32::try_from(*n).ok(),
-        _ => None,
-    };
-    Some(
-        every
-            .and_then(|n| Cadence::every(n).ok())
-            .unwrap_or(Cadence::DEFAULT),
-    )
+    Some(Cadence::DEFAULT)
 }
 
 /// A tool result the model pruned (#612), until a meditation replaces it and
@@ -2336,8 +2249,6 @@ struct Routed {
     routing: Routing,
     /// `bash`'s command, quoted back by the ask; a standard tool has none.
     command: Option<String>,
-    /// Its output's size: what the threshold reads.
-    bytes: u64,
 }
 
 /// The forks to fire after `turn` settled `final`, in order, under the
@@ -2476,12 +2387,6 @@ fn firings_over(
         && log.iter().any(|logged| {
             matches!(&logged.event, Event::Asked { turn: asked, scoping: true, .. } if *asked == turn)
         });
-    let enough = |call: &&Routed| {
-        !READS.contains(&call.class)
-            || interview
-                .threshold_bytes
-                .is_none_or(|bytes| call.bytes >= bytes)
-    };
     let fork = |call: &Routed, kind: AskKind| {
         let (kind, question) = ask(kind, call.command.clone());
         Firing {
@@ -2503,7 +2408,6 @@ fn firings_over(
                 .iter()
                 .rev()
                 .filter(|call| READS.contains(&call.class))
-                .filter(enough)
                 .find_map(|call| match call.routing {
                     Routing::Fork(kind) => Some(fork(call, kind)),
                     Routing::Silent | Routing::Defer => None,
@@ -2520,7 +2424,6 @@ fn firings_over(
         }
         Cadence::PerClass => calls
             .iter()
-            .filter(enough)
             .filter_map(|call| match call.routing {
                 Routing::Fork(kind) => Some(fork(call, kind)),
                 Routing::Silent | Routing::Defer => None,
@@ -2528,7 +2431,6 @@ fn firings_over(
             .collect(),
         Cadence::PerCall => calls
             .iter()
-            .filter(enough)
             .map(|call| match call.routing {
                 Routing::Fork(kind) => fork(call, kind),
                 // The router's declared default for a call it would not
@@ -2716,16 +2618,11 @@ fn routed(log: &[Logged], turn: u32) -> Vec<Routed> {
                 lane: None,
             });
             let class = decided.first()?.class;
-            let bytes = match (&line.stdout, &line.stderr) {
-                (Some(out), err) => out.bytes + err.as_ref().map_or(0, |err| err.bytes),
-                (None, _) => line.shown.as_ref().map_or(0, |shown| shown.len() as u64),
-            };
             Some(Routed {
                 id: line.id.clone(),
                 class,
                 routing: class.routing(),
                 command,
-                bytes,
             })
         })
         .collect()
@@ -13957,7 +13854,7 @@ fn turn_over(template: &RequestShape, state: &mut State) {
 /// (#588): Qwen Code's 4,000.
 pub const CLAMP_FLOOR: u64 = 4_000;
 
-/// A fork's output cap unless the regimen declares one (#826): sized for
+/// A fork's output cap (#826): sized for
 /// what an interview answers. Across three agent-driven T1 runs (two on the
 /// floor, one on the 3090 line, 2026-10-11/12), 511 fork answers sent with
 /// the session's 32,768 used at most 7,627 tokens, p99 6,416, reasoning
@@ -13966,22 +13863,10 @@ pub const CLAMP_FLOOR: u64 = 4_000;
 /// checked against live runs.
 pub const FORK_TAIL_DEFAULT: u32 = 8_192;
 
-/// A fork's output cap (#406, #826): the regimen's `fork_tail_tokens`,
-/// else [`FORK_TAIL_DEFAULT`], never more than the session's `cap` unless
-/// declared.
+/// A fork's output cap (#406, #826): [`FORK_TAIL_DEFAULT`], never more than
+/// the session's `cap`. A test may set `declared` in its place.
 fn fork_ceiling(declared: Option<u32>, cap: u32) -> u32 {
     declared.unwrap_or_else(|| FORK_TAIL_DEFAULT.min(cap))
-}
-
-/// The fork tail the regimen declares (#406), leniently: a positive whole
-/// number, or else none, [`FORK_TAIL_DEFAULT`] or the session's output cap
-/// if less.
-#[must_use]
-pub fn fork_tail(regimen: &Regimen) -> Option<u32> {
-    match regimen.get(FORK_TAIL_TOKENS) {
-        Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => u32::try_from(*n).ok(),
-        _ => None,
-    }
 }
 
 /// Whether `state`'s shadows are kept off the live operator's view
@@ -14168,31 +14053,11 @@ struct DeclaredMeditation {
     to: Option<String>,
 }
 
-/// The forks cut during the turn that wait for a slot unless the regimen
-/// says otherwise (#822): one step's trouble trio (#783) -- every failing
+/// The forks cut during the turn that wait for a slot (#822): one step's trouble trio (#783) -- every failing
 /// command fires all three asks -- so the newest step's full set is never
 /// cut short, and on a two-slot server (one spare) the queue drains in
 /// three fork calls after the turn.
 pub const FORK_BACKLOG_DEFAULT: usize = 3;
-
-/// The bound the regimen declares on the forks waiting for a slot (#822):
-/// a whole number, 0 or more; [`FORK_BACKLOG_DEFAULT`] when it declares
-/// none.
-///
-/// # Errors
-///
-/// Any other value, naming it.
-pub fn fork_backlog(regimen: &Regimen) -> Result<usize, String> {
-    match regimen.get(FORK_BACKLOG) {
-        None => Ok(FORK_BACKLOG_DEFAULT),
-        Some(crate::formats::regimen::Value::Integer(n)) if *n >= 0 => {
-            usize::try_from(*n).map_err(|_| format!("`{FORK_BACKLOG} = {n}` is too large"))
-        }
-        Some(other) => Err(format!(
-            "`{FORK_BACKLOG}` is {other:?}, not a whole number of forks"
-        )),
-    }
-}
 
 /// A meditation queued for [`meditation_work`] (#504): what fired it, and the phase it
 /// moves to.
@@ -15406,20 +15271,22 @@ fn shadowed(state: &mut State, (turn, at): (u32, u64), firing: &Firing) {
     }
 }
 
-/// Each cooldown when undeclared: `trouble`'s (#783).
+/// A failed command's cooldown, and the operator's when undeclared:
+/// `trouble`'s (#783).
 pub const REFUTATION_COOLDOWN_DEFAULT: u64 = 3;
 
-/// The notes offered when undeclared.
+/// The notes a refutation interview offers.
 pub const REFUTATION_CANDIDATES_DEFAULT: u64 = 8;
 
 /// The refutation interview `regimen` declares (#878): its two cooldowns in
 /// steps -- failed commands', the operator's messages' -- and the notes it
-/// offers, or `None` when it is off.
+/// offers, or `None` when it is off. Only the operator's cooldown is the
+/// regimen's to set.
 ///
 /// # Errors
 ///
-/// A word other than `on`, `off`, `true` or `false`; a cooldown or a count
-/// that is not a whole number above 0; or either with the interview off.
+/// A word other than `on`, `off`, `true` or `false`; an operator's cooldown
+/// that is not a whole number above 0, or one with the interview off.
 pub fn refutation_interview(regimen: &Regimen) -> Result<Option<(u64, u64, u64)>, String> {
     let on = match regimen.get(REFUTATION_INTERVIEW) {
         None => false,
@@ -15431,49 +15298,45 @@ pub fn refutation_interview(regimen: &Regimen) -> Result<Option<(u64, u64, u64)>
             ));
         }
     };
-    let cooldown = |key: &str| match regimen.get(key) {
-        None => Ok(None),
-        Some(regimen::Value::Integer(n)) if *n > 0 => Ok(u64::try_from(*n).ok()),
-        Some(_) => Err(format!("`{key}` is a whole number above 0")),
+    let operator = match regimen.get(REFUTATION_OPERATOR_COOLDOWN_STEPS) {
+        None => None,
+        Some(regimen::Value::Integer(n)) if *n > 0 => u64::try_from(*n).ok(),
+        Some(_) => {
+            return Err(format!(
+                "`{REFUTATION_OPERATOR_COOLDOWN_STEPS}` is a whole number above 0"
+            ));
+        }
     };
-    let failed = cooldown(REFUTATION_FAILED_COOLDOWN_STEPS)?;
-    let operator = cooldown(REFUTATION_OPERATOR_COOLDOWN_STEPS)?;
-    let candidates = cooldown(REFUTATION_CANDIDATES)?;
     if !on {
-        return match failed.or(operator).or(candidates) {
+        return match operator {
             Some(_) => Err(format!(
-                "a refutation lever is set but `{REFUTATION_INTERVIEW}` is off"
+                "`{REFUTATION_OPERATOR_COOLDOWN_STEPS}` is set but `{REFUTATION_INTERVIEW}` is off"
             )),
             None => Ok(None),
         };
     }
     Ok(Some((
-        failed.unwrap_or(REFUTATION_COOLDOWN_DEFAULT),
+        REFUTATION_COOLDOWN_DEFAULT,
         operator.unwrap_or(REFUTATION_COOLDOWN_DEFAULT),
-        candidates.unwrap_or(REFUTATION_CANDIDATES_DEFAULT),
+        REFUTATION_CANDIDATES_DEFAULT,
     )))
 }
 
 /// The refutation interview's word for the session's start (#878): `off`,
 /// or `on:failed-cooldown-<n>-steps:operator-cooldown-<m>-steps:candidates-<k>`,
-/// each with `:default` after it when the regimen names none;
+/// the operator's with `:default` after it when the regimen names none;
 /// [`crate::drive::regimen::UNDECLARED`] for one serve refuses.
 #[must_use]
 pub fn refutation_lever(regimen: &Regimen) -> String {
-    let default = |key: &str| {
-        if regimen.get(key).is_none() {
-            ":default"
-        } else {
-            ""
-        }
+    let default = if regimen.get(REFUTATION_OPERATOR_COOLDOWN_STEPS).is_none() {
+        ":default"
+    } else {
+        ""
     };
     match refutation_interview(regimen) {
         Ok(None) => "off".to_owned(),
         Ok(Some((failed, operator, candidates))) => format!(
-            "on:failed-cooldown-{failed}-steps{}:operator-cooldown-{operator}-steps{}:candidates-{candidates}{}",
-            default(REFUTATION_FAILED_COOLDOWN_STEPS),
-            default(REFUTATION_OPERATOR_COOLDOWN_STEPS),
-            default(REFUTATION_CANDIDATES)
+            "on:failed-cooldown-{failed}-steps:operator-cooldown-{operator}-steps{default}:candidates-{candidates}"
         ),
         Err(_) => crate::drive::regimen::UNDECLARED.to_owned(),
     }
@@ -19496,21 +19359,17 @@ pub(in crate::drive) mod tests {
         assert_eq!(word(""), "off");
         assert_eq!(
             word("refutation_interview = \"on\"\n"),
-            "on:failed-cooldown-3-steps:default:operator-cooldown-3-steps:default:candidates-8:default"
+            "on:failed-cooldown-3-steps:operator-cooldown-3-steps:default:candidates-8"
         );
         assert_eq!(
-            word(
-                "refutation_interview = \"on\"\nrefutation_failed_cooldown_steps = 5\nrefutation_candidates = 2\n"
-            ),
-            "on:failed-cooldown-5-steps:operator-cooldown-3-steps:default:candidates-2"
+            word("refutation_interview = \"on\"\nrefutation_operator_cooldown_steps = 5\n"),
+            "on:failed-cooldown-3-steps:operator-cooldown-5-steps:candidates-8"
         );
         for bad in [
             "refutation_interview = 1\n",
-            "refutation_interview = true\nrefutation_failed_cooldown_steps = 0\n",
+            "refutation_interview = true\nrefutation_operator_cooldown_steps = 0\n",
             "refutation_interview = true\nrefutation_operator_cooldown_steps = \"3\"\n",
             "refutation_operator_cooldown_steps = 2\n",
-            "refutation_interview = true\nrefutation_candidates = 0\n",
-            "refutation_candidates = 8\n",
         ] {
             assert!(read(bad).is_err(), "{bad}");
         }
@@ -26233,7 +26092,6 @@ pub(in crate::drive) mod tests {
             role: Role::User,
             view: None,
             cadence: Cadence::Gap,
-            threshold_bytes: None,
             skip_self_recorded: false,
             mechanical_capture: false,
             prune: None,
@@ -29761,17 +29619,6 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// #822: the bound is a whole number, 3 unless the regimen says.
-    #[test]
-    fn the_fork_backlog_is_three_unless_the_regimen_says() {
-        let read = |text: &str| fork_backlog(&regimen::parse(text).expect("a regimen"));
-        assert_eq!(read(""), Ok(FORK_BACKLOG_DEFAULT));
-        assert_eq!(read("fork_backlog = 0\n"), Ok(0));
-        assert_eq!(read("fork_backlog = 8\n"), Ok(8));
-        assert!(read("fork_backlog = -1\n").is_err());
-        assert!(read("fork_backlog = \"many\"\n").is_err());
-    }
-
     /// #782: the session's end cancels a fork in flight, logged
     /// `cancelled`, and `ended` stays the log's last line.
     #[test]
@@ -30581,14 +30428,9 @@ pub(in crate::drive) mod tests {
     }
 
     /// A session whose one turn runs `commands` in order, then answers, and
-    /// whose gap forks under `cadence` and `threshold` with both warrants:
+    /// whose gap forks under `cadence` with both warrants:
     /// each fork answers with a learned line (#564).
-    fn cadenced(
-        tree: &Path,
-        commands: &[&str],
-        (cadence, threshold_bytes): (Cadence, Option<u64>),
-        forks: usize,
-    ) -> Session<Canned> {
+    fn cadenced(tree: &Path, commands: &[&str], cadence: Cadence, forks: usize) -> Session<Canned> {
         std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
         std::fs::write(tree.join("lib.rs"), "pub fn f() {}\n").expect("a source");
         let mut replies: Vec<Vec<Step>> = commands
@@ -30612,7 +30454,6 @@ pub(in crate::drive) mod tests {
             None,
             Some(Interview {
                 cadence,
-                threshold_bytes,
                 ..interviewing(&[log::Warrant::Scoping, log::Warrant::Read])
             }),
         )
@@ -30638,7 +30479,7 @@ pub(in crate::drive) mod tests {
         let session = cadenced(
             &tree,
             &["cat notes.md", "echo hi", "cat lib.rs"],
-            (Cadence::PerClass, None),
+            Cadence::PerClass,
             2,
         );
         let log = through_the_gap(&session, 2);
@@ -30669,12 +30510,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn per_call_forks_on_every_call_with_the_generic_ask_as_its_default() {
         let tree = scratch("cadence-per-call");
-        let session = cadenced(
-            &tree,
-            &["cat notes.md", "echo hi"],
-            (Cadence::PerCall, None),
-            2,
-        );
+        let session = cadenced(&tree, &["cat notes.md", "echo hi"], Cadence::PerCall, 2);
         let log = through_the_gap(&session, 2);
         let found = triggers(&log);
         assert_eq!(found[0].1, "call:document-read:call-1");
@@ -30697,65 +30533,34 @@ pub(in crate::drive) mod tests {
     #[test]
     fn turn_boundary_asks_judgment_at_every_turns_end() {
         let tree = scratch("cadence-turn-boundary");
-        let session = cadenced(&tree, &["echo hi"], (Cadence::TurnBoundary, None), 1);
+        let session = cadenced(&tree, &["echo hi"], Cadence::TurnBoundary, 1);
         let log = through_the_gap(&session, 1);
         assert_eq!(
             triggers(&log),
             [(log::Warrant::Scoping, "turn_end".to_owned())]
         );
-        let session = cadenced(&tree, &["echo hi"], (Cadence::Gap, None), 0);
+        let session = cadenced(&tree, &["echo hi"], Cadence::Gap, 0);
         session.ask("look around", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert!(triggers(&log).is_empty());
         tidy(&[&tree]);
     }
 
-    /// The threshold (#564) gates a read: under it, the read forks nothing;
-    /// at it, the read forks as before, its trigger naming the call.
+    /// The cadence reads leniently (#564).
     #[test]
-    fn a_read_under_the_threshold_forks_nothing() {
-        let tree = scratch("cadence-threshold");
-        // `notes.md` is seven bytes.
-        let session = cadenced(&tree, &["cat notes.md"], (Cadence::Gap, Some(8)), 0);
-        session.ask("look around", None).expect("accepted");
-        let log = wait_until(&session, "the turn", settled);
-        assert!(triggers(&log).is_empty(), "{:?}", triggers(&log));
-        let session = cadenced(&tree, &["cat notes.md"], (Cadence::Gap, Some(7)), 1);
-        let log = through_the_gap(&session, 1);
+    fn the_cadence_reads_leniently() {
+        let read = |text: &str| interview_cadence(&regimen::parse(text).expect("a regimen"));
+        assert_eq!(read(""), Cadence::Gap);
         assert_eq!(
-            triggers(&log),
-            [(log::Warrant::Read, "call:document-read:call-1".to_owned())]
+            read("interview_cadence = \"per_class\"\n"),
+            Cadence::PerClass
         );
-        tidy(&[&tree]);
-    }
-
-    /// The cadence and the threshold read leniently (#564).
-    #[test]
-    fn the_cadence_and_threshold_read_leniently() {
-        let read = |text: &str| {
-            let regimen = regimen::parse(text).expect("a regimen");
-            (
-                interview_cadence(&regimen),
-                interview_threshold_bytes(&regimen),
-            )
-        };
-        assert_eq!(read(""), (Cadence::Gap, None));
+        assert_eq!(read("interview_cadence = \"often\"\n"), Cadence::Gap);
         assert_eq!(
-            read("interview_cadence = \"per_class\"\ninterview_threshold_bytes = 3000\n"),
-            (Cadence::PerClass, Some(3000))
-        );
-        assert_eq!(
-            read("interview_cadence = \"often\"\ninterview_threshold_bytes = 0\n"),
-            (Cadence::Gap, None)
-        );
-        assert_eq!(
-            read("interview_cadence = \"turn_boundary\"\n").0,
+            read("interview_cadence = \"turn_boundary\"\n"),
             Cadence::TurnBoundary
         );
-        assert_eq!(
-            read("interview_cadence = \"per_call\"\n").0,
-            Cadence::PerCall
-        );
+        assert_eq!(read("interview_cadence = \"per_call\"\n"), Cadence::PerCall);
     }
 
     /// #782: the interview timing reads strictly: `gap`, the default, or
@@ -31378,9 +31183,9 @@ pub(in crate::drive) mod tests {
         assert_eq!(fork_cap(&log), Some(template().limits.max_output_tokens));
     }
 
-    /// #406: `fork_tail_tokens` is the cap a fork is clamped from.
+    /// #406: a declared tail is the cap a fork is clamped from.
     #[test]
-    fn a_forks_tail_is_the_regimens_when_it_declares_one() {
+    fn a_forks_tail_is_the_declared_one() {
         let (_, log) = forked_over(1_000_000, |interview| interview.fork_tail = Some(48));
         assert_eq!(fork_cap(&log), Some(48));
     }
@@ -37237,12 +37042,7 @@ pub(in crate::drive) mod tests {
             Some(crate::capture::tools::Cadence::DEFAULT)
         );
         assert_eq!(
-            read("self_capture = \"on\"\nself_capture_cadence = 5\n")
-                .map(crate::capture::tools::Cadence::interval),
-            Some(5)
-        );
-        assert_eq!(
-            read("self_capture = true\nself_capture_cadence = 0\n"),
+            read("self_capture = \"on\"\n"),
             Some(crate::capture::tools::Cadence::DEFAULT)
         );
     }
@@ -42583,7 +42383,6 @@ pub(in crate::drive) mod tests {
             None,
             Some(Interview {
                 cadence: Cadence::PerClass,
-                threshold_bytes: None,
                 ..interviewing(&[log::Warrant::Scoping, log::Warrant::Read])
             }),
         );

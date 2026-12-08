@@ -726,8 +726,7 @@ fn warrant_lever(regimen: &Regimen) -> String {
         Ok(rules) if rules.is_empty() => "none".to_owned(),
         Ok(rules) => {
             // #783: each step warrant with the numbers it fires by.
-            let step = crate::drive::session::step_warrants(regimen, &rules)
-                .unwrap_or(crate::drive::warrants::StepWarrants::DEFAULTS);
+            let step = crate::drive::session::step_warrants(&rules);
             format!(
                 "one-per-gap-gated:{}",
                 rules
@@ -961,14 +960,11 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
             cadence_lever(regimen),
         ),
         // #822: the forks cut during the turn that may wait for a slot.
-        ("fork_backlog".to_owned(), fork_backlog_lever(regimen)),
+        ("fork_backlog".to_owned(), fork_backlog_lever()),
         // #932: a per-run nonce on the head's first line.
         ("head_nonce".to_owned(), head_nonce_lever(regimen)),
         ("render_budget".to_owned(), render_budget_lever(regimen)),
-        (
-            "fork_memory_share".to_owned(),
-            fork_memory_share_lever(regimen),
-        ),
+        ("fork_memory_share".to_owned(), fork_memory_share_lever()),
         ("fork_input_view".to_owned(), fork_input_view_lever(regimen)),
         ("fork_asks".to_owned(), fork_asks_lever(regimen)),
         ("fork_delivery_site".to_owned(), "tail".to_owned()),
@@ -1036,19 +1032,9 @@ pub fn nonce_of(seed: &str) -> String {
     crate::digest::sha256_hex(seed.as_bytes())[..16].to_owned()
 }
 
-/// The fork backlog lever's word (#822): `queued:<bound>`, with `:default`
-/// when the regimen declares none; undeclared for a value serve refuses.
-fn fork_backlog_lever(regimen: &Regimen) -> String {
-    crate::drive::session::fork_backlog(regimen).map_or_else(
-        |_| UNDECLARED.to_owned(),
-        |bound| {
-            if regimen.get(crate::drive::session::FORK_BACKLOG).is_some() {
-                format!("queued:{bound}")
-            } else {
-                format!("queued:{bound}:default")
-            }
-        },
-    )
+/// The fork backlog lever's word (#822): `queued:<bound>`.
+fn fork_backlog_lever() -> String {
+    format!("queued:{}", crate::drive::session::FORK_BACKLOG_DEFAULT)
 }
 
 /// The fork input view lever's word (#567): the regimen's `fork_view`, and
@@ -1109,14 +1095,10 @@ fn mechanical_lever(regimen: &Regimen) -> String {
     .to_owned()
 }
 
-/// The interview routing and cadence lever (#564): the cadence's word, the
-/// read fork's output threshold when one is declared, and `during-turn`
-/// when the forks are cut during the turn (#782).
+/// The interview routing and cadence lever (#564): the cadence's word, and
+/// `during-turn` when the forks are cut during the turn (#782).
 fn cadence_lever(regimen: &Regimen) -> String {
     let cadence = crate::drive::session::interview_cadence(regimen).word();
-    let threshold = crate::drive::session::interview_threshold_bytes(regimen)
-        .map(|bytes| format!(":threshold:{bytes}-bytes"))
-        .unwrap_or_default();
     // #611: forks the turn's self-capture already recorded, skipped.
     let skip = if crate::drive::session::interview_skip_self_recorded(regimen) {
         ":skip-self-recorded"
@@ -1131,7 +1113,7 @@ fn cadence_lever(regimen: &Regimen) -> String {
     } else {
         ""
     };
-    format!("{cadence}{threshold}{skip}{timing}")
+    format!("{cadence}{skip}{timing}")
 }
 
 /// The fork ask set lever's word (#595): the set's name and digest.
@@ -1395,13 +1377,10 @@ fn reconcile_gate_lever(regimen: &Regimen) -> String {
 }
 
 /// The fork memory share lever's word (#406): the tail a fork's call is
-/// clamped from, `tail:output-cap` or the regimen's `tail:<tokens>`; a fork
-/// that would not fit its window is refused unsent either way.
-fn fork_memory_share_lever(regimen: &Regimen) -> String {
-    crate::drive::session::fork_tail(regimen).map_or_else(
-        || format!("tail:{}:default", crate::drive::session::FORK_TAIL_DEFAULT),
-        |tokens| format!("tail:{tokens}"),
-    )
+/// clamped from, `tail:<tokens>`; a fork that would not fit its window is
+/// refused unsent.
+fn fork_memory_share_lever() -> String {
+    format!("tail:{}", crate::drive::session::FORK_TAIL_DEFAULT)
 }
 
 /// The capture modality lever's word (#610): how a fork answers, `fields`
@@ -1720,7 +1699,7 @@ mod tests {
     /// The interview routing and cadence lever names the cadence (#564)
     /// and, when declared, the read fork's threshold: no longer the warrant.
     #[test]
-    fn the_interview_lever_names_the_cadence_and_its_threshold() {
+    fn the_interview_lever_names_the_cadence() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("interview_routing_and_cadence")
@@ -1728,10 +1707,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(lever("interview_warrant = [\"scoping\"]\n"), "gap");
-        assert_eq!(
-            lever("interview_cadence = \"per_class\"\ninterview_threshold_bytes = 3000\n"),
-            "per_class:threshold:3000-bytes"
-        );
+        assert_eq!(lever("interview_cadence = \"per_class\"\n"), "per_class");
         // #611, off unless declared.
         assert_eq!(
             lever("interview_skip_self_recorded = true\n"),
@@ -1748,12 +1724,6 @@ mod tests {
         assert_eq!(
             warrant("interview_warrant = [\"read\", \"evidence\", \"trouble\", \"open\"]\n"),
             "one-per-gap-gated:read+evidence:3000-chars:2-per-step+trouble:cooldown-3-steps+open:every-10-steps"
-        );
-        assert_eq!(
-            warrant(
-                "interview_warrant = [\"evidence\"]\nevidence_min_chars = 5000\nevidence_per_step = 1\n"
-            ),
-            "one-per-gap-gated:evidence:5000-chars:1-per-step"
         );
         // #782: forks cut during the turn, named; the gap, the default, not.
         assert_eq!(
@@ -1866,19 +1836,16 @@ mod tests {
         assert_eq!(lever("operator_unilateral = \"yes\"\n"), UNDECLARED);
     }
 
-    /// The fork backlog (#822): the default bound, a declared one, or
-    /// undeclared for a value serve refuses.
+    /// The fork backlog (#822): the bound.
     #[test]
-    fn the_fork_backlog_lever_names_the_bound_and_its_source() {
+    fn the_fork_backlog_lever_names_the_bound() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("fork_backlog")
                 .cloned()
                 .unwrap_or_default()
         };
-        assert_eq!(lever(""), "queued:3:default");
-        assert_eq!(lever("fork_backlog = 6\n"), "queued:6");
-        assert_eq!(lever("fork_backlog = \"lots\"\n"), UNDECLARED);
+        assert_eq!(lever(""), "queued:3");
     }
 
     /// The audit chunk lever: off with the audit; the default chunk, or

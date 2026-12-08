@@ -1937,8 +1937,6 @@ fn serving_interview(
         diet::drive::registry::served_prefix_shared(registry(), &regime.substrates[0].id)
             .map_err(|why| format!("{path}: {why}"))?,
     );
-    // #822: the forks cut during the turn that may wait for a slot.
-    let fork_backlog = session::fork_backlog(&read).map_err(|why| format!("{path}: {why}"))?;
     // The chunk the trunk's server allocates its pool in, each job counted
     // in whole chunks and two more.
     let pool_chunk = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
@@ -1950,12 +1948,11 @@ fn serving_interview(
     // further than.
     let served_batch = served_batch(&regime.substrates[0].id);
     // #783: the warrants that look at what a step produced.
-    let step = session::step_warrants(&read, &rules).map_err(|why| format!("{path}: {why}"))?;
+    let step = session::step_warrants(&rules);
     // #1021: the warrants evaluated and never fired, and theirs among the
     // step's.
     let shadow = session::interview_shadow(&read).map_err(|why| format!("{path}: {why}"))?;
-    let shadow_step =
-        session::step_warrants(&read, &shadow).map_err(|why| format!("{path}: {why}"))?;
+    let shadow_step = session::step_warrants(&shadow);
     // #1031: whether each is offered to the operator as a suggestion.
     let shadow_offer =
         session::interview_shadow_offer(&read).map_err(|why| format!("{path}: {why}"))?;
@@ -2062,7 +2059,6 @@ fn serving_interview(
             capture,
             // #564: when a fork fires, and on what; one per gap unless declared.
             cadence: session::interview_cadence(&read),
-            threshold_bytes: session::interview_threshold_bytes(&read),
             // #611: off unless declared.
             skip_self_recorded: session::interview_skip_self_recorded(&read),
             mechanical_capture: mechanical,
@@ -2070,12 +2066,12 @@ fn serving_interview(
             // #612: whether the model may prune its tool results; off unless
             // declared.
             prune: diet::drive::prune::of(&read),
-            // #406: a fork's tail; 8,192 or the output cap if less, unless
-            // declared (#826).
-            fork_tail: session::fork_tail(&read),
+            // #406: a fork's tail is 8,192, or the output cap if less (#826).
+            fork_tail: None,
             timing,
             fork_slots,
-            fork_backlog,
+            // #822: the forks cut during the turn that may wait for a slot.
+            fork_backlog: session::FORK_BACKLOG_DEFAULT,
             prefix_pages,
             pool_chunk,
             served_batch,
