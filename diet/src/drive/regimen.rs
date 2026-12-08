@@ -1148,8 +1148,8 @@ fn timeout_lever(regimen: &Regimen) -> String {
         )
 }
 
-/// The background commands lever (#614): on unless the regimen turns them
-/// off; undeclared where it runs no commands.
+/// The background commands lever (#614): on; undeclared where it runs no
+/// commands.
 fn background_lever(regimen: &Regimen) -> String {
     crate::drive::tool_loop::declared(regimen)
         .ok()
@@ -1785,10 +1785,10 @@ mod tests {
         assert_eq!(lever(""), "render");
     }
 
-    /// Background commands (#614) are on unless the regimen turns them
-    /// off, and undeclared where it runs no commands.
+    /// Background commands (#614) are on, and undeclared where the regimen
+    /// runs no commands.
     #[test]
-    fn the_background_commands_lever_is_on_unless_turned_off() {
+    fn the_background_commands_lever_is_on_where_commands_run() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("background_commands")
@@ -1796,14 +1796,6 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(lever("approval = \"none\"\n"), "on");
-        assert_eq!(
-            lever("approval = \"none\"\nbackground_commands = false\n"),
-            "off"
-        );
-        assert_eq!(
-            lever("approval = \"none\"\nbackground_commands = \"off\"\n"),
-            "off"
-        );
         assert_eq!(lever(""), UNDECLARED);
     }
 

@@ -2935,7 +2935,7 @@ mod tests {
     /// manual T1 regimen declares, or an argument of one.
     #[test]
     fn t1s_head_names_only_what_its_regimens_tool_surface_offers() {
-        use crate::drive::tool_loop::{background_commands, tool_surface};
+        use crate::drive::tool_loop::tool_surface;
         let head = include_str!("../../drive/heads/t1.md");
         let text = std::fs::read_to_string(format!(
             "{}/../drafts/t1-session-one-flashnext-manual.regimen.toml",
@@ -2943,9 +2943,7 @@ mod tests {
         ))
         .expect("the manual T1 regimen");
         let regimen = crate::formats::regimen::parse(&text).expect("a regimen");
-        let tools = tool_surface(&regimen)
-            .expect("a surface")
-            .tools_with(background_commands(&regimen));
+        let tools = tool_surface(&regimen).expect("a surface").tools_with(true);
         let mut offered: std::collections::BTreeSet<String> =
             tools.iter().map(|tool| tool.name.clone()).collect();
         for tool in &tools {

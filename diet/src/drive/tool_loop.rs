@@ -71,10 +71,6 @@ levers! {
     /// positive whole number, 0 for none, read leniently.
     pub BASH_TIMEOUT_MS = "bash_timeout_ms";
 
-    /// The regimen key for background commands (#614): on (the default) unless
-    /// it says `false` or `"off"`, read leniently.
-    pub BACKGROUND_COMMANDS = "background_commands";
-
     /// The tools a session offers (#557): `bash` (the default), or `standard`,
     /// which adds read, write, edit, grep and glob.
     pub TOOL_SURFACE = "tool_surface";
@@ -545,16 +541,6 @@ pub fn background_of(arguments: &str) -> bool {
         .ok()
         .and_then(|value| value.get(super::background::IS_BACKGROUND)?.as_bool())
         .unwrap_or(false)
-}
-
-/// Whether the regimen leaves background commands on.
-#[must_use]
-pub fn background_commands(regimen: &Regimen) -> bool {
-    match regimen.get(BACKGROUND_COMMANDS) {
-        Some(regimen::Value::Boolean(false)) => false,
-        Some(regimen::Value::String(word)) => word != "off",
-        _ => true,
-    }
 }
 
 /// The argv the drive runs a `bash` call's command as, and what its
@@ -1681,7 +1667,8 @@ pub struct Declared {
     pub output_cap: OutputCap,
     /// `tool_surface`: the tools the model is offered (#557).
     pub surface: ToolSurface,
-    /// Whether background commands are on (#614).
+    /// Whether background commands are on (#614): always, in a served
+    /// session.
     pub background: bool,
     /// The default timeout of a call, in milliseconds (#613); `None`,
     /// none.
@@ -1858,7 +1845,7 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             text_fallback,
             output_cap,
             surface,
-            background: background_commands(regimen),
+            background: true,
             timeout_ms: bash_timeout_ms(regimen),
         }));
     };
@@ -1884,7 +1871,7 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
         text_fallback,
         output_cap,
         surface,
-        background: background_commands(regimen),
+        background: true,
         timeout_ms: bash_timeout_ms(regimen),
     }))
 }
