@@ -684,10 +684,7 @@ pub fn source(entry: &crate::object::Entry) -> String {
 }
 
 /// Where the working set begins in a render.
-///
-/// Public so a caller can find the section without re-deriving the header's
-/// shape.
-pub const WORKING_SET_HEADER: &str = "# working set\n";
+const WORKING_SET_HEADER: &str = "# working set\n";
 
 #[cfg(test)]
 mod marker_tests {
