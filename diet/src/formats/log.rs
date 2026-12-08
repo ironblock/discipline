@@ -1368,17 +1368,6 @@ pub enum Piece {
     },
 }
 
-/// The offboard seat a `fork`'s call ran on (v7, #570): the registry id of
-/// its substrate and the model its request named. Its two keys come
-/// together or not at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkSeat {
-    /// The seat's registry id.
-    pub substrate: String,
-    /// The model the fork's request named.
-    pub model: String,
-}
-
 /// What a fork refused for the pool did not fit beside (v8, #782): the
 /// window it was sized against, the trunk's prompt in it, the prompts of
 /// the forks in flight beside it, and its own prompt, in tokens. Its four
@@ -1388,7 +1377,7 @@ pub struct PoolRoom {
     /// The pool's window.
     pub window: u64,
     /// The trunk's prompt, resident in it, and since #826 its output cap:
-    /// the room its next request is sized into; 0 offboard.
+    /// the room its next request is sized into.
     pub trunk: u64,
     /// The prompts of the forks in flight beside it, and since #826 their
     /// output caps.
@@ -2053,9 +2042,6 @@ pub enum Event {
         /// The role it was asked in (v7, #599): `system` or `developer`;
         /// absent is `user`.
         role: Option<String>,
-        /// Where its call ran (v7, #570): an offboard seat's substrate and
-        /// model, together; absent is the trunk's own server, warm.
-        seat: Option<ForkSeat>,
         /// Which ask of its set it sent (v7, #595): the router kind's tag;
         /// a pinned template's name, lower case (#783); or, from v37,
         /// `operator-text` for the operator's own words (#1038).
@@ -2117,12 +2103,6 @@ pub enum Event {
         fork: u64,
         /// How.
         outcome: ForkOutcome,
-        /// The prompt tokens an offboard fork's server evaluated -- its
-        /// `prompt_n`, the prefill -- as it reported them (v7, #570).
-        prompt_tokens: Option<u64>,
-        /// An offboard fork's call, wall time from request to its end, in
-        /// milliseconds (v7, #570).
-        wall_ms: Option<u64>,
         /// Why a fork settled `refused` was never sent (v7, #406): `pool`,
         /// its prompt and tail not fitting the window. Present exactly when
         /// the outcome is `refused`.
@@ -5425,14 +5405,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             view: fields.optional_string("view")?,
             trigger: fields.optional_string("trigger")?,
             role: fields.optional_string("role")?,
-            // Built only when its two keys are carried ([`all_or_none`]).
-            seat: match (
-                fields.optional_string("substrate")?,
-                fields.optional_string("model")?,
-            ) {
-                (Some(substrate), Some(model)) => Some(ForkSeat { substrate, model }),
-                _ => None,
-            },
             ask: fields.optional_string("ask")?,
             hazard: fields.optional_string("hazard")?,
             after_meditation: fields.optional_count("after_meditation")?,
@@ -5449,8 +5421,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         Kind::ForkSettled => Event::ForkSettled {
             fork: fields.count("fork")?,
             outcome: fields.tag("outcome", ForkOutcome::from_tag)?,
-            prompt_tokens: fields.optional_count("prompt_tokens")?,
-            wall_ms: fields.optional_count("wall_ms")?,
             refused: {
                 let outcome = fields.tag("outcome", ForkOutcome::from_tag)?;
                 let refused = fields.optional_string("refused")?;
@@ -7954,8 +7924,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("view", Text),
                 may_v7("trigger", Text),
                 may_v7("role", Text),
-                may_v7("substrate", Text),
-                may_v7("model", Text),
                 may_v7("ask", Text),
                 may_v7("hazard", Text),
                 may_v7("after_meditation", Count),
@@ -7975,8 +7943,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             const F: &[Field] = &[
                 must_v5("fork", Count),
                 must_v5("outcome", Tag(Tags::ForkOutcome)),
-                may_v7("prompt_tokens", Count),
-                may_v7("wall_ms", Count),
                 may_v7("refused", Text),
                 may_v7("trailer", Text),
                 may_v8("window", Count),
@@ -8404,7 +8370,6 @@ pub fn all_or_none(kind: Kind) -> &'static [&'static str] {
         Kind::SessionStart => &["substrate", "registry_sha256"],
         // A context overflow's sizes (v7, #616).
         Kind::RequestFailed => &["prompt_tokens", "window", "inferred"],
-        Kind::Fork => &["substrate", "model"],
         // The running turn a window meditation split (v8, #813).
         Kind::Meditation => &["turn_steps_kept", "turn_steps_compacted"],
         // Where a resumed turn came from (v50, #1151).
@@ -9269,7 +9234,6 @@ fn to_value(line: &Line) -> Value {
             view,
             trigger,
             role,
-            seat,
             ask,
             hazard,
             after_meditation,
@@ -9296,10 +9260,6 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(role) = role {
                 put("role", text(role));
-            }
-            if let Some(seat) = seat {
-                put("substrate", text(&seat.substrate));
-                put("model", text(&seat.model));
             }
             if let Some(ask) = ask {
                 put("ask", text(ask));
@@ -9345,8 +9305,6 @@ fn to_value(line: &Line) -> Value {
         Event::ForkSettled {
             fork,
             outcome,
-            prompt_tokens,
-            wall_ms,
             refused,
             trailer,
             pool,
@@ -9396,12 +9354,6 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(trailer) = trailer {
                 put("trailer", text(trailer));
-            }
-            if let Some(tokens) = prompt_tokens {
-                put("prompt_tokens", count(*tokens));
-            }
-            if let Some(wall) = wall_ms {
-                put("wall_ms", count(*wall));
             }
             Kind::ForkSettled
         }
@@ -11836,10 +11788,6 @@ mod tests {
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
                 role: Some("developer".to_owned()),
-                seat: Some(ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -11894,8 +11842,6 @@ mod tests {
                 trailer: None,
                 fork,
                 outcome: ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: None,
@@ -12222,7 +12168,6 @@ mod tests {
                 view: None,
                 trigger: Some("operator".to_owned()),
                 role: None,
-                seat: None,
                 ask: Some("finding".to_owned()),
                 hazard: None,
                 cut: None,
@@ -12239,8 +12184,6 @@ mod tests {
                 trailer: None,
                 fork: accepted + 1,
                 outcome: ForkOutcome::Decline,
-                prompt_tokens: None,
-                wall_ms: None,
                 refused: None,
                 pool: None,
                 not_run: None,

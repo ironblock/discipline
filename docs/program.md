@@ -62,8 +62,6 @@ Each regimen key is declared beside the code that reads it, with a comment that 
 | **reconcile gate** | carry: record what the model left unaddressed and refill · refuse: re-ask once over what is left, then hold for the operator | carry by default; refuse built (#698, #699) | the maintainer's design (#150) held the refill until every operator change was addressed; built as a lever on his word (2026-10-10). serve refuses `refuse` without the audit or under the tools route, which has no reconcile wording |
 | **subagent** (later) | fired by the harness (the interview fork) · called by the model | the harness | Qwen Code exposes an `agent` tool; #561 |
 
-**Struck:** the extraction seat (#570): a smaller model to format interview answers, so the warm model would not spend its time on it. The tools route sidestepped that. It returns when a small LLM is needed to test a hypothesis, not as a ranker, decision model or embedding model (the maintainer, 2026-10-10).
-
 ## 3. Cross-cutting concerns
 
 - **Prefix stability.** Every mechanism above is judged by whether it leaves the prefix byte-identical; the cache tripwire (`expected_cache_n − cache_n`) is the instrument, so far only in an archived grader (`results/2026-08-10-extraction-acceptance-inverts/`), not in `diet`. Harness compaction, effort switches, hidden injections re-voiced by templates, and reasoning dropped between tool calls are the known prefix-mutation classes (#79).

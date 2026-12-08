@@ -692,8 +692,6 @@ pub enum Event {
         trigger: String,
         /// The role it asked in (#599).
         role: Role,
-        /// The offboard seat its call ran on (#570); `None` is warm.
-        seat: Option<log::ForkSeat>,
         /// Which ask of its set it sent (#595).
         ask: AskKind,
         /// The pinned dogma template it asked instead (#783), named on its
@@ -750,11 +748,6 @@ pub enum Event {
         fork: u64,
         /// How.
         outcome: log::ForkOutcome,
-        /// An offboard fork's prompt tokens its server evaluated -- its
-        /// `prompt_n`, the prefill -- as it reported them (#570).
-        prompt_tokens: Option<u64>,
-        /// An offboard fork's call, wall time, in milliseconds (#570).
-        wall_ms: Option<u64>,
         /// Why a fork settled `refused` was never sent (#406): `pool`.
         refused: Option<String>,
         /// What its answer wrote after its last field, past a blank line:
@@ -1681,7 +1674,7 @@ pub struct Interview {
     pub recall: super::archive::Recall,
     /// What a fork sees of the trunk (#567): all of it, or its last whole
     /// turns after the head; `None` when the regimen does not say, which is
-    /// the whole trunk warm and the last turn offboard (#570).
+    /// the whole trunk.
     pub view: Option<ForkView>,
     /// When a fork fires, and on what (#564): one per gap, the default.
     pub cadence: Cadence,
@@ -1714,8 +1707,8 @@ pub struct Interview {
     /// during the turn.
     pub timing: Timing,
     /// The forks in flight at once during the turn (#782): the trunk's
-    /// server's slots less the trunk's own, or an offboard seat's; 0 under
-    /// the gap. [`fork_slots`] reads it at start.
+    /// server's slots less the trunk's own; 0 under the gap. [`fork_slots`]
+    /// reads it at start.
     pub fork_slots: u32,
     /// The forks cut during the turn that may wait for a slot (#822):
     /// past it, the oldest queued are dropped, newest kept.
@@ -1849,45 +1842,32 @@ pub fn step_warrants(rules: &[log::Warrant]) -> crate::drive::warrants::StepWarr
 
 /// The forks a session runs at once during the turn (#782), from the
 /// registry's `serving_slots`: the trunk's server's slots less the trunk's
-/// own, or, when forks run on an offboard seat (`seat` is `Some`), the
-/// seat's -- which holds no trunk, so one is enough. 0 under the gap.
+/// own. 0 under the gap.
 ///
 /// # Errors
 ///
 /// During the turn: a server that declares no `serving_slots`, or a trunk's
 /// server with fewer than 2, which leaves no slot for a fork beside the
 /// trunk.
-pub fn fork_slots(
-    timing: Timing,
-    trunk_slots: Option<u32>,
-    seat: Option<Option<u32>>,
-) -> Result<u32, String> {
+pub fn fork_slots(timing: Timing, trunk_slots: Option<u32>) -> Result<u32, String> {
     if timing == Timing::Gap {
         return Ok(0);
     }
-    match seat {
-        Some(Some(slots)) if slots >= 1 => Ok(slots),
-        Some(_) => Err(format!(
-            "`{INTERVIEW_TIMING} = \"during_turn\"` needs the offboard seat's `serving_slots` \
-             in the registry, and it declares none"
+    match trunk_slots {
+        Some(slots) if slots >= 2 => Ok(slots - 1),
+        Some(slots) => Err(format!(
+            "`{INTERVIEW_TIMING} = \"during_turn\"` runs a fork beside the trunk, and the \
+             trunk's server declares {slots} `serving_slots`: it needs 2 or more"
         )),
-        None => match trunk_slots {
-            Some(slots) if slots >= 2 => Ok(slots - 1),
-            Some(slots) => Err(format!(
-                "`{INTERVIEW_TIMING} = \"during_turn\"` runs a fork beside the trunk, and the \
-                 trunk's server declares {slots} `serving_slots`: it needs 2 or more"
-            )),
-            None => Err(format!(
-                "`{INTERVIEW_TIMING} = \"during_turn\"` needs the trunk's server's \
-                 `serving_slots` in the registry, and it declares none"
-            )),
-        },
+        None => Err(format!(
+            "`{INTERVIEW_TIMING} = \"during_turn\"` needs the trunk's server's \
+             `serving_slots` in the registry, and it declares none"
+        )),
     }
 }
 
 /// The timing `regimen` declares and the forks it runs at once (#782), its
-/// trunk on substrate `trunk` and any offboard seat the regimen names, both
-/// read from `registry`.
+/// trunk on substrate `trunk`, read from `registry`.
 ///
 /// # Errors
 ///
@@ -1917,16 +1897,9 @@ pub fn timing_and_slots(
             ));
         }
     }
-    let seat = match crate::drive::regimen::Seat::of(regimen) {
-        crate::drive::regimen::Seat::Warm => None,
-        crate::drive::regimen::Seat::Offboard(id) => {
-            Some(crate::drive::registry::serving_slots(registry, &id))
-        }
-    };
     let slots = fork_slots(
         timing,
         crate::drive::registry::serving_slots(registry, trunk),
-        seat,
     )?;
     Ok((timing, slots))
 }
@@ -2693,15 +2666,6 @@ struct Flight {
     cancel: Cancel,
 }
 
-/// Where a session's forks run (#570, #931).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ForkSeat {
-    /// On the trunk's server, in its window.
-    Warm,
-    /// On an offboard seat, in the seat's own window.
-    Offboard,
-}
-
 struct State {
     settlement: Settlement,
     trunk: Vec<Message>,
@@ -2829,10 +2793,6 @@ struct State {
     /// The turn that last meditated and went again after an overflow (#617):
     /// once per turn.
     overflow_retried: Option<u32>,
-    /// Where the session's forks run (#570): on an offboard seat a fork
-    /// takes nothing of the trunk's window, and the reserve keeps no fork's
-    /// room (#931).
-    fork_seat: ForkSeat,
     /// A meditation queued for its audit or pre-warm (#504), until [`meditation_work`]
     /// takes it.
     meditation_pending: Option<PendingMeditation>,
@@ -3045,7 +3005,6 @@ impl State {
             sent_estimate: None,
             last_sized: None,
             overflow_retried: None,
-            fork_seat: ForkSeat::Warm,
             meditation_pending: None,
             meditating: None,
             held: None,
@@ -3232,27 +3191,27 @@ impl State {
     }
 
     /// How a fork's call on `shape` fits (#406). Its prompt: on the trunk's
-    /// server and the trunk's prefix, sized as the trunk's is, from the
-    /// trunk's measurement; otherwise the trunk's measurement says nothing
-    /// of it, and its estimate is all there is. A prefix that extends the
+    /// prefix, sized as the trunk's is, from the trunk's measurement;
+    /// otherwise the trunk's measurement says nothing of it, and its
+    /// estimate is all there is. A prefix that extends the
     /// trunk -- an arrival fork's, the trunk and the operator's message
     /// (#904), the trunk's own next prompt -- is on it too. Whether it may
-    /// displace the trunk's cache: on the trunk's server, off its prefix. Whether it is
+    /// displace the trunk's cache: off its prefix. Whether it is
     /// refused unsent: its window leaves less than the clamp's floor (or
     /// `ceiling`, its tail, if that is less), the room the trunk's own clamp
     /// never goes below (#588).
-    fn fork_fit(&self, shape: &RequestShape, offboard: bool, ceiling: u32) -> ForkFit {
+    fn fork_fit(&self, shape: &RequestShape, ceiling: u32) -> ForkFit {
         let before_the_ask = &shape.messages[..shape.messages.len() - 1];
         let on_the_trunks_prefix =
             self.trunk.starts_with(before_the_ask) || before_the_ask.starts_with(&self.trunk);
-        let prompt = if !offboard && on_the_trunks_prefix {
+        let prompt = if on_the_trunks_prefix {
             self.prompt_of(shape)
         } else {
             estimate_of(shape)
         };
         ForkFit {
             prompt,
-            displaces: !offboard && !on_the_trunks_prefix,
+            displaces: !on_the_trunks_prefix,
             refused: shape.limits.context_window.is_some_and(|window| {
                 window.saturating_sub(prompt) < u64::from(ceiling).min(CLAMP_FLOOR)
             }),
@@ -3732,29 +3691,11 @@ struct Shared<S> {
     /// Where a started background job's child goes to be waited on (#614):
     /// the session's reaper, when background commands are on.
     reap: Mutex<Option<std::sync::mpsc::Sender<(String, std::process::Child)>>>,
-    /// Where the interview fork runs when it is not the trunk's server
-    /// (#570); unset is warm. Set once, whatever else holds the session:
-    /// the reaper holds it from the start.
-    seat: std::sync::OnceLock<Offboard<S>>,
     /// A fork's own transport on the trunk's server, when it asks the cache
     /// differently (#556); unset when a fork's calls are the trunk's. Set
-    /// once, as `seat` is.
+    /// once, whatever else holds the session: the reaper holds it from the
+    /// start.
     forks: std::sync::OnceLock<S>,
-}
-
-/// An offboard extraction seat (#570): the second server a fork's call is
-/// made to, the registry id it was checked as, the model its request names,
-/// and the context window it serves, when the registry declares one.
-#[derive(Debug)]
-pub struct Offboard<S> {
-    /// The seat's server.
-    pub transport: S,
-    /// Its registry id.
-    pub substrate: String,
-    /// The model a fork's request names.
-    pub model: String,
-    /// The context window a fork's output cap is clamped to.
-    pub context_window: Option<u64>,
 }
 
 impl<S> Shared<S> {
@@ -3996,7 +3937,6 @@ impl<S: Streaming + 'static> Session<S> {
             changed: Condvar::new(),
             tools,
             reap: Mutex::new(None),
-            seat: std::sync::OnceLock::new(),
             forks: std::sync::OnceLock::new(),
         })
     }
@@ -4009,26 +3949,8 @@ impl<S: Streaming + 'static> Session<S> {
         Self { shared }
     }
 
-    /// This session, its interview fork seated offboard (#570): every fork's
-    /// call is made to `seat`, naming its model, and the fork's log line
-    /// names both. The trunk is untouched.
-    ///
-    /// # Panics
-    ///
-    /// When the session is already seated.
-    #[must_use]
-    pub fn seated(self, seat: Offboard<S>) -> Self {
-        assert!(
-            self.shared.seat.set(seat).is_ok(),
-            "a session is seated once"
-        );
-        self.shared.lock().fork_seat = ForkSeat::Offboard;
-        self
-    }
-
     /// This session, its forks on the trunk's server made through `forks`
     /// (#556): the same server, asked to cache a fork's tail differently.
-    /// An offboard seat, when there is one, still takes them.
     ///
     /// # Panics
     ///
@@ -6854,7 +6776,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             view,
             trigger,
             role,
-            seat,
             ask,
             pinned,
             displaces,
@@ -6887,7 +6808,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             trigger: Some(trigger.clone()),
             // Absent is `user` (#599): a user-role fork's line is as before.
             role: (*role != Role::User).then(|| role.tag().to_owned()),
-            seat: seat.clone(),
             // A pinned template by its dogma name, lower case, as an
             // audit's is (#783).
             // The operator's own words as `operator-text` (#1038).
@@ -6920,7 +6840,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             view: None,
             trigger: None,
             role: None,
-            seat: None,
             // The pinned ask it put, by its dogma name, lower case.
             ask: Some(template.name().to_lowercase()),
             hazard: None,
@@ -6933,8 +6852,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
         Event::ForkSettled {
             fork,
             outcome,
-            prompt_tokens,
-            wall_ms,
             refused,
             trailer,
             pool,
@@ -6947,8 +6864,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             not_run_tools: Some(not_run.clone()),
             fork: *fork,
             outcome: *outcome,
-            prompt_tokens: *prompt_tokens,
-            wall_ms: *wall_ms,
             refused: refused.clone(),
             trailer: trailer.clone(),
         },
@@ -9293,7 +9208,7 @@ fn on_arrival<S: Streaming>(
     let mut state = shared.lock();
     state.flight = None;
     state.forking = None;
-    let outcome = state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     let first = if outcome == log::ForkOutcome::Cancelled {
         state.trunk.extend(opening.iter().cloned());
         state
@@ -10341,13 +10256,8 @@ fn refilled(
             ),
             background.as_deref().unwrap_or_default(),
         );
-    if let Some(line) = window_line(
-        template,
-        (
-            state.interview.as_ref(),
-            state.fork_seat == ForkSeat::Offboard,
-        ),
-    ) && native.is_none()
+    if let Some(line) = window_line(template, state.interview.as_ref())
+        && native.is_none()
         && rendered.tokens + around > line
     {
         let room = line.saturating_sub(around);
@@ -10640,14 +10550,9 @@ fn fitted_items(
             .push(Message::new(Role::User, ask.text.clone()));
         state.prompt_of(&shape)
     };
-    let Some(line) = audit_line(
-        template,
-        (
-            state.interview.as_ref(),
-            state.fork_seat == ForkSeat::Offboard,
-        ),
-    )
-    .filter(|line| asking(&items).is_some_and(|ask| sized(&ask) > *line)) else {
+    let Some(line) = audit_line(template, state.interview.as_ref())
+        .filter(|line| asking(&items).is_some_and(|ask| sized(&ask) > *line))
+    else {
         return (Some(items), None);
     };
     // The operator's first, then the newest.
@@ -10710,16 +10615,13 @@ fn chosen_of(
 /// -- an audit fitted to the window's line alone left it what the margin
 /// did not take (11,765 of 32,768 on a 524,288 window, its answer cut off
 /// before the operator's flag); never above the window's line.
-fn audit_line(
-    template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
-) -> Option<u64> {
+fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
     let window = template.limits.context_window?;
     let margin = u64::try_from(margin(i128::from(window))).unwrap_or(u64::MAX);
     let room = window
         .saturating_sub(margin)
         .saturating_sub(u64::from(template.limits.max_output_tokens));
-    Some(window_line(template, (interview, seated)).map_or(room, |line| line.min(room)))
+    Some(window_line(template, interview).map_or(room, |line| line.min(room)))
 }
 
 /// The automatic meditation's reserve of `window` (#617, #931): the native
@@ -10728,20 +10630,15 @@ fn audit_line(
 /// holds and its output cap. The maintainer (#931): "we _need_ to reserve
 /// more to create room for interview forks". The second belongs to the
 /// interview lever, so a session with interviews off reserves exactly the
-/// native room. Forks on an offboard seat (`seated`) run in the seat's own
-/// window and take nothing of the trunk's: their room is 0, and how they
-/// fit the seat stays [`State::fork_fit`]'s.
+/// native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
+    interview: Option<&Interview>,
 ) -> (u64, Option<u64>) {
     let fork_room = interview
         .filter(|interview| !interview.rules.is_empty() || interview.refutation.is_some())
         .map(|interview| {
-            if seated {
-                return 0;
-            }
             let ask = interview
                 .asks
                 .files()
@@ -10761,12 +10658,9 @@ fn reserve_of(
 
 /// The window's line (#617, #814): the window less its reserve
 /// ([`reserve_of`]), when serve knows the window.
-fn window_line(
-    template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
-) -> Option<u64> {
+fn window_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
     template.limits.context_window.map(|window| {
-        let (native, forks) = reserve_of(window, template, (interview, seated));
+        let (native, forks) = reserve_of(window, template, interview);
         window
             .saturating_sub(native)
             .saturating_sub(forks.unwrap_or(0))
@@ -10797,14 +10691,12 @@ fn tail_kept(kept: &[Message], turns: &[Message], tail_tokens: u64) -> (u64, Opt
 }
 
 impl Event {
-    /// A fork's settle with nothing beside its outcome: no cost, no
-    /// refusal, no trailer.
+    /// A fork's settle with nothing beside its outcome: no refusal, no
+    /// trailer.
     fn settled(fork: u64, outcome: log::ForkOutcome) -> Self {
         Self::ForkSettled {
             fork,
             outcome,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             trailer: None,
             pool: None,
@@ -11176,7 +11068,7 @@ fn fire_operator_fork<S: Streaming + 'static>(
             let mut state = shared.lock();
             state.flight = None;
             state.forking = None;
-            state.aside_sizing(|state| settle_fork(&shared, state, &fired, run));
+            state.aside_sizing(|state| settle_fork(state, &fired, run));
             operator_fork_over(&mut state);
             drop(state);
             shared.changed.notify_all();
@@ -11189,8 +11081,6 @@ fn fire_operator_fork<S: Streaming + 'static>(
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Failed,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: Vec::new(),
@@ -11244,7 +11134,7 @@ fn boundary_fork<'a, S: Streaming + 'static>(
     let mut state = shared.lock();
     state.flight = flight;
     state.forking = None;
-    state.aside_sizing(|state| settle_fork(shared, state, &fired, run));
+    state.aside_sizing(|state| settle_fork(state, &fired, run));
     drop(state);
     shared.changed.notify_all();
     shared.lock()
@@ -13251,11 +13141,7 @@ fn window_split(
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
-    let (native, fork_room) = reserve_of(
-        window,
-        template,
-        (Some(interview), state.fork_seat == ForkSeat::Offboard),
-    );
+    let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
     let (ask, steps, keep_from) = split_turn(&shape.messages[state.trunk.len()..]);
     // Nothing to drop: no turn before this one past the tail, and none of
@@ -14980,13 +14866,7 @@ fn fire_on<S>(
         .interview
         .as_ref()
         .and_then(|interview| interview.view);
-    // An offboard seat holds none of the trunk warm, so it is shown the last
-    // turn unless the regimen says otherwise (#570).
-    let view = declared.unwrap_or(if shared.seat.get().is_some() {
-        ForkView::Last(1)
-    } else {
-        ForkView::Trunk
-    });
+    let view = declared.unwrap_or(ForkView::Trunk);
     let view = if prefix.is_some() {
         ForkView::Trunk
     } else {
@@ -15007,14 +14887,6 @@ fn fire_on<S>(
         role,
         imperative.map_or_else(|| question.clone(), |line| format!("{line}\n{question}")),
     ));
-    let seat = shared.seat.get().map(|seat| {
-        shape.model.clone_from(&seat.model);
-        shape.limits.context_window = seat.context_window;
-        log::ForkSeat {
-            substrate: seat.substrate.clone(),
-            model: seat.model.clone(),
-        }
-    });
     // Its tail: the regimen's, or the default (#826), clamped as the trunk's
     // is (#588); refused unsent when its window leaves less than the floor.
     let ceiling = fork_ceiling(
@@ -15028,7 +14900,7 @@ fn fire_on<S>(
         prompt,
         displaces,
         refused,
-    } = state.fork_fit(&shape, seat.is_some(), ceiling);
+    } = state.fork_fit(&shape, ceiling);
     let fork = state.push(Event::Forked {
         own_words,
         of_turn: turn,
@@ -15040,7 +14912,6 @@ fn fire_on<S>(
         ask,
         pinned,
         role,
-        seat,
         displaces,
         cut,
         timing,
@@ -15061,8 +14932,6 @@ fn fire_on<S>(
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Refused,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: Some(REFUSED_POOL.to_owned()),
             pool: room,
             not_run: Vec::new(),
@@ -15996,29 +15865,6 @@ fn fit_beside(
     }
 }
 
-/// A cut fork's `shape` put on its server (#782): an offboard seat's model
-/// and window, when there is one; its prompt -- on the trunk's server its
-/// prefix is the trunk's, sized as the trunk's is; offboard, its estimate is
-/// all there is -- and what the trunk holds of that server's pool.
-fn seated<S>(
-    shared: &Shared<S>,
-    state: &State,
-    shape: &mut RequestShape,
-) -> (Option<log::ForkSeat>, u64, (u64, u64)) {
-    match shared.seat.get() {
-        Some(seat) => {
-            shape.model.clone_from(&seat.model);
-            shape.limits.context_window = seat.context_window;
-            let at = log::ForkSeat {
-                substrate: seat.substrate.clone(),
-                model: seat.model.clone(),
-            };
-            (Some(at), estimate_of(shape), (0, 0))
-        }
-        None => (None, state.prompt_of(shape), trunk_resident(state)),
-    }
-}
-
 /// One cut fork, fired (#782): the trunk as it stood after its step's
 /// results, then the question, whatever `fork_view` says -- its warm
 /// prefix -- the view it overrode named on its line. Refused unsent when the
@@ -16037,7 +15883,10 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
     shape
         .messages
         .push(Message::new(role, cut.firing.question.clone()));
-    let (seat, prompt, (trunk, trunk_cap)) = seated(shared, state, &mut shape);
+    // Its prompt: its prefix is the trunk's, sized as the trunk's is; and
+    // what the trunk holds of the server's pool.
+    let prompt = state.prompt_of(&shape);
+    let (trunk, trunk_cap) = trunk_resident(state);
     let (reserved, counted_shared) = reservation(prompt, (prefix, trunk), ForkView::Trunk, sharing);
     let Fit {
         room,
@@ -16081,7 +15930,6 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         ask,
         pinned,
         role,
-        seat,
         displaces: false,
         cut: Some(line),
         timing: Timing::DuringTurn,
@@ -16098,8 +15946,6 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Refused,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: Some(REFUSED_POOL.to_owned()),
             pool: room,
             not_run: Vec::new(),
@@ -16153,7 +15999,7 @@ fn pool_fork<S: Streaming + 'static>(shared: &Arc<Shared<S>>, forked: &Fired) {
     let run = stream_fork(shared, forked);
     let mut state = shared.lock();
     state.pool.retain(|pool| pool.fork != forked.fork);
-    state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    state.aside_sizing(|state| settle_fork(state, forked, run));
     if state.ending {
         state.pool_queue.clear();
     }
@@ -16243,7 +16089,7 @@ fn one_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> Option<Fired> {
     state.flight = None;
     state.forking = None;
     // Its answer measured aside too (#889).
-    let outcome = state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     // The gap's next fork (#564), unless a stop or an `end` came meanwhile.
     if outcome == log::ForkOutcome::Cancelled || state.ending {
         state.queued.clear();
@@ -16266,7 +16112,6 @@ struct ForkRun {
     calls: Calls,
     tools: bool,
     hosted: Hosted,
-    began: Instant,
 }
 
 /// A fork's one call, streamed into the log on the interview lane and never
@@ -16289,11 +16134,7 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
         .map(|interview| interview.capture)
         == Some(crate::dogma::asks::Modality::Tools);
     let mut calls = Calls::default();
-    let transport = shared.seat.get().map_or_else(
-        || shared.forks.get().unwrap_or(&shared.transport),
-        |seat| &seat.transport,
-    );
-    let began = Instant::now();
+    let transport = shared.forks.get().unwrap_or(&shared.transport);
     let mut hosted = Hosted::default();
     let result = transport.stream(shape, deadline, cancel, &mut |piece: Piece<'_>| {
         if hosted.took(&piece) {
@@ -16357,19 +16198,13 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
         calls,
         tools,
         hosted,
-        began,
     }
 }
 
 /// A fork's call, ended: how, and on `value` its patches, applied to the
 /// session's working object; its `fork.settled` line, then its patches'.
 #[allow(clippy::too_many_lines)]
-fn settle_fork<S>(
-    shared: &Shared<S>,
-    state: &mut State,
-    forked: &Fired,
-    run: ForkRun,
-) -> log::ForkOutcome {
+fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutcome {
     let (turn, fork, request) = (forked.turn, forked.fork, forked.request);
     let ForkRun {
         result,
@@ -16378,7 +16213,6 @@ fn settle_fork<S>(
         calls,
         tools,
         hosted,
-        began,
     } = run;
     let calls = calls.into_calls();
     // A refutation fork is answered through its tool alone (#878), whatever
@@ -16399,13 +16233,11 @@ fn settle_fork<S>(
     let mut patches = Vec::new();
     let mut trailer = None;
     let mut passed_over = Vec::new();
-    let mut prompt_tokens = None;
     let outcome = match result {
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
         }) => {
-            prompt_tokens = timings.as_ref().and_then(|timings| timings.prompt_n);
             let text = partial.clone();
             let cut = capped(finish_reason.as_deref());
             state.push(if cut {
@@ -16512,21 +16344,10 @@ fn settle_fork<S>(
             log::ForkOutcome::Failed
         }
     };
-    // An offboard fork's cost, for the seat's prefill rate (#570).
-    let (prompt_tokens, wall_ms) = if shared.seat.get().is_some() {
-        (
-            prompt_tokens,
-            Some(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        )
-    } else {
-        (None, None)
-    };
     state.push(Event::ForkSettled {
         trailer,
         fork,
         outcome,
-        prompt_tokens,
-        wall_ms,
         refused: None,
         pool: None,
         not_run,
@@ -20797,10 +20618,6 @@ pub(in crate::drive) mod tests {
                 view: ForkView::Last(2),
                 trigger: "turn_end".to_owned(),
                 role: Role::Developer,
-                seat: Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: AskKind::Judgment,
                 pinned: None,
                 displaces: false,
@@ -20825,8 +20642,6 @@ pub(in crate::drive) mod tests {
                 trailer: None,
                 fork: 20,
                 outcome: log::ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: Vec::new(),
@@ -21467,10 +21282,6 @@ pub(in crate::drive) mod tests {
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
                 role: Some("developer".to_owned()),
-                seat: Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -21496,8 +21307,6 @@ pub(in crate::drive) mod tests {
                 trailer: None,
                 fork: 20,
                 outcome: log::ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: None,
@@ -21651,7 +21460,6 @@ pub(in crate::drive) mod tests {
                 view: None,
                 trigger: None,
                 role: None,
-                seat: None,
                 ask: Some("audit_q_human".to_owned()),
                 hazard: None,
                 cut: None,
@@ -26328,7 +26136,7 @@ pub(in crate::drive) mod tests {
         (crate::meditation::policy::NATIVE_RESERVE_MIN + 1..=u64::from(u32::MAX))
             .find(|window| {
                 shape.limits.context_window = Some(*window);
-                window_line(&shape, (interview, false)) == Some(line)
+                window_line(&shape, interview) == Some(line)
             })
             .expect("a window with that line")
     }
@@ -29211,11 +29019,11 @@ pub(in crate::drive) mod tests {
     }
 
     /// A session whose regimen runs background commands is held by its
-    /// reaper from the start (#614), and still takes a fork transport and a
-    /// seat: each is set once, whatever else holds the session. Taking one
-    /// panicked while the reaper held the session (#927).
+    /// reaper from the start (#614), and still takes a fork transport: it is
+    /// set once, whatever else holds the session. Taking one panicked while
+    /// the reaper held the session (#927).
     #[test]
-    fn a_session_with_background_commands_takes_its_forks_and_its_seat() {
+    fn a_session_with_background_commands_takes_its_forks() {
         let tree = scratch("background-setters");
         let mut tools = tools(
             Confinement::Unconfined,
@@ -29242,14 +29050,7 @@ pub(in crate::drive) mod tests {
                 .is_some(),
             "the reaper started"
         );
-        let _session = session
-            .forking_through(Canned::new(Vec::<Vec<Step>>::new()))
-            .seated(Offboard {
-                transport: Canned::new(Vec::<Vec<Step>>::new()),
-                substrate: "cpu-seat".to_owned(),
-                model: "small".to_owned(),
-                context_window: None,
-            });
+        let _session = session.forking_through(Canned::new(Vec::<Vec<Step>>::new()));
     }
 
     /// Each fork's line: its seq, its `cut` and its `timing`.
@@ -30397,24 +30198,16 @@ pub(in crate::drive) mod tests {
     }
 
     /// #782: the forks in flight at once -- `slots − 1` on the trunk's
-    /// server, the seat's own count offboard -- and every start refused.
+    /// server -- and every start refused.
     #[test]
     fn the_fork_slots_are_the_servers_less_the_trunks_and_too_few_are_refused() {
-        assert_eq!(fork_slots(Timing::Gap, None, None), Ok(0));
-        assert_eq!(fork_slots(Timing::DuringTurn, Some(2), None), Ok(1));
-        assert_eq!(fork_slots(Timing::DuringTurn, Some(4), None), Ok(3));
-        assert!(fork_slots(Timing::DuringTurn, Some(1), None).is_err_and(|why| why.contains('1')));
+        assert_eq!(fork_slots(Timing::Gap, None), Ok(0));
+        assert_eq!(fork_slots(Timing::DuringTurn, Some(2)), Ok(1));
+        assert_eq!(fork_slots(Timing::DuringTurn, Some(4)), Ok(3));
+        assert!(fork_slots(Timing::DuringTurn, Some(1)).is_err_and(|why| why.contains('1')));
         assert!(
-            fork_slots(Timing::DuringTurn, None, None)
-                .is_err_and(|why| why.contains("serving_slots"))
+            fork_slots(Timing::DuringTurn, None).is_err_and(|why| why.contains("serving_slots"))
         );
-        // Offboard (#570): the seat's slots, and one is enough.
-        assert_eq!(
-            fork_slots(Timing::DuringTurn, Some(1), Some(Some(1))),
-            Ok(1)
-        );
-        assert_eq!(fork_slots(Timing::DuringTurn, None, Some(Some(4))), Ok(4));
-        assert!(fork_slots(Timing::DuringTurn, Some(2), Some(None)).is_err());
     }
 
     /// Each fork's warrant and trigger, in order (#564).
@@ -31098,21 +30891,9 @@ pub(in crate::drive) mod tests {
                 named.expect("a fork line"),
                 (view != ForkView::Trunk).then(|| view.word())
             );
-            // A warm fork's settling line is as before #570.
-            assert!(lines.iter().any(|line| matches!(
-                line.event,
-                log::Event::ForkSettled {
-                    prompt_tokens: None,
-                    wall_ms: None,
-                    ..
-                }
-            )));
         }
     }
 
-    /// #570: a seated session's fork is made to the seat, naming its model,
-    /// shown the last turn when the regimen does not say, and its line names
-    /// the seat; the trunk's server sees only the trunk.
     /// A scoping session over a `window`-token context, its interview
     /// shaped by `shape_it`, playing an earlier turn, the scoped turn and
     /// its fork's answer; the log once the fork settled (#406).
@@ -31212,96 +30993,6 @@ pub(in crate::drive) mod tests {
         )));
         let (_, log) = forked_over(1_000_000, |_| {});
         assert_eq!(hazard(&log), Some(false));
-    }
-
-    #[test]
-    fn a_seated_fork_runs_on_its_seat_and_says_so() {
-        let session = Session::open_with(
-            Canned::new([deltas(&["first answer"]), deltas(&[SCOPED])]),
-            template(),
-            None,
-            None,
-            None,
-            Some(interviewing(&[log::Warrant::Scoping])),
-        )
-        .seated(Offboard {
-            transport: Canned::new([deltas(&[DECIDED])]),
-            substrate: "cpu-seat".to_owned(),
-            model: "small".to_owned(),
-            context_window: Some(8192),
-        });
-        assert_eq!(
-            session.shared.lock().fork_seat,
-            ForkSeat::Offboard,
-            "the reserve keeps no fork's room"
-        );
-        session.ask("an earlier turn", None).expect("accepted");
-        wait_until(&session, "turn one", settled);
-        let trunk_before = session.trunk();
-        session
-            .ask_marked("what are we building?", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the fork to settle", |log| {
-            settled(log) && !fork_outcomes(log).is_empty()
-        });
-        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
-
-        let trunk_sent = session.shared.transport.sent();
-        assert_eq!(
-            trunk_sent.len(),
-            2,
-            "the trunk's server saw the two turns only"
-        );
-        assert!(trunk_sent.iter().all(|shape| shape.model == "a-model"));
-        let seat = &session.shared.seat.get().expect("seated").transport;
-        let [fork] = seat
-            .sent()
-            .try_into()
-            .expect("one fork request, to the seat");
-        assert_eq!(fork.model, "small");
-        assert_eq!(fork.limits.context_window, Some(8192));
-        // #406: sized from its own estimate, not the trunk's padded one, so
-        // an 8,192-token seat leaves it the session's whole output cap.
-        assert_eq!(
-            fork.limits.max_output_tokens,
-            template().limits.max_output_tokens
-        );
-        // Undeclared, offboard: the head and the last turn, then the ask.
-        let trunk = session.trunk();
-        let head = template().messages.len();
-        let seen = &fork.messages[..fork.messages.len() - 1];
-        assert_eq!(seen[..head], trunk[..head]);
-        assert_eq!(seen[head..], trunk[trunk_before.len()..]);
-
-        let lines = whole_log(&session);
-        let named = lines.iter().find_map(|line| match &line.event {
-            log::Event::Fork { view, seat, .. } => Some((view.clone(), seat.clone())),
-            _ => None,
-        });
-        assert_eq!(
-            named.expect("a fork line"),
-            (
-                Some("last_turn".to_owned()),
-                Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                })
-            )
-        );
-        // Its cost: the wall time always, the prompt as its server reports
-        // it, which this one does not.
-        let cost = lines.iter().find_map(|line| match &line.event {
-            log::Event::ForkSettled {
-                prompt_tokens,
-                wall_ms,
-                ..
-            } => Some((*prompt_tokens, *wall_ms)),
-            _ => None,
-        });
-        assert!(
-            matches!(cost, Some((None, Some(_)))),
-            "an offboard fork's cost: {cost:?}"
-        );
     }
 
     /// #595: under ask set v4 the scoping fork's judgment ask shows the
@@ -34758,14 +34449,14 @@ pub(in crate::drive) mod tests {
     fn the_reserve_adds_a_forks_room_with_interview_forks_on() {
         let mut shape = template();
         shape.limits.context_window = Some(128_000);
-        assert_eq!(window_line(&shape, (None, false)), Some(95_000));
+        assert_eq!(window_line(&shape, None), Some(95_000));
         assert_eq!(
-            window_line(&shape, (Some(&interviewing(&[])), false)),
+            window_line(&shape, Some(&interviewing(&[]))),
             Some(95_000),
             "no forks: exactly native"
         );
         let interview = interviewing(&[log::Warrant::Scoping]);
-        let (native, room) = reserve_of(128_000, &shape, (Some(&interview), false));
+        let (native, room) = reserve_of(128_000, &shape, Some(&interview));
         assert_eq!(native, 33_000);
         let longest = interview
             .asks
@@ -34776,15 +34467,9 @@ pub(in crate::drive) mod tests {
             .expect("an ask");
         assert_eq!(room, Some(longest + 64), "the longest ask and the cap");
         assert_eq!(
-            window_line(&shape, (Some(&interview), false)),
+            window_line(&shape, Some(&interview)),
             Some(95_000 - longest - 64)
         );
-        // On an offboard seat a fork runs in the seat's window: no room.
-        assert_eq!(
-            reserve_of(128_000, &shape, (Some(&interview), true)),
-            (33_000, Some(0))
-        );
-        assert_eq!(window_line(&shape, (Some(&interview), true)), Some(95_000));
     }
 
     /// #617: before a step's request whose prompt would leave less than the

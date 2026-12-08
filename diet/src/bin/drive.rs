@@ -178,7 +178,6 @@ fn serve_usage() -> String {
          \x20                       [--carry-trunk FILE] [--carried-root FROM=TO]...] [--stop-after N] [--phase-tool-description FILE]\n\
          \x20                       [--answer-tool FILE]...\n\
          \x20                       [--run JSON] [--rehearse-as RUNG]\n\
-         \x20                       [--seat-endpoint URL --seat-model NAME [--seat-key-file FILE]]\n\
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
@@ -259,11 +258,6 @@ fn serve_usage() -> String {
     out.push_str("runs commands, its count on the start line's `sandbox_secrets` lever; one\n");
     out.push_str("that does not parse refuses the start (#1014).\n");
     carry_usage(&mut out);
-    out.push_str("A regimen declaring `extraction_seat = \"offboard:<registry id>\"` runs its\n");
-    out.push_str("interview forks on a second server: --seat-endpoint and --seat-model are\n");
-    out.push_str("then required (--seat-key-file as --key-file), the seat's engine is checked\n");
-    out.push_str("against that entry as the trunk's is, and its endpoint may not be the\n");
-    out.push_str("trunk's. A fork there sees the last turn unless `fork_view` says otherwise.\n");
     out
 }
 
@@ -286,8 +280,6 @@ struct ServeArgs {
     /// `--max-output-tokens`, when given: it beats the regimen's (#569).
     max_output_tokens: Option<u32>,
     worktree: Option<String>,
-    /// `--seat-endpoint`, `--seat-model` and `--seat-key-file` (#570).
-    seat: SeatArgs,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
     /// `--shown-root REAL=SHOWN`, each: what a scenario on a canned
@@ -366,14 +358,6 @@ fn shown_roots_for(
     Ok(roots)
 }
 
-/// Where an offboard extraction seat is reached, as `serve`'s flags say.
-#[derive(Default)]
-struct SeatArgs {
-    endpoint: Option<String>,
-    model: Option<String>,
-    key_file: Option<String>,
-}
-
 /// Whether `args` asks for the usage: `--help` or `-h` where a flag goes.
 ///
 /// Asked for, the usage is an answer, printed to stdout with exit 0; only a
@@ -420,7 +404,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
     let mut worktree = None;
-    let mut seat = SeatArgs::default();
     let mut ui = None;
     let mut shown_roots = Vec::new();
     let mut run = None;
@@ -455,15 +438,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--key-file" {
             key_file = Some(value.clone());
-            true
-        } else if flag == "--seat-endpoint" {
-            seat.endpoint = Some(value.clone());
-            true
-        } else if flag == "--seat-model" {
-            seat.model = Some(value.clone());
-            true
-        } else if flag == "--seat-key-file" {
-            seat.key_file = Some(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -577,7 +551,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         allowed_origins,
         max_output_tokens,
         worktree,
-        seat,
         ui,
         shown_roots,
         run,
@@ -657,7 +630,6 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         max_output_tokens,
         worktree,
-        seat,
         ui,
         shown_roots,
         run,
@@ -1205,20 +1177,6 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(dialect) => dialect.unwrap_or_else(Dialect::llama_cpp),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    // The offboard seat, checked as the trunk's server is (#570), before
-    // anything binds.
-    // With it, the chat template it reports: where a fork's ask is rendered.
-    let (seat, seat_template) = match offboard_seat(
-        regime.as_ref(),
-        seat,
-        &trunk_endpoint,
-        (&dialect, &shape),
-        regimen_file.as_deref(),
-    ) {
-        Ok(Some((seat, template))) => (Some(seat), template),
-        Ok(None) => (None, None),
-        Err(why) => return fail(EXIT_INPUT, &why),
-    };
     // What the announcement prints and the log's `session.start` claims,
     // built once from the same values (#292): the substrate, the registry's
     // digest, and the engine the check passed.
@@ -1258,38 +1216,25 @@ fn serve(args: &[String]) -> ExitCode {
         }
     }
     // The interview's role (#599): a role but `user` runs only where the
-    // served template renders it, refused before anything binds -- the
-    // offboard seat's template when forks go there, else the trunk's.
+    // served template renders it, refused before anything binds.
     if let Some(role) = interview
         .as_ref()
         .map(|interview| interview.role)
         .filter(|role| *role != diet::client::shape::Role::User)
     {
-        let (template, whose) = if seat.is_some() {
-            (seat_template.as_deref(), "the extraction seat")
-        } else {
-            (
-                confirmed
-                    .as_ref()
-                    .and_then(|confirmed| confirmed.template.as_deref()),
-                "the server",
-            )
-        };
+        let template = confirmed
+            .as_ref()
+            .and_then(|confirmed| confirmed.template.as_deref());
         let refused = template.map_or_else(
             || {
                 Err(format!(
-                    "{whose} reports no chat template, so a `{}` interview ask cannot be confirmed to render",
+                    "the server reports no chat template, so a `{}` interview ask cannot be confirmed to render",
                     role.tag()
                 ))
             },
             |template| diet::drive::template_roles::renders(template, role.tag()),
         );
         if let Err(why) = refused {
-            let why = if seat.is_some() {
-                format!("the extraction seat: {why}")
-            } else {
-                why
-            };
             return fail(
                 EXIT_INPUT,
                 &format!("`interview_role = \"{}\"`: {why}", role.tag()),
@@ -1361,7 +1306,7 @@ fn serve(args: &[String]) -> ExitCode {
         })
         .map(str::to_owned);
     let session = served_session(
-        (transport, seat),
+        transport,
         (shape, dialect, blind),
         (
             tools,
@@ -1620,7 +1565,7 @@ type ServedStart = (
 /// (#292): its transport speaks llama-server's dialect, and nobody declared
 /// how many streams the server serves.
 fn served_session(
-    (transport, seat): (HttpStream, Option<session::Offboard<HttpStream>>),
+    transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
     (tools, run, rehearse_as, head_nonce, carry, phase_tool_description, answer_tools): ServedStart,
     declared: session::Declared,
@@ -1704,108 +1649,7 @@ fn served_session(
         Some(carry) => session.with_carry(carry)?,
         None => session,
     };
-    Ok(std::sync::Arc::new(match seat {
-        Some(seat) => session.seated(seat),
-        None => session,
-    }))
-}
-
-/// An offboard seat, and the chat template its server reports.
-type Seated = (session::Offboard<HttpStream>, Option<String>);
-
-/// The offboard extraction seat the regime declares (#570), reached by
-/// `serve`'s seat flags: its server, checked against the registry's entry
-/// as the trunk's is -- its engine, then [`confirmations`]' model, settings
-/// and warming, asked as a fork asks it -- and the model a fork names,
-/// beside the chat template the seat reports, which a fork's ask renders
-/// through (#599). `None` for a warm seat.
-///
-/// # Errors
-///
-/// An offboard seat without its endpoint or model; seat flags for a warm
-/// one; a seat at the trunk's own endpoint, which is the warm seat under
-/// another name; a seat whose dialect is not the trunk's, since one session
-/// reads its servers one way; an unreadable key; a failed engine check.
-fn offboard_seat(
-    regime: Option<&Regime>,
-    given: SeatArgs,
-    trunk: &Endpoint,
-    (dialect, shape): (&Dialect, &RequestShape),
-    regimen: Option<&str>,
-) -> Result<Option<Seated>, String> {
-    let seat = regime.and_then(|regime| regime.substrates.get(1));
-    let Some(seat) = seat else {
-        return match (&given.endpoint, &given.model, &given.key_file) {
-            (None, None, None) => Ok(None),
-            _ => Err(
-                "--seat-endpoint, --seat-model and --seat-key-file reach an offboard seat, and \
-                 the regimen declares none: `extraction_seat = \"offboard:<registry id>\"`"
-                    .to_owned(),
-            ),
-        };
-    };
-    let id = seat.id.as_str();
-    let (Some(endpoint), Some(model)) = (given.endpoint, given.model) else {
-        return Err(format!(
-            "the regimen seats its forks offboard on `{id}`: --seat-endpoint and --seat-model \
-             say where and as what"
-        ));
-    };
-    let seat_speaks = diet::drive::registry::identity(registry(), id)
-        .ok()
-        .and_then(|identity| identity.dialect);
-    let endpoint = match Endpoint::parse(&endpoint) {
-        Ok(endpoint) => completed(endpoint, seat_speaks.as_deref()),
-        Err(why) => return Err(format!("{endpoint} is not an endpoint: {why}")),
-    };
-    tls_only_for_an_api(&endpoint, Some(id))?;
-    if endpoint == *trunk {
-        return Err(format!(
-            "--seat-endpoint is the trunk's own endpoint: a seat on the executor's server is \
-             `warm`, not `offboard:{id}`"
-        ));
-    }
-    let entry = diet::drive::registry::identity(registry(), id)?;
-    if entry.server_kind.as_deref() == Some("api") {
-        return Err(format!(
-            "`{id}` is a hosted API, and an offboard seat on one is not built: a seat speaks the \
-             trunk's local wire"
-        ));
-    }
-    let seat_dialect = served_dialect(id)?;
-    if seat_dialect.name != dialect.name {
-        return Err(format!(
-            "`{id}` speaks `{}` and the trunk's server `{}`: one session reads its servers \
-             one way",
-            seat_dialect.name, dialect.name
-        ));
-    }
-    let mut transport = HttpStream::new(endpoint);
-    if let Some(key_file) = given.key_file {
-        let bearer = key_file_in_declared_path(regimen, &key_file)
-            .map_or_else(|| bearer_from(&key_file), Err)?;
-        transport = transport.with_bearer(bearer);
-    }
-    let passed = diet::drive::engine::check_served(&transport, id)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    let mut asked = shape.clone();
-    asked.model.clone_from(&model);
-    let Confirmed {
-        window, template, ..
-    } = confirmations(&transport, id, &passed, &asked)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    Ok(Some((
-        session::Offboard {
-            transport,
-            substrate: id.to_owned(),
-            model,
-            // The window the seat reports, else the one its entry declares.
-            context_window: window
-                .map(|(tokens, _)| tokens)
-                .or_else(|| diet::drive::registry::serving_context(registry(), id)),
-        },
-        template,
-    )))
+    Ok(std::sync::Arc::new(session))
 }
 
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
@@ -2044,8 +1888,7 @@ fn serving_interview(
             phases,
             // #566: how archived items are recalled; off unless declared.
             recall: diet::drive::archive::Recall::of(&read),
-            // Undeclared is left to the seat (#570): the whole trunk warm,
-            // the last turn offboard.
+            // Undeclared is the whole trunk.
             view: read
                 .get(session::FORK_VIEW)
                 .is_some()

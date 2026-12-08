@@ -1111,9 +1111,6 @@ struct Walk<'a> {
     /// usage counted: cache reads over whole prompts (#555).
     fork_calls: BTreeMap<u64, u64>,
     fork_cache: BTreeMap<u64, (u64, u64)>,
-    /// A lane's substrate where a fork's line names an offboard seat
-    /// (#570): its requests and its fork rows name it, not the trunk's.
-    seated: BTreeMap<Lane, String>,
     /// The trunk at an open tangent's fork point (v7, #22): what its close
     /// rolls the rebuilt trunk back to, as the session's close does.
     tangent_trunk: Option<Vec<Message>>,
@@ -1363,7 +1360,6 @@ impl<'a> Walk<'a> {
             pruned: Vec::new(),
             fork_calls: BTreeMap::new(),
             fork_cache: BTreeMap::new(),
-            seated: BTreeMap::new(),
         }
     }
 
@@ -1817,16 +1813,10 @@ impl<'a> Walk<'a> {
     /// A fork's row, `f/<seq>`, off the turn it follows: served on the
     /// regime's substrate, like every row this projection writes. Named
     /// rather than written when that turn has no row.
-    /// The substrate `lane`'s rows name: its seat's, else the trunk's.
-    fn substrate_of(&self, lane: Lane) -> String {
-        self.seated.get(&lane).unwrap_or(&self.substrate).clone()
-    }
-
     fn fork(&mut self, forked: &log::Line) {
         let Line::Fork {
             lane,
             of_turn,
-            seat,
             view,
             ..
         } = &forked.event
@@ -1836,13 +1826,8 @@ impl<'a> Walk<'a> {
         let (seq, lane, of_turn) = (forked.seq, *lane, *of_turn);
         // A whole-trunk fork on the trunk's own server: its head is the
         // trunk's, and its request's head can be rebuilt (#157).
-        if view.is_none() && seat.is_none() {
+        if view.is_none() {
             self.whole_trunk_forks.insert(seq);
-        }
-        // The lane's requests name the seat whether or not this row can be
-        // written.
-        if let Some(seat) = seat {
-            self.seated.insert(lane, seat.substrate.clone());
         }
         let turned = self
             .events
@@ -1862,7 +1847,7 @@ impl<'a> Walk<'a> {
             cache_read_share: None,
             id: format!("f/{seq}"),
             lane: lane.tag().to_owned(),
-            substrate: self.substrate_of(lane),
+            substrate: self.substrate.clone(),
             of_turn,
         });
     }
@@ -2188,7 +2173,7 @@ impl<'a> Walk<'a> {
         self.events.push(Event::Request {
             id: request_id(seq),
             lane: lane.tag().to_owned(),
-            substrate: self.substrate_of(lane),
+            substrate: self.substrate.clone(),
             retry_of: None,
             text: None,
             head_sha256: Some(head_sha256.to_owned()),
@@ -2334,7 +2319,7 @@ impl<'a> Walk<'a> {
     /// two verified heads on a lane is attributed as the trunk's moves are --
     /// the record names every move a lane's digests prove (`ChangeNotNamed`),
     /// so a verified move is named, never left out. A move from or to a head
-    /// that is not rebuilt here (a `last:N` view, an offboard seat, one that
+    /// that is not rebuilt here (a `last:N` view, one that
     /// does not verify) is named `unattributed`; a lane's first head is no
     /// move at all.
     fn side_head_change(&mut self, seq: u64, (lane, fork): (Lane, Option<u64>), logged: &str) {
@@ -4189,7 +4174,6 @@ mod tests {
             view: None,
             trigger: None,
             role: None,
-            seat: None,
             ask: None,
             hazard: None,
             cut: None,
@@ -4254,8 +4238,6 @@ mod tests {
             trailer: None,
             fork: 8,
             outcome: log::ForkOutcome::Value,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: None,
@@ -4271,8 +4253,6 @@ mod tests {
             trailer: None,
             fork: 29,
             outcome: log::ForkOutcome::Decline,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: None,

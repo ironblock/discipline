@@ -698,7 +698,7 @@ export type ForkLine = {
   offered?: string[];
   queued_at?: number;
   imperative?: string;
-} & ({ substrate: string; model: string } | { substrate?: never; model?: never });
+};
 
 export type ForkSettledLine = {
   seq: number;
@@ -706,8 +706,6 @@ export type ForkSettledLine = {
   kind: "fork.settled";
   fork: number;
   outcome: ForkOutcome;
-  prompt_tokens?: number;
-  wall_ms?: number;
   refused?: string;
   trailer?: string;
   not_run?: number;

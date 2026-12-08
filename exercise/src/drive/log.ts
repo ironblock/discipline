@@ -246,9 +246,6 @@ export interface Fork extends At {
   readonly question: string;
   /** AHEAD (`forks`): prefix tokens shared with the trunk, the warm tail it forked from. `diet`'s fork line does not say. */
   readonly prefix_tokens?: number;
-  /** An offboard seat's registry id, when the fork ran off the warm trunk (log v7, #615); with the model it served. */
-  readonly substrate?: string;
-  readonly model?: string;
   /** What triggered it (log v7, #620): `turn_end`, or `call:<class>:<id>` for a call that warranted it mid-turn. */
   readonly trigger?: string;
   /** A hazard it was sent knowing (log v7, #637): `may-displace-trunk-cache` when its slot may evict the trunk's cache. */
@@ -269,10 +266,6 @@ export interface ForkSettled extends At {
   /** The `seq` of the `fork`. */
   readonly fork: number;
   readonly outcome: ForkOutcome;
-  /** An offboard fork's prompt as it read it cold (#615): its prefill, in tokens. */
-  readonly prompt_tokens?: number;
-  /** An offboard fork's wall time, from its request to its settle (#615). */
-  readonly wall_ms?: number;
   /** Why it was never sent, when its outcome is `refused` (log v7, #637): `pool` when the slots had no room for it. */
   readonly refused?: string;
   /** What its answer wrote after its last field, past a blank line (log v7): read as no entry. */
