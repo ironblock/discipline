@@ -856,8 +856,8 @@ vocabulary! {
         Operator => "operator",
         /// The phase graph ratified a transition.
         Phase => "phase",
-        /// The declared budget was reached: the working set's byte count, or
-        /// a share of the context window (#520).
+        /// The declared budget was reached: a share of the context window
+        /// (#520).
         Budget => "budget",
         /// The declared cadence came round.
         Cadence => "cadence",

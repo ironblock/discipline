@@ -1631,12 +1631,11 @@ mod tests {
                 isolation: &isolation,
                 worktree: &ground.tree,
                 // Nothing but the operator's own declaration fires a meditation
-                // here: no cadence, no byte budget, no phases. A drive whose
+                // here: no cadence, no phases. A drive whose
                 // meditation landed somewhere the script did not choose would prove
                 // less than it looks like it does.
                 meditation: MeditationPolicy {
                     every_turns: None,
-                    at_working_set_bytes: None,
                     phases: crate::meditation::phase::PhaseGraph::none(),
                 },
             },

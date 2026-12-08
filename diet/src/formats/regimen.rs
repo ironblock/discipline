@@ -94,10 +94,6 @@ pub struct Regimen {
 /// name, and one binding both is refused.
 pub const RENAMED_KEYS: &[(&str, &str)] = &[
     ("seam_every_turns", "meditation_every_turns"),
-    (
-        "seam_at_working_set_bytes",
-        "meditation_at_working_set_bytes",
-    ),
     ("seam_at_context_fraction", "meditation_at_context_fraction"),
     ("seam_tail_tokens", "meditation_tail_tokens"),
     ("seam_tool_outputs", "meditation_tool_outputs"),

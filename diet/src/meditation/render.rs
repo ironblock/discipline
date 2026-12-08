@@ -628,40 +628,6 @@ pub fn one_line(text: &str) -> String {
     out
 }
 
-/// How many bytes of working set the render would carry.
-///
-/// The budget trigger measures THIS rather than a count of entries, because
-/// the thing approaching a ceiling is the prompt, and an entry is not a fixed
-/// size. Deriving it from the object rather than taking it as an argument
-/// means no caller can pass a number that disagrees with what would actually
-/// be sent.
-#[must_use]
-pub fn working_set_bytes(object: &WorkingObject) -> u64 {
-    // The entries' lines and nothing else -- frame 2 has no legend line (the
-    // maintainer's ruling, 2026-11-09) -- so an empty object is 0.
-    let mut total: u64 = 0;
-    for entry in object.live() {
-        // Measured through the same escaping the render uses, and counting
-        // the same separators, so the two cannot disagree. They used to
-        // differ by any proportional amount without a test noticing, because
-        // the only bounds asserted were "more than zero" and "less than the
-        // whole render" -- and the whole render carries a regime header worth
-        // a hundred bytes of slack.
-        //
-        // A count that saturates is a count that stops being a measurement.
-        // Nothing here can reach it -- an object of eighteen exabytes is not
-        // a thing -- and saturating is still the right floor for a number
-        // that decides a trigger.
-        let cell = cell(object, entry).map_or(0, |cell| cell.len() as u64 + 1);
-        total = total
-            .saturating_add(one_line(entry.id.as_str()).len() as u64)
-            .saturating_add(cell)
-            .saturating_add(one_line(&entry.content).len() as u64)
-            .saturating_add(2);
-    }
-    total
-}
-
 /// [`source`], and the note that checks the entry against tool output while
 /// that note is live (#1050, c4's `confirms`): `…, checked by <note id>`,
 /// the most recent such note when several are.
@@ -719,9 +685,8 @@ pub fn source(entry: &crate::object::Entry) -> String {
 
 /// Where the working set begins in a render.
 ///
-/// Public so a caller -- and the test that pins
-/// [`working_set_bytes`] against what is actually emitted -- can find the
-/// section without re-deriving the header's shape.
+/// Public so a caller can find the section without re-deriving the header's
+/// shape.
 pub const WORKING_SET_HEADER: &str = "# working set\n";
 
 #[cfg(test)]
@@ -1224,7 +1189,7 @@ mod source_tests {
 #[cfg(test)]
 mod frame_two_tests {
     use super::source_tests::every_source;
-    use super::{DEFAULT_SOURCE, WORKING_SET_HEADER, render, source, source_in, working_set_bytes};
+    use super::{DEFAULT_SOURCE, WORKING_SET_HEADER, render, source, source_in};
     use crate::object::{EntryId, Patch, Provenance, WorkingObject};
 
     /// `every_source`, with a second line the harness wrote: a mixed object,
@@ -1318,23 +1283,6 @@ mod frame_two_tests {
                 }
             }
         }
-    }
-
-    /// The maintainer's ruling, 2026-11-09: `working_set_bytes` counts exactly
-    /// the bytes after the heading -- the entries' lines, default-source lines
-    /// without a cell, and no legend.
-    #[test]
-    fn the_working_set_bytes_are_the_lines_after_the_heading_and_nothing_else() {
-        let object = mixed();
-        let text = render(&object, None);
-        let (_, working_set) = text
-            .split_once(WORKING_SET_HEADER)
-            .expect("the render has a working set");
-        assert_eq!(
-            working_set_bytes(&object),
-            working_set.len() as u64,
-            "{text}"
-        );
     }
 
     /// #1086: a default-source line a live note checks against tool output

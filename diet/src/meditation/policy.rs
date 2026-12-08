@@ -1,9 +1,8 @@
 //! What the regimen says about when a meditation fires.
 //!
 //! Every trigger is read from the regimen and is a number or a list. Nothing
-//! here is a judgment. The scripted drive's budget is the byte count of the
-//! working set at which a meditation fires. A served session's budget is trunk
-//! tokens as a fraction of the substrate's serving context
+//! here is a judgment. The scripted drive has no budget. A served session's
+//! budget is trunk tokens as a fraction of the substrate's serving context
 //! ([`MEDITATION_AT_CONTEXT_FRACTION`]): prefill cost scales with the trunk, which
 //! is the premise's unit, and the threshold in tokens is reported with the
 //! policy so a reader need not do the arithmetic.
@@ -23,9 +22,6 @@ use super::phase::PhaseGraph;
 levers! {
     /// The count of operator turns after which a meditation fires.
     pub MEDITATION_EVERY_TURNS = "meditation_every_turns";
-
-    /// The byte count at which the working set fires a meditation.
-    pub MEDITATION_AT_WORKING_SET_BYTES = "meditation_at_working_set_bytes";
 
     /// The fraction of the serving context the trunk may reach before a served
     /// session meditations, written as a decimal in (0, 1].
@@ -161,8 +157,6 @@ fn on(regimen: &Regimen, key: &str) -> bool {
 pub struct Policy {
     /// A meditation every N turns, if a cadence is declared.
     pub every_turns: Option<u32>,
-    /// A meditation when the working set reaches this many bytes, if declared.
-    pub at_working_set_bytes: Option<u64>,
     /// The phase graph, which may be empty.
     pub phases: PhaseGraph,
 }
@@ -208,9 +202,6 @@ pub enum PolicyError {
     /// A context fraction was declared and the substrate's serving context
     /// is not known, so no token count can be derived from it.
     NoServingContext,
-    /// A key a served session does not read: refused rather than ignored,
-    /// so a regimen never declares a trigger that never fires.
-    NotServed(&'static str),
     /// [`RECONCILE_GATE`] holds a word other than `carry` or `refuse`.
     NotAGate,
     /// [`MEDITATION_EMPTY`] is neither `refuse` nor `refill`.
@@ -278,11 +269,6 @@ impl fmt::Display for PolicyError {
                 "`{MEDITATION_AT_CONTEXT_FRACTION}` is declared and the substrate's \
                  `serving_context` is not in the registry, so it names no token count"
             ),
-            Self::NotServed(key) => write!(
-                f,
-                "a served session does not read `{key}`; its triggers are \
-                 `{MEDITATION_EVERY_TURNS}` and `{MEDITATION_AT_CONTEXT_FRACTION}`"
-            ),
             Self::NotAGate => write!(
                 f,
                 "`{RECONCILE_GATE}` takes \"carry\" (the default) or \"refuse\""
@@ -336,10 +322,8 @@ impl Policy {
     /// count, or a transition naming a phase that was never declared.
     pub fn from_regimen(regimen: &Regimen) -> Result<Self, PolicyError> {
         let every_turns = Self::from_regimen_cadence(regimen)?;
-        let at_working_set_bytes = positive(regimen, MEDITATION_AT_WORKING_SET_BYTES)?;
         Ok(Self {
             every_turns,
-            at_working_set_bytes,
             phases: phase_graph(regimen)?,
         })
     }
@@ -397,10 +381,10 @@ impl Policy {
     ///
     /// A controller under a policy that declares nothing never renders, which
     /// is a legal session and a surprising one; a caller that wants to know
-    /// asks here rather than inspecting three fields and getting it wrong.
+    /// asks here rather than inspecting two fields and getting it wrong.
     #[must_use]
     pub fn declares_a_trigger(&self) -> bool {
-        self.every_turns.is_some() || self.at_working_set_bytes.is_some() || !self.phases.is_empty()
+        self.every_turns.is_some() || !self.phases.is_empty()
     }
 }
 
@@ -556,16 +540,13 @@ impl Served {
     /// # Errors
     ///
     /// [`PolicyError`] for a cadence that is not a positive whole number, a
-    /// fraction outside (0, 1], a fraction with no serving context to take
-    /// it of, or a key only the scripted drive reads.
+    /// fraction outside (0, 1], or a fraction with no serving context to take
+    /// it of.
     pub fn from_regimen(
         regimen: &Regimen,
         serving_context: Option<u64>,
     ) -> Result<Self, PolicyError> {
         // The phase graph is read beside this, by `phase_graph` (#563).
-        if regimen.get(MEDITATION_AT_WORKING_SET_BYTES).is_some() {
-            return Err(PolicyError::NotServed(MEDITATION_AT_WORKING_SET_BYTES));
-        }
         let every_turns = Policy::from_regimen_cadence(regimen)?;
         let at_trunk_tokens = match regimen.get(MEDITATION_AT_CONTEXT_FRACTION) {
             None => None,
@@ -660,8 +641,8 @@ impl Served {
         self.every_turns.is_some() || self.at_trunk_tokens.is_some()
     }
 
-    /// The trigger due, if any: the budget first, as the scripted
-    /// controller ranks it. `since_meditation` counts operator turns settled since
+    /// The trigger due, if any: the budget first, as [`super::Reason`]
+    /// ranks it. `since_meditation` counts operator turns settled since
     /// the last meditation, or since the session opened; `trunk_tokens` is the
     /// trunk as the latest trunk call measured it.
     #[must_use]
@@ -858,10 +839,6 @@ mod tests {
         assert_eq!(
             served("meditation_every_turns = 0\n", None),
             Err(PolicyError::NotPositive(MEDITATION_EVERY_TURNS))
-        );
-        assert_eq!(
-            served("meditation_at_working_set_bytes = 4096\n", None),
-            Err(PolicyError::NotServed(MEDITATION_AT_WORKING_SET_BYTES))
         );
         // #563: a served session reads its phase graph (`phase_graph`).
         assert!(served("phases = [\"plan\", \"build\"]\n", None).is_ok());

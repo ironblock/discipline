@@ -1120,18 +1120,12 @@ fn instruction_files_lever(regimen: &Regimen) -> String {
 /// the operator's always, then the cadence and budget it declares, and the
 /// automatic meditation unless it turns it off (#617).
 fn meditation_triggers(regimen: &Regimen) -> String {
-    use crate::meditation::policy::{MEDITATION_AT_WORKING_SET_BYTES, MEDITATION_EVERY_TURNS};
+    use crate::meditation::policy::MEDITATION_EVERY_TURNS;
     let mut triggers = vec!["operator-declared"];
     if regimen.get(MEDITATION_EVERY_TURNS).is_some() {
         triggers.push("cadence");
     }
-    if [
-        MEDITATION_AT_WORKING_SET_BYTES,
-        "meditation_at_context_fraction",
-    ]
-    .iter()
-    .any(|key| regimen.get(key).is_some())
-    {
+    if regimen.get("meditation_at_context_fraction").is_some() {
         triggers.push("budget");
     }
     // The automatic meditation (#617): on unless the regimen turns it off; it
