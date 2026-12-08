@@ -1408,9 +1408,6 @@ levers! {
     /// Absent or unknown, the dogma's default set.
     pub FORK_ASKS = "fork_asks";
 
-    /// The regimen key for the tools-route audit set: `t1` or `t2`, the default.
-    pub AUDIT_ASKS = "audit_asks";
-
     /// How an interview fork answers (#610): `fields`, prose fields parsed from
     /// its text and the default; or `tools`, tool calls.
     pub CAPTURE_MODALITY = "capture_modality";
@@ -1659,8 +1656,6 @@ pub struct Interview {
     pub phases: crate::meditation::phase::PhaseGraph,
     /// The ask set its forks ask in (#595).
     pub asks: &'static crate::dogma::asks::AskSet,
-    /// The set a tools-route audit asks in: t2 unless the regimen names t1.
-    pub audits: &'static crate::dogma::audits::AuditSet,
     /// How archived items are recalled at an ask (#566): off, the default.
     pub recall: super::archive::Recall,
     /// What a fork sees of the trunk (#567): all of it, or its last whole
@@ -2154,18 +2149,6 @@ pub fn fork_asks(regimen: &Regimen) -> &'static crate::dogma::asks::AskSet {
             crate::dogma::asks::set(name).unwrap_or(crate::dogma::asks::DEFAULT)
         }
         _ => crate::dogma::asks::DEFAULT,
-    }
-}
-
-/// The tools-route audit set the regimen names, leniently as [`fork_asks`]:
-/// a set by its name, or else [`crate::dogma::audits::DEFAULT`].
-#[must_use]
-pub fn audit_asks(regimen: &Regimen) -> &'static crate::dogma::audits::AuditSet {
-    match regimen.get(AUDIT_ASKS) {
-        Some(crate::formats::regimen::Value::String(name)) => {
-            crate::dogma::audits::set(name).unwrap_or(crate::dogma::audits::DEFAULT)
-        }
-        _ => crate::dogma::audits::DEFAULT,
     }
 }
 
@@ -12580,7 +12563,7 @@ fn audit_asked(
     };
     let asking = |items: &[(crate::object::EntryId, String)]| {
         if tools {
-            crate::meditation::audit_ask_tools(reason, items, interview.audits)
+            crate::meditation::audit_ask_tools(reason, items, crate::dogma::audits::DEFAULT)
         } else {
             crate::meditation::audit_ask_marked(reason, items, &marks)
         }
@@ -25864,7 +25847,6 @@ pub(in crate::drive) mod tests {
             self_capture: None,
             capture_contract: crate::dogma::capture::DEFAULT,
             asks: &crate::dogma::asks::V3,
-            audits: crate::dogma::audits::DEFAULT,
             capture: crate::dogma::asks::Modality::Fields,
             fork_tail: None,
             fork_slots: 0,
@@ -27184,7 +27166,7 @@ pub(in crate::drive) mod tests {
             .map(|(id, content)| format!("{id}\t{content}"))
             .collect::<Vec<_>>()
             .join("\n");
-        // t2, the default: t1 is asked only where a regimen names it.
+        // t2: the only set a session asks in.
         assert_eq!(
             question,
             crate::dogma::audits::T2

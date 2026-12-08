@@ -121,3 +121,5 @@ run as a tools fork's are, their patches on the `audit` lane. Pinned in
 names the set and its digest (`on:<set>:<digest>`). A set is never edited.
 
 - `t1`: the maintainer's wording, approved as drafted.
+- `t2`: `t1` with `AUDIT_Q_HUMAN` saying "the user" in place of "the
+  operator". An audit asks in `t2`, and nothing selects `t1`.

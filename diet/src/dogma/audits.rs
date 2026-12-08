@@ -45,14 +45,8 @@ pub const T2: AuditSet = AuditSet {
 /// Every set, in the order they were added.
 pub const SETS: &[&AuditSet] = &[&T1, &T2];
 
-/// The set named `name`, if there is one.
-#[must_use]
-pub fn set(name: &str) -> Option<&'static AuditSet> {
-    SETS.iter().copied().find(|set| set.name == name)
-}
-
-/// The set a tools-route audit asks in where the regimen names none: t2,
-/// which says "the user" (the maintainer's rule); t1 only where named.
+/// The set a tools-route audit asks in: t2, which says "the user" (the
+/// maintainer's rule). No session asks in t1.
 pub const DEFAULT: &AuditSet = &T2;
 
 impl AuditSet {
@@ -159,9 +153,8 @@ mod tests {
         assert_eq!(on_disk, embedded);
     }
 
-    /// t1 is as it was pinned: a set is never edited, so a run under it
-    /// still reproduces. Its human-boundary ask still says "the operator",
-    /// which t2 does not.
+    /// t1 is as it was pinned: a set is never edited. Its human-boundary ask
+    /// still says "the operator", which t2 does not.
     #[test]
     fn t1_is_pinned_as_it_was() {
         assert_eq!(T1.digest(), "1ee725e5b3d75912");
