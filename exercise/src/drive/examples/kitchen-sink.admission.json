@@ -1,6 +1,6 @@
 {
   "example": "exercise/src/drive/examples/kitchen-sink.json",
-  "example_sha256": "ef3d8a8011cb0bbf766efbd6c285614a4632eb70d34ba808f91f57e936102fa1",
+  "example_sha256": "045d1c94037211c97bd045c154d73e1d06bf1fd2ea66cb58b5ca4829c5be28c4",
   "table": {
     "id": "620d3f1ad0b5",
     "patterns": {

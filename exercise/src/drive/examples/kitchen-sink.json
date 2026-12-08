@@ -16,7 +16,7 @@
     {
       "approvals_off": true,
       "bash_timeout_ms": 120000,
-      "build_commit": "8131f489e0b15c0b6cf042db3d063a3522e2efd0",
+      "build_commit": "ebdd7d9a315db46d8e151ed9179ba45aecc5fdde",
       "build_dirty": false,
       "compaction_persists": true,
       "fork_asks": "v4",
@@ -46,7 +46,6 @@
         "compaction_depth": "tail:400",
         "context_window": "none",
         "edit_requires_shown": "on",
-        "extraction_seat": "warm-model",
         "failed_turns_on_the_trunk": "kept",
         "fork_asks": "v4:bbaac02236b3146c",
         "fork_backlog": "queued:3",
@@ -57,7 +56,6 @@
         "fork_warrant": "one-per-gap-gated:read+scoping+evidence:3000-chars:2-per-step+trouble:cooldown-3-steps",
         "head_nonce": "off",
         "instruction_files": "on",
-        "interview_role": "user",
         "interview_routing_and_cadence": "per_class:during-turn",
         "interview_shadow": "shadow:open",
         "interview_shadow_offer": "chips",
@@ -94,7 +92,7 @@
       },
       "model": "scenario",
       "notes_in_the_ask": true,
-      "opened": 1796699450598,
+      "opened": 1796720387077,
       "opening_phase": "plan",
       "phase_document": {
         "digest": "c3c3afe17657994b1403ed749e7352bdf4ad1eb47c688b6e60bb0e122db95e8e",
