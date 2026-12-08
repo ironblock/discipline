@@ -4173,7 +4173,6 @@ mod tests {
             question: "what did the operator decide".to_owned(),
             view: None,
             trigger: None,
-            role: None,
             ask: None,
             hazard: None,
             cut: None,

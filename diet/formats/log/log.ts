@@ -685,7 +685,6 @@ export type ForkLine = {
   question: string;
   view?: string;
   trigger?: string;
-  role?: string;
   ask?: string;
   hazard?: string;
   after_meditation?: number;

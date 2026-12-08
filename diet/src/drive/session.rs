@@ -690,8 +690,6 @@ pub enum Event {
         /// What fired it under the interview cadence (#564): `turn_end`,
         /// or `call:<class>:<id>`.
         trigger: String,
-        /// The role it asked in (#599).
-        role: Role,
         /// Which ask of its set it sent (#595).
         ask: AskKind,
         /// The pinned dogma template it asked instead (#783), named on its
@@ -1406,9 +1404,6 @@ levers! {
     /// `last_turn`, or `last:N` for the last N turns.
     pub FORK_VIEW = "fork_view";
 
-    /// The regimen key for the role the interview asks in (#599).
-    pub INTERVIEW_ROLE = "interview_role";
-
     /// The set of asks an interview fork sends (#595), by its name in the dogma.
     /// Absent or unknown, the dogma's default set.
     pub FORK_ASKS = "fork_asks";
@@ -1662,10 +1657,6 @@ pub struct Interview {
     /// The regimen's phase graph (#563), read as the scripted drive reads
     /// it; empty when it declares none.
     pub phases: crate::meditation::phase::PhaseGraph,
-    /// The role a fork's interview question is asked in (#599): `user`, the
-    /// default, or `system` or `developer` where the served template
-    /// renders it (serve checks at start).
-    pub role: Role,
     /// The ask set its forks ask in (#595).
     pub asks: &'static crate::dogma::asks::AskSet,
     /// The set a tools-route audit asks in: t2 unless the regimen names t1.
@@ -2110,19 +2101,6 @@ fn viewed(trunk: &[Message], head: usize, view: ForkView) -> Vec<Message> {
     let head = head.min(trunk.len());
     let turns = crate::meditation::render::last_turns(&trunk[head..], n as usize);
     trunk[..head].iter().chain(turns).cloned().collect()
-}
-
-/// The interview role the regimen declares, leniently: `"system"` or
-/// `"developer"`, or else `user`.
-#[must_use]
-pub fn interview_role(regimen: &Regimen) -> Role {
-    match regimen.get(INTERVIEW_ROLE) {
-        Some(crate::formats::regimen::Value::String(word)) if word == "system" => Role::System,
-        Some(crate::formats::regimen::Value::String(word)) if word == "developer" => {
-            Role::Developer
-        }
-        _ => Role::User,
-    }
 }
 
 /// The priming paragraph a session under `regimen` opens with (#598): its
@@ -6775,7 +6753,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             question,
             view,
             trigger,
-            role,
             ask,
             pinned,
             displaces,
@@ -6806,8 +6783,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             // Absent is the whole trunk (#567).
             view: (*view != ForkView::Trunk).then(|| view.word()),
             trigger: Some(trigger.clone()),
-            // Absent is `user` (#599): a user-role fork's line is as before.
-            role: (*role != Role::User).then(|| role.tag().to_owned()),
             // A pinned template by its dogma name, lower case, as an
             // audit's is (#783).
             // The operator's own words as `operator-text` (#1038).
@@ -6839,7 +6814,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             question: question.clone(),
             view: None,
             trigger: None,
-            role: None,
             // The pinned ask it put, by its dogma name, lower case.
             ask: Some(template.name().to_lowercase()),
             hazard: None,
@@ -7369,9 +7343,6 @@ fn gap_line(gap: &IdleGap) -> log::Event {
 fn role_of(role: Role) -> log::Role {
     match role {
         Role::Tool => unreachable!("a head holds no tool result: `open` asserts it"),
-        Role::Developer => {
-            unreachable!("a head holds no developer message, a fork's ask alone: `open` asserts it")
-        }
         Role::System => log::Role::System,
         Role::User => log::Role::User,
         Role::Assistant => log::Role::Assistant,
@@ -14532,17 +14503,15 @@ fn margin(window: i128) -> i128 {
 
 /// That `messages` can open a session: a head is the trunk before any
 /// turn; a tool result answers a call made in one, and the log's head has
-/// no word for it or for a developer message (`role_of`).
+/// no word for it (`role_of`).
 ///
 /// # Panics
 ///
-/// When it holds either.
+/// When it holds one.
 fn a_head(messages: &[Message]) {
     assert!(
-        messages
-            .iter()
-            .all(|m| m.role != Role::Tool && m.role != Role::Developer),
-        "a session's head holds no tool result and no developer message"
+        messages.iter().all(|m| m.role != Role::Tool),
+        "a session's head holds no tool result"
     );
 }
 
@@ -14857,10 +14826,6 @@ fn fire_on<S>(
         offered,
         own_words,
     } = firing;
-    let role = state
-        .interview
-        .as_ref()
-        .map_or(Role::User, |interview| interview.role);
     let mut shape = shared.template.clone();
     let declared = state
         .interview
@@ -14884,7 +14849,7 @@ fn fire_on<S>(
         .and_then(|interview| interview.asks.operator_imperative())
         .filter(|_| why == log::Warrant::Operator && (own_words || pinned.is_some()));
     shape.messages.push(Message::new(
-        role,
+        Role::User,
         imperative.map_or_else(|| question.clone(), |line| format!("{line}\n{question}")),
     ));
     // Its tail: the regimen's, or the default (#826), clamped as the trunk's
@@ -14911,7 +14876,6 @@ fn fire_on<S>(
         trigger,
         ask,
         pinned,
-        role,
         displaces,
         cut,
         timing,
@@ -15813,15 +15777,14 @@ fn trunk_resident(state: &State) -> (u64, u64) {
     }
 }
 
-/// What a cut fork is asked and sized under (#782, #797): the interview's
-/// role, the view the regimen declared, the fork's tail, and whether the
-/// trunk's server shares a prefix's pages.
-fn cut_terms(state: &State, template: &RequestShape) -> (Role, Option<ForkView>, u32, bool) {
+/// What a cut fork is asked and sized under (#782, #797): the view the
+/// regimen declared, the fork's tail, and whether the trunk's server shares
+/// a prefix's pages.
+fn cut_terms(state: &State, template: &RequestShape) -> (Option<ForkView>, u32, bool) {
     state.interview.as_ref().map_or(
-        (Role::User, None, template.limits.max_output_tokens, false),
+        (None, template.limits.max_output_tokens, false),
         |interview| {
             (
-                interview.role,
                 interview.view,
                 fork_ceiling(interview.fork_tail, template.limits.max_output_tokens),
                 interview.prefix_pages == PrefixPages::Shared,
@@ -15872,7 +15835,7 @@ fn fit_beside(
 /// the pool less than the clamp's floor, the numbers on its `fork.settled`.
 #[allow(clippy::too_many_lines)]
 fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
-    let (role, declared, ceiling, sharing) = cut_terms(state, &shared.template);
+    let (declared, ceiling, sharing) = cut_terms(state, &shared.template);
     // Cut before a refill, its prefix is no longer the trunk's.
     let sharing = sharing && cut.epoch == state.refills;
     let mut shape = shared.template.clone();
@@ -15882,7 +15845,7 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
     let prefix = state.prompt_of(&shape);
     shape
         .messages
-        .push(Message::new(role, cut.firing.question.clone()));
+        .push(Message::new(Role::User, cut.firing.question.clone()));
     // Its prompt: its prefix is the trunk's, sized as the trunk's is; and
     // what the trunk holds of the server's pool.
     let prompt = state.prompt_of(&shape);
@@ -15929,7 +15892,6 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         trigger,
         ask,
         pinned,
-        role,
         displaces: false,
         cut: Some(line),
         timing: Timing::DuringTurn,
@@ -20617,7 +20579,6 @@ pub(in crate::drive) mod tests {
                 question: "what did you decide?".to_owned(),
                 view: ForkView::Last(2),
                 trigger: "turn_end".to_owned(),
-                role: Role::Developer,
                 ask: AskKind::Judgment,
                 pinned: None,
                 displaces: false,
@@ -21281,7 +21242,6 @@ pub(in crate::drive) mod tests {
                 question: "what did you decide?".to_owned(),
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
-                role: Some("developer".to_owned()),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -21459,7 +21419,6 @@ pub(in crate::drive) mod tests {
                 question: "audit the notes".to_owned(),
                 view: None,
                 trigger: None,
-                role: None,
                 ask: Some("audit_q_human".to_owned()),
                 hazard: None,
                 cut: None,
@@ -25897,7 +25856,6 @@ pub(in crate::drive) mod tests {
             delivery: log::ForkDelivery::Meditation,
             phases: crate::meditation::phase::PhaseGraph::none(),
             recall: super::super::archive::Recall::Off,
-            role: Role::User,
             view: None,
             cadence: Cadence::Gap,
             skip_self_recorded: false,
@@ -31168,55 +31126,6 @@ pub(in crate::drive) mod tests {
         assert_eq!(read("fork_asks = \"v4\"\n"), "v4");
         assert_eq!(read("fork_asks = \"no-such-set\"\n"), "v3");
         assert_eq!(read("fork_asks = 3\n"), "v3");
-    }
-
-    /// #599: a fork's ask goes in the interview's role, and its `fork` line
-    /// names a role but `user`; under `user` the line is as before.
-    #[test]
-    fn a_forks_ask_goes_in_the_interview_role_and_its_line_names_it() {
-        for role in [Role::User, Role::Developer] {
-            let mut interview = interviewing(&[log::Warrant::Scoping]);
-            interview.role = role;
-            let session = Session::open_with(
-                Canned::new([deltas(&[SCOPED]), deltas(&[DECIDED])]),
-                template(),
-                None,
-                None,
-                None,
-                Some(interview),
-            );
-            session
-                .ask_marked("what are we building?", None, true)
-                .expect("accepted");
-            wait_until(&session, "the fork to settle", |log| {
-                settled(log) && !fork_outcomes(log).is_empty()
-            });
-            let sent = session.shared.transport.sent();
-            let ask = sent
-                .last()
-                .and_then(|fork| fork.messages.last())
-                .expect("the fork's ask");
-            assert_eq!(ask.role, role);
-            let lines = whole_log(&session);
-            let named = lines.iter().find_map(|line| match &line.event {
-                log::Event::Fork { role, .. } => Some(role.clone()),
-                _ => None,
-            });
-            assert_eq!(
-                named.expect("a fork line"),
-                (role != Role::User).then(|| role.tag().to_owned())
-            );
-        }
-    }
-
-    /// #599: the role is read leniently, `user` by default.
-    #[test]
-    fn the_interview_role_is_read_leniently() {
-        let read = |text: &str| interview_role(&regimen::parse(text).expect("a regimen"));
-        assert_eq!(read(""), Role::User);
-        assert_eq!(read("interview_role = \"system\"\n"), Role::System);
-        assert_eq!(read("interview_role = \"developer\"\n"), Role::Developer);
-        assert_eq!(read("interview_role = \"assistant\"\n"), Role::User);
     }
 
     /// A session whose first scoping turn records three trunk decisions,

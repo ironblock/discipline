@@ -896,7 +896,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("fork_input_view".to_owned(), fork_input_view_lever(regimen)),
         ("fork_asks".to_owned(), fork_asks_lever(regimen)),
         ("fork_delivery_site".to_owned(), "tail".to_owned()),
-        ("interview_role".to_owned(), interview_role_lever(regimen)),
         ("step_and_output_limits".to_owned(), limits),
         ("failed_turns_on_the_trunk".to_owned(), "kept".to_owned()),
         ("subagent".to_owned(), "harness".to_owned()),
@@ -1087,13 +1086,6 @@ fn call_hook_lever(regimen: &Regimen, lever: &crate::drive::call_hook::HookLever
         Ok(Some(_)) => (lever.word)(regimen).map_or_else(|_| UNDECLARED.to_owned(), str::to_owned),
         _ => UNDECLARED.to_owned(),
     }
-}
-
-/// The interview role lever's word (#599): the role the regimen asks in.
-fn interview_role_lever(regimen: &Regimen) -> String {
-    crate::drive::session::interview_role(regimen)
-        .tag()
-        .to_owned()
 }
 
 /// The self-capture lever's word (#609): `off`, or

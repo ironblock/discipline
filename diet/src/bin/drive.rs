@@ -1215,32 +1215,6 @@ fn serve(args: &[String]) -> ExitCode {
             Err(why) => return fail(EXIT_INPUT, &why),
         }
     }
-    // The interview's role (#599): a role but `user` runs only where the
-    // served template renders it, refused before anything binds.
-    if let Some(role) = interview
-        .as_ref()
-        .map(|interview| interview.role)
-        .filter(|role| *role != diet::client::shape::Role::User)
-    {
-        let template = confirmed
-            .as_ref()
-            .and_then(|confirmed| confirmed.template.as_deref());
-        let refused = template.map_or_else(
-            || {
-                Err(format!(
-                    "the server reports no chat template, so a `{}` interview ask cannot be confirmed to render",
-                    role.tag()
-                ))
-            },
-            |template| diet::drive::template_roles::renders(template, role.tag()),
-        );
-        if let Err(why) = refused {
-            return fail(
-                EXIT_INPUT,
-                &format!("`interview_role = \"{}\"`: {why}", role.tag()),
-            );
-        }
-    }
     shape.limits.context_window = window.map(|(tokens, _)| tokens);
     if let Some(levers) = read_at_start.as_mut().map(|read| &mut read.levers) {
         levers
@@ -1905,7 +1879,6 @@ fn serving_interview(
             // #611: off unless declared.
             skip_self_recorded: session::interview_skip_self_recorded(&read),
             mechanical_capture: mechanical,
-            role: session::interview_role(&read),
             // #612: whether the model may prune its tool results; off unless
             // declared.
             prune: diet::drive::prune::of(&read),
@@ -2674,9 +2647,6 @@ struct Confirmed {
     warmed: Warmed,
     /// Its context window, and where that was read (#588).
     window: Option<(u64, &'static str)>,
-    /// The chat template it reports rendering with (#599), when it reports
-    /// one.
-    template: Option<String>,
 }
 
 /// What the start confirms of substrate `id`'s server beyond its engine
@@ -2708,7 +2678,6 @@ fn confirmations(
             fields: Vec::new(),
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
         });
     }
     // The window each request's output cap is clamped to (#588).
@@ -2721,7 +2690,6 @@ fn confirmations(
             fields,
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
         });
     }
     let engine = Engine::of(&identity);
@@ -2752,9 +2720,6 @@ fn confirmations(
             Warmed::ByServe
         },
         window,
-        template: report
-            .as_ref()
-            .and_then(|report| served::template_of(engine, report)),
     })
 }
 

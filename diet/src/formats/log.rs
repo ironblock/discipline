@@ -2039,9 +2039,6 @@ pub enum Event {
         /// id. A gap may hold several forks that carry one, each after the
         /// last settled; absent (a log before #564), the gap's only fork.
         trigger: Option<String>,
-        /// The role it was asked in (v7, #599): `system` or `developer`;
-        /// absent is `user`.
-        role: Option<String>,
         /// Which ask of its set it sent (v7, #595): the router kind's tag;
         /// a pinned template's name, lower case (#783); or, from v37,
         /// `operator-text` for the operator's own words (#1038).
@@ -5404,7 +5401,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             question: fields.string("question")?,
             view: fields.optional_string("view")?,
             trigger: fields.optional_string("trigger")?,
-            role: fields.optional_string("role")?,
             ask: fields.optional_string("ask")?,
             hazard: fields.optional_string("hazard")?,
             after_meditation: fields.optional_count("after_meditation")?,
@@ -7923,7 +7919,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must_v5("question", Text),
                 may_v7("view", Text),
                 may_v7("trigger", Text),
-                may_v7("role", Text),
                 may_v7("ask", Text),
                 may_v7("hazard", Text),
                 may_v7("after_meditation", Count),
@@ -9233,7 +9228,6 @@ fn to_value(line: &Line) -> Value {
             question,
             view,
             trigger,
-            role,
             ask,
             hazard,
             after_meditation,
@@ -9257,9 +9251,6 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(trigger) = trigger {
                 put("trigger", text(trigger));
-            }
-            if let Some(role) = role {
-                put("role", text(role));
             }
             if let Some(ask) = ask {
                 put("ask", text(ask));
@@ -11787,7 +11778,6 @@ mod tests {
                 question: "what did the operator decide".to_owned(),
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
-                role: Some("developer".to_owned()),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -12167,7 +12157,6 @@ mod tests {
                 question: "what did the read find".to_owned(),
                 view: None,
                 trigger: Some("operator".to_owned()),
-                role: None,
                 ask: Some("finding".to_owned()),
                 hazard: None,
                 cut: None,

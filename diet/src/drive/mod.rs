@@ -128,7 +128,6 @@ pub mod shown;
 pub mod shown_files;
 pub mod standard;
 pub mod table;
-pub mod template_roles;
 pub mod tool_loop;
 pub mod warrants;
 
