@@ -740,7 +740,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
     let delivery = crate::drive::session::fork_delivery(regimen)
         .map_or_else(|_| undeclared(), |delivery| delivery.tag().to_owned());
     let text_fallback = text_fallback_lever(regimen);
-    let pruning = crate::drive::prune::lever(regimen);
     let mut levers = BTreeMap::from([
         ("compaction_depth".to_owned(), depth),
         ("meditation_trigger".to_owned(), triggers),
@@ -897,7 +896,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("step_and_output_limits".to_owned(), limits),
         ("failed_turns_on_the_trunk".to_owned(), "kept".to_owned()),
         ("subagent".to_owned(), "harness".to_owned()),
-        ("model_pruning".to_owned(), pruning),
     ]);
     // Each call hook's lever, by its own word ([`crate::drive::call_hook`]).
     for lever in crate::drive::call_hook::HOOKS {

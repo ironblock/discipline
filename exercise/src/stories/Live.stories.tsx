@@ -16,7 +16,6 @@ import selfCapturePatch from '../../../diet/formats/log/fixtures/valid/a-v7-self
 import keptFromAsk from '../../../diet/formats/log/fixtures/valid/a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl?raw';
 import overflowInferred from '../../../diet/formats/log/fixtures/valid/a-v7-overflow-told-from-the-prompts-size.jsonl?raw';
 import windowMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-window-seam-under-the-turn-it-makes-fit.jsonl?raw';
-import pruneMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-prune-applied-at-the-turns-seam.jsonl?raw';
 import poolRefused from '../../../diet/formats/log/fixtures/valid/a-v7-fork-refused-for-the-pool-and-one-that-may-displace-the-trunk-cache.jsonl?raw';
 import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import triggeredForks from '../../../diet/formats/log/fixtures/valid/a-v7-gap-with-two-triggered-forks.jsonl?raw';
@@ -690,20 +689,6 @@ export const ServedWindowMeditation: Story = {
       n.classList.contains('ex-meditation') ? 'meditation' : (n as HTMLElement).dataset['tone'],
     );
     await expect(order.slice(-3)).toEqual(['user', 'meditation', 'assistant']);
-  },
-};
-
-/** `?drive`, log v7 (#630): the model prunes a call's output, and the meditation replaces it with its pointer. */
-export const ServedPrunedOutput: Story = {
-  name: '?drive: a pruned output, replaced by its pointer at the meditation',
-  args: { drive: true, web: serving(pruneMeditation) },
-  play: async ({ canvasElement }) => {
-    const mark = await waitFor(async () => {
-      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk .ex-pruned');
-      await expect(found).not.toBeNull();
-      return found!;
-    });
-    await expect(mark.textContent).toBe('pruned by the model (14 B) · replaced by its pointer at the meditation');
   },
 };
 

@@ -624,9 +624,6 @@ vocabulary! {
         MeditationHeld => "meditation.held",
         /// A model's patch refused: its target is the operator's (v7, #150).
         PatchRefused => "patch.refused",
-        /// A tool result the model pruned, replaced at a later meditation (v7,
-        /// #612).
-        Pruned => "pruned",
         /// A tool result the operator wrapped, replaced on the trunk at the
         /// next trunk request (v35, #1030).
         Wrapped => "wrapped",
@@ -865,9 +862,6 @@ vocabulary! {
         /// window with room for its output (v7, #617): the automatic meditation,
         /// checked before every trunk request, between a turn's steps too.
         Window => "window",
-        /// The model pruned a tool result, applied as its turn settled (v7,
-        /// #612).
-        Prune => "prune",
     }
 }
 
@@ -2393,21 +2387,6 @@ pub enum Event {
         /// The note as sent.
         text: String,
     },
-    /// A tool result the model pruned (v7, #612), logged when the tool
-    /// answered: a later meditation carries `text` in its place.
-    Pruned {
-        /// The turn the prune was called in.
-        turn: u32,
-        /// The id of the call whose result it pruned.
-        call: String,
-        /// The sha256 of that result's whole, as saved.
-        sha256: String,
-        /// The bytes of the result the trunk carried, which the meditation
-        /// removes.
-        bytes: u64,
-        /// The reference line the meditation carries in its place (#596).
-        text: String,
-    },
     /// The operator's wrap of a tool result, accepted (v35, #1030): applied
     /// at the next trunk request, when a `wrapped` line says so, or never.
     WrapAccepted {
@@ -2661,9 +2640,6 @@ pub enum Event {
         /// with an output cap of one, so the next ask finds its prefix
         /// cached. Absent when none was sent, or it was cancelled or failed.
         warm: Option<Timings>,
-        /// The calls whose results the model pruned that this meditation replaced
-        /// with their `pruned` lines' text (v7, #612).
-        pruned: Option<Vec<String>>,
         /// The operator's edits and flags this meditation carried (v7, #150).
         operator_changes: Option<Vec<OperatorChange>>,
         /// Of those, the entries the model's answer did not address (v7,
@@ -5727,13 +5703,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             prefix_after: fields.digest("prefix_after")?,
             tail_tokens: fields.count("tail_tokens")?,
         },
-        Kind::Pruned => Event::Pruned {
-            turn: fields.turn("turn")?,
-            call: fields.string("call")?,
-            sha256: fields.digest("sha256")?,
-            bytes: fields.count("bytes")?,
-            text: fields.string("text")?,
-        },
         Kind::Flag => Event::Flag {
             turn: fields.turn("turn")?,
             entry: fields.string("entry")?,
@@ -5827,7 +5796,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             carried_output_bytes: fields.optional_count("carried_output_bytes")?,
             background: fields.optional_string("background")?,
             placement: fields.optional_tag("placement", RenderPlacement::from_tag)?,
-            pruned: fields.optional_strings("pruned")?,
             operator_changes: match object.get("operator_changes") {
                 None => None,
                 Some(_) => Some(fields.operator_changes("operator_changes")?),
@@ -7445,7 +7413,6 @@ pub fn introduced(kind: Kind) -> i64 {
         | Kind::Flag
         | Kind::MeditationHeld
         | Kind::PatchRefused
-        | Kind::Pruned
         | Kind::PhaseRuled
         | Kind::TangentOpen
         | Kind::TangentClose
@@ -7660,11 +7627,6 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         return 7;
     }
     if tags == Tags::ApprovalScope && ApprovalScope::from_tag(tag) == Some(ApprovalScope::Off) {
-        return 7;
-    }
-    if tags == Tags::MeditationReason
-        && MeditationReason::from_tag(tag) == Some(MeditationReason::Prune)
-    {
         return 7;
     }
     let capped =
@@ -8123,7 +8085,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("window", Count),
                 may_v15("native_reserve", Count),
                 may_v15("fork_room", Count),
-                may_v7("pruned", Holds::Strings),
                 may_v7("operator_changes", Holds::OperatorChanges),
                 may_v7("unaddressed", Holds::Strings),
                 may_v7("newest_turn_tokens", Count),
@@ -8214,16 +8175,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("from", Text),
                 must_v7("to", Text),
                 may_v8("phase_document", Holds::PhaseDocument),
-            ];
-            F
-        }
-        Kind::Pruned => {
-            const F: &[Field] = &[
-                must_v7("turn", Count),
-                must_v7("call", Text),
-                must_v7("sha256", Holds::Digest),
-                must_v7("bytes", Count),
-                must_v7("text", Text),
             ];
             F
         }
@@ -9577,7 +9528,6 @@ fn to_value(line: &Line) -> Value {
             placement,
             render_budget,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             newest_turn_tokens,
@@ -9671,12 +9621,6 @@ fn to_value(line: &Line) -> Value {
                 if let Some(line) = budget.window_line {
                     put("render_window_line", count(line));
                 }
-            }
-            if let Some(calls) = pruned {
-                put(
-                    "pruned",
-                    Value::Array(calls.iter().map(|call| text(call)).collect()),
-                );
             }
             if let Some(changes) = operator_changes {
                 put(
@@ -10032,20 +9976,6 @@ fn to_value(line: &Line) -> Value {
             }
             put("to", text(to));
             Kind::PhaseRuled
-        }
-        Event::Pruned {
-            turn,
-            call,
-            sha256,
-            bytes,
-            text: line,
-        } => {
-            put("turn", count(u64::from(*turn)));
-            put("call", text(call));
-            put("sha256", text(sha256));
-            put("bytes", count(*bytes));
-            put("text", text(line));
-            Kind::Pruned
         }
     };
     put("kind", text(kind.tag()));
@@ -12702,8 +12632,8 @@ mod tests {
                     }
                     // A stream's text comes with its byte count: added alone,
                     // it is that pairing's refusal, not an exclusivity -- met
-                    // by a call that ran no command (#612's `prune_output`,
-                    // the standard tools), which writes `shown` and no stream.
+                    // by a call that ran no command (the standard tools),
+                    // which writes `shown` and no stream.
                     if kind == Kind::ToolCall && ["stdout", "stderr"].contains(absent) {
                         continue;
                     }
@@ -13588,7 +13518,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused pruned wrapped wrap.accepted operator.note fork.queued phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -13637,7 +13567,7 @@ mod tests {
         );
         assert_eq!(
             tags(MeditationReason::ALL.iter().map(|it| it.tag()).collect()),
-            "operator phase budget cadence window prune"
+            "operator phase budget cadence window"
         );
     }
 

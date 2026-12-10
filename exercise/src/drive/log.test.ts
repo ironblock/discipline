@@ -69,18 +69,6 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(memory.find((entry) => entry.id === 'd1')?.state).toBe('superseded');
   });
 
-  it('carries a prune on the turn that made it (v7, #612)', () => {
-    const file = 'a-v7-prune-applied-at-the-turns-seam.jsonl';
-    const line = logOf(file).find((l) => l.kind === 'pruned');
-    const user = fold(logOf(file))
-      .eras.flatMap((era) => era.nodes)
-      .find((n) => n.kind === 'user');
-    expect(line?.kind).toBe('pruned');
-    expect(user?.kind === 'user' && user.pruned).toEqual(
-      line?.kind === 'pruned' ? [{ call: line.call, bytes: line.bytes, text: line.text }] : undefined,
-    );
-  });
-
   it("opens a second era at a served meditation (v6, #493): its system prompt is the head's and the render, and it says what it carried", () => {
     const file = 'a-v6-seam-the-operator-declared.jsonl';
     const line = logOf(file).find((l) => l.kind === 'meditation');
@@ -263,7 +251,7 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.lane])).toEqual([['r3/call-1/fact', 'The parser drops blank lines before it tokenizes.', 'live', 'self-capture']]);
   });
 
-  it('folds an overflow with its sizes and who told it, a window meditation with its size, a pruned call’s replacement, and a fork refused for the pool (#628, #633, #630, #637)', () => {
+  it('folds an overflow with its sizes and who told it, a window meditation with its size, and a fork refused for the pool (#628, #633, #637)', () => {
     const answerOf = (file: string) => fold(logOf(file)).eras.flatMap((e) => e.nodes).find((n) => n.kind === 'assistant');
     const inferred = answerOf('a-v7-overflow-told-from-the-prompts-size.jsonl');
     expect(inferred?.kind === 'assistant' && inferred.failure?.overflow).toEqual({ promptTokens: 161840, window: 163840, inferred: true });
@@ -272,8 +260,6 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(reported?.kind === 'assistant' && reported.failure?.overflow).toBeUndefined();
     const windowed = fold(logOf('a-v7-window-seam-under-the-turn-it-makes-fit.jsonl'));
     expect(windowed.eras[1]?.meditation).toMatchObject({ reason: 'window', size: { promptTokens: 150000, window: 163840 } });
-    const pruned = fold(logOf('a-v7-prune-applied-at-the-turns-seam.jsonl')).eras[0]?.nodes.find((n) => n.kind === 'tool' && n.tool === 'bash');
-    expect(pruned?.kind === 'tool' && pruned.pruned).toEqual({ bytes: 14, replaced: true });
     const [refused] = [...fold(logOf('a-v7-fork-refused-for-the-pool-and-one-that-may-displace-the-trunk-cache.jsonl')).branches.values()].flat();
     expect([refused?.outcome, refused?.refused, refused?.hazard]).toEqual(['refused', 'pool', 'may-displace-trunk-cache']);
   });

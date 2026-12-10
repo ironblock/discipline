@@ -1099,14 +1099,9 @@ struct Walk<'a> {
     /// The forks whose head is the trunk's own (#157): a whole-trunk view,
     /// on the trunk's server -- what [`Walk::side_head_change`] can rebuild.
     whole_trunk_forks: BTreeSet<u64>,
-    /// Each call's latest `tool_call` line, by its id: its row and what the
-    /// trunk carried as its result (#612).
-    calls: BTreeMap<String, (u64, Option<String>)>,
     /// Each `tool_call` line, by its `seq`: the call's id and what the trunk
     /// carried as its result -- what an operator's wrap names (#1030).
     call_lines: BTreeMap<u64, (String, Option<String>)>,
-    /// The results the model pruned (#612), in the order it pruned them.
-    pruned: Vec<Pruned>,
     /// Each fork's call, by its request's `seq`, and what its responses'
     /// usage counted: cache reads over whole prompts (#555).
     fork_calls: BTreeMap<u64, u64>,
@@ -1221,7 +1216,6 @@ fn tools_of(
                 Ok(crate::dogma::refutation::definition())
             } else if let Some(tool) = super::standard::definitions()
                 .into_iter()
-                .chain([super::prune::definition()])
                 .find(|tool| tool.name == *name)
             {
                 Ok(tool)
@@ -1270,26 +1264,6 @@ fn earlier_bash(tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
     let mut earlier = tools.to_vec();
     earlier[at] = super::tool_loop::bash_tool_before_its_description();
     Some(earlier)
-}
-
-/// A result the model pruned (#612), as its `pruned` line names it.
-#[derive(Debug, Clone)]
-struct Pruned {
-    call: String,
-    shown: String,
-    text: String,
-    output: record::PrunedOutput,
-    applied: bool,
-}
-
-impl Pruned {
-    /// Whether `message` is the result it prunes, as the trunk carried it
-    /// or as a meditation already replaced it: the session's own test.
-    fn is(&self, message: &Message) -> bool {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(self.call.as_str())
-            && (message.content == self.shown || message.content == self.text)
-    }
 }
 
 impl<'a> Walk<'a> {
@@ -1355,9 +1329,7 @@ impl<'a> Walk<'a> {
             side_heads: BTreeMap::new(),
             warm_pending: None,
             whole_trunk_forks: BTreeSet::new(),
-            calls: BTreeMap::new(),
             call_lines: BTreeMap::new(),
-            pruned: Vec::new(),
             fork_calls: BTreeMap::new(),
             fork_cache: BTreeMap::new(),
         }
@@ -1506,9 +1478,6 @@ impl<'a> Walk<'a> {
             self.phase = Some(phase_named(document));
         }
         match &line.event {
-            // A prune (v7, #612): applied to the trunk by the meditation that
-            // lists its call, as the session applies it.
-            Line::Pruned { .. } => self.pruned_line(line),
             // The operator's wrap (#1030): no row; the trunk it rebuilds the
             // next head from carries it.
             Line::Wrapped { .. } => {
@@ -1852,8 +1821,6 @@ impl<'a> Walk<'a> {
         });
     }
 
-    /// A `pruned` line (#612), kept until the meditation that lists its call: the
-    /// pruned call's row and what the trunk carried as its result.
     /// An operator's wrap (#1030): the result it names, replaced by its text
     /// wherever the rebuilt trunk carries it -- the trunk, a running turn's
     /// steps, the steps a window meditation compacted -- as the session
@@ -1887,34 +1854,6 @@ impl<'a> Walk<'a> {
         if let Some(tangent) = self.tangent_trunk.as_mut() {
             tangent.iter_mut().for_each(wrapped);
         }
-        if let Some((_, carried)) = self.calls.get_mut(&id) {
-            *carried = Some(text.clone());
-        }
-    }
-
-    fn pruned_line(&mut self, line: &log::Line) {
-        let Line::Pruned {
-            call,
-            sha256,
-            bytes,
-            text,
-            ..
-        } = &line.event
-        else {
-            return;
-        };
-        let (row, shown) = self.calls.get(call).cloned().unwrap_or_default();
-        self.pruned.push(Pruned {
-            call: call.clone(),
-            shown: shown.unwrap_or_default(),
-            text: text.clone(),
-            output: record::PrunedOutput {
-                tool_call: format!("t/{row}"),
-                sha256: sha256.clone(),
-                bytes: *bytes,
-            },
-            applied: false,
-        });
     }
 
     /// A meditation's row, `s/<seq>`, at the turn it follows, and the trunk
@@ -1933,7 +1872,6 @@ impl<'a> Walk<'a> {
             background,
             placement,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             phase_document,
@@ -1983,26 +1921,7 @@ impl<'a> Walk<'a> {
             .trunk
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
-        let mut kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
-        // The prunes this meditation applied (#612), then each pruned result in
-        // the kept tail replaced by its line, as the session replaces it.
-        let mut applied = Vec::new();
-        for call in pruned.iter().flatten() {
-            if let Some(prune) = self
-                .pruned
-                .iter_mut()
-                .find(|prune| !prune.applied && prune.call == *call)
-            {
-                prune.applied = true;
-                applied.push(prune.output.clone());
-            }
-        }
-        for message in &mut kept {
-            if let Some(prune) = self.pruned.iter().find(|prune| prune.is(message)) {
-                message.content.clone_from(&prune.text);
-                message.images.clear();
-            }
-        }
+        let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
         let carried_turns = kept
             .iter()
             .filter(|message| message.role == Role::User)
@@ -2076,7 +1995,6 @@ impl<'a> Walk<'a> {
             // An automatic meditation names the prompt that fired it (#617).
             prompt_tokens: fired.map(|fired| fired.prompt_tokens),
             window: fired.map(|fired| fired.window),
-            pruned: (!applied.is_empty()).then_some(applied),
             // The operator's changes it carried, and those left unaddressed
             // (#150), as its line says.
             operator_changes,
@@ -2561,7 +2479,6 @@ impl<'a> Walk<'a> {
             return;
         }
         if let Line::ToolCall { id, shown, .. } = &line.event {
-            self.calls.insert(id.clone(), (line.seq, shown.clone()));
             self.call_lines
                 .insert(line.seq, (id.clone(), shown.clone()));
         }
@@ -3237,7 +3154,6 @@ mod tests {
             placement: None,
             render_budget: None,
             fired: None,
-            pruned: None,
             warm: None,
             turn_steps: None,
             audit_notes: None,
@@ -3301,7 +3217,6 @@ mod tests {
             placement: None,
             render_budget: None,
             fired: None,
-            pruned: None,
             warm: None,
             turn_steps: None,
             audit_notes: None,
@@ -4006,42 +3921,6 @@ mod tests {
                 ("trouble".to_owned(), count(1, 0)),
             ])))
         );
-    }
-
-    /// #612: a meditation that applied a prune names it on its row -- the pruned
-    /// call's row, its whole's sha256, the bytes it removed -- and the
-    /// projection reads the log's own fixture to say so.
-    #[test]
-    fn a_meditation_row_names_each_prune_it_applied() {
-        let text = include_str!(
-            "../../formats/log/fixtures/valid/a-v7-prune-applied-at-the-turns-seam.jsonl"
-        );
-        let lines = log::parse(text).expect("the fixture reads");
-        let projected =
-            project(&lines, &regime(), Some(Engine::Commit("e7051ef"))).expect("projected");
-        let rows: Vec<_> = projected
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Meditation { pruned, .. } => Some(pruned.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            [Some(vec![record::PrunedOutput {
-                tool_call: "t/6".to_owned(),
-                sha256: crate::digest::sha256_hex(b"line 1\nline 2\n"),
-                bytes: 14,
-            }])],
-            "{:#?}",
-            projected.unspellable
-        );
-        let tool = projected.events.iter().any(|event| {
-            matches!(event, Event::ToolCall { id, tool, .. } if id == "t/6" && tool == "bash")
-        });
-        assert!(tool, "the row it names is the pruned call's");
-        validates(&projected);
     }
 
     /// #1144's review: a warm head's row is put in its request's place when

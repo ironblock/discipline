@@ -360,8 +360,6 @@ export type ForkQueued = V0.ForkQueuedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
-/** A tool result the model pruned, replaced at a later meditation (v7, `prune_output`, #612). */
-export type Pruned = V0.PrunedLine;
 /** A hosted API's 429 or 529, retried before its next attempt (v13, #555). Folded, not yet drawn. */
 export type RequestRetried = V0.RequestRetriedLine;
 /** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
@@ -401,7 +399,6 @@ export type LogLine =
   | Capture
   | TangentOpen
   | TangentClose
-  | Pruned
   | BackgroundEnded
   | Notice
   | TimeoutNear

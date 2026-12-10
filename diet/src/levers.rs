@@ -68,7 +68,6 @@ pub const GROUPS: &[&[Lever]] = &[
     crate::drive::edit_requires_shown::LEVERS,
     crate::drive::hosted::LEVERS,
     crate::drive::instructions::LEVERS,
-    crate::drive::prune::LEVERS,
     crate::drive::regimen::LEVERS,
     crate::drive::scenario::LEVERS,
     crate::drive::served::LEVERS,

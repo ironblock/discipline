@@ -176,7 +176,6 @@ export const meditationReasonOf = registry<MeditationReason>({
   cadence: { label: 'cadence', level: 'quiet' },
   budget: { label: 'over budget', level: 'warn' },
   window: { label: 'the window', level: 'warn' },
-  prune: { label: 'the model pruned output', level: 'quiet' },
 });
 
 /** A hazard a fork was sent knowing (#637). */

@@ -77,11 +77,6 @@ export interface UserNode extends Provenance {
    * was sent at the tail of the turn's first request. Folded, not yet drawn.
    */
   readonly noticed?: string;
-  /**
-   * The tool results the model pruned in this turn (log v7's `pruned`, #612): each call, the bytes a later meditation
-   * removes, and the reference line it carries instead. Folded, not yet drawn.
-   */
-  readonly pruned?: readonly { readonly call: string; readonly bytes: number; readonly text: string }[];
   /** Self-capture's reminder after this ask (log v7's `reminded`, #619): a note the model was sent, the harness's words. */
   readonly reminded?: string;
   /** A phase's ground rules on this ask (log v8's `phase.noted`, #787): the phase entered with no meditation, first among the notes. */
@@ -259,8 +254,6 @@ export interface ToolNode extends Provenance {
   readonly capture?: { readonly outcome: string; readonly entries: readonly string[]; readonly why?: string };
   /** The background job it started (the call's `background`, #614), and how the job ended once it has (`background.ended`). */
   readonly background?: { readonly job: string; readonly status?: string; readonly exit?: number };
-  /** The model pruned its output (log v7's `pruned`, #630): the bytes, and whether a meditation has since replaced it by its pointer. */
-  readonly pruned?: { readonly bytes: number; readonly replaced: boolean };
   /**
    * The operator wrapped it (log v35, #1030): the span the trunk carries in its place from the turn named on, the bytes
    * before and after, and the tokens from it to the trunk's end, prefilled again.
@@ -757,12 +750,9 @@ export function fold(written: readonly LogLine[]): Session {
   // Each shadow's trunk request, by its line (#1031): where its answer is folded.
   const shadowAt = new Map<number, number>();
   const offered = start.levers?.['interview_shadow_offer'] === 'chips';
-  const prunes = new Map<number, LineOf<'pruned'>[]>();
   // The operator's wraps (#1030), by the `tool_call` line each replaced.
   const wraps = new Map<number, LineOf<'wrapped'>>();
   const wrapsAccepted = new Set<number>();
-  // The calls whose output a meditation replaced by its pointer (#630): every meditation's `pruned`.
-  const replacedByMeditation = new Set<string>();
   const reminders = new Map<number, LineOf<'reminded'>>();
   const phaseNotes = new Map<number, LineOf<'phase.noted'>>();
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
@@ -1089,9 +1079,6 @@ export function fold(written: readonly LogLine[]): Session {
       case 'meditation.held':
         held = { atTurn: e.at_turn, reason: e.reason, unaddressed: e.unaddressed };
         break;
-      case 'pruned':
-        prunes.set(e.turn, [...(prunes.get(e.turn) ?? []), e]);
-        break;
       // The operator's wrap (#1030): onto the call whose result it replaced.
       case 'wrapped':
         wraps.set(e.call, e);
@@ -1166,7 +1153,6 @@ export function fold(written: readonly LogLine[]): Session {
         break;
       case 'meditation': {
         held = undefined;
-        for (const call of e.pruned ?? []) replacedByMeditation.add(call);
         if (e.phase) {
           phase = e.phase.to;
           answered = stillSaid(answered, e.phase.to);
@@ -1325,9 +1311,6 @@ export function fold(written: readonly LogLine[]): Session {
               ? { recalled: { recall: recalls.get(slot.turn)!.recall, text: recalls.get(slot.turn)!.text } }
               : {}),
             ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.text } : {}),
-            ...(prunes.has(slot.turn)
-              ? { pruned: prunes.get(slot.turn)!.map(({ call, bytes, text }) => ({ call, bytes, text })) }
-              : {}),
             ...(reminders.has(slot.turn) ? { reminded: reminders.get(slot.turn)!.text } : {}),
             ...(phaseNotes.has(slot.turn) ? { phaseNoted: phaseNotes.get(slot.turn)!.text } : {}),
             ...provenance(ask, first?.response),
@@ -1386,11 +1369,6 @@ export function fold(written: readonly LogLine[]): Session {
                   ...(line.stderr ? { stderr: line.stderr } : {}),
                   ...(rulings.has(slot.call) ? { ruled: { choice: rulings.get(slot.call)!.choice, to: rulings.get(slot.call)!.to } } : {}),
                   ...(line.reason !== undefined ? { refusal: line.reason } : {}),
-                  ...(() => {
-                    // A prune names its call by id within its turn: an id may recur in another turn (#733).
-                    const cut = (prunes.get(line.turn) ?? []).find((p) => p.call === line.id);
-                    return cut ? { pruned: { bytes: cut.bytes, replaced: replacedByMeditation.has(line.id) } } : {};
-                  })(),
                   ...(() => {
                     const wrap = wraps.get(line.seq);
                     if (wrap) return { wrapped: { text: wrap.text, turn: wrap.turn, bytesBefore: wrap.bytes_before, bytesAfter: wrap.bytes_after, tailTokens: wrap.tail_tokens } };

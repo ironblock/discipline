@@ -988,15 +988,6 @@ fn serve(args: &[String]) -> ExitCode {
         Err((code, why)) => return fail(code, &why),
     };
     let runs_commands = tools.is_some();
-    // A prune has nothing to prune in a session that runs no tools (#612).
-    if tools.is_none() && interview.as_ref().is_some_and(|i| i.prune.is_some()) {
-        return fail(
-            EXIT_INPUT,
-            "`model_pruning = \"on\"` needs a session that runs commands: it prunes tool \
-             results, and this one makes no tool calls (give it `--worktree` and \
-             `allowed_commands`)",
-        );
-    }
     // What an ask's named PNGs are checked against and copied to (#372):
     // the policy the commands run under, or the regimen's when it runs
     // none, and the recording's directory.
@@ -1546,19 +1537,11 @@ fn served_session(
 ) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
     // A session that runs commands declares its surface's tools (#557):
-    // `bash` alone, or `bash` and the standard set; then `prune_output`
-    // when the regimen offers it (#612).
+    // `bash` alone, or `bash` and the standard set.
     if let Some(tools) = tools.as_ref() {
         shape.tools = tools
             .surface
             .tools_timed(tools.background, tools.timeout_ms);
-        if declared
-            .1
-            .as_ref()
-            .is_some_and(|interview| interview.prune.is_some())
-        {
-            shape.tools.push(diet::drive::prune::definition());
-        }
     }
     // Self-capture's tools after them (#609), from the first request and
     // never changed; with self-capture off the tools are as they were.
@@ -1801,17 +1784,6 @@ fn serving_interview(
     // to, in a set written for them, and where self-capture declares them.
     let capture = session::capture_modality(&read).map_err(|why| format!("{path}: {why}"))?;
     let asks = session::fork_asks(&read);
-    if rules.is_empty()
-        && self_capture.is_none()
-        && !mechanical
-        && diet::drive::prune::of(&read).is_some()
-    {
-        return Err(format!(
-            "{path} declares `model_pruning = \"on\"` and neither an `interview_warrant` nor \
-             self-capture: nothing fills working memory, so no meditation could ever replace a \
-             pruned result"
-        ));
-    }
     // #150's gate: a tools-route audit marks nothing (its pinned words
     // carry no markers), so under `refuse` every meditation with a change would
     // hold.
@@ -1870,9 +1842,6 @@ fn serving_interview(
             // #611: off unless declared.
             skip_self_recorded: session::interview_skip_self_recorded(&read),
             mechanical_capture: mechanical,
-            // #612: whether the model may prune its tool results; off unless
-            // declared.
-            prune: diet::drive::prune::of(&read),
             // #406: a fork's tail is 8,192, or the output cap if less (#826).
             fork_tail: None,
             timing,

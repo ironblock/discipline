@@ -801,8 +801,6 @@ pub enum Event {
         render_budget: Option<log::RenderBudget>,
         /// The prompt that fired it and the window, on a `window` meditation (#617).
         fired: Option<log::MeditationFired>,
-        /// The calls whose pruned results it replaced (#612), when any.
-        pruned: Option<Vec<String>>,
         /// The operator's edits and flags it carried (#150), when any.
         operator_changes: Option<Vec<log::OperatorChange>>,
         /// Of those, the entries no answer addressed (#150): carried on.
@@ -845,24 +843,6 @@ pub enum Event {
         /// compacted away, verbatim and in order (N3), when there were any.
         asks: Option<String>,
     },
-    /// Forks' patches delivered at the tail of a trunk request, after its
-    /// ask (the fork delivery lever): the note stays on the trunk.
-    /// A tool result the model pruned (#612): logged when `prune_output`
-    /// answered; a later meditation carries `text` in its place.
-    Pruned {
-        /// The turn the prune was called in.
-        turn: u32,
-        /// The call whose result it pruned.
-        call: String,
-        /// The sha256 of the result's whole, as saved.
-        sha256: String,
-        /// The bytes of the result the trunk carried.
-        bytes: u64,
-        /// Its reference line (#596).
-        text: String,
-    },
-    /// The operator flagged an entry (#150): a note on it, the entry
-    /// unchanged, kept until a meditation addresses it.
     /// A meditation held for the operator (#150's gate): an operator change no
     /// answer addressed under `reconcile_gate = "refuse"`, after the
     /// reconciling audit and its one re-ask; the trunk is not refilled.
@@ -874,6 +854,8 @@ pub enum Event {
         /// The entries whose changes stay unaddressed.
         unaddressed: Vec<String>,
     },
+    /// The operator flagged an entry (#150): a note on it, the entry
+    /// unchanged, kept until a meditation addresses it.
     Flagged {
         /// The latest turn.
         turn: u32,
@@ -971,6 +953,8 @@ pub enum Event {
         /// Each item, in rank order.
         items: Vec<log::RecalledItem>,
     },
+    /// Forks' patches delivered at the tail of a trunk request, after its
+    /// ask (the fork delivery lever): the note stays on the trunk.
     Delivered {
         /// The turn whose first request carried it.
         turn: u32,
@@ -1683,9 +1667,6 @@ pub struct Interview {
     /// The output cap a fork's call is clamped from (#406), in place of
     /// [`FORK_TAIL_DEFAULT`]: `None` in a served session. Only a test sets it.
     pub fork_tail: Option<u32>,
-    /// Whether the model is offered `prune_output`, and when its prunes
-    /// are applied (#612); `None`, the default, offers nothing.
-    pub prune: Option<super::prune::PruneMeditation>,
     /// When a fork a step warrants runs (#782): in the gap, the default, or
     /// during the turn.
     pub timing: Timing,
@@ -2017,30 +1998,6 @@ pub fn self_capture(regimen: &Regimen) -> Option<crate::capture::tools::Cadence>
         return None;
     }
     Some(Cadence::DEFAULT)
-}
-
-/// A tool result the model pruned (#612), until a meditation replaces it and
-/// after, so a later meditation still carries its line.
-#[derive(Debug, Clone)]
-struct Prune {
-    /// The call whose result it is.
-    call: String,
-    /// What the trunk carried as that result.
-    shown: String,
-    /// Its reference line, which a meditation carries in its place.
-    text: String,
-    /// Whether a meditation has replaced it yet.
-    applied: bool,
-}
-
-impl Prune {
-    /// Whether `message` is the result it prunes, as the trunk carried it
-    /// or as a meditation already replaced it.
-    fn is(&self, message: &Message) -> bool {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(self.call.as_str())
-            && (message.content == self.shown || message.content == self.text)
-    }
 }
 
 /// What a fork sees of the trunk (#567).
@@ -2794,8 +2751,6 @@ struct State {
     /// The running foreground `bash` call's promotion (#614): the job it
     /// becomes, once the operator asks.
     promotable: Option<Arc<Mutex<Option<super::background::Job>>>>,
-    /// The results the model pruned (#612), in the order it pruned them.
-    pruned: Vec<Prune>,
     /// The operator's edits and flags since a meditation last addressed them
     /// (#150), in order.
     operator_pending: Vec<Pending>,
@@ -3031,7 +2986,6 @@ impl State {
             worktree: tools.map(|t| t.worktree.clone()),
             shown_roots: tools.map(|t| t.shown_roots.clone()).unwrap_or_default(),
             jobs_made: 0,
-            pruned: Vec::new(),
             operator_pending: Vec::new(),
             operator_addressed: Vec::new(),
             refilled: false,
@@ -7093,7 +7047,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             background,
             render_budget,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             newest_turn_tokens,
@@ -7147,7 +7100,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             // A user message after the head (#597).
             placement: Some(log::RenderPlacement::Message),
             render_budget: render_budget.clone(),
-            pruned: pruned.clone(),
             operator_changes: operator_changes.clone(),
             unaddressed: unaddressed.clone(),
             newest_turn_tokens: *newest_turn_tokens,
@@ -7215,19 +7167,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             refused: *refused,
             outcome: *outcome,
             entry: entry.clone(),
-        },
-        Event::Pruned {
-            turn,
-            call,
-            sha256,
-            bytes,
-            text,
-        } => log::Event::Pruned {
-            turn: *turn,
-            call: call.clone(),
-            sha256: sha256.clone(),
-            bytes: *bytes,
-            text: text.clone(),
         },
     };
     log::Line {
@@ -7334,7 +7273,6 @@ fn meditation_reason_of(reason: crate::meditation::Reason) -> log::MeditationRea
         crate::meditation::Reason::Budget => log::MeditationReason::Budget,
         crate::meditation::Reason::Cadence => log::MeditationReason::Cadence,
         crate::meditation::Reason::Window => log::MeditationReason::Window,
-        crate::meditation::Reason::Prune => log::MeditationReason::Prune,
     }
 }
 
@@ -8904,96 +8842,6 @@ fn standard_line(
     }
 }
 
-/// `prune_output` (#612): the most recent earlier call whose string
-/// argument is the one named, pruned -- its whole saved by digest, its
-/// reference line kept for the meditation that replaces it -- and the answer
-/// saying when. A name no call matches, a result already pruned, or one a
-/// meditation already compacted away is answered with what is wrong, as a
-/// standard tool answers an error.
-fn prune_call<S>(
-    shared: &Shared<S>,
-    (turn, request): (u32, u64),
-    call: &Call,
-) -> (ToolLine, Option<String>) {
-    let line = ToolLine::of(request, turn, call, log::ToolOutcome::Ran);
-    let Some(named) = super::prune::target_of(&call.arguments) else {
-        return (line, Some(super::prune::unmatched("")));
-    };
-    let mut state = shared.lock();
-    let target = state
-        .log
-        .iter()
-        .rev()
-        .find_map(|logged| match &logged.event {
-            Event::ToolCalled(target)
-                if target.name != super::prune::PRUNE_OUTPUT
-                    && target.outcome == log::ToolOutcome::Ran
-                    && super::prune::names(&target.arguments, &named) =>
-            {
-                Some((target.as_ref().clone(), target.shown.clone()?))
-            }
-            _ => None,
-        });
-    let Some((target, shown)) = target else {
-        return (line, Some(super::prune::unmatched(&named)));
-    };
-    if state
-        .pruned
-        .iter()
-        .any(|prune| prune.call == target.id && prune.shown == shown)
-    {
-        return (line, Some(super::prune::ALREADY_PRUNED.to_owned()));
-    }
-    // On the trunk: a step of this turn's, or a result a meditation has not
-    // compacted away.
-    let on_trunk = target.request == request
-        || state.trunk.iter().chain(&state.ran).any(|message| {
-            message.role == Role::Tool
-                && message.tool_call_id.as_deref() == Some(target.id.as_str())
-                && message.content == shown
-        });
-    if !on_trunk {
-        return (line, Some(super::prune::ALREADY_COMPACTED.to_owned()));
-    }
-    let mut saved = saved_whole(
-        &shown,
-        target.files.first().cloned(),
-        state.recording.as_deref(),
-    );
-    saved.path = saved.path.map(|path| state.shown_roots.text(&path));
-    let text = crate::meditation::outputs::reference_line(&crate::meditation::outputs::Output {
-        turn: target.turn,
-        name: target.name.clone(),
-        arguments: target.arguments.clone(),
-        shown: shown.clone(),
-        images: Vec::new(),
-        saved: Some(saved.clone()),
-        excerpts: Vec::new(),
-        pruned: None,
-    });
-    state.push(Event::Pruned {
-        turn,
-        call: target.id.clone(),
-        sha256: saved.sha256,
-        bytes: shown.len() as u64,
-        text: text.clone(),
-    });
-    state.pruned.push(Prune {
-        call: target.id,
-        shown,
-        text,
-        applied: false,
-    });
-    let meditation = state
-        .interview
-        .as_ref()
-        .and_then(|interview| interview.prune)
-        .unwrap_or_default();
-    drop(state);
-    shared.changed.notify_all();
-    (line, Some(meditation.answer().to_owned()))
-}
-
 /// The patches a trunk call to a capture tool asks for, and a refutation's
 /// refused items: a refutation (#878) points at this step's request, since
 /// the model had seen what showed it wrong by then.
@@ -9196,14 +9044,6 @@ fn one_call<S: Streaming>(
         .tools
         .iter()
         .any(|tool| tool.name == call.name);
-    // `prune_output` (#612): answered from the session's own log, run
-    // under no confinement, since it runs nothing.
-    if declared && call.name == super::prune::PRUNE_OUTPUT {
-        if last {
-            return (refused(log::ToolRefusal::MaxSteps), None);
-        }
-        return prune_call(shared, (turn, request), call);
-    }
     // The phase tool (#788), whenever the session's phases are active.
     if declared
         && call.name == PHASE_TOOL
@@ -10138,9 +9978,7 @@ fn refilled(
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
     // A running turn's steps it drops (#813) are compacted with the turns
-    // before it: archived, their outputs carried, their prunes applied.
-    let mut on_trunk = prunes_on(&state.pruned, turns);
-    on_trunk.extend(prunes_on(&state.pruned, steps));
+    // before it: archived, their outputs carried.
     let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let carried_tokens = kept
@@ -10156,8 +9994,6 @@ fn refilled(
         .cloned()
         .collect();
     let compacted = compacted.as_slice();
-    let mut kept = kept;
-    replaced_in_tail(&mut kept, &state.pruned);
     // The archive (#566): what this meditation drops from the trunk, and every
     // working-memory entry no longer live, for a recall to find later.
     let earlier = meditations_at(&state.log, state.turns);
@@ -10296,7 +10132,6 @@ fn refilled(
     }
     state.turns_at_meditation = state.turns;
     state.trunk_tokens = None;
-    let pruned = prunes_applied(state, &on_trunk);
     let (operator_changes, unaddressed) = operator_carried(state);
     let at_turn = state.turns;
     Event::Meditated {
@@ -10316,7 +10151,6 @@ fn refilled(
         background,
         render_budget,
         fired,
-        pruned,
         operator_changes,
         unaddressed,
         newest_turn_tokens,
@@ -10360,7 +10194,7 @@ fn refill_outputs(
             &state.log,
             compacted,
             tool_outputs,
-            (state.recording.as_deref(), &state.pruned),
+            state.recording.as_deref(),
         ),
     )
     .map(|(text, n)| (state.shown_roots.text(&text), n))
@@ -13354,29 +13188,6 @@ fn retried(
     Some(next)
 }
 
-/// Each pruned result in a meditation's kept tail replaced in place by its line
-/// (#612): the tool message stays, answering its call.
-fn replaced_in_tail(kept: &mut [Message], pruned: &[Prune]) {
-    for message in kept {
-        if let Some(prune) = pruned.iter().find(|prune| prune.is(message)) {
-            message.content.clone_from(&prune.text);
-            message.images.clear();
-        }
-    }
-}
-
-/// The calls of `pruned` whose result is in `turns`, the trunk a meditation
-/// replaces (#728): one made in a turn a window meditation interrupts is in
-/// that turn's own messages, which ride after the refill unreplaced, and
-/// stays due.
-fn prunes_on(pruned: &[Prune], turns: &[Message]) -> Vec<String> {
-    pruned
-        .iter()
-        .filter(|prune| turns.iter().any(|message| prune.is(message)))
-        .map(|prune| prune.call.clone())
-        .collect()
-}
-
 /// How many meditations `log` holds at turn `turn` (#728): a window one
 /// under the turn, then the operator's after it, archive under keys of
 /// their own.
@@ -13386,22 +13197,6 @@ fn meditations_at(log: &[Logged], turn: u32) -> usize {
             |logged| matches!(&logged.event, Event::Meditated { at_turn, .. } if *at_turn == turn),
         )
         .count()
-}
-
-/// The prunes a meditation applies -- every one since the last (#612) whose
-/// result was on the trunk it replaced, `on_trunk` (#728) -- marked applied,
-/// so none is due any more; `None` when there were none.
-fn prunes_applied(state: &mut State, on_trunk: &[String]) -> Option<Vec<String>> {
-    let applied: Vec<String> = state
-        .pruned
-        .iter_mut()
-        .filter(|prune| !prune.applied && on_trunk.contains(&prune.call))
-        .map(|prune| {
-            prune.applied = true;
-            prune.call.clone()
-        })
-        .collect();
-    (!applied.is_empty()).then_some(applied)
 }
 
 /// What a meditation at `at_turn` archives (#566): each message of `compacted`,
@@ -13465,7 +13260,7 @@ fn compacted_outputs(
     log: &[Logged],
     compacted: &[Message],
     state: log::MeditationToolOutputs,
-    (recording, pruned): (Option<&std::path::Path>, &[Prune]),
+    recording: Option<&std::path::Path>,
 ) -> Vec<crate::meditation::outputs::Output> {
     use crate::meditation::outputs::Output;
     let lines: Vec<&ToolLine> = log
@@ -13493,27 +13288,6 @@ fn compacted_outputs(
         else {
             continue;
         };
-        // A pruned result is its line, whatever was shown (#612): one an
-        // earlier meditation already replaced in the tail has no line to match.
-        if let Some(prune) = pruned.iter().find(|prune| prune.is(message)) {
-            if let Some(at) = lines.iter().skip(cursor).position(|line| {
-                line.id == call.id && line.shown.as_deref() == Some(message.content.as_str())
-            }) {
-                cursor += at + 1;
-            }
-            files.push(None);
-            outputs.push(Output {
-                turn: 0,
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-                shown: String::new(),
-                images: Vec::new(),
-                saved: None,
-                excerpts: Vec::new(),
-                pruned: Some(prune.text.clone()),
-            });
-            continue;
-        }
         let Some(at) = lines.iter().skip(cursor).position(|line| {
             line.id == call.id && line.shown.as_deref() == Some(message.content.as_str())
         }) else {
@@ -13534,15 +13308,10 @@ fn compacted_outputs(
                 .collect(),
             saved: None,
             excerpts: Vec::new(),
-            pruned: None,
         });
     }
     if state == log::MeditationToolOutputs::Reference {
-        for (output, file) in outputs
-            .iter_mut()
-            .zip(files)
-            .filter(|(output, _)| output.pruned.is_none())
-        {
+        for (output, file) in outputs.iter_mut().zip(files) {
             output.saved = Some(saved_whole(&output.shown, file, recording));
         }
     }
@@ -13550,10 +13319,7 @@ fn compacted_outputs(
         for (turn, excerpt) in read_excerpts(log) {
             let quoted = excerpt.trim();
             if let Some(output) = outputs.iter_mut().find(|output| {
-                output.pruned.is_none()
-                    && output.turn == turn
-                    && !quoted.is_empty()
-                    && output.shown.contains(quoted)
+                output.turn == turn && !quoted.is_empty() && output.shown.contains(quoted)
             }) {
                 output.excerpts.push(quoted.to_owned());
             }
@@ -13668,13 +13434,6 @@ fn turn_over(template: &RequestShape, state: &mut State) {
             interview
                 .meditations
                 .due(state.turns - state.turns_at_meditation, state.trunk_tokens)
-                // A prune applied as its turn settles (#612): deferred, as
-                // any derived meditation is, while it cannot fire.
-                .or_else(|| {
-                    (state.pruned.iter().any(|prune| !prune.applied)
-                        && interview.prune == Some(super::prune::PruneMeditation::TurnEnd))
-                    .then_some(crate::meditation::Reason::Prune)
-                })
         });
     if let Some(reason) = due {
         meditation(template, state, reason, None);
@@ -20555,7 +20314,6 @@ pub(in crate::drive) mod tests {
                 background: None,
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
@@ -20574,13 +20332,6 @@ pub(in crate::drive) mod tests {
                     sha256: "f".repeat(64),
                     score: 2,
                 }],
-            },
-            Event::Pruned {
-                turn: 2,
-                call: "call-1".to_owned(),
-                sha256: "e".repeat(64),
-                bytes: 300_000,
-                text: "- turn 1: bash args={} : 300000 bytes".to_owned(),
             },
             Event::Delivered {
                 turn: 2,
@@ -20843,7 +20594,6 @@ pub(in crate::drive) mod tests {
                 Event::Recalled { .. } => 25,
                 Event::TangentOpened { .. } => 26,
                 Event::TangentClosed { .. } => 27,
-                Event::Pruned { .. } => 28,
                 Event::Captured { .. } => 29,
                 Event::Reminded { .. } => 30,
                 Event::BackgroundEnded { .. } => 31,
@@ -20874,7 +20624,7 @@ pub(in crate::drive) mod tests {
                 Event::ForkQueued { .. } => 57,
             });
         }
-        assert_eq!(kinds.len(), 57, "a variant has no sample");
+        assert_eq!(kinds.len(), 56, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -21223,7 +20973,6 @@ pub(in crate::drive) mod tests {
                 placement: Some(log::RenderPlacement::Message),
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
@@ -21242,13 +20991,6 @@ pub(in crate::drive) mod tests {
                     sha256: "f".repeat(64),
                     score: 2,
                 }],
-            },
-            log::Event::Pruned {
-                turn: 2,
-                call: "call-1".to_owned(),
-                sha256: "e".repeat(64),
-                bytes: 300_000,
-                text: "- turn 1: bash args={} : 300000 bytes".to_owned(),
             },
             log::Event::Delivered {
                 turn: 2,
@@ -21440,7 +21182,7 @@ pub(in crate::drive) mod tests {
                 question: Some("What went wrong?".to_owned()),
             },
             log::Event::Suggestion {
-                shadow: 52,
+                shadow: 51,
                 outcome: log::SuggestionOutcome::Rejected,
                 fork: None,
             },
@@ -23937,14 +23679,12 @@ pub(in crate::drive) mod tests {
 
     /// How a refill test's session refills after every turn: what it carries
     /// of the outputs it compacts, how many tokens of whole turns it keeps,
-    /// the excerpt a read fork quotes (a read warrant on), and the file whose
-    /// read turn 1 prunes (`prune_output` offered).
+    /// and the excerpt a read fork quotes (a read warrant on).
     #[derive(Clone, Copy)]
     struct Refilling {
         outputs: log::MeditationToolOutputs,
         tail_tokens: u64,
         excerpt: Option<&'static str>,
-        prune: Option<&'static str>,
     }
 
     impl Refilling {
@@ -23953,7 +23693,6 @@ pub(in crate::drive) mod tests {
                 outputs,
                 tail_tokens: 0,
                 excerpt: None,
-                prune: None,
             }
         }
     }
@@ -23966,13 +23705,13 @@ pub(in crate::drive) mod tests {
         refilling: Refilling,
         acts: Vec<Vec<Step>>,
     ) -> Session<Canned> {
-        let (mut shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, true);
+        let (shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, true);
         let rules: &[log::Warrant] = if refilling.excerpt.is_some() {
             &[log::Warrant::Read]
         } else {
             &[]
         };
-        let mut interview = Interview {
+        let interview = Interview {
             meditations: crate::meditation::policy::Served {
                 every_turns: Some(1),
                 tail_tokens: refilling.tail_tokens,
@@ -23982,10 +23721,6 @@ pub(in crate::drive) mod tests {
             },
             ..interviewing(rules)
         };
-        if refilling.prune.is_some() {
-            interview.prune = Some(crate::drive::prune::PruneMeditation::Next);
-            shape.tools.push(crate::drive::prune::definition());
-        }
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -23996,8 +23731,8 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// Turn 1 reads `a.py` and `b.py` (and prunes one, or draws a read fork,
-    /// as `refilling` says); the refill after it compacts the turn under
+    /// Turn 1 reads `a.py` and `b.py` (and draws a read fork, when
+    /// `refilling` says); the refill after it compacts the turn under
     /// `refilling`; turn 2 reads `b.py` again, then one `bash` call patches
     /// both. The log once turn 2 settled, and the patch's block.
     fn patched_after_a_refill(tree: &Path, refilling: Refilling) -> (Vec<Logged>, String) {
@@ -24007,14 +23742,6 @@ pub(in crate::drive) mod tests {
             vec![read_step("call-1", "a.py")],
             vec![read_step("call-2", "b.py")],
         ];
-        if let Some(file) = refilling.prune {
-            acts.push(vec![Step::call(
-                0,
-                "call-p",
-                crate::drive::prune::PRUNE_OUTPUT,
-                &serde_json::json!({"call": file}).to_string(),
-            )]);
-        }
         acts.push(deltas(&["read both"]));
         if let Some(excerpt) = refilling.excerpt {
             acts.push(deltas(&[&format!("EXCERPT: {excerpt}\n")]));
@@ -24120,22 +23847,6 @@ pub(in crate::drive) mod tests {
             "the refill quoted a.py"
         );
         assert_eq!(block, NONE_MARKED);
-        tidy(&[&tree]);
-    }
-
-    /// #1149: a read the model pruned is its reference line in the refill,
-    /// so it no longer shows its file, even under `keep`.
-    #[test]
-    fn a_read_the_model_pruned_no_longer_counts_after_the_refill() {
-        let tree = scratch("call-changes-refill-prune");
-        let (_, block) = patched_after_a_refill(
-            &tree,
-            Refilling {
-                prune: Some("a.py"),
-                ..Refilling::under(log::MeditationToolOutputs::Keep)
-            },
-        );
-        assert_eq!(block, A_MARKED);
         tidy(&[&tree]);
     }
 
@@ -25763,7 +25474,6 @@ pub(in crate::drive) mod tests {
             cadence: Cadence::Gap,
             skip_self_recorded: false,
             mechanical_capture: false,
-            prune: None,
             self_capture: None,
             capture_contract: crate::dogma::capture::DEFAULT,
             asks: &crate::dogma::asks::V3,
@@ -35054,80 +34764,6 @@ pub(in crate::drive) mod tests {
         assert_eq!(reason, Some(SettleReason::Final));
     }
 
-    /// REVIEW: under `prune_meditation = "turn_end"` (#612), a prune made in a
-    /// turn whose next step a window meditation ran under (#617) is still
-    /// replaced when the turn ends.
-    #[test]
-    fn review_a_turn_end_prune_survives_a_window_meditation_under_its_turn() {
-        const SAID: &str = "The parser drops blank lines before it tokenizes.";
-        let tree = scratch("review-prune-window");
-        let notes: String = (0..80)
-            .map(|n| format!("note line {n}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        std::fs::write(tree.join("notes.md"), &notes).expect("the notes");
-        let mut interview = interviewing(&[]);
-        interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
-        interview.prune = Some(super::super::prune::PruneMeditation::TurnEnd);
-        let mut shape = looping();
-        shape.tools.push(super::super::prune::definition());
-        shape.limits.context_window = Some(100_000);
-        declare_self_capture(&mut shape, Some(&interview));
-        let acts = vec![
-            vec![Step::Delta(SAID.to_owned()), record("call-r", "fact", SAID)],
-            deltas(&["done"]),
-            vec![bash("call-1", "cat notes.md")],
-            vec![
-                prune_step("call-2", "cat notes.md"),
-                Step::Timings(Timings {
-                    prompt_n: Some(90_000),
-                    cache_n: Some(0),
-                    ..Timings::default()
-                }),
-            ],
-            deltas(&["after"]),
-        ];
-        let session = Session::open_with(
-            Canned::new(acts),
-            shape,
-            None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
-            None,
-            Some(interview),
-        );
-        session.ask("first", None).expect("accepted");
-        wait_until(&session, "turn one", settled);
-        session.ask("read the notes", None).expect("accepted");
-        // Turn two settled -- and, the prune now due at its end, the
-        // meditation that applies it logged after the settle.
-        let log = wait_until(&session, "turn two", |log| {
-            (settled(log)
-                || log
-                    .last()
-                    .is_some_and(|logged| matches!(logged.event, Event::Meditated { .. })))
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        tidy(&[&tree]);
-        assert_eq!(prunes_in(&log).len(), 1, "{log:#?}");
-        let meditations = meditations_in(&log);
-        assert!(
-            !session.trunk().iter().any(|m| m.content == notes),
-            "the pruned result is still on the trunk whole after its turn ended; \
-             meditations {meditations:?}, their prunes {:?}",
-            meditation_prunes(&log)
-        );
-    }
-
     /// Each fork screened out (#611): its trigger, ask, the capture call
     /// that recorded it, and its field.
     fn skips(log: &[Logged]) -> Vec<(String, AskKind, String, String)> {
@@ -39720,256 +39356,6 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// A `prune_output` call naming `call`.
-    fn prune_step(id: &str, call: &str) -> Step {
-        Step::call(
-            0,
-            id,
-            super::super::prune::PRUNE_OUTPUT,
-            &serde_json::json!({ "call": call }).to_string(),
-        )
-    }
-
-    /// A session that runs `cat` and `echo`, offers `prune_output` applied
-    /// under `prune`, keeps a tail of `tail_tokens`, and plays `acts`; its
-    /// tree holds a sizeable `notes.md`.
-    fn pruning(
-        tree: &Path,
-        prune: super::super::prune::PruneMeditation,
-        tail_tokens: u64,
-        acts: Vec<Vec<Step>>,
-    ) -> Session<Canned> {
-        let notes: String = (0..80)
-            .map(|n| format!("note line {n}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        std::fs::write(tree.join("notes.md"), notes).expect("the notes");
-        let mut shape = looping();
-        shape.tools.push(super::super::prune::definition());
-        Session::open_with(
-            Canned::new(acts),
-            shape,
-            None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
-            None,
-            Some(Interview {
-                meditations: crate::meditation::policy::Served {
-                    tail_tokens,
-                    ..crate::meditation::policy::Served::default()
-                },
-                prune: Some(prune),
-                ..interviewing(&[log::Warrant::Scoping])
-            }),
-        )
-    }
-
-    /// What each call was shown, by its id, in call order.
-    fn shown_by_id(log: &[Logged]) -> Vec<(String, String)> {
-        lines(log)
-            .into_iter()
-            .map(|line| (line.id, line.shown.unwrap_or_default()))
-            .collect()
-    }
-
-    /// The `pruned` lines: each call and its text.
-    fn prunes_in(log: &[Logged]) -> Vec<(String, u64, String)> {
-        log.iter()
-            .filter_map(|logged| match &logged.event {
-                Event::Pruned {
-                    call, bytes, text, ..
-                } => Some((call.clone(), *bytes, text.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The meditation lines' `pruned`.
-    fn meditation_prunes(log: &[Logged]) -> Vec<Option<Vec<String>>> {
-        log.iter()
-            .filter_map(|logged| match line_of(logged).event {
-                log::Event::Meditation { pruned, .. } => Some(pruned),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// #612, `turn_end`: the tool answers at once and the trunk keeps the
-    /// result through the turn -- the prefix rule -- then a meditation derived as
-    /// the turn settles replaces it, in the kept tail, by its reference
-    /// line; the next request carries the line, and the projection rebuilds
-    /// every head.
-    #[test]
-    fn a_pruned_result_is_replaced_by_its_line_at_the_meditation_its_turn_end_derives() {
-        let tree = scratch("t612-turn-end");
-        let session = pruning(
-            &tree,
-            super::super::prune::PruneMeditation::TurnEnd,
-            100_000,
-            vec![
-                vec![bash("call-1", "cat notes.md")],
-                vec![prune_step("call-2", "cat notes.md")],
-                deltas(&[SCOPED]),
-                deltas(&[DECIDED]),
-                deltas(&["after"]),
-            ],
-        );
-        session
-            .ask_marked("read the notes", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the prune's meditation", |log| {
-            !meditations_in(log).is_empty()
-        });
-        let notes = std::fs::read_to_string(tree.join("notes.md")).expect("the notes");
-        let shown = shown_by_id(&log);
-        assert_eq!(shown[0], ("call-1".to_owned(), notes.clone()));
-        assert_eq!(
-            shown[1],
-            (
-                "call-2".to_owned(),
-                "pruned; replaced when this turn ends".to_owned()
-            )
-        );
-        let prunes = prunes_in(&log);
-        let [(call, bytes, text)] = prunes.as_slice() else {
-            panic!("one prune: {prunes:?}");
-        };
-        assert_eq!((call.as_str(), *bytes), ("call-1", notes.len() as u64));
-        assert!(
-            text.starts_with("- turn 1: bash args={\"command\":\"cat notes.md\"}: ")
-                && text.contains(&crate::digest::sha256_hex(notes.as_bytes())),
-            "{text}"
-        );
-        // The prefix rule: the step after the prune still carried it whole.
-        let sent = session.shared.transport.sent();
-        assert!(
-            sent[2].messages.iter().any(|m| m.content == notes),
-            "the trunk was rewritten mid-turn"
-        );
-        assert_eq!(meditations_in(&log), [(1, log::MeditationReason::Prune)]);
-        assert_eq!(meditation_prunes(&log), [Some(vec!["call-1".to_owned()])]);
-        // In the kept tail, in place: the tool message answers its call.
-        let trunk = session.trunk();
-        let result = trunk
-            .iter()
-            .find(|m| m.tool_call_id.as_deref() == Some("call-1"))
-            .expect("call-1's result stays, replaced");
-        assert_eq!(&result.content, text);
-        assert!(!trunk.iter().any(|m| m.content == notes));
-
-        session.ask("and now?", None).expect("accepted");
-        let log = wait_until(&session, "turn two", |log| {
-            settled(log)
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        let sent = session.shared.transport.sent();
-        let last = &sent.last().expect("turn two's request").messages;
-        assert!(last.iter().any(|m| &m.content == text));
-        assert!(!last.iter().any(|m| m.content == notes));
-        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
-        let projected =
-            crate::drive::projection::project(&lines, &regime(), None).expect("projected");
-        let named: Vec<String> = projected
-            .unspellable
-            .iter()
-            .filter(|u| u.kind == "request")
-            .map(|u| u.why.clone())
-            .collect();
-        assert_eq!(named, Vec::<String>::new());
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
-    /// #612, `next` (the default): no meditation is derived for a prune; the
-    /// operator's meditation applies it, a total refill carrying its line in the
-    /// section under `evict`, as reference. The tool answers a name no call
-    /// matches, a result already pruned, and one a meditation compacted away with
-    /// what is wrong.
-    #[test]
-    fn a_pruned_result_waits_for_the_next_meditation_and_the_tool_says_what_it_cannot_prune() {
-        let tree = scratch("t612-next");
-        let session = pruning(
-            &tree,
-            super::super::prune::PruneMeditation::Next,
-            0,
-            vec![
-                vec![bash("call-1", "cat notes.md")],
-                vec![bash("call-5", "echo hi")],
-                vec![prune_step("call-2", "cat notes.md")],
-                vec![prune_step("call-3", "nope")],
-                vec![prune_step("call-6", "cat notes.md")],
-                deltas(&[SCOPED]),
-                deltas(&[DECIDED]),
-                vec![prune_step("call-4", "echo hi")],
-                deltas(&["ok"]),
-            ],
-        );
-        session
-            .ask_marked("read the notes", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the fork to settle", |log| {
-            settled(log) && !fork_outcomes(log).is_empty()
-        });
-        assert!(
-            meditations_in(&log).is_empty(),
-            "no meditation is derived under `next`"
-        );
-        session.declare_meditation(None).expect("a meditation");
-        let log = wait_until(&session, "the meditation", |log| {
-            !meditations_in(log).is_empty()
-        });
-        assert_eq!(meditation_prunes(&log), [Some(vec!["call-1".to_owned()])]);
-        let (state, section, ..) = meditation_outputs_of(&log);
-        assert_eq!(state, Some(log::MeditationToolOutputs::Evict));
-        let section = section.expect("a section carrying the pruned result");
-        let [(_, _, text)] = prunes_in(&log).try_into().expect("one prune");
-        assert!(
-            section.contains("listed as reference only") && section.ends_with(&text),
-            "{section}"
-        );
-        assert_eq!(
-            section.matches("- turn").count(),
-            1,
-            "only the pruned one: {section}"
-        );
-
-        session.ask("tidy", None).expect("accepted");
-        let log = wait_until(&session, "turn two", |log| {
-            settled(log)
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        let shown: Vec<String> = shown_by_id(&log)
-            .into_iter()
-            .filter(|(id, _)| ["call-2", "call-3", "call-6", "call-4"].contains(&id.as_str()))
-            .map(|(_, shown)| shown)
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                "pruned; replaced at the next context compaction",
-                "prune_output: no earlier call matches `nope`",
-                super::super::prune::ALREADY_PRUNED,
-                super::super::prune::ALREADY_COMPACTED,
-            ]
-        );
-        assert_eq!(prunes_in(&log).len(), 1, "a refused prune logs none");
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
     /// A session whose first turn reads `notes.md` and draws a read fork
     /// quoting `line two`, whose second runs `echo tail`, and which meditations
     /// every `every` turns at `tail_tokens` under `state` (#553).
@@ -40936,7 +40322,6 @@ pub(in crate::drive) mod tests {
                 placement: Some(log::RenderPlacement::Message),
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
