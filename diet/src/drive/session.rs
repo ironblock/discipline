@@ -10384,10 +10384,7 @@ fn render_as_sent(state: &State, render: String, native: bool) -> String {
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| {
-            let after = super::carry::digests(worktree).ok()?;
-            crate::meditation::changed::line(before, &after)
-        });
+        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
     let render = match changed {
         Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
         None => render,

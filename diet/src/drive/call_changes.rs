@@ -554,7 +554,7 @@ fn read_same(at: &Path, meta: &Metadata) -> Option<Vec<u8>> {
 
 /// The worktree's files, relative to `root`: each repository's by its own
 /// rules, every other file but those under a `.git` directory.
-fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
+pub(super) fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
     match git_listed(root) {
         Some(listed) => Ok(listed),
         None => walked(root),

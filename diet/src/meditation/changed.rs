@@ -2,7 +2,8 @@
 //! the worktree -- its files' digests at the session's start against the
 //! refill's -- never from the commands the model ran, so a file written by a
 //! script or a here-doc counts as one written by an edit tool, and a file
-//! only read does not.
+//! only read does not. The files are the ones a call's changes are counted
+//! over, so a path the project's git ignores is not named.
 //!
 //! The line's wording is proposed for the maintainer: "you", as the render's
 //! own second person.
