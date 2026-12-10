@@ -1,5 +1,7 @@
 # The test-equipment registry
 
+*The `results/` directories this folder cites are no longer in the tree. They are at the tag `before-cleanup-2026-12-07` (`docs/removed.md`). The admission derivation under `admission/` reads them, so it runs only in the tagged tree.*
+
 Public prose in this repository names hardware by a **registry id**, never by a
 hostname or a household phrase. This directory is where those ids resolve.
 `registry.toml` is the machine-readable copy; this file says what the ids mean,

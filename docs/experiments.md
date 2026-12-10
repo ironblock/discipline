@@ -1,5 +1,7 @@
 # Experiments
 
+*The `results/` directories this page names are no longer in the tree, and neither are the results linter and the claim form that held its claim rules. They are at the tag `before-cleanup-2026-12-07` (`removed.md`).*
+
 *Each test run or wanted, as a row: what lever it moves, what instrument measures it, and where it stands. The gap this file fills: until now these lived in four people's and sessions' memories. A row with a result links its directory; a wanted row names the piece it waits on.*
 
 ## Two kinds of row

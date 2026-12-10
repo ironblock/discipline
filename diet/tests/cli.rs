@@ -312,15 +312,17 @@ fn the_route_verb_answers_with_a_census_and_not_with_prose() {
 
 #[test]
 fn log_find_prints_each_line_that_passes_every_filter() {
-    // #757: the seqs a run's README cites come from a query.
-    let log = formats_dir().join("../../runs/2026-10-11-levers-run-c-agent-driven/session.log");
+    // #757: the seqs a report cites come from a query.
+    let log = formats_dir().join(
+        "log/fixtures/valid/a-v8-meditation-held-for-the-operator-then-refilled-anyway.jsonl",
+    );
     let out = std::process::Command::new(DIET)
         .args([
             "log",
             "find",
             &log.to_string_lossy(),
-            "kind=fork",
-            "trigger~call:",
+            "kind=patch.refused",
+            "reason~operator",
         ])
         .output()
         .expect("diet runs");
@@ -337,7 +339,7 @@ fn log_find_prints_each_line_that_passes_every_filter() {
                 .expect("a seq")
         })
         .collect();
-    assert_eq!(seqs, [1346, 1994, 2343, 2946, 3230, 4269, 4705]);
+    assert_eq!(seqs, [14, 15]);
     let usage = std::process::Command::new(DIET)
         .args(["log", "find"])
         .output()

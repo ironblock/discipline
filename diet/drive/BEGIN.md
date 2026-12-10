@@ -363,7 +363,7 @@ target/debug/diet-drive serve --endpoint http://127.0.0.1:7902/v1/chat/completio
 A scenario is a drive written as steps and expectations, one JSON line each (#760). Its format note is [`diet/scenarios/README.md`](../scenarios/README.md), and each one lives under [`diet/scenarios/`](../scenarios/). From the repository root:
 
 ```
-target/debug/diet-drive scenario diet/scenarios/levers-run-c.jsonl --out runs/YYYY-MM-DD-<name>
+target/debug/diet-drive scenario diet/scenarios/levers-run-c.jsonl --out ~/runs/YYYY-MM-DD-<name>
 ```
 
 This runs it on the canned scenario substrate:

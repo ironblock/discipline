@@ -1,7 +1,6 @@
 # Levers run C's three levers on the canned scenario substrate (#760): run
-# C's regimen (`runs/2026-10-11-levers-run-c-agent-driven/regimen.toml`,
-# the scenario's live regimen) with the substrate, the confinement and the
-# reasoning a model-less CI run can have. Fields-modality forks on ask set
+# C's regimen with the substrate, the confinement and the reasoning a
+# model-less CI run can have. Fields-modality forks on ask set
 # v4 with the audit on; a read and scoping warrant at the per-class
 # cadence; the reconcile gate set to refuse; self-capture off.
 arm = "rehearsal"
