@@ -1720,13 +1720,14 @@ fn a_drive_server_refuses_a_canned_regimen_against_a_server_whose_props_has_no_b
 }
 
 #[test]
-fn a_drive_server_refuses_a_registered_model_substrate_without_the_canned_sentence() {
+fn a_drive_server_refuses_a_registered_model_substrate_and_says_what_to_drive_instead() {
     let regimen = regimen_registered("accel24-beellama-qwen27b-q4kxl");
     let stub = Stub::serving(vec![props_saying("b8-e486f80")]).expect("loopback");
     let (code, said) = run_briefly(&stub.url(), &["--regimen", &regimen.0.to_string_lossy()]);
     assert_eq!(code, Some(1), "{said}");
     assert!(
-        !said.contains(diet::drive::engine::CANNED_SERVER_ONLY),
+        !said.contains(diet::drive::engine::CANNED_SERVER_ONLY)
+            && said.contains(diet::drive::engine::REGISTERED_SERVER_ONLY),
         "{said}"
     );
 }

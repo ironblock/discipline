@@ -280,7 +280,8 @@ fn compared(
         }),
         Some(reported) => Err(format!(
             "the server contradicts `{id}`'s `{key}`: the registry declares \"{declared}\", the \
-             server reports \"{reported}\""
+             server reports \"{reported}\". {}",
+            super::engine::REGISTERED_SERVER_ONLY
         )),
     }
 }
@@ -631,7 +632,9 @@ mod tests {
             let refused = corroborated("s", &identity(&format!("{line}\n")), Some(&props("t")))
                 .expect_err(line);
             assert!(
-                refused.contains(&format!("`{field}`")) && refused.contains(reported),
+                refused.contains(&format!("`{field}`"))
+                    && refused.contains(reported)
+                    && refused.ends_with(crate::drive::engine::REGISTERED_SERVER_ONLY),
                 "{refused}"
             );
         }
