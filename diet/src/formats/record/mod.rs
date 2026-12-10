@@ -157,8 +157,8 @@ vocabulary! {
 /// engine's re-pointed tag, at scale -- so the variants are not spellings of
 /// one thing. Gate 0 re-derives a result from committed artifacts and is
 /// indifferent to which this is; gate 1 re-fires it on a declared substrate
-/// and cannot, so [`Weights::is_reproducible`] is what `check-results.py`
-/// asks before letting a directory call itself `reproducible-by-config`.
+/// and cannot, so [`Weights::is_reproducible`] is what a reader asks before
+/// calling a result `reproducible-by-config`.
 ///
 /// THE THREE ARE REPRODUCED BY DIFFERENT MECHANISMS, which is why a kind is
 /// not decoration on a digest:
@@ -1555,10 +1555,10 @@ pub enum Event {
         /// record was, and the ruling that made the digest mandatory at the
         /// boundary did not exempt one of them. It lived inside
         /// [`Summary::Drive`] until 2026-09-11, which made every results
-        /// directory whose record was a recompute impossible to lint --
-        /// `check-results.py` requires `product_sha256` in every front-matter
-        /// and requires it to equal the summary's, and a recompute summary had
-        /// nowhere to put one. Duplicating the field across variants would
+        /// directory whose record was a recompute impossible to lint -- the
+        /// results linter required `product_sha256` in every front matter,
+        /// equal to the summary's, and a recompute summary had nowhere to put
+        /// one. Duplicating the field across variants would
         /// have been one name meaning a thing in two places; teaching the
         /// linter which kinds carry it would have been a second reader of this
         /// schema. Ruled (a) on #68.
@@ -7660,33 +7660,9 @@ mod tests {
         );
     }
 
-    // The acceptance criterion from the issue, checked rather than asserted in
-    // prose: a report's front-matter `[regime]` table mirrors the schema's
-    // trio. Three things were wrong with the first version of this test, and
-    // an adversarial review found all three:
-    //
-    //   * it compared against `Regime::TAGS`, a hand-written const with no
-    //     link to the struct, so a field added to `Regime` did not surface;
-    //   * it scanned the whole file, so the table could be moved OUT of the
-    //     front matter and the test still passed;
-    //   * it left a third copy of the trio, in check-results.py, unjoined.
-    //
-    // The trio now comes from `regime_value`, which is the renderer -- a field
-    // added to `Regime` has to be rendered or the round-trip test fails, so
-    // the struct and the tags are joined by code rather than by hand. Both
-    // other copies are compared against it, and both scans are anchored.
-    fn front_matter_of(path: &std::path::Path) -> String {
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-        let body = text
-            .strip_prefix("+++\n")
-            .unwrap_or_else(|| panic!("{} does not open with front matter", path.display()));
-        let (front, _) = body
-            .split_once("\n+++")
-            .unwrap_or_else(|| panic!("{} has unclosed front matter", path.display()));
-        front.to_owned()
-    }
-
+    // The regime's tags come from `regime_value`, which is the renderer: a
+    // field added to `Regime` has to be rendered or the round-trip test
+    // fails, so the struct and the tags are joined by code and not by hand.
     #[test]
     fn the_regime_trio_is_what_the_renderer_writes() {
         let source = format!("{START}\n");
@@ -7703,57 +7679,6 @@ mod tests {
         assert_eq!(
             rendered, declared,
             "the renderer and the declared trio disagree"
-        );
-    }
-
-    #[test]
-    fn the_report_front_matter_mirrors_the_regime_trio() {
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../results/_template/README.md");
-        let front = front_matter_of(&template);
-        let Some((_, after)) = front.split_once("\n[regime]\n") else {
-            panic!(
-                "{} has no [regime] table IN ITS FRONT MATTER",
-                template.display()
-            )
-        };
-        let keys: std::collections::BTreeSet<&str> = after
-            .lines()
-            .take_while(|line| !line.starts_with('['))
-            .filter_map(|line| line.split_once('=').map(|(key, _)| key.trim()))
-            .collect();
-        assert!(!keys.is_empty(), "the [regime] table binds nothing");
-        let declared: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            keys, declared,
-            "the report's [regime] table and the schema's regime disagree"
-        );
-    }
-
-    // The third copy. `check-results.py` reads the same table with its own
-    // list, and a key added to one without the other is a divergence between
-    // two gates about one file.
-    #[test]
-    fn the_report_linter_requires_the_same_regime_trio() {
-        let script =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/check-results.py");
-        let text = std::fs::read_to_string(&script)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", script.display()));
-        let (_, after) = text
-            .split_once("REQUIRED_REGIME_KEYS")
-            .unwrap_or_else(|| panic!("{} declares no REQUIRED_REGIME_KEYS", script.display()));
-        let (list, _) = after
-            .split_once('}')
-            .unwrap_or_else(|| panic!("{}: unterminated REQUIRED_REGIME_KEYS", script.display()));
-        let declared: std::collections::BTreeSet<&str> = list
-            .split('"')
-            .filter(|piece| piece.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-            .filter(|piece| !piece.is_empty())
-            .collect();
-        let ours: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            declared, ours,
-            "check-results.py and the schema disagree about the regime trio"
         );
     }
 

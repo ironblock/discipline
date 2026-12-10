@@ -31,8 +31,7 @@ labels: defect
      "The tests pass" is not an acceptance criterion; a command is.
 
      Example:
-       ./verify.sh --only results        exit 0
-       python3 scripts/check-results.py tests/fixtures/results-bad/<case>  exit 1
+       ./verify.sh --only regimen        exit 0
 -->
 
 | | |

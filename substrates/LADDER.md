@@ -32,7 +32,7 @@ Cell words: `pass`, `fail`, `n/a (reason)`, `unreported`, `unadjudicated`, and `
 
 ## Middle rung
 
-Two admission records sit on `linux-pc`'s 24 GiB accelerator. Each one's word is derived by `admission/derive_admission.py` (#183) from the three results it cites. Each result is pinned by the sha256 of its file manifest, and `verify.sh --only admission` re-derives every word and refuses a record whose word or digests differ.
+Two admission records sit on `linux-pc`'s 24 GiB accelerator. Each one's word is derived by `admission/derive_admission.py` (#183) from the three results it cites. Each result is pinned by the sha256 of its file manifest, and `admission/derive_admission.py --all` re-derives every word and refuses a record whose word or digests differ.
 
 **`accel24-llamacpp-qwen38-27b-iq3s`, the admitted candidate: admitted at `9d84a552fc94`.** Planning's ruling that it is the floor (5954674262) was never ratified. The maintainer ratified the EXL3 line instead (#393 5985589548).
 
@@ -59,7 +59,7 @@ Two admission records sit on `linux-pc`'s 24 GiB accelerator. Each one's word is
 - **The fingerprint:** `7c254834cc2c49ac…`.
 - **Headroom** passes by construction on the reference line: Q9 as amended (#143, [5889255742](https://github.com/ironblock/discipline/issues/143#issuecomment-5889255742)).
 - **OS-only instances** recorded after the admission (2026-09-29), `2026-10-01` and `2026-10-02`, each carry an `admission_note` saying the admission stands, as ruled. The current one is `2026-10-02`, restored with its fingerprint check and canary (`measurements/2026-10-02-floor-restore/`).
-- **The vision cell** (#373) reads `accepted` on this line, in `…/7c254834cc2c/vision/`, outside the cells manifest. It is evidence for the registry's `vision` field, not an admission result. It merged in #392, and `verify.sh --only admission` re-derives it against the registry.
+- **The vision cell** (#373) reads `accepted` on this line, in `…/7c254834cc2c/vision/`, outside the cells manifest. It is evidence for the registry's `vision` field, not an admission result. It merged in #392, and its `recompute.sh` re-derives it against the registry.
 
 ## Top rung
 

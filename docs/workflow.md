@@ -23,11 +23,8 @@ A rule lives in the file its reader opens, once:
 | Milestones, cuts, and backlog aging | `CONTRIBUTING.md`, Milestones |
 | What each open release means, and its evidence | `docs/releases.md` |
 | A trajectory's script | `docs/trajectories/` |
-| Who may change which line of these documents | `docs/AGENTS.md` |
 | Branches, merging, review, hygiene, acceptance | `CONTRIBUTING.md` and `.github/PULL_REQUEST_TEMPLATE.md` |
 | What CI runs | `.github/check-owners.tsv` and `verify.sh` (`DEFAULT_CHECKS`) |
-| A results directory's contract | `results/_template/`, enforced by `scripts/check-results.py`; `results/AGENTS.md` |
-| Claims: words, fields, post-hoc | `.github/ISSUE_TEMPLATE/claim.md`, `scripts/check-results.py`, `results/AGENTS.md` |
 | The substrate ladder: rungs, admission, parked engines | `substrates/LADDER.md` |
 | The system, its levers, what is known | `docs/program.md` |
 | Experiments wanted, run and worded | `docs/experiments.md` |

@@ -65,7 +65,7 @@ Each regimen key is declared beside the code that reads it, with a comment that 
 
 - **Prefix stability.** Every mechanism above is judged by whether it leaves the prefix byte-identical; the cache tripwire (`expected_cache_n − cache_n`) is the instrument, so far only in an archived grader (`results/2026-08-10-extraction-acceptance-inverts/`), not in `diet`. Harness compaction, effort switches, hidden injections re-voiced by templates, and reasoning dropped between tool calls are the known prefix-mutation classes (#79).
 - **Framing.** On false nominations, an instruction was accepted about half the time on both substrates measured, and an advisory note almost never, though advisory replies did engage with the entry (#114, #142). How either framing is followed on a true nomination is unmeasured. Precision beats recall for everything that reaches the model.
-- **Provenance.** Every number carries its regime (`results/AGENTS.md`); a claim's rule ratified after its window opened makes it post-hoc (`scripts/check-results.py`).
+- **Provenance.** Every number carries its regime; a claim's rule ratified after its window opened makes it post-hoc.
 - **Hygiene.** Identity is a person or a host, not a shape; a scanner cannot read an image, so images carry an author's declaration (#372).
 - **Distribution matching.** The harness presents tools in the shape the model was trained on and never forbids what the model is trained to do first (`git status`). The fenced-code-block era confounds every mimicry number before native tool calls (#20). **Reasoning follows the model's own convention, and is not a lever** (the maintainer, 2026-10-09). Qwen keeps its reasoning in history (`preserve_thinking`), and 90–95% of its tokens are chain of thought, not prose. Without the reasoning preserved it can loop: if its last thought was "next, B", it attends back to that after the tool result and thinks "now, B" even when the result *was* B, a discontinuity in its trajectory.
 
@@ -87,6 +87,5 @@ The admission rule and its cell words are in `substrates/LADDER.md` (#143), deri
 
 - `[unsettled]` Compaction depth: is total ever worse than partial? (the 0-1-n sweep)
 - `[unsettled]` The meditation's audit grammar (#504); v0.1.0 was done without it
-- `[unsettled]` Whether `recompute` and `admission` stay as manual commands (#508)
 - `[unsettled]` The 3.8 registry entry's hazards line ("no /props or /slots… no draft_n") disagrees with TabbyAPI's source at `be74bf0` as read for #509 (outside this repository): a `/props` route without `build_info`, and `draft_n` in `timings` when a draft ran. `/v1/model` itself reports no version, commit or draft. Which is wrong is not established; the line is the maintainer's to correct.
 - `[unsettled]` A laptop rung (Splash): a candidate, unmeasured. (Strata is parked by the maintainer, `substrates/LADDER.md`.)
