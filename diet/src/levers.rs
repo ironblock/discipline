@@ -85,14 +85,9 @@ pub fn all() -> impl Iterator<Item = &'static Lever> {
     GROUPS.iter().flat_map(|group| group.iter())
 }
 
-/// The lever declared under `key`. A key's old spelling finds the lever of
-/// its new one (`formats::regimen::RENAMED_KEYS`).
+/// The lever declared under `key`.
 #[must_use]
 pub fn find(key: &str) -> Option<&'static Lever> {
-    let key = crate::formats::regimen::RENAMED_KEYS
-        .iter()
-        .find(|(old, _)| *old == key)
-        .map_or(key, |(_, new)| new);
     all().find(|lever| lever.key == key)
 }
 
@@ -222,7 +217,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
-    use super::{all, bound, find};
+    use super::{all, bound};
     use crate::formats::regimen::{self, Value};
 
     #[test]
@@ -248,15 +243,6 @@ mod tests {
                 lever.file
             );
         }
-    }
-
-    #[test]
-    fn an_old_spelling_finds_the_lever_of_its_new_one() {
-        assert_eq!(
-            find("seam_tail_tokens").map(|lever| lever.key),
-            Some("meditation_tail_tokens")
-        );
-        assert!(find("no_such_key").is_none());
     }
 
     /// Every `.toml` file under `dir`, at any depth.

@@ -1543,7 +1543,7 @@ mod tests {
              transitions:test>build,build>plan,build>test,orient>plan,plan>build,plan>orient"
         );
         assert_eq!(lever(""), "none");
-        assert_eq!(lever("phases = [\"plan\"]\n"), super::UNDECLARED);
+        assert_eq!(lever("phase_library = \"starter\"\n"), super::UNDECLARED);
     }
 
     /// #124: a regimen that declares phases and turns self-capture on arms

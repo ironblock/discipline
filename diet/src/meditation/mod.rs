@@ -1963,13 +1963,6 @@ mod tests {
             read("meditation_every_turns = \"three\"\n"),
             Err(PolicyError::NotAnInteger("meditation_every_turns"))
         );
-        for replaced in ["phases", "phase_transitions"] {
-            assert_eq!(
-                read(&format!("{replaced} = \"plan\"\n")),
-                Err(PolicyError::Replaced(replaced)),
-                "#787: the old keys are refused, naming the library that replaced them"
-            );
-        }
         assert_eq!(
             read("phase_library = \"starter\"\n"),
             Err(PolicyError::HalfAPhaseStart)

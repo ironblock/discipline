@@ -163,10 +163,7 @@ impl Differences {
             }
             // `b` with this key alone as `a` binds it: a key that moves no
             // lever leaves `b`'s levers as they were.
-            let moved = b
-                .with(key, raw_a.get(key).cloned())
-                .map(|tried| changed(&levers_of(&tried), &under_b))
-                .unwrap_or_default();
+            let moved = changed(&levers_of(&b.with(key, raw_a.get(key).cloned())), &under_b);
             if moved.is_empty() {
                 found.naming_no_lever.extend(under.iter().cloned());
             }
@@ -1027,12 +1024,8 @@ mod tests {
         );
         let lever = one_lever(&a, &b).expect("one lever, and a label");
         assert_eq!(lever.name, "refutation_interview");
-        let no = one_lever(
-            &a,
-            &a.with("arm", Some(Value::String("x".to_owned())))
-                .expect("a regimen"),
-        )
-        .expect_err("a label alone is no lever");
+        let no = one_lever(&a, &a.with("arm", Some(Value::String("x".to_owned()))))
+            .expect_err("a label alone is no lever");
         assert!(no.keys.is_empty() && no.levers.is_empty(), "{no:?}");
     }
 

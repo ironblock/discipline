@@ -103,13 +103,6 @@ levers! {
 
     /// The library's phase the session starts in (#787).
     pub STARTING_PHASE = "starting_phase";
-
-    /// The ordered list of phases (#563), replaced by [`PHASE_LIBRARY`] and
-    /// [`STARTING_PHASE`] (#787): refused, naming them.
-    pub PHASES = "phases";
-
-    /// The table of allowed transitions (#563), replaced likewise.
-    pub PHASE_TRANSITIONS = "phase_transitions";
 }
 
 /// The least the native reserve keeps, in tokens (#931): Qwen Code's
@@ -209,8 +202,6 @@ pub enum PolicyError {
     /// [`RECONCILE_GATE`] is `refuse` with the audit off: nothing could
     /// address a change, so every meditation with one would hold.
     GateWithoutAudit,
-    /// A key #787 replaced: `phases` or `phase_transitions`.
-    Replaced(&'static str),
     /// [`PHASE_LIBRARY`] without [`STARTING_PHASE`], or the other way round.
     HalfAPhaseStart,
     /// The library [`PHASE_LIBRARY`] names does not read: why.
@@ -247,11 +238,6 @@ impl fmt::Display for PolicyError {
             Self::DuplicatePhase(name) => {
                 write!(f, "`{name}` appears twice in the phase list")
             }
-            Self::Replaced(key) => write!(
-                f,
-                "`{key}` is replaced by `{PHASE_LIBRARY}` and `{STARTING_PHASE}` (#787): name a \
-                 library of phase documents and the phase to start in"
-            ),
             Self::HalfAPhaseStart => write!(
                 f,
                 "`{PHASE_LIBRARY}` and `{STARTING_PHASE}` name one start: both or neither"
@@ -329,8 +315,8 @@ impl Policy {
     }
 }
 
-/// The phase graph `regimen` declares under [`PHASES`] and
-/// [`PHASE_TRANSITIONS`]: the one reader the scripted drive and a served
+/// The phase graph `regimen` declares under [`PHASE_LIBRARY`] and
+/// [`STARTING_PHASE`]: the one reader the scripted drive and a served
 /// session share (#563). Empty when none is declared.
 ///
 /// # Errors
@@ -338,11 +324,6 @@ impl Policy {
 /// [`PolicyError`] for a key of the wrong shape, a duplicate phase, or a
 /// transition naming a phase that was never declared.
 pub fn phase_graph(regimen: &Regimen) -> Result<PhaseGraph, PolicyError> {
-    for replaced in [PHASES, PHASE_TRANSITIONS] {
-        if regimen.get(replaced).is_some() {
-            return Err(PolicyError::Replaced(replaced));
-        }
-    }
     let word = |key: &'static str| match regimen.get(key) {
         None => Ok(None),
         Some(Value::String(word)) => Ok(Some(word.clone())),
