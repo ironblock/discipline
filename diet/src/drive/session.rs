@@ -14683,9 +14683,20 @@ struct Fired {
 /// off the warm trunk -- its messages, then the question -- and never
 /// appended to it. Called once per `final` settling -- a final answer, or a
 /// step whose phase proposal ended the turn (#1015), whose text stands in
-/// for the answer -- so one gap cannot fire two. With no warrant, or an `end` admitted meanwhile, the gap
-/// passes through to `awaiting`.
+/// for the answer -- so one gap cannot fire two. With no warrant, or an `end`
+/// or a stop admitted meanwhile, the gap passes through to `awaiting`.
 fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<Fired> {
+    // A stop admitted after the turn's last stream ended reaches no call:
+    // the turn settles `final`, and a fork fired here would run on past it.
+    let held = state.ending
+        || state
+            .log
+            .iter()
+            .rev()
+            .take_while(|logged| logged.seq > at)
+            .any(
+                |logged| matches!(logged.event, Event::StopAsked { turn: asked } if asked == turn),
+            );
     let answer = state
         .log
         .iter()
@@ -14703,7 +14714,7 @@ fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<F
     let mut fired: std::collections::VecDeque<Firing> = state
         .interview
         .as_ref()
-        .filter(|_| !state.ending)
+        .filter(|_| !held)
         .map(|interview| {
             let (kept, skips) = screened(
                 interview,
@@ -14734,13 +14745,13 @@ fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<F
     }
     // Then what the turn's steps warranted by their output (#783).
     let content = std::mem::take(&mut state.gap_firings);
-    if !state.ending {
+    if !held {
         fired.extend(content);
     }
     // And last, the refutation interview (#878): it lists the notes as the
     // gap's other forks leave them to fold into.
     if let Some(firing) = refutation_firing(state, turn)
-        && !state.ending
+        && !held
     {
         fired.push_back(firing);
     }
@@ -41200,6 +41211,48 @@ pub(in crate::drive) mod tests {
                     .any(|logged| matches!(logged.event, Event::TurnSettled { turn: 2, .. }))
         });
         assert_eq!(forks(&log).len(), 1, "a plain turn 2 forks nothing");
+    }
+
+    /// A stop admitted after the answer's stream has ended reaches no call,
+    /// and the turn settles `final`. Its gap fires no fork, as it fires none
+    /// after an `end`: a fork would run on past the stop.
+    #[test]
+    fn a_stop_admitted_after_the_answers_stream_ends_fires_no_fork() {
+        let gate = Gate::new();
+        let session = Session::open_with(
+            Canned::new([
+                vec![Step::Delta(SCOPED.to_owned()), Step::Hold(gate.clone())],
+                deltas(&[DECIDED]),
+            ]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[log::Warrant::Scoping])),
+        );
+        session
+            .ask_marked("what are we building?", None, true)
+            .expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        // The session is held while the stream ends, so the stop is admitted
+        // before the turn can settle.
+        let mut state = session.shared.lock();
+        gate.open();
+        state.admit().expect("admitted");
+        state.push(Event::StopAsked { turn: 1 });
+        drop(state);
+        let log = wait_until(&session, "the turn to settle", settled);
+        assert!(
+            log.iter().any(|logged| matches!(
+                logged.event,
+                Event::TurnSettled {
+                    turn: 1,
+                    reason: SettleReason::Final
+                }
+            )),
+            "{log:#?}"
+        );
+        assert_eq!(forks(&log), [], "{log:#?}");
     }
 
     /// An ask while the fork is in flight is refused `in-flight` and waits
