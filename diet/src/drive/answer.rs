@@ -245,7 +245,7 @@ mod tests {
     fn the_answer_tool_is_declared_last_and_never_over_another() {
         let tool = AnswerTool::read(TOOL).expect("it reads");
         let mut shape = crate::drive::session::tests::template();
-        shape.tools.push(crate::drive::prune::definition());
+        shape.tools.push(crate::drive::tool_loop::bash_tool());
         declare(&mut shape, &tool).expect("declared");
         let mut notes = tool.clone();
         notes.definition.name = "notes".to_owned();
@@ -256,7 +256,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.name.as_str())
                 .collect::<Vec<_>>(),
-            ["prune_output", "answer", "notes"]
+            ["bash", "answer", "notes"]
         );
         let why = declare(&mut shape, &tool).expect_err("a second `answer`");
         assert!(why.contains("`answer`"), "{why}");

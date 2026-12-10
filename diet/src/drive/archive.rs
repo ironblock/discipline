@@ -16,8 +16,7 @@
 //! `core/client.ts:4589-4600`), and that is the shape `literal` takes here.
 //! Any other value -- `embedding` among them, which is parked out of v0.1.0
 //! -- reads as `off`, and the start row names the value it fell back from.
-//! The embedding meditation stays where it is (`capture::sense::Embedder`),
-//! unwired.
+//! The embedding code is removed (`docs/removed.md`).
 //!
 //! **When it fires:** at each ask once a meditation has archived something. The
 //! ask is the query; the [`TOP`] best items go as one note after the ask, in
@@ -33,8 +32,12 @@
 
 use crate::capture::collector::literal;
 
-/// The regimen key for the lever.
-pub const ARCHIVE_RECALL: &str = "archive_recall";
+levers! {
+    /// Whether an ask recalls the entries that a meditation archived (#566):
+    /// `literal`, by the ask's anchors matched whole; or `off`, the default. Any
+    /// other value reads as `off`.
+    pub ARCHIVE_RECALL = "archive_recall";
+}
 
 /// How many items a recall carries, at most.
 pub const TOP: usize = 3;

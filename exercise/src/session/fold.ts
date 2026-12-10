@@ -77,11 +77,6 @@ export interface UserNode extends Provenance {
    * was sent at the tail of the turn's first request. Folded, not yet drawn.
    */
   readonly noticed?: string;
-  /**
-   * The tool results the model pruned in this turn (log v7's `pruned`, #612): each call, the bytes a later meditation
-   * removes, and the reference line it carries instead. Folded, not yet drawn.
-   */
-  readonly pruned?: readonly { readonly call: string; readonly bytes: number; readonly text: string }[];
   /** Self-capture's reminder after this ask (log v7's `reminded`, #619): a note the model was sent, the harness's words. */
   readonly reminded?: string;
   /** A phase's ground rules on this ask (log v8's `phase.noted`, #787): the phase entered with no meditation, first among the notes. */
@@ -148,17 +143,6 @@ export interface Meter {
   readonly ppRate?: number;
 }
 
-/** One probe of the warrant gate on a step (#850): its score, and whether it cleared the threshold. */
-export interface GateProbe {
-  readonly probe: string;
-  readonly score: number;
-  readonly fired: boolean;
-}
-
-/**
- * The warrant gate's decision on a step (#850, `warrant.gated`): each probe the classifier scored, against the
- * threshold, and who scored it. `fallback` or `stale` in place of `decided`: the classifier did not decide, and why.
- */
 /**
  * The logged line an operator's gesture names (#1021): its `seq`, and its text exactly as serve matches a keep's span
  * against it -- an ask's or an answer's text as written, a tool result as the model was shown it.
@@ -204,24 +188,11 @@ export interface Correction {
   readonly answer?: 'accepted' | 'rejected' | 'unanswered';
 }
 
-export interface Gate {
-  readonly outcome: string;
-  readonly probes: readonly GateProbe[];
-  readonly threshold?: number;
-  readonly reason?: string;
-  readonly model: string;
-  readonly computeUnits: string;
-  /** The slowest probe's. */
-  readonly latencyMs: number;
-}
-
 export interface AssistantNode extends Provenance, Generation {
   readonly kind: 'assistant';
   /** Its request's `seq`: what its answer, its tool calls and its side calls name. */
   readonly id: string;
   readonly turn: number;
-  /** The warrant gate's decision on this step (#850), when the regimen gates with a classifier. */
-  readonly gate?: Gate;
   /** Its `response` line (#1021), once it answered: what the operator forks at, or keeps a span of. */
   readonly logged?: LoggedText;
   /** The forks shadow warrants would have cut at this step (#1021), never sent. */
@@ -283,8 +254,6 @@ export interface ToolNode extends Provenance {
   readonly capture?: { readonly outcome: string; readonly entries: readonly string[]; readonly why?: string };
   /** The background job it started (the call's `background`, #614), and how the job ended once it has (`background.ended`). */
   readonly background?: { readonly job: string; readonly status?: string; readonly exit?: number };
-  /** The model pruned its output (log v7's `pruned`, #630): the bytes, and whether a meditation has since replaced it by its pointer. */
-  readonly pruned?: { readonly bytes: number; readonly replaced: boolean };
   /**
    * The operator wrapped it (log v35, #1030): the span the trunk carries in its place from the turn named on, the bytes
    * before and after, and the tokens from it to the trunk's end, prefilled again.
@@ -327,8 +296,6 @@ export interface PatchNode extends Provenance {
   readonly supersedes?: string;
   /** How the entry was known (#117 naming 5). */
   readonly authority?: Authority;
-  /** An add merged into a live note as similar (#872): the note it joined, and their cosine as diet wrote it. */
-  readonly merged?: { readonly into: string; readonly cosine: string };
 }
 
 export interface BranchNode extends Provenance, Partial<Generation> {
@@ -350,8 +317,6 @@ export interface BranchNode extends Provenance, Partial<Generation> {
   readonly imperative?: string;
   /** AHEAD (`slots`): prefix tokens shared with the trunk; `diet`'s fork line does not say. */
   readonly prefixTokens?: number;
-  /** The offboard seat it ran on (#615): the registry's id and model, with its cold prefill and wall time. Absent when warm. */
-  readonly seat?: { readonly substrate: string; readonly model: string; readonly promptTokens?: number; readonly wallMs?: number };
   /** What triggered it (#620): `turn_end`, or `call:<class>:<id>`. */
   readonly trigger?: string;
   readonly outcome?: ForkOutcome;
@@ -478,9 +443,6 @@ export interface MemoryEntry extends Provenance {
   readonly refusedWrites?: readonly { readonly op: string; readonly by: string }[];
   /** The `patch.refused` line of each correction of it still waiting on the operator (#1050): what its marker links to. */
   readonly waiting?: readonly number[];
-  /** The notes merged into it as similar (a merged `add`, `note_dedupe`, #872): each one's id, now this entry's alias,
-   * its text, their cosine as diet wrote it, and the patch that merged it. Its own text is unchanged. */
-  readonly merges?: readonly { readonly id: string; readonly text: string; readonly cosine: string; readonly by: string }[];
 }
 
 export type SessionState = 'connecting' | 'awaiting' | 'turn' | 'capture' | 'ratify' | 'ended';
@@ -648,22 +610,6 @@ interface GenerationBuilder {
   failed?: LineOf<'request.failed'>;
 }
 
-/** A step's gate lines, one per probe (#850), as the step's gate: the scores are the classifier's decimal strings. */
-function gateOf(lines: readonly LineOf<'warrant.gated'>[]): Gate {
-  const first = lines[0]!;
-  const threshold = lines.find((l) => l.threshold !== undefined)?.threshold;
-  const reason = lines.find((l) => l.reason !== undefined)?.reason;
-  return {
-    outcome: first.outcome,
-    probes: lines.flatMap((l) => (l.probe !== undefined && l.score !== undefined ? [{ probe: l.probe, score: Number(l.score), fired: l.fired === true }] : [])),
-    ...(threshold !== undefined ? { threshold: Number(threshold) } : {}),
-    ...(reason !== undefined ? { reason } : {}),
-    model: first.model,
-    computeUnits: first.compute_units,
-    latencyMs: Math.max(...lines.map((l) => l.latency_ms)),
-  };
-}
-
 /** G, drawn; a request that names no slot (v0's never do) is on UNNAMED: the trunk's, or its fork's side slot. */
 function generation(g: GenerationBuilder, unnamed: number): Generation {
   const { request, response, cancelled, failed } = g;
@@ -792,8 +738,6 @@ export function fold(written: readonly LogLine[]): Session {
   // Background jobs' ends, by job (#614); calls warned near their timeout, by `<request>/<call id>` (#613).
   const backgroundEnds = new Map<string, LineOf<'background.ended'>>();
   const nearTimeouts = new Map<string, LineOf<'timeout.near'>>();
-  // The warrant gate's lines (#850), by the request of the step they decided.
-  const gated = new Map<number, LineOf<'warrant.gated'>[]>();
   const shadows = new Map<number, Shadowed[]>();
   // The refused changes' chips (#1050), by the trunk request they were made at: a fork's at its cut, a trunk
   // capture's at the request its `capture` line names, else the trunk's latest.
@@ -806,12 +750,9 @@ export function fold(written: readonly LogLine[]): Session {
   // Each shadow's trunk request, by its line (#1031): where its answer is folded.
   const shadowAt = new Map<number, number>();
   const offered = start.levers?.['interview_shadow_offer'] === 'chips';
-  const prunes = new Map<number, LineOf<'pruned'>[]>();
   // The operator's wraps (#1030), by the `tool_call` line each replaced.
   const wraps = new Map<number, LineOf<'wrapped'>>();
   const wrapsAccepted = new Set<number>();
-  // The calls whose output a meditation replaced by its pointer (#630): every meditation's `pruned`.
-  const replacedByMeditation = new Set<string>();
   const reminders = new Map<number, LineOf<'reminded'>>();
   const phaseNotes = new Map<number, LineOf<'phase.noted'>>();
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
@@ -1013,18 +954,6 @@ export function fold(written: readonly LogLine[]): Session {
         if (e.fork !== undefined) forks.get(e.fork)?.patches.push(e);
         // An id diet aliased to the entry holding its content names that entry (`WorkingObject::add`'s `Deduped`).
         const held = (entry: string) => aliases.get(entry) ?? entry;
-        // A merged add (#872): similar, not the same, so diet names the note it merged into. Its id is that note's alias,
-        // and the note, its text unchanged, shows the merge.
-        if (e.op === 'add' && e.merged !== undefined && e.cosine !== undefined) {
-          const into = held(e.merged);
-          const holder = entries.get(into);
-          aliases.set(e.entry.id, into);
-          if (holder) {
-            const merge = { id: e.entry.id, text: e.entry.text, cosine: e.cosine, by: id(e.seq) };
-            entries.set(into, { ...holder, merges: [...(holder.merges ?? []), merge], from: [...holder.from, e.seq] });
-          }
-          break;
-        }
         // A restated add -- its content, whitespace collapsed, already a live entry's -- is diet's alias, not an entry.
         if (e.op === 'add' && !entries.has(e.entry.id)) {
           const key = normalised(e.entry.text);
@@ -1146,16 +1075,9 @@ export function fold(written: readonly LogLine[]): Session {
       // A trunk request's output cap clamped beside the forks in flight (#782): drawn on no node yet.
       case 'trunk.clamped':
         break;
-      // A step's warrant-gate decision (#850): one line per probe, onto the step it decided (#862).
-      case 'warrant.gated':
-        gated.set(e.request, [...(gated.get(e.request) ?? []), e]);
-        break;
       // A meditation held for the operator (#150's gate): it waits on them until the next meditation line, the refill.
       case 'meditation.held':
         held = { atTurn: e.at_turn, reason: e.reason, unaddressed: e.unaddressed };
-        break;
-      case 'pruned':
-        prunes.set(e.turn, [...(prunes.get(e.turn) ?? []), e]);
         break;
       // The operator's wrap (#1030): onto the call whose result it replaced.
       case 'wrapped':
@@ -1231,7 +1153,6 @@ export function fold(written: readonly LogLine[]): Session {
         break;
       case 'meditation': {
         held = undefined;
-        for (const call of e.pruned ?? []) replacedByMeditation.add(call);
         if (e.phase) {
           phase = e.phase.to;
           answered = stillSaid(answered, e.phase.to);
@@ -1390,9 +1311,6 @@ export function fold(written: readonly LogLine[]): Session {
               ? { recalled: { recall: recalls.get(slot.turn)!.recall, text: recalls.get(slot.turn)!.text } }
               : {}),
             ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.text } : {}),
-            ...(prunes.has(slot.turn)
-              ? { pruned: prunes.get(slot.turn)!.map(({ call, bytes, text }) => ({ call, bytes, text })) }
-              : {}),
             ...(reminders.has(slot.turn) ? { reminded: reminders.get(slot.turn)!.text } : {}),
             ...(phaseNotes.has(slot.turn) ? { phaseNoted: phaseNotes.get(slot.turn)!.text } : {}),
             ...provenance(ask, first?.response),
@@ -1406,7 +1324,6 @@ export function fold(written: readonly LogLine[]): Session {
             turn: g.request.turn,
             ...generation(g, trunkSlot),
             ...(outOf(g.request.turn, g.request.seq) ? { outOfContext: outOf(g.request.turn, g.request.seq)! } : {}),
-            ...(gated.has(g.request.seq) ? { gate: gateOf(gated.get(g.request.seq)!) } : {}),
             ...(g.response ? { logged: loggedOf(g.response) } : {}),
             ...(shadows.has(g.request.seq) ? { shadowed: shadows.get(g.request.seq)! } : {}),
             ...(corrections.has(g.request.seq) ? { corrections: corrections.get(g.request.seq)! } : {}),
@@ -1452,11 +1369,6 @@ export function fold(written: readonly LogLine[]): Session {
                   ...(line.stderr ? { stderr: line.stderr } : {}),
                   ...(rulings.has(slot.call) ? { ruled: { choice: rulings.get(slot.call)!.choice, to: rulings.get(slot.call)!.to } } : {}),
                   ...(line.reason !== undefined ? { refusal: line.reason } : {}),
-                  ...(() => {
-                    // A prune names its call by id within its turn: an id may recur in another turn (#733).
-                    const cut = (prunes.get(line.turn) ?? []).find((p) => p.call === line.id);
-                    return cut ? { pruned: { bytes: cut.bytes, replaced: replacedByMeditation.has(line.id) } } : {};
-                  })(),
                   ...(() => {
                     const wrap = wraps.get(line.seq);
                     if (wrap) return { wrapped: { text: wrap.text, turn: wrap.turn, bytesBefore: wrap.bytes_before, bytesAfter: wrap.bytes_after, tailTokens: wrap.tail_tokens } };
@@ -1568,16 +1480,6 @@ export function fold(written: readonly LogLine[]): Session {
       ...(fork.imperative !== undefined ? { imperative: fork.imperative } : {}),
       ...(fork.prefix_tokens !== undefined ? { prefixTokens: fork.prefix_tokens } : {}),
       ...(fork.trigger !== undefined ? { trigger: fork.trigger } : {}),
-      ...(fork.substrate !== undefined && fork.model !== undefined
-        ? {
-            seat: {
-              substrate: fork.substrate,
-              model: fork.model,
-              ...(settled?.prompt_tokens !== undefined ? { promptTokens: settled.prompt_tokens } : {}),
-              ...(settled?.wall_ms !== undefined ? { wallMs: settled.wall_ms } : {}),
-            },
-          }
-        : {}),
       // A side call has finished when it settles, after its patches -- not at its response.
       ...(g ? unended(generation(g, slot)) : {}),
       ...(settled ? { outcome: settled.outcome, endedAt: settled.t } : {}),
@@ -1600,7 +1502,6 @@ export function fold(written: readonly LogLine[]): Session {
           text: p.entry.text,
           ...(p.supersedes ? { supersedes: p.supersedes } : {}),
           ...((authority) => (authority !== undefined ? { authority } : {}))(authorityOf(p)),
-          ...(p.op === 'add' && p.merged !== undefined && p.cosine !== undefined ? { merged: { into: p.merged, cosine: p.cosine } } : {}),
           ...provenance(p),
         }),
       ),

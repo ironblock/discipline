@@ -163,10 +163,7 @@ impl Differences {
             }
             // `b` with this key alone as `a` binds it: a key that moves no
             // lever leaves `b`'s levers as they were.
-            let moved = b
-                .with(key, raw_a.get(key).cloned())
-                .map(|tried| changed(&levers_of(&tried), &under_b))
-                .unwrap_or_default();
+            let moved = changed(&levers_of(&b.with(key, raw_a.get(key).cloned())), &under_b);
             if moved.is_empty() {
                 found.naming_no_lever.extend(under.iter().cloned());
             }
@@ -979,18 +976,18 @@ mod tests {
     fn regimens_two_levers_apart_or_none_are_refused_naming_them() {
         let a = regimen(BASE);
         let b = regimen(&format!(
-            "{BASE}refutation_interview = \"on\"\nnote_dedupe = \"on\"\n"
+            "{BASE}refutation_interview = \"on\"\nmechanical_capture = \"on\"\n"
         ));
         let no = one_lever(&a, &b).expect_err("two levers");
         assert_eq!(
             no.levers.keys().collect::<Vec<_>>(),
-            ["note_dedupe", "refutation_interview"]
+            ["mechanical_capture", "refutation_interview"]
         );
-        assert_eq!(no.keys, ["note_dedupe", "refutation_interview"]);
+        assert_eq!(no.keys, ["mechanical_capture", "refutation_interview"]);
         assert!(no.naming_no_lever.is_empty(), "{no:?}");
         let why = no.why();
         assert!(
-            why.contains("note_dedupe") && why.contains("refutation_interview"),
+            why.contains("mechanical_capture") && why.contains("refutation_interview"),
             "{why}"
         );
         let same = one_lever(&a, &a).expect_err("no lever");
@@ -1027,12 +1024,8 @@ mod tests {
         );
         let lever = one_lever(&a, &b).expect("one lever, and a label");
         assert_eq!(lever.name, "refutation_interview");
-        let no = one_lever(
-            &a,
-            &a.with("arm", Some(Value::String("x".to_owned())))
-                .expect("a regimen"),
-        )
-        .expect_err("a label alone is no lever");
+        let no = one_lever(&a, &a.with("arm", Some(Value::String("x".to_owned()))))
+            .expect_err("a label alone is no lever");
         assert!(no.keys.is_empty() && no.levers.is_empty(), "{no:?}");
     }
 
@@ -1095,13 +1088,17 @@ mod tests {
             &[
                 "refutation_interview".to_owned(),
                 "meditation_carry".to_owned(),
-                "note_dedupe".to_owned(),
+                "mechanical_capture".to_owned(),
             ],
         )
-        .expect_err("note_dedupe differs in nothing");
-        assert_eq!(extra.extra, ["note_dedupe"], "{extra:?}");
+        .expect_err("mechanical_capture differs in nothing");
+        assert_eq!(extra.extra, ["mechanical_capture"], "{extra:?}");
         assert!(extra.missing.is_empty(), "{extra:?}");
-        assert!(extra.why().contains("note_dedupe"), "{}", extra.why());
+        assert!(
+            extra.why().contains("mechanical_capture"),
+            "{}",
+            extra.why()
+        );
     }
 
     /// #912, #932: two arms' Williams rows are AB and BA, so ABBA ABBA; four

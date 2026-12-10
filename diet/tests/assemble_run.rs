@@ -1,12 +1,13 @@
 //! `scripts/assemble-run.py` (#757): one command assembles a run directory
 //! from serve's outputs -- scrubbed with the hygiene check's own patterns,
-//! checked, counted through `diet`, digested -- and reproduces a run
-//! assembled by hand.
+//! checked, counted through `diet`, digested.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const RUN_C: &str = "runs/2026-10-11-levers-run-c-agent-driven";
+/// The scenario whose run each test stages, and the regimen it runs under.
+const SCENARIO: &str = "diet/scenarios/levers-run-c.jsonl";
+const REGIMEN: &str = "diet/scenarios/levers-run-c.toml";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -23,21 +24,23 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Levers run C's committed files, staged under the names serve writes, the
+/// What serve wrote for one run of the scenario on its canned replies, the
 /// log edited by `edit`.
 fn staged(name: &str, edit: impl Fn(String) -> String) -> PathBuf {
-    let run = root().join(RUN_C);
     let stage = scratch(name);
-    for (from, to) in [
-        ("record.jsonl", "record.jsonl"),
-        ("product.txt", "record.jsonl.product.txt"),
-        ("unspellable.json", "record.jsonl.unspellable.json"),
-        ("receipt.json", "record.jsonl.receipt.json"),
-        ("regimen.toml", "regimen.toml"),
-    ] {
-        std::fs::copy(run.join(from), stage.join(to)).expect("staged");
-    }
-    let log = std::fs::read_to_string(run.join("session.log")).expect("the log");
+    let ran = Command::new(env!("CARGO_BIN_EXE_diet-drive"))
+        .current_dir(root())
+        .args(["scenario", SCENARIO, "--no-assemble", "--out"])
+        .arg(&stage)
+        .output()
+        .expect("diet-drive runs the scenario");
+    assert!(
+        ran.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let log = std::fs::read_to_string(stage.join("session.log")).expect("the log");
     std::fs::write(stage.join("session.log"), edit(log)).expect("the log staged");
     stage
 }
@@ -51,8 +54,11 @@ fn assemble_with(stage: &Path, out: &Path, home: &str, more: &[&str]) -> Output 
         .current_dir(root())
         .arg("scripts/assemble-run.py")
         .args(["--log", &stage.join("session.log").to_string_lossy()])
-        .args(["--record", &stage.join("record.jsonl").to_string_lossy()])
-        .args(["--regimen", &stage.join("regimen.toml").to_string_lossy()])
+        .args([
+            "--record",
+            &stage.join("session.record.jsonl").to_string_lossy(),
+        ])
+        .args(["--regimen", REGIMEN])
         .args(["--out", &out.to_string_lossy()])
         .args(["--home", home])
         .args(more)
@@ -83,28 +89,8 @@ fn said(output: &Output) -> serde_json::Value {
     })
 }
 
-/// The README's file table rows: what a hand-assembled run pinned.
-fn file_rows(readme: &str) -> Vec<String> {
-    readme
-        .lines()
-        .filter(|line| {
-            [
-                "session.log",
-                "record.jsonl",
-                "product.txt",
-                "receipt.json",
-                "unspellable.json",
-                "regimen.toml",
-            ]
-            .iter()
-            .any(|name| line.starts_with(&format!("| `{name}` |")))
-        })
-        .map(str::to_owned)
-        .collect()
-}
-
 #[test]
-fn assembling_levers_run_c_reproduces_its_counts_and_digests() {
+fn assembling_a_run_counts_its_lines_and_says_who_drove_it() {
     let stage = staged("c", |log| log);
     let runs = scratch("c-runs");
     let out = runs.join("2026-10-11-levers-run-c");
@@ -117,15 +103,11 @@ fn assembling_levers_run_c_reproduces_its_counts_and_digests() {
     );
     assert!(assembled.status.success(), "{}", said(&assembled));
     let counts = &said(&assembled)["counts"];
-    // As its README counted them: 2 asks, 24 requests, 13 tool calls, 11
-    // forks (9 interview, 2 audit), 35 patches, 1 flag, 1 meditation held
-    // then refilled, 1 refusal.
+    // What the scenario's script does: 2 asks, 5 forks (3 interview, 2
+    // audit), 1 flag, 1 meditation held then refilled, 1 refusal.
     for (kind, n) in [
         ("ask", 2),
-        ("request", 24),
-        ("tool_call", 13),
-        ("fork", 11),
-        ("patch", 35),
+        ("fork", 5),
         ("flag", 1),
         ("meditation.held", 1),
         ("meditation", 1),
@@ -133,16 +115,9 @@ fn assembling_levers_run_c_reproduces_its_counts_and_digests() {
     ] {
         assert_eq!(counts["kinds"][kind], n, "{kind}: {counts}");
     }
-    assert_eq!(counts["lanes"]["fork"]["interview"], 9, "{counts}");
+    assert_eq!(counts["lanes"]["fork"]["interview"], 3, "{counts}");
     assert_eq!(counts["lanes"]["fork"]["audit"], 2, "{counts}");
-    let committed =
-        std::fs::read_to_string(root().join(RUN_C).join("README.md")).expect("its README");
     let skeleton = std::fs::read_to_string(out.join("README.md")).expect("a skeleton");
-    assert_eq!(
-        file_rows(&skeleton),
-        file_rows(&committed),
-        "the digests table"
-    );
     assert!(
         skeleton.contains(&format!("**Who drove it:** {driven}\n")),
         "--driven-by fills the first line: {skeleton}"

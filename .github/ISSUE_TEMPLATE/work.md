@@ -20,9 +20,8 @@ labels:
 ## Design
 
 <!-- What gets built, where it lives, and which convention it follows
-     (one grammar per format; one authorized implementation; results
-     directories carry their own front-matter; and so on). Name the files
-     or crates that change. -->
+     (one grammar per format; one authorized implementation; and so on).
+     Name the files or crates that change. -->
 
 ## Acceptance
 
@@ -49,5 +48,5 @@ labels:
 ## Provenance
 
 <!-- Optional. The prior evidence this inherits, stated as content. If the
-     evidence is data, it belongs in results/ or a fixture directory in this
-     repository, not in a link to somewhere a reader cannot open. -->
+     evidence is data, it belongs in a fixture directory in this repository,
+     not in a link to somewhere a reader cannot open. -->

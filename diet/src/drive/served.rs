@@ -149,14 +149,16 @@ pub fn window(
         })
 }
 
-/// The regimen key declaring the session's context window, in tokens
-/// (#1008): the harness's budget, never the engine's allocation. Its name and
-/// sense are Pi's `contextWindow` (`models.json`; compaction at
-/// `contextTokens > contextWindow - reserveTokens`): `OpenCode` 2 names it
-/// `limit.context`, and Qwen Code's `contextWindowSize` breaks the tie
-/// toward Pi's. All three trust the declared value; here it never exceeds a
-/// window the server reports ([`in_force`]).
-pub const CONTEXT_WINDOW: &str = "context_window";
+levers! {
+    /// The regimen key declaring the session's context window, in tokens
+    /// (#1008): the harness's budget, never the engine's allocation. Its name and
+    /// sense are Pi's `contextWindow` (`models.json`; compaction at
+    /// `contextTokens > contextWindow - reserveTokens`): `OpenCode` 2 names it
+    /// `limit.context`, and Qwen Code's `contextWindowSize` breaks the tie
+    /// toward Pi's. All three trust the declared value; here it never exceeds a
+    /// window the server reports ([`in_force`]).
+    pub CONTEXT_WINDOW = "context_window";
+}
 
 /// The window a regimen declares under [`CONTEXT_WINDOW`], or `None`.
 ///
@@ -214,22 +216,6 @@ pub fn in_force(
             )),
         ),
     }
-}
-
-/// The chat template `engine` reports rendering with (#599): llama.cpp's
-/// `/props` `chat_template`, `TabbyAPI`'s `/v1/model`
-/// `parameters.prompt_template_content`.
-#[must_use]
-pub fn template_of(engine: Engine, report: &serde_json::Value) -> Option<String> {
-    let at = match engine {
-        Engine::LlamaCpp => report.get("chat_template"),
-        Engine::TabbyApi => report
-            .get("parameters")
-            .and_then(|parameters| parameters.get("prompt_template_content")),
-    };
-    at.and_then(serde_json::Value::as_str)
-        .filter(|template| !template.is_empty())
-        .map(str::to_owned)
 }
 
 /// The engine's report on `field`, as text, when it makes one.
@@ -294,7 +280,8 @@ fn compared(
         }),
         Some(reported) => Err(format!(
             "the server contradicts `{id}`'s `{key}`: the registry declares \"{declared}\", the \
-             server reports \"{reported}\""
+             server reports \"{reported}\". {}",
+            super::engine::REGISTERED_SERVER_ONLY
         )),
     }
 }
@@ -645,7 +632,9 @@ mod tests {
             let refused = corroborated("s", &identity(&format!("{line}\n")), Some(&props("t")))
                 .expect_err(line);
             assert!(
-                refused.contains(&format!("`{field}`")) && refused.contains(reported),
+                refused.contains(&format!("`{field}`"))
+                    && refused.contains(reported)
+                    && refused.ends_with(crate::drive::engine::REGISTERED_SERVER_ONLY),
                 "{refused}"
             );
         }

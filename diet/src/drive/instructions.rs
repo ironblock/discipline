@@ -46,9 +46,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// The regimen key for the lever: `"off"` turns discovery off; anything
-/// else, or nothing, leaves it on (read leniently).
-pub const INSTRUCTION_FILES: &str = "instruction_files";
+levers! {
+    /// The regimen key for the lever: `"off"` turns discovery off; anything
+    /// else, or nothing, leaves it on (read leniently).
+    pub INSTRUCTION_FILES = "instruction_files";
+}
 
 /// The one file name read.
 pub const FILENAME: &str = "AGENTS.md";

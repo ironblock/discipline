@@ -2,21 +2,7 @@
 
 *The system, its levers, and what is known about each. Read before any session. Short on purpose: a lever gets a paragraph; anything longer is a link to a results directory. Threads are the transcript; this file is the state.*
 
-*Lines marked `[unsettled]` are questions, not facts. Who may change which line is in [`AGENTS.md`](AGENTS.md).*
-
-## The North Star
-
-> Exercise is a useful harness that can implement Diet's regimens successfully, and the joint capabilities demonstrate the thesis of ephemeral interview forks producing quantitatively better results than unattended 'native' harness use.
-
-*The maintainer, 2026-10-20. The test that would show it is #932.*
-
-## 0. The premise
-
-Context is a working set, not a transcript. Locally, prefill is the only cost that scales badly with the working set; decode is flat. So the game is prefix stability and a small, curated working set, with durable artifacts replacing the disposable transcript.
-
-From the frontier side, KV, not compute, decides how many developers a node serves. **The working-set discipline is the admission condition for self-hosting, not an optimisation.**
-
-**The hypothesis** (the maintainer, 2026-10-09): "a small model with limited context can 'hill climb' a difficult problem by creating a better and better starting point, with git as the status and the summary as the 'continually improving brief' that each compacted session starts from."
+*Lines marked `[unsettled]` are questions, not facts. What Discipline is for, and why, is in the [`README`](../README.md).*
 
 ## 1. The components
 
@@ -33,6 +19,8 @@ From the frontier side, KV, not compute, decides how many developers a node serv
 
 Each lever has states; the current build sits at one of them; the experiments move them.
 
+Each regimen key is declared beside the code that reads it, with a comment that says what it does. `diet-drive levers` prints them all, and `diet-drive levers --in REGIMEN.toml ...` says which of those regimens bind each one and which keys none of them binds. Where this table and that list disagree, the list is right.
+
 | lever | states | current | notes |
 |---|---|---|---|
 | **compaction depth** | none (never meditate) · a tail of *N* tokens kept after the refill · total (*N* = 0) | total by default; `meditation_tail_tokens` keeps whole turns, newest first, up to *N* (#579); a tail that keeps no turn tells the operator so (#700, #701); `none` built (#932): no meditation fires; a declared one is logged `meditation.skipped` | depth is measured in tokens kept (chars/4, as all three other harnesses estimate). The default stays 0, because Pi (~20,000) and OpenCode 2 (~8,000 at `055d95bb`) differ and Qwen Code keeps none. A tail starts at a user message, since Qwen's template needs one. `[unsettled]` whether partial compaction is ever better than total; the 0-1-n sweep is the experiment |
@@ -48,7 +36,6 @@ Each lever has states; the current build sits at one of them; the experiments mo
 | **fork asks** | named sets of asks, pinned by digest; a regimen picks one | v3 (today's asks, pinned) by default; v4 adds SUPERSEDE and lists the live entries by id, selectable (#601) | the maintainer, 2026-10-09: "treat all of this as somewhat speculative and be prepared to change the list, allow different asks in different regimens". Pinning the asks serve sends, and a first new set adding SUPERSEDE to the scoping ask, approved the same day; resolve, retire and park are not asked for yet (#595, #562) |
 | **self-capture** | off · on, with a reminder after N silent turns; contract set c1 · c2 · c3 | built, off by default: on offers the tools from session start, with a reminder after 3 silent turns (#619); `self_capture_contract` picks the set, c1 by default; c3 built (#1016, #1023): `update_record` takes a note in the model's own words with no field kind and an optional `evidence` quote, always kept, its `patch` entry's `authority` `observed` when the quote is in that turn's tool output or the user's message and `self-stated` otherwise (log v31) | the model updates working memory through tools offered from session start (`update_record`, `resolve_entry`, `propose_phase_transition`), through the grounding check. The maintainer, 2026-10-09: a tool call is the in-distribution way for any model to emit schema-shaped markup, its description explains the program in context, and self-elected updates give a cadence to measure; #609 |
 | **capture modality** | prose fields parsed from text · schema-constrained · tool calls | prose fields by default; tool calls built (#625), with ask set t1 (#666); on the fields route, each region of an answer that wrote no entry is logged as written on `fork.settled`'s `passed_over` (#1022, #1025, log v33) | how an interview fork answers. The fields approach needed heavy parsing because every model formats a little differently; the template already parses tool calls; #18, #610 |
-| **model-elected pruning** | off · a tool the model calls to prune a large tool result | built, off by default (#630); its description awaits the maintainer | the whole stays saved by digest (#578); the mechanism behind #149's claim; #612 |
 | **fork delivery of results** | at the meditation · advisory · imperative | at the meditation; advisory and imperative are built (#550) | measured on *false* nominations (#114, #142): imperative framing made the model accept the false nomination 53/99, advisory 1/99, sham 0, and that held on a second substrate. Advisory replies engaged the nominated entry 327/594 times and declined it 171. How often either framing is followed on a *true* nomination is unmeasured. New entries reach the trunk only at a meditation (#550, the maintainer 2026-10-09); forks emit only `add` until an ask asks for more (#562, #595); for the collector-as-nominator, advisory delivery is measured inert on false nominations and unmeasured on true ones, and imperative is unsafe below high precision (#17; errata on #17's and #89's records) |
 | **tool-output disposition** | keep · replace with reference · capture salient line · evict, each at the meditation · cap on arrival | cap on arrival, by default: 2,000 lines / 50 KiB, the head fifth and tail four-fifths kept, the whole output saved by its digest (#578) | the cap's limit, shape and notice follow the other harnesses by vote (Pi and OpenCode agree on the limit; Qwen Code breaks the ties); the meditation states act on the outputs a meditation compacts away, deciding what the refill carries of each (#553); the token-carriage metric (#31) is what would say what keeping costs |
 | **isolation** | `none` · `sandbox` (Seatbelt on macOS, `bwrap` on Linux) · `vm` (refused by serve) | `sandbox` | "accident containment, not adversarial security" (`diet/src/isolation/mod.rs`); the approval layer is frozen (its hardening tickets closed as not planned in the grooming, #495) |
@@ -66,21 +53,18 @@ Each lever has states; the current build sits at one of them; the experiments mo
 | **interview routing and cadence** | per tool-output class · per call · at the turn boundary · an evidence threshold · skip what the model just recorded itself (#611) | one fork per gap by default; per class, per call, turn boundary and a byte threshold built (#620); the self-recorded skip built, off (#644) | the predecessor noted capture as cliff-shaped, a 1.5× threshold change moving capture 7× (#16); its intent, not a result here; #564 |
 | **render budget** | none · tier or elide old pointers past a size | none by default; tier and elide built (#594) | #565 |
 | **fork memory share** | a main slot, with forks borrowing a bounded tail | a fork's tail clamped to the window and refused unsent below the floor; cache displacement logged (#637); the main share deferred until two sessions share a server | #406 |
-| **archive recall** | literal · embedding · off | off by default; literal built (#605); embedding parked until after v0.1.0 (#602) | the sense bakeoff was inconclusive, a word decided by a one-row control veto whose vetoed cell clears all three bounds on recomputation (`docs/experiments.md`, erratum in its directory); #566 |
+| **archive recall** | literal · embedding · off | off by default; literal built (#605); embedding removed ([`removed.md`](removed.md)) | the sense bakeoff was inconclusive, a word decided by a one-row control veto whose vetoed cell clears all three bounds on recomputation (`docs/experiments.md`, erratum in its directory); #566 |
 | **fork input view** | the whole warm trunk · the last turn · the last *N* turns | the whole warm trunk by default; the last turn and the last *N* turns built (#603) | a narrower view pays a prefill; #567 |
-| **interview role** | user · system · developer, where the served template supports it | user by default; system and developer where the served template renders them (#606, #635) | the maintainer, 2026-10-09: "consider asking the interview question as something other than 'user' role when supported". The floor's Qwen3.8 template allows a system message only at the beginning and has no developer role, so only user runs there. Replaces the fork delivery site lever (#568), whose position-0 state appended to the system message. the predecessor's #21 kept the ask last and moved only an instruction: at the end of the ask it scored +0.222 (p 0.0023); a priming paragraph in the system message scored +0.056, a sham's score, unless the ask was also wrapped in `<interview>` tags (+0.222). Its intent, not a result here; #599 |
 | **step and output limits** | `max_steps` · the output cap, as regimen settings | regimen settings, a flag overriding (#587); the cap is clamped to the context window (#590) | an 8,192-token cap killed an xhigh write step on the 3.8; T1 runs 32,768; #569 |
 | **failed turns on the trunk** | the commands a failed turn ran are kept · dropped | kept (#541) | a cancelled turn keeps its finished steps (#577) |
 | **reconcile gate** | carry: record what the model left unaddressed and refill · refuse: re-ask once over what is left, then hold for the operator | carry by default; refuse built (#698, #699) | the maintainer's design (#150) held the refill until every operator change was addressed; built as a lever on his word (2026-10-10). serve refuses `refuse` without the audit or under the tools route, which has no reconcile wording |
 | **subagent** (later) | fired by the harness (the interview fork) · called by the model | the harness | Qwen Code exposes an `agent` tool; #561 |
 
-**Struck:** the extraction seat (#570): a smaller model to format interview answers, so the warm model would not spend its time on it. The tools route sidestepped that. It returns when a small LLM is needed to test a hypothesis, not as a ranker, decision model or embedding model (the maintainer, 2026-10-10).
-
 ## 3. Cross-cutting concerns
 
 - **Prefix stability.** Every mechanism above is judged by whether it leaves the prefix byte-identical; the cache tripwire (`expected_cache_n − cache_n`) is the instrument, so far only in an archived grader (`results/2026-08-10-extraction-acceptance-inverts/`), not in `diet`. Harness compaction, effort switches, hidden injections re-voiced by templates, and reasoning dropped between tool calls are the known prefix-mutation classes (#79).
 - **Framing.** On false nominations, an instruction was accepted about half the time on both substrates measured, and an advisory note almost never, though advisory replies did engage with the entry (#114, #142). How either framing is followed on a true nomination is unmeasured. Precision beats recall for everything that reaches the model.
-- **Provenance.** Every number carries its regime (`results/AGENTS.md`); a claim's rule ratified after its window opened makes it post-hoc (`scripts/check-results.py`).
+- **Provenance.** Every number carries its regime; a claim's rule ratified after its window opened makes it post-hoc.
 - **Hygiene.** Identity is a person or a host, not a shape; a scanner cannot read an image, so images carry an author's declaration (#372).
 - **Distribution matching.** The harness presents tools in the shape the model was trained on and never forbids what the model is trained to do first (`git status`). The fenced-code-block era confounds every mimicry number before native tool calls (#20). **Reasoning follows the model's own convention, and is not a lever** (the maintainer, 2026-10-09). Qwen keeps its reasoning in history (`preserve_thinking`), and 90–95% of its tokens are chain of thought, not prose. Without the reasoning preserved it can loop: if its last thought was "next, B", it attends back to that after the tool result and thinks "now, B" even when the result *was* B, a discontinuity in its trajectory.
 
@@ -102,6 +86,5 @@ The admission rule and its cell words are in `substrates/LADDER.md` (#143), deri
 
 - `[unsettled]` Compaction depth: is total ever worse than partial? (the 0-1-n sweep)
 - `[unsettled]` The meditation's audit grammar (#504); v0.1.0 was done without it
-- `[unsettled]` Whether `recompute` and `admission` stay as manual commands (#508)
 - `[unsettled]` The 3.8 registry entry's hazards line ("no /props or /slots… no draft_n") disagrees with TabbyAPI's source at `be74bf0` as read for #509 (outside this repository): a `/props` route without `build_info`, and `draft_n` in `timings` when a draft ran. `/v1/model` itself reports no version, commit or draft. Which is wrong is not established; the line is the maintainer's to correct.
 - `[unsettled]` A laptop rung (Splash): a candidate, unmeasured. (Strata is parked by the maintainer, `substrates/LADDER.md`.)

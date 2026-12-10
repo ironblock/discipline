@@ -343,7 +343,6 @@ mod tests {
     fn literal(nomination: &Nomination) -> (&Anchor, Source) {
         match &nomination.evidence {
             Evidence::Literal { anchor, source, .. } => (anchor, *source),
-            other @ Evidence::Sense { .. } => panic!("tier 0 produced {other:?}"),
         }
     }
 

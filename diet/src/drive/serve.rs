@@ -933,8 +933,9 @@ impl<S: Streaming + 'static> Serving<S> {
     }
 
     /// A post's JSON object, or `None` once its refusal is answered: `415`
-    /// for a body that is not `application/json`, `400` for a length that is
-    /// not one or a body that is not one object, `413` past the cap.
+    /// naming the content type for a body that is not `application/json`,
+    /// `400` for a length that is not one or a body that is not one object,
+    /// `413` past the cap.
     fn posted(&self, stream: &mut TcpStream, request: &Request) -> Option<BTreeMap<String, Value>> {
         let json_body = request.header("content-type").is_some_and(|kind| {
             kind.split(';')
@@ -942,7 +943,16 @@ impl<S: Streaming + 'static> Serving<S> {
                 .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
         });
         if !json_body {
-            respond(stream, 415, &empty());
+            // Named, so that it does not read as the `{}` a command that
+            // was taken is answered with.
+            respond(
+                stream,
+                415,
+                &Value::Object(BTreeMap::from([(
+                    "refused".to_owned(),
+                    Value::String("content-type".to_owned()),
+                )])),
+            );
             drained(stream, request);
             return None;
         }
@@ -2828,6 +2838,7 @@ mod tests {
         )
         .reply();
         assert_eq!(status(&reply), 415, "{reply}");
+        assert_eq!(body(&reply), r#"{"refused":"content-type"}"#);
         // The preflight a browser would send first has no route.
         let preflight = Client::send(
             &server,

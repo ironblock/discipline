@@ -69,9 +69,12 @@
 {"reply":{"when":"The turn has ended","text":"DECISION: notes.md holds one line per decision\nPLAN: write it, then read it back\nSUPERSEDE: NONE"}}
 {"reply":{"when":"The turn has ended","text":"DECISION: NONE\nPLAN: NONE\nSUPERSEDE: interview-t1-0 decision: notes.md holds the decisions as a Markdown list"}}
 {"reply":{"when":"You just changed something","text":"LEARNED: notes.md now holds the first decision\nEVIDENCE: the write of notes.md\nSTUCK: NONE"}}
-{"reply":{"when":"You just read a document","text":"LEARNED: notes.md reads back as written\nEVIDENCE: decision: one line per decision\nSTUCK: NONE"}}
+{"reply":{"when":"You just read a document","text":"LEARNED: NONE\nEVIDENCE: decision: one line per decision\nSTUCK: NONE"}}
 {"reply":{"when":"You just ingested a large piece","text":"EXCERPT: xxxxxxxxxx\nPOINTER: the long line is 9000 x's (the output of call-b2)"}}
 {"reply":{"when":"did anything behave differently","text":"GOTCHA: missing.txt does not exist — IMPLICATION: create it before showing it"}}
+{"reply":{"when":"did anything behave differently","text":"NONE"}}
+{"reply":{"when":"did anything behave differently","text":"NONE"}}
+{"reply":{"when":"did anything behave differently","text":"NONE"}}
 {"reply":{"when":"show that something you believed was wrong","text":"","calls":[{"id":"refute-0","name":"refute_beliefs","arguments":"{\"refuted\":[]}"}]}}
 {"reply":{"when":"show that something you believed was wrong","text":"","calls":[{"id":"refute-1","name":"refute_beliefs","arguments":"{\"refuted\":[{\"claim\":\"the build finishes in a few seconds\",\"confidence\":7,\"because\":\"the command timed out after 16000ms\",\"now\":\"the build takes longer than the step's timeout\"}]}"}]}}
 {"reply":{"when":"Two questions about where you are right now","text":"OPEN: whether the build in the background finished\nNEXT: read its output"}}
@@ -88,12 +91,13 @@
 {"reply":{"when":"You just read a document","text":"LEARNED: NONE\nEVIDENCE: NONE\nSTUCK: NONE"}}
 {"reply":{"when":"You just read source","text":"API_SURFACE: NONE\nLEARNED: NONE\nSTUCK: NONE"}}
 {"reply":{"when":"Did you make, confirm, or change any decision","text":"NONE"}}
+{"reply":{"when":"Did you make, confirm, or change any decision","text":"NONE"}}
+{"reply":{"when":"Did you make, confirm, or change any decision","text":"NONE"}}
+{"reply":{"when":"Did you make, confirm, or change any decision","text":"NONE"}}
 {"reply":{"when":"learn of or commit to any constraint","text":"NONE"}}
-{"classify":{"when":"No such file","hypothesis":"went wrong","score":"0.93"}}
-{"classify":{"when":"No such file","hypothesis":"decision","score":"0.71"}}
-{"classify":{"when":"No such file","hypothesis":"constraint","score":"0.64"}}
-{"classify":{"when":"echo built","hypothesis":"left open","score":"0.88"}}
-{"classify":{"when":"","hypothesis":"","score":"0.04"}}
+{"reply":{"when":"learn of or commit to any constraint","text":"NONE"}}
+{"reply":{"when":"learn of or commit to any constraint","text":"NONE"}}
+{"reply":{"when":"learn of or commit to any constraint","text":"NONE"}}
 {"step":"start-phase","phase":"orient"}
 {"step":"ask","text":"Scope: a notes file, notes.md, holding one line per decision; read it back after each write.","scoping":true}
 {"step":"ask","text":"Write notes.md with the first decision, tighten it, then read it back."}
@@ -165,7 +169,6 @@
 {"expect":"fork","name":"refuted","where":{"why":"refutation","ask":"refute_q","trigger":"refutation:call:call-b7"}}
 {"expect":"patch","name":"corrected","where":{"op":"supersede","entry.text":"fact: the build takes longer than the step's timeout","refuted.pointer":"call call-b7","refuted.confidence":"7"},"after":"refuted"}
 {"expect":"meditation","where":{"render~":"was: fact: the build finishes in a few seconds (held at 7/10), wrong because the command timed out after 16000ms [call call-b7]"},"after":"corrected"}
-{"expect":"patch","where":{"op":"add","entry.text":"learned: notes.md reads back as written","merged":"interview-t1-0","cosine":"0.6857"}}
 {"expect":"fork","where":{"timing":"during_turn","trigger~":"call:edit:call-w1","view_overridden":"last_turn"}}
 {"expect":"request","where":{"lane":"trunk","beside":"1"}}
 {"expect":"fork","where":{"why":"evidence","trigger":"evidence:call-b2"}}
@@ -212,12 +215,8 @@
 {"expect":"tool_call","where":{"name":"tidy_everything","outcome":"refused","reason":"unknown_tool"}}
 {"expect":"turn.settled","where":{"reason":"failed"}}
 {"expect":"ask","where":{"files~":"image/png"}}
-{"expect":"session.start","where":{"levers.warrant_gate":"classifier:canned-scenario-classifier@0000000000000000000000000000000000000000:windowing-899","levers.meditation_audit_concurrency":"2:effective:2","levers.meditation_audit_chunk":"notes:8"}}
-{"expect":"warrant.gated","where":{"outcome":"decided","probe":"gotcha","class":"gotcha","score":"0.930000","threshold":"0.5","fired":"true","model":"canned-scenario-classifier@0000000000000000000000000000000000000000","compute_units":"none"},"name":"gated"}
-{"expect":"fork","where":{"why":"trouble","ask":"gotchas"},"after":"gated"}
-{"expect":"warrant.gated","where":{"outcome":"decided","probe":"open","fired":"true","score":"0.880000"},"name":"gated-open"}
-{"expect":"fork.shadowed","where":{"why":"open"},"after":"gated-open"}
-{"expect":"warrant.gated","where":{"outcome":"decided","fired":"false","score":"0.040000"},"at_least":100}
+{"expect":"session.start","where":{"levers.meditation_audit_concurrency":"2:effective:2","levers.meditation_audit_chunk":"notes:8"}}
+{"expect":"fork","where":{"why":"trouble","ask":"gotchas"}}
 {"expect":"fork","where":{"lane":"audit","why":"meditation","chunk":"1"},"at_least":3}
 {"expect":"fork","where":{"lane":"audit","why":"meditation","chunk":"2"},"at_least":3}
 {"expect":"fork.shadowed","where":{"why":"open"}}

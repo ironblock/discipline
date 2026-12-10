@@ -624,9 +624,6 @@ vocabulary! {
         MeditationHeld => "meditation.held",
         /// A model's patch refused: its target is the operator's (v7, #150).
         PatchRefused => "patch.refused",
-        /// A tool result the model pruned, replaced at a later meditation (v7,
-        /// #612).
-        Pruned => "pruned",
         /// A tool result the operator wrapped, replaced on the trunk at the
         /// next trunk request (v35, #1030).
         Wrapped => "wrapped",
@@ -685,10 +682,6 @@ vocabulary! {
         /// A trunk request held until the forks in flight settled: even its
         /// prompt and the clamp's floor did not fit beside them (v8).
         TrunkWaited => "trunk.waited",
-        /// The step warrants' classifier gate on a step: a probe's
-        /// decision, the step's fallback to the patterns, or a stale
-        /// decision dropped (v8).
-        WarrantGated => "warrant.gated",
         /// A hosted API's 429 or 529, retried (v13, #555): the next attempt
         /// of the same request, after a wait.
         RequestRetried => "request.retried",
@@ -860,8 +853,8 @@ vocabulary! {
         Operator => "operator",
         /// The phase graph ratified a transition.
         Phase => "phase",
-        /// The declared budget was reached: the working set's byte count, or
-        /// a share of the context window (#520).
+        /// The declared budget was reached: a share of the context window
+        /// (#520).
         Budget => "budget",
         /// The declared cadence came round.
         Cadence => "cadence",
@@ -869,9 +862,6 @@ vocabulary! {
         /// window with room for its output (v7, #617): the automatic meditation,
         /// checked before every trunk request, between a turn's steps too.
         Window => "window",
-        /// The model pruned a tool result, applied as its turn settled (v7,
-        /// #612).
-        Prune => "prune",
     }
 }
 
@@ -1372,17 +1362,6 @@ pub enum Piece {
     },
 }
 
-/// The offboard seat a `fork`'s call ran on (v7, #570): the registry id of
-/// its substrate and the model its request named. Its two keys come
-/// together or not at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkSeat {
-    /// The seat's registry id.
-    pub substrate: String,
-    /// The model the fork's request named.
-    pub model: String,
-}
-
 /// What a fork refused for the pool did not fit beside (v8, #782): the
 /// window it was sized against, the trunk's prompt in it, the prompts of
 /// the forks in flight beside it, and its own prompt, in tokens. Its four
@@ -1392,7 +1371,7 @@ pub struct PoolRoom {
     /// The pool's window.
     pub window: u64,
     /// The trunk's prompt, resident in it, and since #826 its output cap:
-    /// the room its next request is sized into; 0 offboard.
+    /// the room its next request is sized into.
     pub trunk: u64,
     /// The prompts of the forks in flight beside it, and since #826 their
     /// output caps.
@@ -1604,7 +1583,8 @@ pub struct ServedField {
 pub struct Output {
     /// What it printed.
     pub text: String,
-    /// How many bytes that is.
+    /// How many bytes the command produced on this stream, which may differ
+    /// from the text's length.
     pub bytes: u64,
 }
 
@@ -2018,9 +1998,10 @@ pub enum Event {
         approval: Option<Approval>,
         /// The files it left, by reference (v4).
         files: Option<Vec<RecordedFile>>,
-        /// Exactly what the model was given as this call's result, when it
-        /// was given one (v5, #472): what the next step's head is rebuilt
-        /// with.
+        /// The result message this call produced, exactly (v5, #472): what
+        /// the next step's head is rebuilt with. The model is given it only
+        /// when the step's results reach the trunk: a turn that settles
+        /// `failed` or `max_steps` on this step logs it and never sends it.
         shown: Option<String>,
         /// The text this call was recovered from (v7, #560): the block the
         /// model wrote in its answer, when the call was not a native one.
@@ -2054,12 +2035,6 @@ pub enum Event {
         /// id. A gap may hold several forks that carry one, each after the
         /// last settled; absent (a log before #564), the gap's only fork.
         trigger: Option<String>,
-        /// The role it was asked in (v7, #599): `system` or `developer`;
-        /// absent is `user`.
-        role: Option<String>,
-        /// Where its call ran (v7, #570): an offboard seat's substrate and
-        /// model, together; absent is the trunk's own server, warm.
-        seat: Option<ForkSeat>,
         /// Which ask of its set it sent (v7, #595): the router kind's tag;
         /// a pinned template's name, lower case (#783); or, from v37,
         /// `operator-text` for the operator's own words (#1038).
@@ -2121,12 +2096,6 @@ pub enum Event {
         fork: u64,
         /// How.
         outcome: ForkOutcome,
-        /// The prompt tokens an offboard fork's server evaluated -- its
-        /// `prompt_n`, the prefill -- as it reported them (v7, #570).
-        prompt_tokens: Option<u64>,
-        /// An offboard fork's call, wall time from request to its end, in
-        /// milliseconds (v7, #570).
-        wall_ms: Option<u64>,
         /// Why a fork settled `refused` was never sent (v7, #406): `pool`,
         /// its prompt and tail not fitting the window. Present exactly when
         /// the outcome is `refused`.
@@ -2174,9 +2143,6 @@ pub enum Event {
         /// `SUPERSEDE: <id> — <reason>`. Only on a `supersede` or a
         /// `retire`.
         reason: Option<String>,
-        /// The live entry an `add` was merged into for its likeness (v8, the
-        /// note dedupe lever), and the cosine that merged it.
-        merged: Option<Merged>,
         /// What showed the entry a `supersede` voids wrong (v9, #878).
         refuted: Option<Refuted>,
     },
@@ -2361,40 +2327,6 @@ pub enum Event {
         /// Why, in the model's words.
         reason: Option<String>,
     },
-    /// The step warrants' classifier gate on the step of trunk request
-    /// `request` (v8): with outcome `decided`, one probe's decision; with
-    /// `fallback`, the step fell back to the patterns, and `reason` says
-    /// why; with `stale`, the decision came back after the turn moved on and
-    /// was dropped. Every line names the model, its revision and compute
-    /// units, and the step's call latency; a replayed one says so.
-    WarrantGated {
-        /// The step's trunk request.
-        request: u64,
-        /// `decided`, `fallback` or `stale`.
-        outcome: String,
-        /// The probe, on a decision.
-        probe: Option<String>,
-        /// Its class, on a decision.
-        class: Option<String>,
-        /// Its aggregate score, on a decision.
-        score: Option<String>,
-        /// Its threshold, as written, on a decision.
-        threshold: Option<String>,
-        /// Whether it fired, on a decision.
-        fired: Option<bool>,
-        /// Why, on a fallback or a stale decision.
-        reason: Option<String>,
-        /// The model served, as Sidekick reported it, or the declared one.
-        model: String,
-        /// The model's revision, as declared.
-        revision: String,
-        /// The compute units, as Sidekick reported them, or the declared.
-        compute_units: String,
-        /// The step's calls, wall time.
-        latency_ms: u64,
-        /// Replayed from a recorded run.
-        replayed: Option<bool>,
-    },
     /// A trunk request's output cap cut to what the forks in flight leave
     /// of the pool (v8): below what the window alone gives it. Every job is
     /// counted as the engine holds it, in whole chunks and two more.
@@ -2453,21 +2385,6 @@ pub enum Event {
         /// The turn whose request carried it.
         turn: u32,
         /// The note as sent.
-        text: String,
-    },
-    /// A tool result the model pruned (v7, #612), logged when the tool
-    /// answered: a later meditation carries `text` in its place.
-    Pruned {
-        /// The turn the prune was called in.
-        turn: u32,
-        /// The id of the call whose result it pruned.
-        call: String,
-        /// The sha256 of that result's whole, as saved.
-        sha256: String,
-        /// The bytes of the result the trunk carried, which the meditation
-        /// removes.
-        bytes: u64,
-        /// The reference line the meditation carries in its place (#596).
         text: String,
     },
     /// The operator's wrap of a tool result, accepted (v35, #1030): applied
@@ -2723,9 +2640,6 @@ pub enum Event {
         /// with an output cap of one, so the next ask finds its prefix
         /// cached. Absent when none was sent, or it was cancelled or failed.
         warm: Option<Timings>,
-        /// The calls whose results the model pruned that this meditation replaced
-        /// with their `pruned` lines' text (v7, #612).
-        pruned: Option<Vec<String>>,
         /// The operator's edits and flags this meditation carried (v7, #150).
         operator_changes: Option<Vec<OperatorChange>>,
         /// Of those, the entries the model's answer did not address (v7,
@@ -2883,16 +2797,6 @@ pub struct PatchEntry {
     /// The entry this note checks against tool output (v42, #1050): c4's
     /// `confirms`, on an `observed` note's line.
     pub confirms: Option<String>,
-}
-
-/// An `add` merged into a live entry of its kind for its likeness (v8, the
-/// note dedupe lever): the entry it went into, and their TF-IDF cosine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Merged {
-    /// The id of the entry it went into.
-    pub into: String,
-    /// Their cosine, four decimals.
-    pub cosine: String,
 }
 
 /// A call's token counts as the server reported them in its `usage`
@@ -3436,13 +3340,17 @@ fn starts_a_number(token: &str) -> bool {
 /// Whether `text` is a STRICT PREFIX of an object the record's GRAMMAR
 /// accepts: every byte a valid continuation, and the text ending before the
 /// object does. Syntax only: a prefix the grammar could finish but the value
-/// reader would then refuse (a duplicate key, a lone surrogate, nesting past
-/// the depth limit) is still torn here, and none is what a writer of valid
-/// events leaves. That is what a writer killed mid-write leaves, and nothing
-/// else is: a complete object, an object with anything after it, and a byte
-/// no object has there are not torn writes.
+/// reader would then refuse (a duplicate key, a lone surrogate) is still
+/// torn here, and none is what a writer of valid events leaves. That is what
+/// a writer killed mid-write leaves, and nothing else is: a complete object,
+/// an object with anything after it, and a byte no object has there are not
+/// torn writes. Nor is text nested past the record's depth limit, which is
+/// counted from the bytes first: the scan recurses, and past the limit it
+/// would run out of stack.
 fn is_a_torn_write(text: &str) -> bool {
-    text.starts_with('{') && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
+    text.starts_with('{')
+        && super::record::nesting_depth(text) <= super::record::MAX_DEPTH
+        && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
 }
 
 /// A log's text from its bytes. A writer killed mid-write can cut a
@@ -3526,6 +3434,20 @@ pub fn parse(text: &str) -> Result<Vec<Line>, LogError> {
 }
 
 fn parse_complete(text: &str) -> Result<Vec<Line>, LogError> {
+    // Counted from the bytes, before the grammar: it recurses, and on a line
+    // nested past the limit it would run out of stack.
+    for (index, line) in text.split('\n').enumerate() {
+        let depth = super::record::nesting_depth(line);
+        if depth > super::record::MAX_DEPTH {
+            return Err(LogError {
+                line: index + 1,
+                why: format!(
+                    "nested {depth} deep, and the limit is {}",
+                    super::record::MAX_DEPTH
+                ),
+            });
+        }
+    }
     let document = LogParser::parse(Rule::log_document, text).map_err(|err| {
         let line = match err.line_col {
             pest::error::LineColLocation::Pos((line, _))
@@ -5462,15 +5384,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             question: fields.string("question")?,
             view: fields.optional_string("view")?,
             trigger: fields.optional_string("trigger")?,
-            role: fields.optional_string("role")?,
-            // Built only when its two keys are carried ([`all_or_none`]).
-            seat: match (
-                fields.optional_string("substrate")?,
-                fields.optional_string("model")?,
-            ) {
-                (Some(substrate), Some(model)) => Some(ForkSeat { substrate, model }),
-                _ => None,
-            },
             ask: fields.optional_string("ask")?,
             hazard: fields.optional_string("hazard")?,
             after_meditation: fields.optional_count("after_meditation")?,
@@ -5487,8 +5400,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         Kind::ForkSettled => Event::ForkSettled {
             fork: fields.count("fork")?,
             outcome: fields.tag("outcome", ForkOutcome::from_tag)?,
-            prompt_tokens: fields.optional_count("prompt_tokens")?,
-            wall_ms: fields.optional_count("wall_ms")?,
             refused: {
                 let outcome = fields.tag("outcome", ForkOutcome::from_tag)?;
                 let refused = fields.optional_string("refused")?;
@@ -5565,31 +5476,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     op.tag()
                 ));
             }
-            // Both or neither, by [`all_or_none`].
-            let merged = match (
-                fields.optional_string("merged")?,
-                fields.optional_string("cosine")?,
-            ) {
-                (Some(_), Some(_)) if op != PatchOp::Add => {
-                    return Err(format!(
-                        "a patch whose `op` is `{}` was merged for its likeness: only an `add` \
-                         is merged into a live entry",
-                        op.tag()
-                    ));
-                }
-                (Some(into), Some(cosine)) => {
-                    if !cosine
-                        .parse::<f64>()
-                        .is_ok_and(|value| (0.0..=1.0).contains(&value))
-                    {
-                        return Err(format!(
-                            "a merge's `cosine` is `{cosine}`, not a number from 0 to 1"
-                        ));
-                    }
-                    Some(Merged { into, cosine })
-                }
-                _ => None,
-            };
             let refuted = match fields.0.get("refuted") {
                 None => None,
                 Some(_) => Some(fields.refuted("refuted")?),
@@ -5609,7 +5495,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 supersedes,
                 tangent: fields.optional_string("tangent")?,
                 reason,
-                merged,
                 refuted,
             }
         }
@@ -5745,54 +5630,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             phase: fields.string("phase")?,
             phase_document: fields.optional_phase_document("phase_document")?,
         },
-        Kind::WarrantGated => {
-            let outcome = fields.string("outcome")?;
-            let (probe, class, score, threshold, fired, reason) = (
-                fields.optional_string("probe")?,
-                fields.optional_string("class")?,
-                fields.optional_string("score")?,
-                fields.optional_string("threshold")?,
-                fields.optional_flag("fired")?,
-                fields.optional_string("reason")?,
-            );
-            let decided = probe.is_some()
-                && class.is_some()
-                && score.is_some()
-                && threshold.is_some()
-                && fired.is_some();
-            let none = probe.is_none()
-                && class.is_none()
-                && score.is_none()
-                && threshold.is_none()
-                && fired.is_none();
-            let shaped = match outcome.as_str() {
-                "decided" => decided && reason.is_none(),
-                "fallback" | "stale" => none && reason.is_some(),
-                _ => false,
-            };
-            if !shaped {
-                return Err(
-                    "a `warrant.gated` is `decided` with its probe, class, score, threshold \
-                     and fired, or `fallback` or `stale` with its reason, and nothing else"
-                        .to_owned(),
-                );
-            }
-            Event::WarrantGated {
-                request: fields.count("request")?,
-                outcome,
-                probe,
-                class,
-                score,
-                threshold,
-                fired,
-                reason,
-                model: fields.string("model")?,
-                revision: fields.string("revision")?,
-                compute_units: fields.string("compute_units")?,
-                latency_ms: fields.count("latency_ms")?,
-                replayed: fields.optional_flag("replayed")?,
-            }
-        }
         Kind::TrunkClamped => Event::TrunkClamped {
             turn: fields.turn("turn")?,
             window_cap: fields.count("window_cap")?,
@@ -5865,13 +5702,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             prefix_before: fields.digest("prefix_before")?,
             prefix_after: fields.digest("prefix_after")?,
             tail_tokens: fields.count("tail_tokens")?,
-        },
-        Kind::Pruned => Event::Pruned {
-            turn: fields.turn("turn")?,
-            call: fields.string("call")?,
-            sha256: fields.digest("sha256")?,
-            bytes: fields.count("bytes")?,
-            text: fields.string("text")?,
         },
         Kind::Flag => Event::Flag {
             turn: fields.turn("turn")?,
@@ -5966,7 +5796,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             carried_output_bytes: fields.optional_count("carried_output_bytes")?,
             background: fields.optional_string("background")?,
             placement: fields.optional_tag("placement", RenderPlacement::from_tag)?,
-            pruned: fields.optional_strings("pruned")?,
             operator_changes: match object.get("operator_changes") {
                 None => None,
                 Some(_) => Some(fields.operator_changes("operator_changes")?),
@@ -7584,7 +7413,6 @@ pub fn introduced(kind: Kind) -> i64 {
         | Kind::Flag
         | Kind::MeditationHeld
         | Kind::PatchRefused
-        | Kind::Pruned
         | Kind::PhaseRuled
         | Kind::TangentOpen
         | Kind::TangentClose
@@ -7599,8 +7427,7 @@ pub fn introduced(kind: Kind) -> i64 {
         | Kind::PhaseAnswered
         | Kind::PhaseStarted
         | Kind::TrunkClamped
-        | Kind::TrunkWaited
-        | Kind::WarrantGated => 8,
+        | Kind::TrunkWaited => 8,
         Kind::RequestRetried => 13,
         Kind::Grade => 18,
         Kind::MeditationSkipped => 21,
@@ -7800,11 +7627,6 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         return 7;
     }
     if tags == Tags::ApprovalScope && ApprovalScope::from_tag(tag) == Some(ApprovalScope::Off) {
-        return 7;
-    }
-    if tags == Tags::MeditationReason
-        && MeditationReason::from_tag(tag) == Some(MeditationReason::Prune)
-    {
         return 7;
     }
     let capped =
@@ -8040,9 +7862,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must_v5("question", Text),
                 may_v7("view", Text),
                 may_v7("trigger", Text),
-                may_v7("role", Text),
-                may_v7("substrate", Text),
-                may_v7("model", Text),
                 may_v7("ask", Text),
                 may_v7("hazard", Text),
                 may_v7("after_meditation", Count),
@@ -8062,8 +7881,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             const F: &[Field] = &[
                 must_v5("fork", Count),
                 must_v5("outcome", Tag(Tags::ForkOutcome)),
-                may_v7("prompt_tokens", Count),
-                may_v7("wall_ms", Count),
                 may_v7("refused", Text),
                 may_v7("trailer", Text),
                 may_v8("window", Count),
@@ -8087,8 +7904,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v5("supersedes", Text),
                 may_v7("tangent", Text),
                 may_v8("reason", Text),
-                may_v8("merged", Text),
-                may_v8("cosine", Text),
                 may_v9("refuted", Holds::Refuted),
             ];
             F
@@ -8270,7 +8085,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("window", Count),
                 may_v15("native_reserve", Count),
                 may_v15("fork_room", Count),
-                may_v7("pruned", Holds::Strings),
                 may_v7("operator_changes", Holds::OperatorChanges),
                 may_v7("unaddressed", Holds::Strings),
                 may_v7("newest_turn_tokens", Count),
@@ -8322,26 +8136,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
-        Kind::WarrantGated => {
-            const F: &[Field] = &[
-                must_v8("request", Count),
-                must_v8("outcome", Text),
-                // On a decision; absent on a fallback or a stale one: the
-                // reader checks which.
-                may_v8("probe", Text),
-                may_v8("class", Text),
-                may_v8("score", Text),
-                may_v8("threshold", Text),
-                may_v8("fired", Holds::Flag),
-                may_v8("reason", Text),
-                must_v8("model", Text),
-                must_v8("revision", Text),
-                must_v8("compute_units", Text),
-                must_v8("latency_ms", Count),
-                may_v8("replayed", Holds::Flag),
-            ];
-            F
-        }
         Kind::TrunkClamped => {
             const F: &[Field] = &[
                 must_v8("turn", Count),
@@ -8381,16 +8175,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("from", Text),
                 must_v7("to", Text),
                 may_v8("phase_document", Holds::PhaseDocument),
-            ];
-            F
-        }
-        Kind::Pruned => {
-            const F: &[Field] = &[
-                must_v7("turn", Count),
-                must_v7("call", Text),
-                must_v7("sha256", Holds::Digest),
-                must_v7("bytes", Count),
-                must_v7("text", Text),
             ];
             F
         }
@@ -8511,7 +8295,6 @@ pub fn all_or_none(kind: Kind) -> &'static [&'static str] {
         Kind::SessionStart => &["substrate", "registry_sha256"],
         // A context overflow's sizes (v7, #616).
         Kind::RequestFailed => &["prompt_tokens", "window", "inferred"],
-        Kind::Fork => &["substrate", "model"],
         // The running turn a window meditation split (v8, #813).
         Kind::Meditation => &["turn_steps_kept", "turn_steps_compacted"],
         // Where a resumed turn came from (v50, #1151).
@@ -8522,9 +8305,6 @@ pub fn all_or_none(kind: Kind) -> &'static [&'static str] {
         ],
         // What a fork refused for the pool did not fit beside (v8, #782).
         Kind::ForkSettled => &["window", "trunk_tokens", "beside_tokens", "fork_tokens"],
-        // The entry a note was merged into for its likeness, and their
-        // cosine (v8, the note dedupe lever).
-        Kind::Patch => &["merged", "cosine"],
         _ => &[],
     }
 }
@@ -9375,8 +9155,6 @@ fn to_value(line: &Line) -> Value {
             question,
             view,
             trigger,
-            role,
-            seat,
             ask,
             hazard,
             after_meditation,
@@ -9400,13 +9178,6 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(trigger) = trigger {
                 put("trigger", text(trigger));
-            }
-            if let Some(role) = role {
-                put("role", text(role));
-            }
-            if let Some(seat) = seat {
-                put("substrate", text(&seat.substrate));
-                put("model", text(&seat.model));
             }
             if let Some(ask) = ask {
                 put("ask", text(ask));
@@ -9452,8 +9223,6 @@ fn to_value(line: &Line) -> Value {
         Event::ForkSettled {
             fork,
             outcome,
-            prompt_tokens,
-            wall_ms,
             refused,
             trailer,
             pool,
@@ -9504,12 +9273,6 @@ fn to_value(line: &Line) -> Value {
             if let Some(trailer) = trailer {
                 put("trailer", text(trailer));
             }
-            if let Some(tokens) = prompt_tokens {
-                put("prompt_tokens", count(*tokens));
-            }
-            if let Some(wall) = wall_ms {
-                put("wall_ms", count(*wall));
-            }
             Kind::ForkSettled
         }
         Event::Patch {
@@ -9520,15 +9283,10 @@ fn to_value(line: &Line) -> Value {
             supersedes,
             tangent,
             reason,
-            merged,
             refuted,
         } => {
             if let Some(reason) = reason {
                 put("reason", text(reason));
-            }
-            if let Some(Merged { into, cosine }) = merged {
-                put("merged", text(into));
-                put("cosine", text(cosine));
             }
             if let Some(Refuted {
                 confidence,
@@ -9770,7 +9528,6 @@ fn to_value(line: &Line) -> Value {
             placement,
             render_budget,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             newest_turn_tokens,
@@ -9864,12 +9621,6 @@ fn to_value(line: &Line) -> Value {
                 if let Some(line) = budget.window_line {
                     put("render_window_line", count(line));
                 }
-            }
-            if let Some(calls) = pruned {
-                put(
-                    "pruned",
-                    Value::Array(calls.iter().map(|call| text(call)).collect()),
-                );
             }
             if let Some(changes) = operator_changes {
                 put(
@@ -10154,46 +9905,6 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::PhaseStarted
         }
-        Event::WarrantGated {
-            request,
-            outcome,
-            probe,
-            class,
-            score,
-            threshold,
-            fired,
-            reason,
-            model,
-            revision,
-            compute_units,
-            latency_ms,
-            replayed,
-        } => {
-            put("request", count(*request));
-            put("outcome", text(outcome));
-            for (key, value) in [
-                ("probe", probe),
-                ("class", class),
-                ("score", score),
-                ("threshold", threshold),
-                ("reason", reason),
-            ] {
-                if let Some(value) = value {
-                    put(key, text(value));
-                }
-            }
-            if let Some(fired) = fired {
-                put("fired", Value::Boolean(*fired));
-            }
-            put("model", text(model));
-            put("revision", text(revision));
-            put("compute_units", text(compute_units));
-            put("latency_ms", count(*latency_ms));
-            if let Some(replayed) = replayed {
-                put("replayed", Value::Boolean(*replayed));
-            }
-            Kind::WarrantGated
-        }
         Event::TrunkClamped {
             turn,
             window_cap,
@@ -10265,20 +9976,6 @@ fn to_value(line: &Line) -> Value {
             }
             put("to", text(to));
             Kind::PhaseRuled
-        }
-        Event::Pruned {
-            turn,
-            call,
-            sha256,
-            bytes,
-            text: line,
-        } => {
-            put("turn", count(u64::from(*turn)));
-            put("call", text(call));
-            put("sha256", text(sha256));
-            put("bytes", count(*bytes));
-            put("text", text(line));
-            Kind::Pruned
         }
     };
     put("kind", text(kind.tag()));
@@ -11375,51 +11072,6 @@ mod tests {
         );
     }
 
-    /// #737: a v7 log's levers name the boundary as v7 did -- `seam_audit`,
-    /// `seam_trigger`, `seam_warm`, `+seam:` in the tool-output disposition --
-    /// and read under v8's names, project back in v7's, and a v8 log naming a
-    /// lever the old way is refused.
-    #[test]
-    fn a_logs_levers_are_read_in_its_versions_spelling() {
-        let v7 = include_str!("../../../runs/2026-10-10-levers-run-a-agent-driven/session.log");
-        let lines = super::parse(v7).expect("the run's log reads");
-        let Event::SessionStart {
-            levers: Some(levers),
-            ..
-        } = &lines[0].event
-        else {
-            panic!("a start with levers");
-        };
-        assert_eq!(
-            levers.get("meditation_audit").map(String::as_str),
-            Some("on")
-        );
-        assert!(levers.contains_key("meditation_trigger"));
-        assert!(levers.contains_key("meditation_warm"));
-        assert!(
-            levers.keys().all(|lever| !lever.contains("seam")),
-            "{levers:?}"
-        );
-        assert!(
-            levers["tool_output_disposition"].ends_with("+meditation:reference"),
-            "{levers:?}"
-        );
-        let mut projected = String::new();
-        json::render(&super::project(v7).expect("it projects"), &mut projected);
-        assert!(
-            projected.contains(r#""seam_audit":"on""#),
-            "projected in v7's spelling"
-        );
-        assert!(projected.contains("+seam:reference"));
-        assert!(!projected.contains("meditation_audit"));
-        let start = v7.lines().next().expect("a start line");
-        let v8_old = start.replacen(r#""version":7"#, r#""version":8"#, 1);
-        assert!(
-            super::line(&v8_old).is_err(),
-            "v8 names no lever `seam_audit`"
-        );
-    }
-
     /// #737: a line read alone has no session line to declare its version,
     /// so [`super::line`] reads a v7 line's words as v8's -- a `fork` whose
     /// `why` is `seam` reads as one whose `why` is `meditation` -- rather than
@@ -11982,11 +11634,6 @@ mod tests {
                 question: "what did the operator decide".to_owned(),
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
-                role: Some("developer".to_owned()),
-                seat: Some(ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -12041,8 +11688,6 @@ mod tests {
                 trailer: None,
                 fork,
                 outcome: ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: None,
@@ -12076,30 +11721,6 @@ mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
-                refuted: None,
-            },
-            // Merged into a live entry for its likeness (the note dedupe
-            // lever).
-            Event::Patch {
-                fork: Some(fork),
-                lane: None,
-                op: PatchOp::Add,
-                entry: PatchEntry {
-                    id: "d3".to_owned(),
-                    text: "gotcha: a tracker, one per team".to_owned(),
-                    category: None,
-                    authority: None,
-                    kept_from: None,
-                    confirms: None,
-                },
-                supersedes: None,
-                tangent: None,
-                reason: None,
-                merged: Some(Merged {
-                    into: "d1".to_owned(),
-                    cosine: "0.6576".to_owned(),
-                }),
                 refuted: None,
             },
             // The trunk's own (#609): named by its lane, not a fork.
@@ -12118,7 +11739,6 @@ mod tests {
                 supersedes: Some("d1".to_owned()),
                 tangent: None,
                 reason: Some("the scope narrowed to one team".to_owned()),
-                merged: None,
                 // What showed the claim it voids wrong (v9, #878).
                 refuted: Some(Refuted {
                     confidence: 6,
@@ -12246,36 +11866,6 @@ mod tests {
                 cap: 6_144,
                 forks: vec!["f/12".to_owned()],
             },
-            Event::WarrantGated {
-                request,
-                outcome: "decided".to_owned(),
-                probe: Some("gotcha-output".to_owned()),
-                class: Some("gotcha".to_owned()),
-                score: Some("0.912345".to_owned()),
-                threshold: Some("0.8".to_owned()),
-                fired: Some(true),
-                reason: None,
-                model: "nli-test@abc1234".to_owned(),
-                revision: "abc1234".to_owned(),
-                compute_units: "cpu_and_gpu".to_owned(),
-                latency_ms: 48,
-                replayed: None,
-            },
-            Event::WarrantGated {
-                request,
-                outcome: "fallback".to_owned(),
-                probe: None,
-                class: None,
-                score: None,
-                threshold: None,
-                fired: None,
-                reason: Some("timeout: reading".to_owned()),
-                model: "nli-test".to_owned(),
-                revision: "abc1234".to_owned(),
-                compute_units: "cpu_and_gpu".to_owned(),
-                latency_ms: 2_000,
-                replayed: Some(true),
-            },
             Event::TrunkWaited {
                 turn: 5,
                 forks: vec!["f/12".to_owned()],
@@ -12398,8 +11988,6 @@ mod tests {
                 question: "what did the read find".to_owned(),
                 view: None,
                 trigger: Some("operator".to_owned()),
-                role: None,
-                seat: None,
                 ask: Some("finding".to_owned()),
                 hazard: None,
                 cut: None,
@@ -12416,8 +12004,6 @@ mod tests {
                 trailer: None,
                 fork: accepted + 1,
                 outcome: ForkOutcome::Decline,
-                prompt_tokens: None,
-                wall_ms: None,
                 refused: None,
                 pool: None,
                 not_run: None,
@@ -12504,7 +12090,6 @@ mod tests {
                 supersedes: None,
                 tangent: None,
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             // v36 (#1037): the operator's reason for the wrap, before it.
@@ -12894,6 +12479,23 @@ mod tests {
         }
     }
 
+    /// A line nested far past the depth limit is refused by its depth, with
+    /// or without a line break after it and whether or not it is closed. It
+    /// reaches neither recursive reader, where it would run out of stack.
+    #[test]
+    fn a_line_nested_past_the_depth_limit_is_refused_by_its_depth() {
+        let open = format!("{{\"a\":{}", "[".repeat(100_000));
+        let closed = format!("{open}{}}}", "]".repeat(100_000));
+        for text in [open.clone(), format!("{open}\n"), format!("{closed}\n")] {
+            let refused = read(&text).expect_err("too deep");
+            assert_eq!(refused.line, 1);
+            assert!(refused.why.contains("100001 deep"), "{}", refused.why);
+        }
+        let mut cut = open.into_bytes();
+        cut.push(0xC3);
+        assert!(decode(&cut).is_err());
+    }
+
     /// A LOG CUT INSIDE A CHARACTER (#230): the bytes of a torn write that
     /// ends mid-sequence read up to the cut, and the tail is set aside; the
     /// same partial byte after a COMPLETE event is not a torn write and stays
@@ -13018,14 +12620,6 @@ mod tests {
                     {
                         continue;
                     }
-                    // A gate line names a decision's keys, or a reason (v8):
-                    // the reader's shape rule.
-                    if kind == Kind::WarrantGated
-                        && ["probe", "class", "score", "threshold", "fired", "reason"]
-                            .contains(absent)
-                    {
-                        continue;
-                    }
                     // A phase ruling's `by` is `model` or `operator` (v8,
                     // #788): the reader's value rule.
                     if kind == Kind::PhaseRuled && *absent == "by" {
@@ -13038,8 +12632,8 @@ mod tests {
                     }
                     // A stream's text comes with its byte count: added alone,
                     // it is that pairing's refusal, not an exclusivity -- met
-                    // by a call that ran no command (#612's `prune_output`,
-                    // the standard tools), which writes `shown` and no stream.
+                    // by a call that ran no command (the standard tools),
+                    // which writes `shown` and no stream.
                     if kind == Kind::ToolCall && ["stdout", "stderr"].contains(absent) {
                         continue;
                     }
@@ -13117,9 +12711,7 @@ mod tests {
                                 || why.contains("carries `policy` under no profile")
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
-                        || (tags == Tags::PatchOp
-                            && (why.contains("`supersedes`")
-                                || why.contains("merged for its likeness")))
+                        || (tags == Tags::PatchOp && why.contains("`supersedes`"))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason
@@ -13926,7 +13518,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused pruned wrapped wrap.accepted operator.note fork.queued phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited warrant.gated request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -13975,7 +13567,7 @@ mod tests {
         );
         assert_eq!(
             tags(MeditationReason::ALL.iter().map(|it| it.tag()).collect()),
-            "operator phase budget cadence window prune"
+            "operator phase budget cadence window"
         );
     }
 

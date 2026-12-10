@@ -28,12 +28,6 @@
      thread, and what became of each finding: fixed (the commit), answered
      (why not), or deferred (the issue). -->
 
-## Program documents
-
-<!-- docs/AGENTS.md: if this lands evidence for a row of docs/releases.md, or
-     makes a line of docs/ false, update that line here. If it changes a thesis
-     line, name it and say where the maintainer approved it. -->
-
 ## Known defects
 
 <!-- What is still wrong after this lands. Empty is a claim. -->

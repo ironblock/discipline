@@ -60,9 +60,9 @@ const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after
 const TRIGGER_AT = /^([a-z_]+):(\d+)$/;
 /** Fields that name the build that ran, not what it wrote. */
 const BUILD = new Set(['build_commit', 'build_dirty']);
-/** Fields that are wall time on the machine that ran, as `t` is: a gate's call latency (#862), and how long a trunk
- * request waited for the forks in flight (`trunk.waited`, #782). */
-const CLOCK = new Set(['latency_ms', 'wait_ms']);
+/** Fields that are wall time on the machine that ran, as `t` is: how long a trunk request waited for the forks in
+ * flight (`trunk.waited`, #782). */
+const CLOCK = new Set(['wait_ms']);
 
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
@@ -95,7 +95,7 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   return laneOf;
 }
 
-/** Each lane's lines, in order, as compared: `seq`, `t`, `opened`, a gate's latency and the build left out, and each reference read as
+/** Each lane's lines, in order, as compared: `seq`, `t`, `opened`, a trunk wait's length and the build left out, and each reference read as
  * its target's lane and place in it. Everything else is compared, sizes and digests among it: a scenario shows its
  * model the same bytes on any machine (#859), so they are the same every run. */
 export function byLane(lines: readonly LogLine[]): Record<string, readonly unknown[]> {

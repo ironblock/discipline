@@ -1,5 +1,7 @@
 # The test-equipment registry
 
+*The `results/` directories this folder cites are no longer in the tree. They are at the tag `before-cleanup-2026-12-07` (`docs/removed.md`). The admission derivation under `admission/` reads them, so it runs only in the tagged tree.*
+
 Public prose in this repository names hardware by a **registry id**, never by a
 hostname or a household phrase. This directory is where those ids resolve.
 `registry.toml` is the machine-readable copy; this file says what the ids mean,
@@ -192,7 +194,7 @@ in a digest, an inferred field added to a type's list, an instance field added
 to one — plus an undeclared type, an empty declaration, and an unreadable
 registry at exit 2.
 
-**It runs in `verify.sh`'s `admission` check** (#202), before the admission derivation, with its own `--selftest` first.
+**It is run by hand** (`python3 substrates/check-fingerprints.py`, and `--selftest` for its own tests): no check in `verify.sh` runs it.
 
 **The engine has a fingerprint too (#202).** `engine_identity` used to be the sha256 of the server executable alone. A llama.cpp build's executable is a stub of about 18 KB, and its engine is the shared objects beside it. So every substrate whose `engine_identity` is one digest also carries exactly one of these:
 
@@ -254,7 +256,7 @@ something they cannot.
 
 **A pruned model's entry declares its calibration mix, and any claim run on one declares its domain, because a general-corpus number would hide both sides** (planning, #143, comment 5922544337).
 
-- An entry marked `pruned = true` must carry `calibration_mix` as a non-empty string, and `pruned` is a boolean where present. `check-fingerprints.py` refuses either violation, and runs in the `admission` check.
+- An entry marked `pruned = true` must carry `calibration_mix` as a non-empty string, and `pruned` is a boolean where present. `check-fingerprints.py` refuses either violation.
 - Nothing restricts `calibration_mix` on an entry that is not pruned: an imatrix quant has a calibration corpus too.
 
 **Coder is not a candidate for any rung.** Planning's reasons, against Q8_0:
@@ -329,7 +331,7 @@ The maintainer, 2026-10-09: a server under this program's governance is confirme
 "Everything else is just faffing about." So:
 - the fingerprint check, the canary and `verify-box` are not part of bring-up, including after a restore;
 - `serve`'s start does the four confirmations (#509);
-- `check-fingerprints.py` in `verify.sh` stays: it checks the registry's own consistency, not a host.
+- `check-fingerprints.py` stays: it checks the registry's own consistency, not a host.
 
 His reason: "the harm was what the fire drill became."
 

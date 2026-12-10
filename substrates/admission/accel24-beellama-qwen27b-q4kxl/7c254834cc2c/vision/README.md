@@ -19,7 +19,7 @@ This cell sends one synthetic image through the floor's registered serving line,
   - the word re-derives from `responses/`;
   - the registry's `vision` for the substrate equals the derived word, or the cell is refused.
 
-  `verify.sh --only admission` runs it.
+  It is run by hand.
 
 **Two notes from #392's review:**
 

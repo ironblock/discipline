@@ -171,12 +171,6 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         </p>
       ) : null}
       {node.wrapWaiting ? <p className="ex-pruned">wrapped by you · in its place from the next request</p> : null}
-      {/* Output the model pruned (#630): kept whole until the turn's meditation replaces it by its pointer. */}
-      {node.pruned ? (
-        <p className="ex-pruned" data-replaced={node.pruned.replaced ? '' : undefined}>
-          {`pruned by the model (${size(node.pruned.bytes)}) · ${node.pruned.replaced ? 'replaced by its pointer at the meditation' : 'replaced when this turn ends'}`}
-        </p>
-      ) : null}
       {/* A call run in the background (#614): its job, and how the job ended once it has. */}
       {node.background ? (
         <p className="ex-background" data-status={node.background.status} title="run in the background: the turn went on while it ran">

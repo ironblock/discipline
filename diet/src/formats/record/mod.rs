@@ -157,8 +157,8 @@ vocabulary! {
 /// engine's re-pointed tag, at scale -- so the variants are not spellings of
 /// one thing. Gate 0 re-derives a result from committed artifacts and is
 /// indifferent to which this is; gate 1 re-fires it on a declared substrate
-/// and cannot, so [`Weights::is_reproducible`] is what `check-results.py`
-/// asks before letting a directory call itself `reproducible-by-config`.
+/// and cannot, so [`Weights::is_reproducible`] is what a reader asks before
+/// calling a result `reproducible-by-config`.
 ///
 /// THE THREE ARE REPRODUCED BY DIFFERENT MECHANISMS, which is why a kind is
 /// not decoration on a digest:
@@ -1191,18 +1191,6 @@ vocabulary! {
     }
 }
 
-/// A tool result the model pruned and a meditation replaced (#612): the call's
-/// row, its whole's sha256, and the bytes the trunk no longer carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrunedOutput {
-    /// The `tool_call` row of the call whose result it was.
-    pub tool_call: String,
-    /// The sha256 of the result's whole, as saved.
-    pub sha256: String,
-    /// The bytes of the result the trunk carried.
-    pub bytes: u64,
-}
-
 /// One row of a session record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -1453,9 +1441,6 @@ pub enum Event {
         prompt_tokens: Option<u64>,
         /// The context window it would not have fit, beside `prompt_tokens`.
         window: Option<u64>,
-        /// The tool results the model pruned that this meditation replaced with
-        /// their reference lines (#612), in the order they were pruned.
-        pruned: Option<Vec<PrunedOutput>>,
         /// The operator's edits and flags this meditation carried (#150): each
         /// entry and `edit` or `flag`.
         operator_changes: Option<Vec<log::OperatorChange>>,
@@ -1555,10 +1540,10 @@ pub enum Event {
         /// record was, and the ruling that made the digest mandatory at the
         /// boundary did not exempt one of them. It lived inside
         /// [`Summary::Drive`] until 2026-09-11, which made every results
-        /// directory whose record was a recompute impossible to lint --
-        /// `check-results.py` requires `product_sha256` in every front-matter
-        /// and requires it to equal the summary's, and a recompute summary had
-        /// nowhere to put one. Duplicating the field across variants would
+        /// directory whose record was a recompute impossible to lint -- the
+        /// results linter required `product_sha256` in every front matter,
+        /// equal to the summary's, and a recompute summary had nowhere to put
+        /// one. Duplicating the field across variants would
         /// have been one name meaning a thing in two places; teaching the
         /// linter which kinds carry it would have been a second reader of this
         /// schema. Ruled (a) on #68.
@@ -2599,7 +2584,7 @@ fn too_deep(input: &str) -> Option<usize> {
 /// Deliberately not from the parse tree: the parse is what has to be
 /// protected. Brackets inside strings do not count, so a record whose text
 /// happens to contain `{` is not rejected for it.
-fn nesting_depth(input: &str) -> usize {
+pub(crate) fn nesting_depth(input: &str) -> usize {
     let (mut depth, mut deepest) = (0_usize, 0_usize);
     let (mut in_string, mut escaped) = (false, false);
     for byte in input.bytes() {
@@ -2719,7 +2704,6 @@ fn event(mut members: BTreeMap<String, Value>) -> Result<Event, ParseError> {
             carried_tokens: take_optional_count(&mut members, of, "carried_tokens")?,
             prompt_tokens: take_optional_count(&mut members, of, "prompt_tokens")?,
             window: take_optional_count(&mut members, of, "window")?,
-            pruned: take_optional_pruned(&mut members, of)?,
             operator_changes: take_optional_operator_changes(&mut members, of)?,
             unaddressed: take_optional_strings_list(&mut members, of, "unaddressed")?,
         },
@@ -4634,50 +4618,6 @@ fn take_optional_share(
     }
 }
 
-/// A meditation row's `pruned` (#612): absent, or a non-empty list of objects
-/// holding exactly `tool_call`, `sha256` and `bytes`.
-fn take_optional_pruned(
-    members: &mut BTreeMap<String, Value>,
-    of: &'static str,
-) -> Result<Option<Vec<PrunedOutput>>, ParseError> {
-    let wrong = || {
-        ParseError::from(SchemaError::WrongType {
-            of,
-            field: "pruned".to_owned(),
-            want: "a non-empty list of {tool_call, sha256, bytes}",
-        })
-    };
-    let Some(value) = members.remove("pruned") else {
-        return Ok(None);
-    };
-    let Value::Array(items) = value else {
-        return Err(wrong());
-    };
-    if items.is_empty() {
-        return Err(wrong());
-    }
-    items
-        .into_iter()
-        .map(|item| {
-            let Value::Object(mut fields) = item else {
-                return Err(wrong());
-            };
-            let tool_call = take_string(&mut fields, of, "tool_call")?;
-            let sha256 = take_optional_digest(&mut fields, of, "sha256")?.ok_or_else(wrong)?;
-            let bytes = take_optional_count(&mut fields, of, "bytes")?.ok_or_else(wrong)?;
-            if !fields.is_empty() {
-                return Err(wrong());
-            }
-            Ok(PrunedOutput {
-                tool_call,
-                sha256,
-                bytes,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
 /// An optional non-negative integer.
 /// A count source (#645), when the row names one.
 fn take_source(
@@ -5778,7 +5718,6 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             carried_tokens,
             prompt_tokens,
             window,
-            pruned,
             operator_changes,
             unaddressed,
             ..
@@ -5792,31 +5731,6 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             members.put_optional("carried_tokens", count(carried_tokens));
             members.put_optional("prompt_tokens", count(prompt_tokens));
             members.put_optional("window", count(window));
-            members.put_optional(
-                "pruned",
-                pruned.as_ref().map(|pruned| {
-                    Value::Array(
-                        pruned
-                            .iter()
-                            .map(|output| {
-                                Value::Object(BTreeMap::from([
-                                    (
-                                        "tool_call".to_owned(),
-                                        Value::String(output.tool_call.clone()),
-                                    ),
-                                    ("sha256".to_owned(), Value::String(output.sha256.clone())),
-                                    (
-                                        "bytes".to_owned(),
-                                        Value::Integer(
-                                            i64::try_from(output.bytes).unwrap_or(i64::MAX),
-                                        ),
-                                    ),
-                                ]))
-                            })
-                            .collect(),
-                    )
-                }),
-            );
             members.put_optional(
                 "operator_changes",
                 operator_changes.as_ref().map(|changes| {
@@ -7660,33 +7574,9 @@ mod tests {
         );
     }
 
-    // The acceptance criterion from the issue, checked rather than asserted in
-    // prose: a report's front-matter `[regime]` table mirrors the schema's
-    // trio. Three things were wrong with the first version of this test, and
-    // an adversarial review found all three:
-    //
-    //   * it compared against `Regime::TAGS`, a hand-written const with no
-    //     link to the struct, so a field added to `Regime` did not surface;
-    //   * it scanned the whole file, so the table could be moved OUT of the
-    //     front matter and the test still passed;
-    //   * it left a third copy of the trio, in check-results.py, unjoined.
-    //
-    // The trio now comes from `regime_value`, which is the renderer -- a field
-    // added to `Regime` has to be rendered or the round-trip test fails, so
-    // the struct and the tags are joined by code rather than by hand. Both
-    // other copies are compared against it, and both scans are anchored.
-    fn front_matter_of(path: &std::path::Path) -> String {
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-        let body = text
-            .strip_prefix("+++\n")
-            .unwrap_or_else(|| panic!("{} does not open with front matter", path.display()));
-        let (front, _) = body
-            .split_once("\n+++")
-            .unwrap_or_else(|| panic!("{} has unclosed front matter", path.display()));
-        front.to_owned()
-    }
-
+    // The regime's tags come from `regime_value`, which is the renderer: a
+    // field added to `Regime` has to be rendered or the round-trip test
+    // fails, so the struct and the tags are joined by code and not by hand.
     #[test]
     fn the_regime_trio_is_what_the_renderer_writes() {
         let source = format!("{START}\n");
@@ -7703,57 +7593,6 @@ mod tests {
         assert_eq!(
             rendered, declared,
             "the renderer and the declared trio disagree"
-        );
-    }
-
-    #[test]
-    fn the_report_front_matter_mirrors_the_regime_trio() {
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../results/_template/README.md");
-        let front = front_matter_of(&template);
-        let Some((_, after)) = front.split_once("\n[regime]\n") else {
-            panic!(
-                "{} has no [regime] table IN ITS FRONT MATTER",
-                template.display()
-            )
-        };
-        let keys: std::collections::BTreeSet<&str> = after
-            .lines()
-            .take_while(|line| !line.starts_with('['))
-            .filter_map(|line| line.split_once('=').map(|(key, _)| key.trim()))
-            .collect();
-        assert!(!keys.is_empty(), "the [regime] table binds nothing");
-        let declared: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            keys, declared,
-            "the report's [regime] table and the schema's regime disagree"
-        );
-    }
-
-    // The third copy. `check-results.py` reads the same table with its own
-    // list, and a key added to one without the other is a divergence between
-    // two gates about one file.
-    #[test]
-    fn the_report_linter_requires_the_same_regime_trio() {
-        let script =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/check-results.py");
-        let text = std::fs::read_to_string(&script)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", script.display()));
-        let (_, after) = text
-            .split_once("REQUIRED_REGIME_KEYS")
-            .unwrap_or_else(|| panic!("{} declares no REQUIRED_REGIME_KEYS", script.display()));
-        let (list, _) = after
-            .split_once('}')
-            .unwrap_or_else(|| panic!("{}: unterminated REQUIRED_REGIME_KEYS", script.display()));
-        let declared: std::collections::BTreeSet<&str> = list
-            .split('"')
-            .filter(|piece| piece.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-            .filter(|piece| !piece.is_empty())
-            .collect();
-        let ours: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            declared, ours,
-            "check-results.py and the schema disagree about the regime trio"
         );
     }
 

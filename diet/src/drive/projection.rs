@@ -1099,21 +1099,13 @@ struct Walk<'a> {
     /// The forks whose head is the trunk's own (#157): a whole-trunk view,
     /// on the trunk's server -- what [`Walk::side_head_change`] can rebuild.
     whole_trunk_forks: BTreeSet<u64>,
-    /// Each call's latest `tool_call` line, by its id: its row and what the
-    /// trunk carried as its result (#612).
-    calls: BTreeMap<String, (u64, Option<String>)>,
     /// Each `tool_call` line, by its `seq`: the call's id and what the trunk
     /// carried as its result -- what an operator's wrap names (#1030).
     call_lines: BTreeMap<u64, (String, Option<String>)>,
-    /// The results the model pruned (#612), in the order it pruned them.
-    pruned: Vec<Pruned>,
     /// Each fork's call, by its request's `seq`, and what its responses'
     /// usage counted: cache reads over whole prompts (#555).
     fork_calls: BTreeMap<u64, u64>,
     fork_cache: BTreeMap<u64, (u64, u64)>,
-    /// A lane's substrate where a fork's line names an offboard seat
-    /// (#570): its requests and its fork rows name it, not the trunk's.
-    seated: BTreeMap<Lane, String>,
     /// The trunk at an open tangent's fork point (v7, #22): what its close
     /// rolls the rebuilt trunk back to, as the session's close does.
     tangent_trunk: Option<Vec<Message>>,
@@ -1224,7 +1216,6 @@ fn tools_of(
                 Ok(crate::dogma::refutation::definition())
             } else if let Some(tool) = super::standard::definitions()
                 .into_iter()
-                .chain([super::prune::definition()])
                 .find(|tool| tool.name == *name)
             {
                 Ok(tool)
@@ -1273,26 +1264,6 @@ fn earlier_bash(tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
     let mut earlier = tools.to_vec();
     earlier[at] = super::tool_loop::bash_tool_before_its_description();
     Some(earlier)
-}
-
-/// A result the model pruned (#612), as its `pruned` line names it.
-#[derive(Debug, Clone)]
-struct Pruned {
-    call: String,
-    shown: String,
-    text: String,
-    output: record::PrunedOutput,
-    applied: bool,
-}
-
-impl Pruned {
-    /// Whether `message` is the result it prunes, as the trunk carried it
-    /// or as a meditation already replaced it: the session's own test.
-    fn is(&self, message: &Message) -> bool {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(self.call.as_str())
-            && (message.content == self.shown || message.content == self.text)
-    }
 }
 
 impl<'a> Walk<'a> {
@@ -1358,12 +1329,9 @@ impl<'a> Walk<'a> {
             side_heads: BTreeMap::new(),
             warm_pending: None,
             whole_trunk_forks: BTreeSet::new(),
-            calls: BTreeMap::new(),
             call_lines: BTreeMap::new(),
-            pruned: Vec::new(),
             fork_calls: BTreeMap::new(),
             fork_cache: BTreeMap::new(),
-            seated: BTreeMap::new(),
         }
     }
 
@@ -1510,9 +1478,6 @@ impl<'a> Walk<'a> {
             self.phase = Some(phase_named(document));
         }
         match &line.event {
-            // A prune (v7, #612): applied to the trunk by the meditation that
-            // lists its call, as the session applies it.
-            Line::Pruned { .. } => self.pruned_line(line),
             // The operator's wrap (#1030): no row; the trunk it rebuilds the
             // next head from carries it.
             Line::Wrapped { .. } => {
@@ -1663,8 +1628,6 @@ impl<'a> Walk<'a> {
             | Line::TrunkClamped { .. }
             | Line::TrunkWaited { .. }
             | Line::RequestRetried { .. }
-            // The step warrants' gate: its forks' rows name what fired.
-            | Line::WarrantGated { .. }
             // The operator's flag, and a model patch refused over the
             // operator's entry (#150): the meditation row names what was carried.
             | Line::Flag { .. }
@@ -1819,16 +1782,10 @@ impl<'a> Walk<'a> {
     /// A fork's row, `f/<seq>`, off the turn it follows: served on the
     /// regime's substrate, like every row this projection writes. Named
     /// rather than written when that turn has no row.
-    /// The substrate `lane`'s rows name: its seat's, else the trunk's.
-    fn substrate_of(&self, lane: Lane) -> String {
-        self.seated.get(&lane).unwrap_or(&self.substrate).clone()
-    }
-
     fn fork(&mut self, forked: &log::Line) {
         let Line::Fork {
             lane,
             of_turn,
-            seat,
             view,
             ..
         } = &forked.event
@@ -1838,13 +1795,8 @@ impl<'a> Walk<'a> {
         let (seq, lane, of_turn) = (forked.seq, *lane, *of_turn);
         // A whole-trunk fork on the trunk's own server: its head is the
         // trunk's, and its request's head can be rebuilt (#157).
-        if view.is_none() && seat.is_none() {
+        if view.is_none() {
             self.whole_trunk_forks.insert(seq);
-        }
-        // The lane's requests name the seat whether or not this row can be
-        // written.
-        if let Some(seat) = seat {
-            self.seated.insert(lane, seat.substrate.clone());
         }
         let turned = self
             .events
@@ -1864,13 +1816,11 @@ impl<'a> Walk<'a> {
             cache_read_share: None,
             id: format!("f/{seq}"),
             lane: lane.tag().to_owned(),
-            substrate: self.substrate_of(lane),
+            substrate: self.substrate.clone(),
             of_turn,
         });
     }
 
-    /// A `pruned` line (#612), kept until the meditation that lists its call: the
-    /// pruned call's row and what the trunk carried as its result.
     /// An operator's wrap (#1030): the result it names, replaced by its text
     /// wherever the rebuilt trunk carries it -- the trunk, a running turn's
     /// steps, the steps a window meditation compacted -- as the session
@@ -1904,34 +1854,6 @@ impl<'a> Walk<'a> {
         if let Some(tangent) = self.tangent_trunk.as_mut() {
             tangent.iter_mut().for_each(wrapped);
         }
-        if let Some((_, carried)) = self.calls.get_mut(&id) {
-            *carried = Some(text.clone());
-        }
-    }
-
-    fn pruned_line(&mut self, line: &log::Line) {
-        let Line::Pruned {
-            call,
-            sha256,
-            bytes,
-            text,
-            ..
-        } = &line.event
-        else {
-            return;
-        };
-        let (row, shown) = self.calls.get(call).cloned().unwrap_or_default();
-        self.pruned.push(Pruned {
-            call: call.clone(),
-            shown: shown.unwrap_or_default(),
-            text: text.clone(),
-            output: record::PrunedOutput {
-                tool_call: format!("t/{row}"),
-                sha256: sha256.clone(),
-                bytes: *bytes,
-            },
-            applied: false,
-        });
     }
 
     /// A meditation's row, `s/<seq>`, at the turn it follows, and the trunk
@@ -1950,7 +1872,6 @@ impl<'a> Walk<'a> {
             background,
             placement,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             phase_document,
@@ -2000,26 +1921,7 @@ impl<'a> Walk<'a> {
             .trunk
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
-        let mut kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
-        // The prunes this meditation applied (#612), then each pruned result in
-        // the kept tail replaced by its line, as the session replaces it.
-        let mut applied = Vec::new();
-        for call in pruned.iter().flatten() {
-            if let Some(prune) = self
-                .pruned
-                .iter_mut()
-                .find(|prune| !prune.applied && prune.call == *call)
-            {
-                prune.applied = true;
-                applied.push(prune.output.clone());
-            }
-        }
-        for message in &mut kept {
-            if let Some(prune) = self.pruned.iter().find(|prune| prune.is(message)) {
-                message.content.clone_from(&prune.text);
-                message.images.clear();
-            }
-        }
+        let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
         let carried_turns = kept
             .iter()
             .filter(|message| message.role == Role::User)
@@ -2093,7 +1995,6 @@ impl<'a> Walk<'a> {
             // An automatic meditation names the prompt that fired it (#617).
             prompt_tokens: fired.map(|fired| fired.prompt_tokens),
             window: fired.map(|fired| fired.window),
-            pruned: (!applied.is_empty()).then_some(applied),
             // The operator's changes it carried, and those left unaddressed
             // (#150), as its line says.
             operator_changes,
@@ -2190,7 +2091,7 @@ impl<'a> Walk<'a> {
         self.events.push(Event::Request {
             id: request_id(seq),
             lane: lane.tag().to_owned(),
-            substrate: self.substrate_of(lane),
+            substrate: self.substrate.clone(),
             retry_of: None,
             text: None,
             head_sha256: Some(head_sha256.to_owned()),
@@ -2336,7 +2237,7 @@ impl<'a> Walk<'a> {
     /// two verified heads on a lane is attributed as the trunk's moves are --
     /// the record names every move a lane's digests prove (`ChangeNotNamed`),
     /// so a verified move is named, never left out. A move from or to a head
-    /// that is not rebuilt here (a `last:N` view, an offboard seat, one that
+    /// that is not rebuilt here (a `last:N` view, one that
     /// does not verify) is named `unattributed`; a lane's first head is no
     /// move at all.
     fn side_head_change(&mut self, seq: u64, (lane, fork): (Lane, Option<u64>), logged: &str) {
@@ -2578,7 +2479,6 @@ impl<'a> Walk<'a> {
             return;
         }
         if let Line::ToolCall { id, shown, .. } = &line.event {
-            self.calls.insert(id.clone(), (line.seq, shown.clone()));
             self.call_lines
                 .insert(line.seq, (id.clone(), shown.clone()));
         }
@@ -2867,89 +2767,6 @@ mod tests {
         );
     }
 
-    /// The capture row a committed run's log projects to for fork `fork`.
-    fn capture_of(log: &str, fork: &str) -> Option<u32> {
-        let lines = log::parse(log).expect("the run's log reads");
-        project(&lines, &regime(), None)
-            .expect("the run's log projects")
-            .events
-            .iter()
-            .find_map(|event| match event {
-                Event::Capture { id, entries, .. } if id == fork => Some(*entries),
-                _ => None,
-            })
-    }
-
-    /// #443: a capture row counts the entries its fork's patches WROTE -- an
-    /// `add` or a `supersede` -- and not a `retire`, `resolve` or `park`,
-    /// which change an entry and write none. Two committed runs carried the
-    /// old count: a fork whose only patch is a retire, and one with a
-    /// supersede and two retires.
-    #[test]
-    fn a_capture_counts_the_entries_its_patches_wrote_and_no_retire() {
-        let smoke =
-            include_str!("../../../runs/2026-10-10-seam-smoke-run-3-agent-driven/session.log");
-        assert_eq!(
-            capture_of(smoke, "c/9164"),
-            Some(0),
-            "one retire writes no entry"
-        );
-        let levers = include_str!("../../../runs/2026-10-10-levers-run-a-agent-driven/session.log");
-        assert_eq!(
-            capture_of(levers, "c/3646"),
-            Some(1),
-            "a supersede writes one, its two retires none"
-        );
-    }
-
-    /// #688, the operator-edits run (`runs/2026-10-10-operator-edits-agent-driven`,
-    /// #690): its log, whole, projects to a record that reads back. Serve
-    /// refused it there -- the meditation at seq 1079 addressed both operator
-    /// changes and logged `unaddressed: []`, which the projection carried
-    /// into the row the reader refuses; that row now carries
-    /// `operator_changes` and no `unaddressed`.
-    #[test]
-    fn the_operator_edits_runs_log_projects_to_a_record_that_reads_back() {
-        const LOG: &str =
-            include_str!("../../../runs/2026-10-10-operator-edits-agent-driven/session.log");
-        // Read whole, in the spelling its version declares (#583).
-        let lines: Vec<log::Line> = log::parse(LOG).expect("the run's log reads");
-        let events = project(&lines, &regime(), None)
-            .expect("the run's log projects")
-            .events;
-        let rendered = record::render(&record::Record {
-            events: events.clone(),
-        });
-        record::parse(&rendered).unwrap_or_else(|why| panic!("does not read back: {why:?}"));
-        let meditations: Vec<_> = events
-            .iter()
-            .filter_map(|row| match row {
-                record::Event::Meditation {
-                    operator_changes,
-                    unaddressed,
-                    ..
-                } => Some((operator_changes.clone(), unaddressed.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            meditations,
-            [(
-                Some(vec![
-                    log::OperatorChange {
-                        entry: "operator-547".to_owned(),
-                        kind: "edit".to_owned(),
-                    },
-                    log::OperatorChange {
-                        entry: "interview-t2-1".to_owned(),
-                        kind: "flag".to_owned(),
-                    },
-                ]),
-                None
-            )]
-        );
-    }
-
     fn regime() -> Regime {
         let regimen =
             crate::formats::regimen::parse(crate::drive::canned::DEV_LOOP).expect("a regimen");
@@ -3053,7 +2870,6 @@ mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         });
         let projection = project(&numbered(events), &regime(), None).expect("projected");
@@ -3338,7 +3154,6 @@ mod tests {
             placement: None,
             render_budget: None,
             fired: None,
-            pruned: None,
             warm: None,
             turn_steps: None,
             audit_notes: None,
@@ -3402,7 +3217,6 @@ mod tests {
             placement: None,
             render_budget: None,
             fired: None,
-            pruned: None,
             warm: None,
             turn_steps: None,
             audit_notes: None,
@@ -4109,42 +3923,6 @@ mod tests {
         );
     }
 
-    /// #612: a meditation that applied a prune names it on its row -- the pruned
-    /// call's row, its whole's sha256, the bytes it removed -- and the
-    /// projection reads the log's own fixture to say so.
-    #[test]
-    fn a_meditation_row_names_each_prune_it_applied() {
-        let text = include_str!(
-            "../../formats/log/fixtures/valid/a-v7-prune-applied-at-the-turns-seam.jsonl"
-        );
-        let lines = log::parse(text).expect("the fixture reads");
-        let projected =
-            project(&lines, &regime(), Some(Engine::Commit("e7051ef"))).expect("projected");
-        let rows: Vec<_> = projected
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Meditation { pruned, .. } => Some(pruned.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            [Some(vec![record::PrunedOutput {
-                tool_call: "t/6".to_owned(),
-                sha256: crate::digest::sha256_hex(b"line 1\nline 2\n"),
-                bytes: 14,
-            }])],
-            "{:#?}",
-            projected.unspellable
-        );
-        let tool = projected.events.iter().any(|event| {
-            matches!(event, Event::ToolCall { id, tool, .. } if id == "t/6" && tool == "bash")
-        });
-        assert!(tool, "the row it names is the pruned call's");
-        validates(&projected);
-    }
-
     /// #1144's review: a warm head's row is put in its request's place when
     /// its meditation line arrives, and a fork's capture row written between
     /// them -- a gap fork's patch landing during the meditation -- is still
@@ -4190,8 +3968,6 @@ mod tests {
             question: "what did the operator decide".to_owned(),
             view: None,
             trigger: None,
-            role: None,
-            seat: None,
             ask: None,
             hazard: None,
             cut: None,
@@ -4245,7 +4021,6 @@ mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         };
         let mut events = vec![start()];
@@ -4256,8 +4031,6 @@ mod tests {
             trailer: None,
             fork: 8,
             outcome: log::ForkOutcome::Value,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: None,
@@ -4273,8 +4046,6 @@ mod tests {
             trailer: None,
             fork: 29,
             outcome: log::ForkOutcome::Decline,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: None,

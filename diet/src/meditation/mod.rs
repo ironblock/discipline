@@ -9,8 +9,8 @@
 //! Two things decide the design.
 //!
 //! **A meditation fires on a deterministic trigger, never on the model's judgment.**
-//! A declared cadence, a phase transition the graph ratified, or the working
-//! set reaching a declared byte count. Who decides when to compact is the
+//! A declared cadence, a phase transition the graph ratified, or in a served
+//! session a declared budget. Who decides when to compact is the
 //! metacognition problem this architecture refuses to hand to the model; the
 //! answer is that the work has a shape and the shape decides. The model may
 //! *propose* a phase transition, and [`phase::PhaseGraph`] rules on it -- an
@@ -103,9 +103,8 @@ vocabulary! {
         Operator => "operator",
         /// The phase graph ratified a transition.
         Phase => "phase",
-        /// The working set reached the declared byte count, or in a served
-        /// session the trunk reached its declared share of the serving
-        /// context.
+        /// A served session's trunk reached its declared share of the
+        /// serving context. The scripted drive never fires it.
         Budget => "budget",
         /// The declared cadence came round.
         Cadence => "cadence",
@@ -113,9 +112,6 @@ vocabulary! {
         /// window with room for its output (#617): the automatic meditation. The
         /// scripted drive never fires it.
         Window => "window",
-        /// The model pruned a tool result, and the regimen applies a prune
-        /// as soon as the turn settles (#612). Served sessions only.
-        Prune => "prune",
     }
 }
 
@@ -222,8 +218,6 @@ pub struct Meditation {
     /// the frame as dogma, this is [`render::FRAME_VERSION`] and a reader can
     /// tell these renders from renders under the authored one.
     pub frame_version: &'static str,
-    /// What the working set measured when the meditation fired.
-    pub working_set_bytes: u64,
 }
 
 impl Meditation {
@@ -418,8 +412,7 @@ impl<R: Ratifier> Controller<R> {
             return Ok(None);
         }
 
-        let working_set_bytes = render::working_set_bytes(object);
-        let reasons = self.triggers(working_set_bytes);
+        let reasons = self.triggers();
         let Some(&reason) = reasons.first() else {
             return Ok(None);
         };
@@ -467,24 +460,19 @@ impl<R: Ratifier> Controller<R> {
             prefix: self.prefix.clone(),
             frame_version: render::FRAME_VERSION,
             object_version: object.version(),
-            working_set_bytes,
         };
         self.meditations.push(meditation.clone());
         Ok(Some(meditation))
     }
 
     /// Every trigger that is true right now, in precedence order.
-    fn triggers(&self, working_set_bytes: u64) -> Vec<Reason> {
+    fn triggers(&self) -> Vec<Reason> {
         Reason::ALL
             .iter()
             .copied()
             .filter(|reason| match reason {
                 Reason::Operator => self.declared,
                 Reason::Phase => self.pending.is_some(),
-                Reason::Budget => self
-                    .policy
-                    .at_working_set_bytes
-                    .is_some_and(|at| working_set_bytes >= at),
                 // `turn > 0` because turn zero is before the session started,
                 // and every number divides zero: without it a controller that
                 // settled before its first turn would fire a meditation over an
@@ -493,10 +481,9 @@ impl<R: Ratifier> Controller<R> {
                     .policy
                     .every_turns
                     .is_some_and(|every| self.turn > 0 && self.turn.is_multiple_of(every)),
-                // The window is a served session's measure, never the
-                // scripted controller's; and a scripted drive makes no tool
-                // calls to prune.
-                Reason::Window | Reason::Prune => false,
+                // The budget and the window are a served session's measures,
+                // never the scripted controller's.
+                Reason::Budget | Reason::Window => false,
             })
             .collect()
     }
@@ -659,7 +646,7 @@ pub fn pinned_ask(reason: Reason) -> Option<Template> {
         Reason::Operator => Some(Template::AuditQHuman),
         Reason::Phase => Some(Template::AuditQ),
         Reason::Cadence => Some(Template::AuditQCadence),
-        Reason::Budget | Reason::Window | Reason::Prune => None,
+        Reason::Budget | Reason::Window => None,
     }
 }
 
@@ -1382,39 +1369,6 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_meditation_renders_and_says_no_ask_is_pinned_for_it() {
-        let mut object = three_facts();
-        let bytes = render::working_set_bytes(&object);
-        let mut controller = Controller::open(
-            policy(&format!("meditation_at_working_set_bytes = {bytes}\n")),
-            &object,
-            Scripted::silent(),
-        );
-
-        controller.begin_turn();
-        let meditation = controller
-            .settle(&mut object)
-            .expect("nothing folds")
-            .expect("the working set reached the declared count");
-
-        assert_eq!(meditation.reason, Reason::Budget);
-        assert_eq!(meditation.working_set_bytes, bytes);
-        assert_eq!(
-            meditation.ratified,
-            Ratification::Blocked(Blocked::NoPinnedAsk),
-            "dogma v1 pins an ask for a phase boundary and one for a cadence, and \
-             none for a budget; borrowing the cadence's would put a sentence in the \
-             prompt that is not true"
-        );
-        assert!(pinned_ask(Reason::Budget).is_none());
-        assert!(controller.ratifier().seen.is_empty(), "nothing was asked");
-        assert!(
-            !meditation.prefix.is_empty(),
-            "the render still happened -- the render is the point"
-        );
-    }
-
-    #[test]
     fn a_phase_transition_outranks_a_cadence_that_also_came_round() {
         let declared = "meditation_every_turns = 1\n\
                         phase_library = \"starter\"\n\
@@ -1444,11 +1398,10 @@ mod tests {
 
     #[test]
     fn an_operator_declared_boundary_outranks_every_derived_trigger() {
-        // All four true at once. An operator saying "we are done with that
+        // All three true at once. An operator saying "we are done with that
         // part" is a fact, not a proposal: no graph rules on it and nothing
         // may refuse it.
         let declared = "meditation_every_turns = 1\n\
-                        meditation_at_working_set_bytes = 1\n\
                         phase_library = \"starter\"\n\
                         starting_phase = \"plan\"\n";
         let mut object = three_facts();
@@ -1460,13 +1413,13 @@ mod tests {
         let meditation = controller
             .settle(&mut object)
             .expect("the fold applies")
-            .expect("four triggers, one meditation");
+            .expect("three triggers, one meditation");
 
         assert_eq!(meditation.reason, Reason::Operator);
         assert_eq!(
             meditation.also,
-            vec![Reason::Phase, Reason::Budget, Reason::Cadence],
-            "and the three it outranked are beside it, in precedence order"
+            vec![Reason::Phase, Reason::Cadence],
+            "and the two it outranked are beside it, in precedence order"
         );
         assert_eq!(
             controller.phase(),
@@ -1725,8 +1678,8 @@ mod tests {
     #[test]
     fn a_phase_boundary_gets_the_phase_boundarys_ask() {
         // The module's argument is that borrowing an ask puts a sentence in
-        // the prompt that is not true. It was asserted for the budget and the
-        // operator and not for the phase -- the trigger #27 names first.
+        // the prompt that is not true. It was asserted for the operator and
+        // not for the phase -- the trigger #27 names first.
         let declared = "phase_library = \"starter\"\n\
                         starting_phase = \"plan\"\n";
         let mut object = three_facts();
@@ -1748,26 +1701,8 @@ mod tests {
              say it is: {}",
             seen[0].text
         );
-    }
-
-    #[test]
-    fn the_working_set_measures_exactly_what_the_render_emits() {
-        // `> 0` and `< the whole render` are both true of a measurement that
-        // is off by any proportion, because the render carries a regime header
-        // worth a hundred bytes of slack. This is the binding form.
-        for object in [three_facts(), WorkingObject::open(regime())] {
-            let rendered = render::render(&object, Some("plan"));
-            // The entries, straight after the heading: frame 2 has no legend
-            // line (the maintainer's ruling, 2026-11-09).
-            let (_, working_set) = rendered
-                .split_once(render::WORKING_SET_HEADER)
-                .expect("the render has a working set");
-            assert_eq!(
-                render::working_set_bytes(&object),
-                working_set.len() as u64,
-                "the trigger measures the bytes that are actually sent"
-            );
-        }
+        // The dogma pins no ask for a budget, and none is borrowed for it.
+        assert!(pinned_ask(Reason::Budget).is_none());
     }
 
     #[test]
@@ -1976,7 +1911,7 @@ mod tests {
     fn the_meditations_vocabularies_are_the_words_a_record_carries() {
         assert_eq!(
             Reason::ALL.iter().map(|r| r.tag()).collect::<Vec<_>>(),
-            ["operator", "phase", "budget", "cadence", "window", "prune"],
+            ["operator", "phase", "budget", "cadence", "window"],
             "declaration order is precedence: an explicit act outranks every derived one"
         );
         assert_eq!(
@@ -1999,13 +1934,11 @@ mod tests {
 
         let full = read(
             "meditation_every_turns = 3\n\
-             meditation_at_working_set_bytes = 4096\n\
              phase_library = \"starter\"\n\
              starting_phase = \"plan\"\n",
         )
         .expect("a policy");
         assert_eq!(full.every_turns, Some(3));
-        assert_eq!(full.at_working_set_bytes, Some(4096));
         assert_eq!(
             full.phases.phases(),
             ["plan", "build", "orient", "quick", "test"].map(str::to_owned),
@@ -2026,13 +1959,6 @@ mod tests {
             read("meditation_every_turns = \"three\"\n"),
             Err(PolicyError::NotAnInteger("meditation_every_turns"))
         );
-        for replaced in ["phases", "phase_transitions"] {
-            assert_eq!(
-                read(&format!("{replaced} = \"plan\"\n")),
-                Err(PolicyError::Replaced(replaced)),
-                "#787: the old keys are refused, naming the library that replaced them"
-            );
-        }
         assert_eq!(
             read("phase_library = \"starter\"\n"),
             Err(PolicyError::HalfAPhaseStart)
@@ -2094,50 +2020,6 @@ mod tests {
         );
         assert!(rendered.contains("dogma_version: 1"));
         assert!(rendered.contains("phase: -"));
-    }
-
-    #[test]
-    fn the_working_set_is_measured_from_what_would_be_sent() {
-        let empty = WorkingObject::open(regime());
-        assert_eq!(render::working_set_bytes(&empty), 0);
-
-        let object = three_facts();
-        let measured = render::working_set_bytes(&object);
-        assert!(measured > 0);
-        // Not equal to the render's length: the render carries a regime header
-        // the working set is not responsible for. The claim is that the
-        // measurement is of the entries, and it is bounded by the whole.
-        assert!(
-            measured < render::render(&object, None).len() as u64,
-            "the working set is the entries, not the whole prompt"
-        );
-    }
-
-    #[test]
-    fn the_working_set_measures_size_and_not_a_count_of_entries() {
-        // `measured > 0` and `measured < the whole render` are both true of a
-        // count of entries, so neither says what is being measured. What
-        // separates them: one long entry is a bigger prompt than three short
-        // ones, and a count says the opposite.
-        let mut three_short = WorkingObject::open(regime());
-        three_short
-            .apply_turn(&[
-                add("a", "x", 1, 0),
-                add("b", "y", 1, 1),
-                add("c", "z", 1, 2),
-            ])
-            .expect("three adds apply");
-        let mut one_long = WorkingObject::open(regime());
-        one_long
-            .apply_turn(&[add("a", &"x".repeat(500), 1, 0)])
-            .expect("one add applies");
-
-        assert!(
-            render::working_set_bytes(&one_long) > render::working_set_bytes(&three_short),
-            "one 500-byte entry against three of one byte: {} against {}",
-            render::working_set_bytes(&one_long),
-            render::working_set_bytes(&three_short)
-        );
     }
 
     /// A meditation is a value a caller can hold onto after the controller moves on.
