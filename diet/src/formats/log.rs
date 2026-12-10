@@ -1589,7 +1589,8 @@ pub struct ServedField {
 pub struct Output {
     /// What it printed.
     pub text: String,
-    /// How many bytes that is.
+    /// How many bytes the command produced on this stream, which may differ
+    /// from the text's length.
     pub bytes: u64,
 }
 
