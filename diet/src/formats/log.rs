@@ -2003,9 +2003,10 @@ pub enum Event {
         approval: Option<Approval>,
         /// The files it left, by reference (v4).
         files: Option<Vec<RecordedFile>>,
-        /// Exactly what the model was given as this call's result, when it
-        /// was given one (v5, #472): what the next step's head is rebuilt
-        /// with.
+        /// The result message this call produced, exactly (v5, #472): what
+        /// the next step's head is rebuilt with. The model is given it only
+        /// when the step's results reach the trunk: a turn that settles
+        /// `failed` or `max_steps` on this step logs it and never sends it.
         shown: Option<String>,
         /// The text this call was recovered from (v7, #560): the block the
         /// model wrote in its answer, when the call was not a native one.

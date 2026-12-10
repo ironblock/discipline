@@ -1293,8 +1293,8 @@ pub struct ToolLine {
     pub stderr: Option<log::Output>,
     /// The decision it ran under.
     pub approval: Option<log::Approval>,
-    /// Exactly what the model was given as the call's result, when it was
-    /// given one (#472).
+    /// The result message the call produced, exactly (#472). The model is
+    /// given it only when the step's results reach the trunk.
     pub shown: Option<String>,
     /// The whole output, kept in the recording by digest, when what the
     /// model was shown is capped (#554), or the image `read` returned
@@ -22782,9 +22782,6 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// T6: a listed command runs through the confinement, its line says what
-    /// ran it, and the call and its result go back to the model and onto the
-    /// trunk.
     /// A session that runs commands, projected (#472): its requests carry
     /// the bash tool and a tool turn's whole exchange stays on the trunk, and
     /// the projection rebuilds both -- every trunk head of a two-step tool
@@ -22846,6 +22843,9 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&tree);
     }
 
+    /// T6: a listed command runs through the confinement, its line says what
+    /// ran it, and the call and its result go back to the model and onto the
+    /// trunk.
     #[test]
     fn a_listed_call_runs_confined_goes_back_as_openais_shape_and_settles_final() {
         for confined in [true, false] {
