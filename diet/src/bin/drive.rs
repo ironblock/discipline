@@ -1831,18 +1831,11 @@ fn serving_interview(
         asks,
         capture,
     )?;
-    // Write-time dedupe of similar notes: off unless declared, and refused
-    // at start when malformed.
-    let dedupe = diet::dedupe::declared(&read).map_err(|why| format!("{path}: {why}"))?;
     // The refutation interview (#878): off unless declared, refused at start
     // when malformed.
     let refutation =
         session::refutation_interview(&read).map_err(|why| format!("{path}: {why}"))?;
     let object = diet::object::WorkingObject::open(regime.clone());
-    let object = match &dedupe {
-        Some(threshold) => object.merging_similar(threshold),
-        None => object,
-    };
     Ok((!rules.is_empty()
         // #1021: a shadow is scored against the operator's forks and keeps,
         // which need a working object.

@@ -2953,7 +2953,6 @@ mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         });
         let projection = project(&numbered(events), &regime(), None).expect("projected");
@@ -4143,7 +4142,6 @@ mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         };
         let mut events = vec![start()];

@@ -2149,9 +2149,6 @@ pub enum Event {
         /// `SUPERSEDE: <id> — <reason>`. Only on a `supersede` or a
         /// `retire`.
         reason: Option<String>,
-        /// The live entry an `add` was merged into for its likeness (v8, the
-        /// note dedupe lever), and the cosine that merged it.
-        merged: Option<Merged>,
         /// What showed the entry a `supersede` voids wrong (v9, #878).
         refuted: Option<Refuted>,
     },
@@ -2824,16 +2821,6 @@ pub struct PatchEntry {
     /// The entry this note checks against tool output (v42, #1050): c4's
     /// `confirms`, on an `observed` note's line.
     pub confirms: Option<String>,
-}
-
-/// An `add` merged into a live entry of its kind for its likeness (v8, the
-/// note dedupe lever): the entry it went into, and their TF-IDF cosine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Merged {
-    /// The id of the entry it went into.
-    pub into: String,
-    /// Their cosine, four decimals.
-    pub cosine: String,
 }
 
 /// A call's token counts as the server reported them in its `usage`
@@ -5513,31 +5500,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     op.tag()
                 ));
             }
-            // Both or neither, by [`all_or_none`].
-            let merged = match (
-                fields.optional_string("merged")?,
-                fields.optional_string("cosine")?,
-            ) {
-                (Some(_), Some(_)) if op != PatchOp::Add => {
-                    return Err(format!(
-                        "a patch whose `op` is `{}` was merged for its likeness: only an `add` \
-                         is merged into a live entry",
-                        op.tag()
-                    ));
-                }
-                (Some(into), Some(cosine)) => {
-                    if !cosine
-                        .parse::<f64>()
-                        .is_ok_and(|value| (0.0..=1.0).contains(&value))
-                    {
-                        return Err(format!(
-                            "a merge's `cosine` is `{cosine}`, not a number from 0 to 1"
-                        ));
-                    }
-                    Some(Merged { into, cosine })
-                }
-                _ => None,
-            };
             let refuted = match fields.0.get("refuted") {
                 None => None,
                 Some(_) => Some(fields.refuted("refuted")?),
@@ -5557,7 +5519,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 supersedes,
                 tangent: fields.optional_string("tangent")?,
                 reason,
-                merged,
                 refuted,
             }
         }
@@ -7981,8 +7942,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v5("supersedes", Text),
                 may_v7("tangent", Text),
                 may_v8("reason", Text),
-                may_v8("merged", Text),
-                may_v8("cosine", Text),
                 may_v9("refuted", Holds::Refuted),
             ];
             F
@@ -8395,9 +8354,6 @@ pub fn all_or_none(kind: Kind) -> &'static [&'static str] {
         ],
         // What a fork refused for the pool did not fit beside (v8, #782).
         Kind::ForkSettled => &["window", "trunk_tokens", "beside_tokens", "fork_tokens"],
-        // The entry a note was merged into for its likeness, and their
-        // cosine (v8, the note dedupe lever).
-        Kind::Patch => &["merged", "cosine"],
         _ => &[],
     }
 }
@@ -9376,15 +9332,10 @@ fn to_value(line: &Line) -> Value {
             supersedes,
             tangent,
             reason,
-            merged,
             refuted,
         } => {
             if let Some(reason) = reason {
                 put("reason", text(reason));
-            }
-            if let Some(Merged { into, cosine }) = merged {
-                put("merged", text(into));
-                put("cosine", text(cosine));
             }
             if let Some(Refuted {
                 confidence,
@@ -11840,30 +11791,6 @@ mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
-                refuted: None,
-            },
-            // Merged into a live entry for its likeness (the note dedupe
-            // lever).
-            Event::Patch {
-                fork: Some(fork),
-                lane: None,
-                op: PatchOp::Add,
-                entry: PatchEntry {
-                    id: "d3".to_owned(),
-                    text: "gotcha: a tracker, one per team".to_owned(),
-                    category: None,
-                    authority: None,
-                    kept_from: None,
-                    confirms: None,
-                },
-                supersedes: None,
-                tangent: None,
-                reason: None,
-                merged: Some(Merged {
-                    into: "d1".to_owned(),
-                    cosine: "0.6576".to_owned(),
-                }),
                 refuted: None,
             },
             // The trunk's own (#609): named by its lane, not a fork.
@@ -11882,7 +11809,6 @@ mod tests {
                 supersedes: Some("d1".to_owned()),
                 tangent: None,
                 reason: Some("the scope narrowed to one team".to_owned()),
-                merged: None,
                 // What showed the claim it voids wrong (v9, #878).
                 refuted: Some(Refuted {
                     confidence: 6,
@@ -12234,7 +12160,6 @@ mod tests {
                 supersedes: None,
                 tangent: None,
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             // v36 (#1037): the operator's reason for the wrap, before it.
@@ -12856,9 +12781,7 @@ mod tests {
                                 || why.contains("carries `policy` under no profile")
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
-                        || (tags == Tags::PatchOp
-                            && (why.contains("`supersedes`")
-                                || why.contains("merged for its likeness")))
+                        || (tags == Tags::PatchOp && why.contains("`supersedes`"))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason

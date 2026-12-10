@@ -9,7 +9,7 @@ import { edgeOf, readingOf, warmOf, writingOf } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { useNow } from './surface.tsx';
 import { tokens } from './format.ts';
-import { alarmOf, failOf, hazardOf, outcomeOf, patchOpOf } from './sets.ts';
+import { alarmOf, failOf, hazardOf, opOf, outcomeOf } from './sets.ts';
 import './branch.css';
 
 /**
@@ -168,7 +168,7 @@ export function BranchBar({ node, onOpen }: { readonly node: Folded<BranchNode>;
       onClick={onOpen}
     >
       {node.patches.map((p) => (
-        <span key={p.id} className="ex-bar__tick" data-level={patchOpOf(p).level} />
+        <span key={p.id} className="ex-bar__tick" data-level={opOf(p.op).level} />
       ))}
     </button>
   );
@@ -207,9 +207,9 @@ function TaggedAnswer({ text }: { readonly text: string }) {
 
 /** How many patches of each op, in the op's glyph and colour: `+3 ↻1 −1`. */
 function PatchSummary({ patches }: { readonly patches: readonly Folded<PatchNode>[] }) {
-  const counts = new Map<string, { readonly drawn: ReturnType<typeof patchOpOf>; n: number }>();
+  const counts = new Map<string, { readonly drawn: ReturnType<typeof opOf>; n: number }>();
   for (const p of patches) {
-    const drawn = patchOpOf(p);
+    const drawn = opOf(p.op);
     const count = counts.get(drawn.label) ?? { drawn, n: 0 };
     count.n += 1;
     counts.set(drawn.label, count);
@@ -229,12 +229,11 @@ function PatchSummary({ patches }: { readonly patches: readonly Folded<PatchNode
 }
 
 function PatchLine({ patch }: { readonly patch: Folded<PatchNode> }) {
-  const op = patchOpOf(patch);
+  const op = opOf(patch.op);
   return (
     <li
       className="ex-patch"
       data-op={patch.op}
-      data-merged={patch.merged?.into}
       data-level={op.level}
       data-known={op.known ? '' : undefined}
       data-from={patch.from.join(' ')}
@@ -250,7 +249,6 @@ function PatchLine({ patch }: { readonly patch: Folded<PatchNode> }) {
       </span>
       {!op.known ? <span className="ex-patch__note">{op.label}</span> : null}
       {patch.supersedes ? <span className="ex-patch__note">replaces #{patch.supersedes}</span> : null}
-      {patch.merged ? <span className="ex-patch__note">{`into #${patch.merged.into} · cosine ${patch.merged.cosine}`}</span> : null}
     </li>
   );
 }

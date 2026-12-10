@@ -1160,12 +1160,10 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
         .expect("registered")
         .engine_commit
         .expect("an engine_commit");
-    // Four audit chunks at once, against a server that batches two; and
-    // similar notes merged.
+    // Four audit chunks at once, against a server that batches two.
     let regimen = regimen_registered_with(
         id,
-        "meditation_audit = \"on\"\nmeditation_audit_concurrency = 4\n\
-         note_dedupe = true\n",
+        "meditation_audit = \"on\"\nmeditation_audit_concurrency = 4\n",
     );
     let path = regimen.0.to_string_lossy().into_owned();
     let stub = Stub::serving(vec![tabby_model_card(163_840), warm()]).expect("loopback");
@@ -1196,10 +1194,6 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
     let start_line = first_logged_line(&log_file.0);
     assert_eq!(
         start_line["levers"]["meditation_audit_concurrency"], "4:effective:2:served_max_batch_size",
-        "{start_line}"
-    );
-    assert_eq!(
-        start_line["levers"]["note_dedupe"], "tfidf:0.40",
         "{start_line}"
     );
     let corroborated = |field: &str, value: &str| {

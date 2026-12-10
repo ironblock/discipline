@@ -846,8 +846,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ),
         // #784: each settled tool call's touches into working memory.
         ("mechanical_capture".to_owned(), mechanical_lever(regimen)),
-        // Write-time dedupe of similar notes: `off`, or `tfidf:<threshold>`.
-        ("note_dedupe".to_owned(), crate::dedupe::lever(regimen)),
         // The refutation interview (#878): `off`, or its cooldown.
         (
             "refutation_interview".to_owned(),
@@ -1845,8 +1843,6 @@ mod tests {
         assert_eq!(at(&manual, "interview_shadow_offer"), "hidden");
         assert!(at(&manual, "fork_asks").starts_with("v6:"));
         assert!(at(&manual, "self_capture").contains(":c4:"));
-        // Dedupe off for the manual drive (the maintainer, 2026-11-03).
-        assert_eq!(at(&manual, "note_dedupe"), "off");
         let offer =
             |text: &str| serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"));
         assert_eq!(

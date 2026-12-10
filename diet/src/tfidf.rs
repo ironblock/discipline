@@ -1,73 +1,19 @@
-//! Write-time dedupe of similar notes: a new entry whose text is close enough
-//! to a live entry of its own kind is merged into that entry, as an identical
-//! one already is, instead of added beside it.
+//! How like one another two notes are: the TF-IDF cosine of their texts. The
+//! refutation interview offers the live notes most like its trigger by it.
 //!
-//! **Why.** A T1 run's study found two thirds of its gotcha notes duplicated an
-//! earlier one, almost all of them restatements: each trouble fork re-records
-//! gotchas already known. Exact-text dedupe never catches a restatement.
+//! **The cosine.** Tokens of the lowercased text (a word character and then
+//! word characters, `.`, `-` or `/`, ending at a word boundary; or a lone word
+//! character), sublinear term frequency, smoothed IDF, each vector
+//! L2-normalised. IDF is fitted on the texts compared and nothing else. A
+//! note's kind tag is not part of the text scored.
 //!
-//! **What "close enough" is.** TF-IDF cosine, as the study scored it: tokens
-//! of the lowercased text (a word character and then word characters, `.`,
-//! `-` or `/`, ending at a word boundary; or a lone word character), sublinear
-//! term frequency, smoothed IDF, each vector L2-normalised. The kind's tag is
-//! not part of the text scored.
-//!
-//! **Online, not as the study fitted it.** The study fitted IDF on every note
-//! of the finished session, then scored; at write time only the notes live so
-//! far exist, so IDF here is fitted on the kind's live entries and the new
-//! one, afresh at each write. The study's numbers -- precision 0.947 and
-//! recall 0.667 at cosine 0.40 -- are for the offline form and are not
-//! claimed for this one.
-//!
-//! **Evidence covers gotchas only.** The lever applies to every kind, each
-//! only against its own; the study measured gotcha notes and nothing else.
-//!
-//! **Which entries have a kind.** An entry whose content opens with a kind's
-//! canonical tag and `: `, as the lines route writes every note. An entry
-//! without one -- the record tools' route writes the field apart from the
-//! content -- is deduped by exact text only.
-//!
-//! **No harness convention.** Pi, `OpenCode` 2 and Qwen Code keep no notes to
-//! dedupe, so the lever is this program's own, off by default.
+//! **Which notes have a kind.** A note whose content opens with a kind's
+//! canonical tag and `: `, as the lines route writes every note. The record
+//! tools' route writes the field apart from the content.
 
 use std::collections::BTreeMap;
 
 use crate::formats::interview::FieldKind;
-use crate::formats::regimen::{self, Regimen};
-
-levers! {
-    /// The regimen key that turns the lever on: `true` or `"on"`.
-    pub NOTE_DEDUPE = "note_dedupe";
-}
-/// The cosine a merge needs: the study's.
-pub const THRESHOLD_DEFAULT: &str = "0.40";
-
-/// The lever as a regimen declares it: off, or on at [`THRESHOLD_DEFAULT`].
-///
-/// # Errors
-///
-/// `note_dedupe` that is neither a boolean nor `on` or `off`.
-pub fn declared(regimen: &Regimen) -> Result<Option<String>, String> {
-    let on = match regimen.get(NOTE_DEDUPE) {
-        None => false,
-        Some(regimen::Value::Boolean(on)) => *on,
-        Some(regimen::Value::String(word)) if word == "on" || word == "off" => word == "on",
-        Some(_) => return Err(format!("`{NOTE_DEDUPE}` is `true`, `false`, `on` or `off`")),
-    };
-    Ok(on.then(|| THRESHOLD_DEFAULT.to_owned()))
-}
-
-/// The lever's word for the session's start: `off`, or `tfidf:` and the
-/// threshold.
-#[must_use]
-pub fn lever(regimen: &Regimen) -> String {
-    match declared(regimen) {
-        Ok(None) => "off".to_owned(),
-        Ok(Some(threshold)) => format!("tfidf:{threshold}"),
-        // Refused at start on its own account.
-        Err(_) => crate::drive::regimen::UNDECLARED.to_owned(),
-    }
-}
 
 /// `content`'s kind and the text after its tag, when it opens with a kind's
 /// canonical tag and `: `.
@@ -195,47 +141,14 @@ pub fn ranked<'a, T>(held: &'a [(T, &str)], text: &str) -> Vec<(&'a T, f64)> {
     ranked
 }
 
-/// The entry of `held` nearest `text` at `threshold` or above, and the cosine,
-/// IDF fitted on `held` and `text`; the first of equals. `None` when none
-/// reaches it.
-#[must_use]
-pub fn nearest<'a, T>(held: &'a [(T, &str)], text: &str, threshold: f64) -> Option<(&'a T, f64)> {
-    if held.is_empty() {
-        return None;
-    }
-    let texts: Vec<&str> = held
-        .iter()
-        .map(|(_, held)| *held)
-        .chain(std::iter::once(text))
-        .collect();
-    let row = cosines(&texts).pop()?;
-    held.iter()
-        .zip(row)
-        .filter(|(_, cosine)| *cosine >= threshold)
-        .fold(
-            None,
-            |best: Option<(&T, f64)>, ((id, _), cosine)| match best {
-                Some((_, top)) if top >= cosine => best,
-                _ => Some((id, cosine)),
-            },
-        )
-}
-
-/// `cosine` as the log writes it: four decimals.
-#[must_use]
-pub fn written(cosine: f64) -> String {
-    format!("{cosine:.4}")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{cosines, declared, kind_of, lever, nearest, tokens};
-    use crate::formats::regimen;
+    use super::{cosines, kind_of, ranked, tokens};
 
-    /// The tokens scikit-learn's `TfidfVectorizer` gives with the study's
-    /// token pattern, measured on 1.9.1.
+    /// The tokens scikit-learn's `TfidfVectorizer` gives with this token
+    /// pattern, measured on 1.9.1.
     #[test]
-    fn the_tokens_are_the_studys() {
+    fn the_tokens_are_scikit_learns() {
         assert_eq!(
             tokens("a.b x. foo./bar_baz -q I é1 ./x v1.2.3- tests/"),
             [
@@ -254,7 +167,7 @@ mod tests {
 
     /// The cosines scikit-learn gives these three, to six decimals.
     #[test]
-    fn the_cosines_are_the_studys() {
+    fn the_cosines_are_scikit_learns() {
         let cosines = cosines(&[
             "The pnpm lockfile is stale: run `pnpm install` before tests in packages/core.",
             "Stale pnpm lockfile in packages/core -- run pnpm install first.",
@@ -268,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_is_the_highest_at_the_threshold_or_above() {
+    fn the_ranking_is_nearest_first() {
         let held = [
             ("far", "Port 8080 is taken by another dev server."),
             (
@@ -277,11 +190,9 @@ mod tests {
             ),
         ];
         let text = "Stale pnpm lockfile in packages/core -- run pnpm install first.";
-        let (id, cosine) = nearest(&held, text, 0.40).expect("one reaches it");
-        assert_eq!(*id, "near");
-        assert!(cosine >= 0.40);
-        assert!(nearest(&held, text, 0.99).is_none());
-        assert!(nearest::<&str>(&[], text, 0.0).is_none());
+        let ids: Vec<&str> = ranked(&held, text).into_iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["near", "far"]);
+        assert!(ranked::<&str>(&[], text).is_empty());
     }
 
     #[test]
@@ -290,19 +201,5 @@ mod tests {
         assert_eq!(kind_of("plan_impact: y"), Some(("plan_impact", "y")));
         assert_eq!(kind_of("Gotcha: x"), None);
         assert_eq!(kind_of("no kind here"), None);
-    }
-
-    #[test]
-    fn the_lever_is_off_unless_declared() {
-        let read = |text: &str| declared(&regimen::parse(text).expect("a regimen"));
-        let word = |text: &str| lever(&regimen::parse(text).expect("a regimen"));
-        assert_eq!(read(""), Ok(None));
-        assert_eq!(word(""), "off");
-        assert_eq!(read("note_dedupe = true\n"), Ok(Some("0.40".to_owned())));
-        assert_eq!(word("note_dedupe = true\n"), "tfidf:0.40");
-        assert_eq!(word("note_dedupe = \"on\"\n"), "tfidf:0.40");
-        for bad in ["note_dedupe = 3\n", "note_dedupe = \"yes\"\n"] {
-            assert!(read(bad).is_err(), "{bad} is refused");
-        }
     }
 }

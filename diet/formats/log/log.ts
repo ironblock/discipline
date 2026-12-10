@@ -722,7 +722,7 @@ export type PatchLine = {
   tangent?: string;
   reason?: string;
   refuted?: Refuted;
-} & ({ fork: number; lane?: never } | { lane: string; fork?: never }) & ({ merged: string; cosine: string } | { merged?: never; cosine?: never });
+} & ({ fork: number; lane?: never } | { lane: string; fork?: never });
 
 export type MeditationLine = {
   seq: number;

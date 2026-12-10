@@ -44,6 +44,3 @@ export function meditationAfter(fork: Line<'fork'>): Line<'meditation'> {
   if (meditation === undefined) throw new Error(`moments: no meditation after fork ${fork.seq} settled`);
   return meditation;
 }
-
-/** The note merged into a live one as similar (#872): the merged `add`. */
-export const MERGE = LOG.find((line): line is Line<'patch'> & { merged: string; cosine: string } => line.kind === 'patch' && 'merged' in line && line.merged !== undefined);

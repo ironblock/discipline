@@ -3,7 +3,7 @@ import { expect, userEvent, waitFor } from 'storybook/test';
 
 import { PHASES } from '../App.tsx';
 import { AUTHORED } from '../drive/examples.ts';
-import { CHUNKED_AUDITS, MERGE, WHOLE_AUDITS } from '../drive/moments.ts';
+import { CHUNKED_AUDITS, WHOLE_AUDITS } from '../drive/moments.ts';
 import { placed, recordedAt } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
@@ -107,37 +107,6 @@ export const AuditChunks: Story = {
     await expect(WHOLE_AUDITS.map(chunk)).toEqual([undefined]);
     const answers = [...canvasElement.querySelectorAll('.ex-meditation__reconcile [data-part="answer"] pre')].map((pre) => pre.textContent ?? '');
     await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(3);
-  },
-};
-
-/** A note merged into a live one as similar (#872, #875): drawn on the note it joined, and on its fork as a merge, not a new entry. */
-export const NoteMerged: Story = {
-  name: '6 · a note merged as similar',
-  play: async ({ canvasElement }) => {
-    const merge = MERGE!;
-    // Working memory: the note that absorbed it says what it absorbed, how similar, and which patch merged it.
-    const into = await waitFor(async () => {
-      const found = canvasElement.querySelector<HTMLElement>(`[id="memory/${merge.merged}"]`);
-      await expect(found).not.toBeNull();
-      return found!;
-    });
-    const merged = [...into.querySelectorAll<HTMLElement>('.ex-memory__merge')];
-    await expect(merged.map((m) => m.textContent)).toEqual([`merged #${merge.entry.id} · cosine ${merge.cosine} · ${merge.entry.text}`]);
-    await expect(merged[0]?.title).toBe(`merged as similar by patch #${merge.seq}`);
-    await expect(canvasElement.querySelector(`[id="memory/${merge.entry.id}"]`)).toBeNull();
-    // Its fork: the patch is a merge into that note, not a new entry.
-    const fork = canvasElement.querySelector<HTMLElement>(`[data-branch="${merge.fork}"]`)!;
-    await userEvent.click(fork.querySelector<HTMLElement>('.ex-branch__why')!);
-    const patch = await waitFor(async () => {
-      const found = [...fork.querySelectorAll<HTMLElement>('.ex-patch')].find((p) => p.querySelector('.ex-patch__id')?.textContent === `#${merge.entry.id}`);
-      await expect(found).toBeTruthy();
-      return found!;
-    });
-    await expect([patch.dataset['merged'], patch.querySelector('.ex-patch__op')?.textContent, patch.querySelector('.ex-patch__note')?.textContent]).toEqual([
-      merge.merged,
-      '≈',
-      `into #${merge.merged} · cosine ${merge.cosine}`,
-    ]);
   },
 };
 

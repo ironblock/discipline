@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { CHUNKED_AUDITS, LOG, MERGE, WHOLE_AUDITS, meditationAfter } from '../drive/moments.ts';
+import { CHUNKED_AUDITS, LOG, WHOLE_AUDITS, meditationAfter } from '../drive/moments.ts';
 import type { BranchNode } from './fold.ts';
 import { fold } from './fold.ts';
 
@@ -11,14 +11,6 @@ import { fold } from './fold.ts';
  */
 const session = fold(LOG);
 const branch = (seq: number): BranchNode | undefined => [...session.branches.values()].flat().find((b) => b.id === String(seq));
-describe('a note merged into a live one as similar (#872)', () => {
-  it('is folded into the note it names, not drawn as a new entry: the kitchen sink’s second LEARNED', () => {
-    const into = session.memory.find((m) => m.id === MERGE?.merged);
-    expect(into?.merges).toEqual([{ id: MERGE?.entry.id, text: 'learned: notes.md reads back as written', cosine: '0.6857', by: String(MERGE?.seq) }]);
-    expect(session.memory.some((m) => m.id === MERGE?.entry.id)).toBe(false);
-  });
-});
-
 describe('a meditation’s audit in concurrent chunks (#854, #862)', () => {
   it('numbers each chunk among its audit’s, and says it overlapped the other', () => {
     expect(CHUNKED_AUDITS.map((chunks) => chunks.map((fork) => branch(fork.seq)?.chunk))).toEqual(

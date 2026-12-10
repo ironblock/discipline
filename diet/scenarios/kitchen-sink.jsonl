@@ -69,7 +69,7 @@
 {"reply":{"when":"The turn has ended","text":"DECISION: notes.md holds one line per decision\nPLAN: write it, then read it back\nSUPERSEDE: NONE"}}
 {"reply":{"when":"The turn has ended","text":"DECISION: NONE\nPLAN: NONE\nSUPERSEDE: interview-t1-0 decision: notes.md holds the decisions as a Markdown list"}}
 {"reply":{"when":"You just changed something","text":"LEARNED: notes.md now holds the first decision\nEVIDENCE: the write of notes.md\nSTUCK: NONE"}}
-{"reply":{"when":"You just read a document","text":"LEARNED: notes.md reads back as written\nEVIDENCE: decision: one line per decision\nSTUCK: NONE"}}
+{"reply":{"when":"You just read a document","text":"LEARNED: NONE\nEVIDENCE: decision: one line per decision\nSTUCK: NONE"}}
 {"reply":{"when":"You just ingested a large piece","text":"EXCERPT: xxxxxxxxxx\nPOINTER: the long line is 9000 x's (the output of call-b2)"}}
 {"reply":{"when":"did anything behave differently","text":"GOTCHA: missing.txt does not exist — IMPLICATION: create it before showing it"}}
 {"reply":{"when":"did anything behave differently","text":"NONE"}}
@@ -169,7 +169,6 @@
 {"expect":"fork","name":"refuted","where":{"why":"refutation","ask":"refute_q","trigger":"refutation:call:call-b7"}}
 {"expect":"patch","name":"corrected","where":{"op":"supersede","entry.text":"fact: the build takes longer than the step's timeout","refuted.pointer":"call call-b7","refuted.confidence":"7"},"after":"refuted"}
 {"expect":"meditation","where":{"render~":"was: fact: the build finishes in a few seconds (held at 7/10), wrong because the command timed out after 16000ms [call call-b7]"},"after":"corrected"}
-{"expect":"patch","where":{"op":"add","entry.text":"learned: notes.md reads back as written","merged":"interview-t1-0","cosine":"0.6857"}}
 {"expect":"fork","where":{"timing":"during_turn","trigger~":"call:edit:call-w1","view_overridden":"last_turn"}}
 {"expect":"request","where":{"lane":"trunk","beside":"1"}}
 {"expect":"fork","where":{"why":"evidence","trigger":"evidence:call-b2"}}

@@ -71,9 +71,6 @@ render_budget_tokens = 40000
 render_over_budget = "tier"
 archive_recall = "literal"
 
-# Write-time dedupe (#872): TF-IDF against live notes of the same kind, merged through alias and provenance.
-note_dedupe = "on"
-
 [reasoning]
 effort = "xhigh"
 budget_tokens = "none"

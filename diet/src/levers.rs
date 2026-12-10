@@ -63,7 +63,6 @@ macro_rules! levers {
 
 /// Every module's list of levers.
 pub const GROUPS: &[&[Lever]] = &[
-    crate::dedupe::LEVERS,
     crate::drive::archive::LEVERS,
     crate::drive::call_changes::LEVERS,
     crate::drive::edit_requires_shown::LEVERS,

@@ -1000,9 +1000,6 @@ pub enum Event {
         /// Why the entry it voided or retired went (#812), when the fork
         /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason.
         reason: Option<String>,
-        /// The live entry an `add` was merged into for its likeness, and
-        /// their cosine (the note dedupe lever).
-        merged: Option<log::Merged>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
     },
@@ -3951,9 +3948,9 @@ impl<S: Streaming + 'static> Session<S> {
 
     /// This session, started from another's meditation (#948): its trunk the
     /// refilled trunk that meditation kept, and its working memory the
-    /// object it kept, loaded under this session's own regime and dedupe
-    /// threshold. Its trunk's growth counts from the carried trunk, and its
-    /// `session.start` names what it carried.
+    /// object it kept, loaded under this session's own regime. Its trunk's
+    /// growth counts from the carried trunk, and its `session.start` names
+    /// what it carried.
     ///
     /// # Errors
     ///
@@ -4044,13 +4041,8 @@ impl<S: Streaming + 'static> Session<S> {
             let opened_document = state.phase_document();
             match (&carry.object, state.interview.as_mut()) {
                 (Some(dump), Some(interview)) => {
-                    let threshold = interview.object.similar().map(str::to_owned);
-                    let mut object =
+                    interview.object =
                         WorkingObject::from_dump(interview.object.regime().clone(), dump)?;
-                    if let Some(threshold) = threshold {
-                        object = object.merging_similar(&threshold);
-                    }
-                    interview.object = object;
                 }
                 (Some(_), None) => {
                     return Err(
@@ -6858,7 +6850,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             supersedes,
             tangent,
             reason,
-            merged,
             refuted,
         } => log::Event::Patch {
             fork: *fork,
@@ -6868,7 +6859,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             supersedes: supersedes.clone(),
             tangent: tangent.clone(),
             reason: reason.clone(),
-            merged: merged.clone(),
             refuted: refuted.clone(),
         },
         Event::PhaseRuled {
@@ -15343,7 +15333,7 @@ fn refutation_asked(state: &State, due: &RefuteDue, candidates: u64) -> Option<F
 }
 
 /// The live notes of `object` a refutation interview offers (#878): the
-/// `k` most like `text`, by `note_dedupe`'s TF-IDF cosine over each note's
+/// `k` most like `text`, by the TF-IDF cosine ([`crate::tfidf`]) of each note's
 /// words after its kind, nearest first and equals in the object's order.
 fn refutation_candidates<'a>(
     object: &'a crate::object::WorkingObject,
@@ -15353,12 +15343,12 @@ fn refutation_candidates<'a>(
     let held: Vec<(&crate::object::Entry, &str)> = object
         .live()
         .map(|entry| {
-            let said = crate::dedupe::kind_of(&entry.content)
+            let said = crate::tfidf::kind_of(&entry.content)
                 .map_or(entry.content.as_str(), |(_, said)| said);
             (entry, said)
         })
         .collect();
-    crate::dedupe::ranked(&held, text)
+    crate::tfidf::ranked(&held, text)
         .into_iter()
         .take(usize::try_from(k).unwrap_or(usize::MAX))
         .map(|(entry, _)| *entry)
@@ -16814,7 +16804,7 @@ fn refuted_item(
             }
             let kind = object
                 .entry(&voids)
-                .and_then(|entry| crate::dedupe::kind_of(&entry.content))
+                .and_then(|entry| crate::tfidf::kind_of(&entry.content))
                 .map(|(kind, _)| kind);
             Ok(vec![Patch::Supersede {
                 id,
@@ -17220,15 +17210,6 @@ fn patched(fork: Option<u64>, patch: &Patch, object: &WorkingObject) -> Event {
         supersedes,
         tangent: patch.provenance().tangent.clone(),
         reason: None,
-        // An `add` the object merged into a live entry for its likeness:
-        // what absorbed it, so a reviewer can see it.
-        merged: match patch {
-            Patch::Add { id, .. } => object.merged(id).map(|(into, cosine)| log::Merged {
-                into: into.as_str().to_owned(),
-                cosine: cosine.to_owned(),
-            }),
-            _ => None,
-        },
         // What showed the voided entry wrong (#878), as the line carries it.
         refuted: match patch {
             Patch::Supersede {
@@ -19153,77 +19134,6 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// The note dedupe lever: a fork's gotcha restating a live one is merged
-    /// into it, and its `patch` line names the entry that absorbed it and
-    /// their cosine.
-    #[test]
-    fn a_note_merged_for_its_likeness_is_logged_with_what_absorbed_it() {
-        let mut interview = interviewing(&[log::Warrant::Scoping]);
-        interview.object = WorkingObject::open(regime()).merging_similar("0.40");
-        let session = Session::open_with(
-            Canned::new(Vec::<Vec<Step>>::new()),
-            template(),
-            None,
-            None,
-            None,
-            Some(interview),
-        );
-        let mut state = session.shared.lock();
-        let logged = |lines: Vec<Event>| -> Vec<log::Event> {
-            lines
-                .into_iter()
-                .map(|event| {
-                    line_of(&Logged {
-                        seq: 0,
-                        t: 0,
-                        event,
-                    })
-                    .event
-                })
-                .collect()
-        };
-        let (_, first, _) = folded(
-            &mut state,
-            "GOTCHA: the pnpm lockfile is stale: run pnpm install before tests in packages/core\n",
-            1,
-            7,
-        );
-        let [
-            log::Event::Patch {
-                entry: held,
-                merged: None,
-                ..
-            },
-        ] = &logged(first)[..]
-        else {
-            panic!("the first gotcha is its own entry");
-        };
-        let (outcome, second, _) = folded(
-            &mut state,
-            "GOTCHA: stale pnpm lockfile in packages/core -- run pnpm install first\n",
-            2,
-            18,
-        );
-        assert_eq!(outcome, log::ForkOutcome::Value);
-        let second = logged(second);
-        assert!(
-            matches!(
-                &second[..],
-                [log::Event::Patch {
-                    op: log::PatchOp::Add,
-                    merged: Some(log::Merged { into, cosine }),
-                    entry,
-                    ..
-                }] if *into == held.id
-                    && cosine == "0.6576"
-                    && entry.text.starts_with("gotcha: stale pnpm lockfile")
-            ),
-            "{second:#?}"
-        );
-        let object = &state.interview.as_ref().expect("an interview").object;
-        assert_eq!(object.live().count(), 1, "one note, not two");
-    }
-
     /// #812: under v4, a fork's `<id> — <reason>` reaches the log as the
     /// reason on the line that voided the cited entry -- its DECISION's
     /// `supersede` -- and no line's entry is the reason.
@@ -20618,7 +20528,6 @@ pub(in crate::drive) mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             Event::Meditated {
@@ -21283,7 +21192,6 @@ pub(in crate::drive) mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             log::Event::Meditation {
@@ -27852,7 +27760,6 @@ pub(in crate::drive) mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         };
         for op in [

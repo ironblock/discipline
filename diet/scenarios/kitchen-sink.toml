@@ -58,9 +58,6 @@ reconcile_gate = "refuse"
 # than eight notes asks in chunks of eight, each line carrying its `chunk`.
 meditation_audit_chunk_notes = 8
 meditation_audit_concurrency = 2
-# Similar notes merged at write time: a fork's LEARNED restating a live one
-# is folded into it, its `patch` line naming the entry and their cosine.
-note_dedupe = "on"
 
 # The refutation interview (#878): a failed command asks REFUTE_Q in the
 # turn's gap, and the operator's message as it arrives, before the turn reads
