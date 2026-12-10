@@ -2599,7 +2599,7 @@ fn too_deep(input: &str) -> Option<usize> {
 /// Deliberately not from the parse tree: the parse is what has to be
 /// protected. Brackets inside strings do not count, so a record whose text
 /// happens to contain `{` is not rejected for it.
-fn nesting_depth(input: &str) -> usize {
+pub(crate) fn nesting_depth(input: &str) -> usize {
     let (mut depth, mut deepest) = (0_usize, 0_usize);
     let (mut in_string, mut escaped) = (false, false);
     for byte in input.bytes() {

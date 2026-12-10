@@ -3377,13 +3377,17 @@ fn starts_a_number(token: &str) -> bool {
 /// Whether `text` is a STRICT PREFIX of an object the record's GRAMMAR
 /// accepts: every byte a valid continuation, and the text ending before the
 /// object does. Syntax only: a prefix the grammar could finish but the value
-/// reader would then refuse (a duplicate key, a lone surrogate, nesting past
-/// the depth limit) is still torn here, and none is what a writer of valid
-/// events leaves. That is what a writer killed mid-write leaves, and nothing
-/// else is: a complete object, an object with anything after it, and a byte
-/// no object has there are not torn writes.
+/// reader would then refuse (a duplicate key, a lone surrogate) is still
+/// torn here, and none is what a writer of valid events leaves. That is what
+/// a writer killed mid-write leaves, and nothing else is: a complete object,
+/// an object with anything after it, and a byte no object has there are not
+/// torn writes. Nor is text nested past the record's depth limit, which is
+/// counted from the bytes first: the scan recurses, and past the limit it
+/// would run out of stack.
 fn is_a_torn_write(text: &str) -> bool {
-    text.starts_with('{') && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
+    text.starts_with('{')
+        && super::record::nesting_depth(text) <= super::record::MAX_DEPTH
+        && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
 }
 
 /// A log's text from its bytes. A writer killed mid-write can cut a
@@ -3467,6 +3471,20 @@ pub fn parse(text: &str) -> Result<Vec<Line>, LogError> {
 }
 
 fn parse_complete(text: &str) -> Result<Vec<Line>, LogError> {
+    // Counted from the bytes, before the grammar: it recurses, and on a line
+    // nested past the limit it would run out of stack.
+    for (index, line) in text.split('\n').enumerate() {
+        let depth = super::record::nesting_depth(line);
+        if depth > super::record::MAX_DEPTH {
+            return Err(LogError {
+                line: index + 1,
+                why: format!(
+                    "nested {depth} deep, and the limit is {}",
+                    super::record::MAX_DEPTH
+                ),
+            });
+        }
+    }
     let document = LogParser::parse(Rule::log_document, text).map_err(|err| {
         let line = match err.line_col {
             pest::error::LineColLocation::Pos((line, _))
@@ -12649,6 +12667,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A line nested far past the depth limit is refused by its depth, with
+    /// or without a line break after it and whether or not it is closed. It
+    /// reaches neither recursive reader, where it would run out of stack.
+    #[test]
+    fn a_line_nested_past_the_depth_limit_is_refused_by_its_depth() {
+        let open = format!("{{\"a\":{}", "[".repeat(100_000));
+        let closed = format!("{open}{}}}", "]".repeat(100_000));
+        for text in [open.clone(), format!("{open}\n"), format!("{closed}\n")] {
+            let refused = read(&text).expect_err("too deep");
+            assert_eq!(refused.line, 1);
+            assert!(refused.why.contains("100001 deep"), "{}", refused.why);
+        }
+        let mut cut = open.into_bytes();
+        cut.push(0xC3);
+        assert!(decode(&cut).is_err());
     }
 
     /// A LOG CUT INSIDE A CHARACTER (#230): the bytes of a torn write that
