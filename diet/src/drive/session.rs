@@ -2646,9 +2646,9 @@ struct State {
     /// The phase the session is in, under a phase graph (#563): the graph's
     /// first at open, then where each meditation's move took it.
     phase: Option<String>,
-    /// The open tangent (#22), and the trunk at its fork point, which its
-    /// close restores.
-    tangent: Option<(crate::object::tangent::Tangent, Vec<Message>)>,
+    /// The open tangent (#22), and the trunk at its fork point with what its
+    /// next request was sized from, both of which its close restores.
+    tangent: Option<(crate::object::tangent::Tangent, Vec<Message>, Measured)>,
     /// The self-capture reminder (#609), when self-capture is on.
     reminder: Option<crate::capture::tools::Reminder>,
     /// Whether the turn in flight elected `update_record`.
@@ -4961,7 +4961,8 @@ impl<S: Streaming + 'static> Session<S> {
         let at_turn = state.turns;
         let trunk_messages = state.trunk.len() as u64;
         let fork_point = state.trunk.clone();
-        state.tangent = Some((tangent, fork_point));
+        let sizing = state.sizing();
+        state.tangent = Some((tangent, fork_point, sizing));
         state.push(Event::TangentOpened {
             id: id.to_owned(),
             at_turn,
@@ -5010,7 +5011,7 @@ impl<S: Streaming + 'static> Session<S> {
             (None, Some(map)) => {
                 let state = &mut *state;
                 match (state.tangent.as_ref(), state.interview.as_mut()) {
-                    (Some((tangent, _)), Some(interview)) => tangent
+                    (Some((tangent, ..)), Some(interview)) => tangent
                         .close(&mut interview.object, at_turn, &map)
                         .map_err(|_| Refusal::NotTheScope),
                     _ => Err(Refusal::NoTangent),
@@ -5026,11 +5027,14 @@ impl<S: Streaming + 'static> Session<S> {
                 return Err(Rejected::Refused(refused));
             }
         };
-        let Some((tangent, fork_point)) = state.tangent.take() else {
+        let Some((tangent, fork_point, sizing)) = state.tangent.take() else {
             unreachable!("a close that applied had a tangent open");
         };
         let rolled_back = state.trunk.len().saturating_sub(fork_point.len()) as u64;
         state.trunk = fork_point;
+        // The trunk is the one measured before the tangent opened, so its next
+        // request is sized from that measurement.
+        state.set_sizing(sizing);
         // What was measured of the trunk the rollback removed no longer holds.
         state.trunk_tokens = None;
         let ruled = |wanted: Disposition| {
@@ -5083,7 +5087,7 @@ impl<S: Streaming + 'static> Session<S> {
         let tangent = state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned());
+            .map(|(tangent, ..)| tangent.id().to_owned());
         let (Ok(voids), Ok(new)) = (crate::object::EntryId::new(id), user_entry_id(seq)) else {
             unreachable!("an id the object holds, and one this session coins");
         };
@@ -8519,7 +8523,7 @@ fn mechanically_captured<S>(
     let tangent = state
         .tangent
         .as_ref()
-        .map(|(tangent, _)| tangent.id().to_owned());
+        .map(|(tangent, ..)| tangent.id().to_owned());
     let Some(interview) = state.interview.as_mut() else {
         return Vec::new();
     };
@@ -8631,7 +8635,7 @@ fn capture_patches(
     let tangent = state
         .tangent
         .as_ref()
-        .map(|(tangent, _)| tangent.id().to_owned());
+        .map(|(tangent, ..)| tangent.id().to_owned());
     state.vouched = effect.authority;
     state.confirmed.clone_from(&effect.confirms);
     // Replace by detail (c4, #1050): the voided entry's content with the
@@ -10751,7 +10755,7 @@ fn operator_provenance(state: &State) -> crate::object::Provenance {
         tangent: state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned()),
+            .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     }
 }
@@ -11470,7 +11474,7 @@ fn kept_patch(state: &State, span: &str) -> Patch {
             tangent: state
                 .tangent
                 .as_ref()
-                .map(|(tangent, _)| tangent.id().to_owned()),
+                .map(|(tangent, ..)| tangent.id().to_owned()),
             index: 0,
         },
     }
@@ -16559,7 +16563,7 @@ fn folded(state: &mut State, text: &str, turn: u32, fork: u64) -> Folded {
     // close finds them by provenance and never by recency.
     let patches: Vec<Patch> = match state.tangent.as_ref() {
         None => patches,
-        Some((tangent, _)) => patches
+        Some((tangent, ..)) => patches
             .into_iter()
             .map(|mut patch| {
                 let at = match &mut patch {
@@ -16723,7 +16727,7 @@ fn refute_patches(
         tangent: state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned()),
+            .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
     let mut patches = Vec::new();
@@ -34918,6 +34922,47 @@ pub(in crate::drive) mod tests {
         );
         let empty = windowed(acts, 100_000, crate::meditation::policy::Served::default());
         assert_eq!(run(empty), 0);
+    }
+
+    /// After a tangent closes, the trunk is the one measured before it
+    /// opened, and the next request is sized from that measurement. Sized
+    /// from the estimate and its pad, this trunk would pass the window's
+    /// line and a window meditation would drop a turn that fits.
+    #[test]
+    fn the_request_after_a_tangent_closes_is_sized_from_the_fork_points_measurement() {
+        let mut acts = two_turns_measuring(1_400);
+        acts.truncate(2);
+        acts.push(vec![
+            Step::Delta("An aside.".to_owned()),
+            Step::Timings(Timings {
+                prompt_n: Some(1_400),
+                cache_n: Some(0),
+                ..Timings::default()
+            }),
+        ]);
+        acts.push(deltas(&["Back on the trunk."]));
+        let session = windowed(acts, 22_000, crate::meditation::policy::Served::default());
+        let turns = |n: usize| {
+            move |log: &[Logged]| {
+                log.iter()
+                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
+                    .count()
+                    == n
+            }
+        };
+        session
+            .ask("how are blank lines treated?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", turns(1));
+        session.open_tangent("t/1").expect("opened");
+        session
+            .ask(&"what if it kept them? ".repeat(40), None)
+            .expect("accepted");
+        wait_until(&session, "the tangent's turn", turns(2));
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the turn after the close", turns(3));
+        assert_eq!(window_meditations(&log), [], "{log:#?}");
     }
 
     /// REVIEW: the request an overflow retries (#617) is the turn's call in
