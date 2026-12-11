@@ -61,6 +61,8 @@ pub enum Engine {
     LlamaCpp,
     /// `TabbyAPI`.
     TabbyApi,
+    /// vLLM.
+    Vllm,
 }
 
 impl Engine {
@@ -69,6 +71,7 @@ impl Engine {
     pub fn of(identity: &Identity) -> Self {
         match identity.dialect.as_deref() {
             Some("tabbyapi") => Self::TabbyApi,
+            Some("vllm") => Self::Vllm,
             _ => Self::LlamaCpp,
         }
     }
@@ -79,6 +82,7 @@ impl Engine {
         match self {
             Self::LlamaCpp => "/props",
             Self::TabbyApi => "/v1/model",
+            Self::Vllm => "/v1/models",
         }
     }
 }
@@ -120,8 +124,9 @@ const DRAFT: &str = "draft";
 /// The server's context window per request, in tokens, and where it was
 /// read (#588): `reported` from the engine's own report -- llama.cpp's
 /// `default_generation_settings.n_ctx` (per slot), `TabbyAPI`'s
-/// `parameters.max_seq_len` -- else `declared`, the registry's
-/// `served_n_ctx` or `served_max_seq_len`, else its `serving_context`. `None`
+/// `parameters.max_seq_len`, vLLM's `max_model_len` -- else `declared`, the
+/// registry's `served_n_ctx`, `served_max_seq_len` or `served_max_model_len`,
+/// else its `serving_context`. `None`
 /// when nothing names one, and then nothing is clamped.
 #[must_use]
 pub fn window(
@@ -133,6 +138,7 @@ pub fn window(
     let field = match engine {
         Engine::LlamaCpp => "n_ctx",
         Engine::TabbyApi => "max_seq_len",
+        Engine::Vllm => "max_model_len",
     };
     let count = |text: &str| text.parse::<u64>().ok().filter(|n| *n > 0);
     report
@@ -248,6 +254,10 @@ fn reported(engine: Engine, field: &str, report: &serde_json::Value) -> Option<S
         ) => report
             .get("parameters")
             .and_then(|parameters| parameters.get(field)),
+        // vLLM lists what it serves at `/v1/models`: the first entry's `id`
+        // is the served name, and `max_model_len` its window per request.
+        (Engine::Vllm, "model") => report.pointer("/data/0/id"),
+        (Engine::Vllm, "max_model_len") => report.pointer("/data/0/max_model_len"),
         _ => None,
     }?;
     match at {
@@ -587,6 +597,44 @@ mod tests {
         assert_eq!(
             window(&tabby, Some(&card), None),
             Some((65_536, "reported"))
+        );
+        let vllm = identity("dialect = \"vllm\"\n");
+        assert_eq!(
+            window(&vllm, Some(&vllm_models()), None),
+            Some((524_288, "reported"))
+        );
+    }
+
+    /// vLLM's `GET /v1/models`, as `0.35.0rc1.dev278+ga43558787` answered it
+    /// on 2026-12-10, without its `permission` list and with the model's
+    /// directory, which it reports as `root`, left out.
+    fn vllm_models() -> serde_json::Value {
+        serde_json::json!({"object": "list", "data": [{
+            "id": "Inkling-2-Mini", "object": "model", "owned_by": "vllm",
+            "parent": null, "max_model_len": 524_288,
+        }]})
+    }
+
+    #[test]
+    fn vllm_models_corroborate_the_served_name_and_window_and_refuse_another() {
+        let declared = identity(
+            "dialect = \"vllm\"\nserved_model = \"Inkling-2-Mini\"\n\
+             served_max_model_len = \"524288\"\nserved_max_num_seqs = \"4\"\n",
+        );
+        let fields = corroborated("s", &declared, Some(&vllm_models())).expect("agrees");
+        assert_eq!(
+            provenance(&fields),
+            [
+                ("served_max_model_len", FieldProvenance::Corroborated),
+                ("served_max_num_seqs", FieldProvenance::Declared),
+                ("served_model", FieldProvenance::Corroborated),
+            ]
+        );
+        let other = identity("dialect = \"vllm\"\nserved_model = \"another\"\n");
+        let refused = corroborated("s", &other, Some(&vllm_models())).expect_err("contradicted");
+        assert!(
+            refused.contains("served_model") && refused.contains("Inkling-2-Mini"),
+            "{refused}"
         );
     }
 

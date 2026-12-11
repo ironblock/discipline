@@ -1162,6 +1162,35 @@ current_note = "the host-memory KV tier on: a 278,500-token prefix pushed out of
 # linux-pc's TabbyAPI + ExLlamaV3 candidate for the interactive drive's 27B line (#393): the floor's weights on the Python/torch engine, identified by the
 # python-torch-exllamav3 form (#337, ruled 5975255706). New and unadmitted: admission is the window's three results (#143, #393 rulings 5986337117).
 
+[substrate.ada48-vllm-inkling2mini-nvfp4]
+equipment = "rtx6000ada-host"
+description = "Inkling 2 Mini (thinkingmachines/Inkling-2-Mini) as its repository ships it: one safetensors file, NVFP4 by modelopt per its config.json, with its MTP head as the draft; served by vLLM on the 48 GiB accelerator. Read on the host 2026-12-10, from a server started 2026-12-04."
+engine_name = "vLLM (Python, torch)"
+engine_identity = "0df52828a6134edc4a0be8d0acb92948894212ddf151b7f9aa96fea3c1afbb6a"
+engine_identity_is = "the sha256 of the serving environment's frozen package list (`uv pip freeze`, 200 lines, local paths written as file://<path>), read 2026-12-10: vllm 0.35.0rc1.dev278+ga43558787, torch 2.14.0 (CUDA 13.0), transformers 5.25.1, tokenizers 0.23.3, flashinfer-python 0.7.6.post1, triton 3.8.0, on Python 3.12.14 and driver 615.71.10"
+engine_check = "declared"
+engine_check_is = "vLLM reports its version at GET /version and on every reply's system_fingerprint (vllm-0.35.0rc1.dev278+ga43558787-7910572e), and serve reads neither: the engine stands as this entry declares it"
+dialect = "vllm"
+dialect_is = "vLLM's chat endpoint, read from this server's replies 2026-12-10: reasoning under `reasoning`, no `timings`"
+server_kind = "local"
+served_model = "Inkling-2-Mini"
+served_max_model_len = "524288"
+declared_served_is = "GET /v1/models reports both, and serve corroborates them at start"
+weights_main = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+weights_main_file = "model-00001-of-00001.safetensors, 18,622 MiB"
+weights_draft = "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
+weights_draft_file = "mtp.safetensors, 607 MiB: the head the `dspark` speculative method drafts with"
+chat_template_provenance = "the model directory's own chat_template.jinja, sha256 53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc; vLLM does not report the template it renders with, so the digest is not a field serve checks"
+template_default_effort = "high"
+template_default_effort_is = "the template writes `Thinking effort level: 0.9` when a request names no reasoning_effort, and 0.9 is its `high`; its levels are none, minimal, low, medium, high, xhigh and max, and any other is a 400. It reads no enable_thinking: the level `none` still reasoned in the one reply read"
+sampler_card = "temperature 1.0"
+sampler_card_is = "the model's generation_config.json (do_sample true, temperature 1.0), which vLLM applies when a request sets none; its log says so at start"
+serving_context = 524288
+serving_slots = 4
+serving_context_is = "--max-model-len 524288 per request and --max-num-seqs 4. The accelerator's KV cache holds 908,872 tokens at fp8, 1.73 requests of that length (the server's log at start); a 64 GiB host-memory tier and a disk tier sit behind it. The model's card gives its window as up to 1M tokens. Whether concurrent requests share a prefix's blocks is not measured, so served_prefix_shared is not declared"
+serving_flags = "vllm serve <model directory> --served-model-name Inkling-2-Mini --max-model-len 524288 --max-num-seqs 4 --gpu-memory-utilization 0.95 --kv-cache-dtype fp8 --speculative-config {method dspark, num_speculative_tokens 7, draft_sample_method probabilistic} --kv-transfer-config {OffloadingConnector, kv_both, TieringOffloadingSpec, cpu_bytes_to_use 68719476736, one fs secondary tier} --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling"
+hazards = "the server was not started with --enable-prompt-tokens-details, so no reply says how much of a prompt came from cache; a request that pins `repeat_penalty` pins nothing, since vLLM's name for it is `repetition_penalty`; the server runs from a shell session, under no service"
+
 [substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00]
 equipment = "linux-pc"
 description = "Qwen3.8 27B as EXL3 at 3.00 bpw (turboderp/Qwen3.8-27B-exl3, branch 3.00bpw) with the DFlash2 EXL3 4.00 bpw drafter (igor255/Qwen3.8-27B-DFlash2-EXL3-4.00bpw), served by TabbyAPI + ExLlamaV3 1.5.4 on the 24 GiB accelerator with the vision tower offloaded to system RAM; a candidate for the floor line, a new substrate, not admitted (#143: admission is the three results)"

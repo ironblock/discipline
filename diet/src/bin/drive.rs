@@ -1656,7 +1656,7 @@ fn served_dialect(id: &str) -> Result<Dialect, String> {
         Some(name) => Dialect::named(name).ok_or_else(|| {
             format!(
                 "the registry names `{name}` as `{id}`'s dialect, which this client does not \
-                 speak: `llama.cpp`, `tabbyapi` or `anthropic-messages`"
+                 speak: `llama.cpp`, `tabbyapi`, `vllm` or `anthropic-messages`"
             )
         }),
     }
