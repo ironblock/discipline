@@ -682,6 +682,23 @@ mod tests {
             None,
             "nobody looked, which is not the same as nothing being there"
         );
+
+        // vLLM names the field `reasoning` (a live reply, 2026-12-10,
+        // shortened): its dialect finds it, and llama.cpp's does not.
+        let vllm = concat!(
+            "{\"choices\":[{\"message\":{\"content\":\"391\",",
+            "\"reasoning\":\"Compute 17*23\"},\"finish_reason\":\"stop\"}],",
+            "\"usage\":{\"prompt_tokens\":29,\"completion_tokens\":48}}"
+        );
+        let read_out = read(&Dialect::vllm(), vllm).expect("a reply");
+        assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        assert_eq!(read_out.timings, None);
+        assert_eq!(
+            read(&Dialect::llama_cpp(), vllm)
+                .expect("a reply")
+                .reasoning,
+            None
+        );
     }
 
     #[test]

@@ -301,7 +301,7 @@ impl Progress {
 pub enum Piece<'a> {
     /// Answer text: `delta.content`.
     Text(&'a str),
-    /// Reasoning: `delta.reasoning_content`.
+    /// Reasoning: `delta.reasoning_content`, or vLLM's `delta.reasoning`.
     Reasoning(&'a str),
     /// The server's prefill progress: not answer text, and never sent back.
     Progress(Progress),
@@ -1125,10 +1125,11 @@ impl Reading {
             // Measured on e7051ef (#117, Q10): with no `--reasoning-format`,
             // a thinking model streams `reasoning_content` deltas first and
             // `content` deltas after, one field per event. Both are read, and
-            // each is delivered as what it is.
-            if let Some(piece) = choice
-                .pointer("/delta/reasoning_content")
-                .and_then(Value::as_str)
+            // each is delivered as what it is. vLLM names the field
+            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10).
+            if let Some(piece) = ["/delta/reasoning_content", "/delta/reasoning"]
+                .iter()
+                .find_map(|at| choice.pointer(at).and_then(Value::as_str))
                 && !piece.is_empty()
             {
                 on_delta(Piece::Reasoning(piece));
@@ -1871,6 +1872,60 @@ mod tests {
             reasoning.concat().ends_with('\n'),
             "the reasoning's own trailing newline is part of what goes back"
         );
+    }
+
+    /// A thinking model's reply from vLLM, captured off a raw socket
+    /// (`0.35.0rc1.dev278+ga43558787` serving Inkling 2 Mini, 2026-12-10):
+    /// eight `reasoning` deltas, the last on the chunk that carries the
+    /// answer, then usage. It sends no `timings`.
+    const VLLM_REASONING_CAPTURE: &[u8] =
+        include_bytes!("../../client/fixtures/vllm-a43558787-reasoning-stream.http");
+
+    #[test]
+    fn a_vllm_reply_streams_its_reasoning_under_its_own_key() {
+        assert_eq!(
+            crate::digest::sha256_hex(VLLM_REASONING_CAPTURE),
+            "4407e5f8955f8ff8068e37da118f3db2243a21a7618d76f5369584e6b82ac57e"
+        );
+        let stub =
+            Stub::serving(vec![Act::Raw(VLLM_REASONING_CAPTURE.to_vec())]).expect("loopback");
+        let (mut reasoning, mut answer, mut counts) = (String::new(), String::new(), None);
+        let ended = HttpStream::new(endpoint(&stub)).stream(
+            &shape(),
+            deadline(),
+            &Cancel::new(),
+            &mut |piece| match piece {
+                Piece::Reasoning(piece) => {
+                    assert!(answer.is_empty(), "reasoning after the answer began");
+                    reasoning.push_str(piece);
+                }
+                Piece::Text(piece) => answer.push_str(piece),
+                Piece::Usage(usage) => {
+                    counts = Some((
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cache_read_input_tokens,
+                    ));
+                }
+                other => panic!("a piece the capture does not hold: {other:?}"),
+            },
+        );
+        assert_eq!(
+            ended,
+            Ok(Ended::Finished {
+                finish_reason: Some("stop".to_owned()),
+                timings: None,
+            })
+        );
+        assert_eq!(
+            reasoning,
+            "The user wants 17 * 23. Compute: 17*20=340, 17*3=51, total 391. \
+             Answer with number only."
+        );
+        assert_eq!(answer, "391");
+        // 29 prompt tokens and 42 generated; the server was not started to
+        // report the cached share, so none is named.
+        assert_eq!(counts, Some((Some(29), Some(42), None)));
     }
 
     /// How a stream of these events' data ends, read by the transport's own
