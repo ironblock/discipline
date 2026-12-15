@@ -27,6 +27,7 @@
 //   found = a see = b then = c   a row on one line
 //   Row 2:                       a row's heading, on a line of its own
 //   drop 3 — no longer needed    a drop with its reason
+//   drop 2, 5 / drop 2-4         a drop of several rows
 //   **PLAN**, PLAN:, ## Plan     the plan's line, and its forms below
 //   PLAN: first step             in capitals, with the plan's first line
 //
@@ -89,9 +90,14 @@ inline_ahead = _{ hspace+ ~ mark? ~ (^"see" | ^"then") ~ mark? ~ hspace* ~ "=" }
 // drop, none, and a row's heading
 // ---------------------------------------------------------------------------
 
-// `drop N`, and whatever the line says after the number: its reason.
-drop_line = { hspace* ~ bullet? ~ mark? ~ ^"drop" ~ hspace+ ~ (drop_noun ~ hspace+)? ~ "#"? ~ number ~ rest ~ line_end }
-drop_noun = _{ ^"row" | ^"line" }
+// `drop N`, and whatever the line says after its numbers: its reason. It
+// may name several rows, in a list or a range: `drop 2, 5`, `drop 2 and 5`,
+// `drop 2-4`.
+drop_line = { hspace* ~ bullet? ~ mark? ~ ^"drop" ~ hspace+ ~ (drop_noun ~ hspace+)? ~ dropped ~ (also ~ dropped)* ~ rest ~ line_end }
+drop_noun = _{ ^"rows" | ^"row" | ^"lines" | ^"line" }
+// One number, or a range of them from the first through the last.
+dropped = { "#"? ~ number ~ (hspace* ~ ("-" | "–") ~ hspace* ~ "#"? ~ number)? }
+also = _{ hspace* ~ ("," ~ hspace* ~ (^"and" ~ hspace+)? | "&" ~ hspace* | ^"and" ~ hspace+) }
 number = @{ ASCII_DIGIT+ }
 
 // A line that opens with the word: `NONE`, `None.`, `NONE — nothing new`.

@@ -61,7 +61,9 @@ pub struct Row {
 pub enum Part {
     /// A row.
     Row(Row),
-    /// `drop N`: the kept row shown as `number` no longer holds.
+    /// `drop N`: the kept row shown as `number` no longer holds. A drop
+    /// that names several rows is one of these for each, in the order
+    /// named, its line beside each.
     Drop {
         /// The number, from 1.
         number: u32,
@@ -140,8 +142,9 @@ enum Line {
         heading: Option<String>,
         fields: Vec<(Name, String)>,
     },
-    /// `drop N`; no number when it is past what a count holds.
-    Drop(Option<u32>),
+    /// `drop N`, each number it names; none when one is past what a count
+    /// holds, or a range of them runs backward or past [`RANGE_MOST`].
+    Drop(Option<Vec<u32>>),
     /// `NONE`.
     None,
     /// A row's heading on a line of its own.
@@ -177,10 +180,14 @@ pub fn parse(input: &str) -> Result<Answer, ParseError> {
                 break;
             }
             Line::Fields { heading, fields } => reading.fields(heading, fields, written),
-            Line::Drop(Some(number)) => reading.part(Part::Drop {
-                number,
-                line: written,
-            }),
+            Line::Drop(Some(numbers)) => {
+                for number in numbers {
+                    reading.part(Part::Drop {
+                        number,
+                        line: written.clone(),
+                    });
+                }
+            }
             Line::None => reading.part(Part::None { line: written }),
             Line::Heading => {
                 reading.end_row();
@@ -231,20 +238,50 @@ fn classify(line: &Pair<'_, Rule>) -> Result<Line, ParseError> {
             }
             Ok(Line::Fields { heading, fields })
         }
-        Rule::drop_line => Ok(Line::Drop(
-            inner
-                .into_inner()
-                .find(|pair| pair.as_rule() == Rule::number)
-                .ok_or(ParseError::Shape("a drop with no number"))?
-                .as_str()
-                .parse()
-                .ok(),
-        )),
+        Rule::drop_line => dropped(inner).map(Line::Drop),
         Rule::none_line => Ok(Line::None),
         Rule::row_line => Ok(Line::Heading),
         Rule::text_line => Ok(Line::Text),
         _ => Err(ParseError::Shape("an unexpected kind of line")),
     }
+}
+
+/// The most numbers one range in a drop names, `drop 2-4` naming three. A
+/// longer range, or one that runs backward, is text, as a number no count
+/// holds is: no list the ask shows is that long.
+const RANGE_MOST: u32 = 100;
+
+/// The numbers a drop's line names, each of a range among them; `None` as
+/// [`Line::Drop`] says.
+fn dropped(line: Pair<'_, Rule>) -> Result<Option<Vec<u32>>, ParseError> {
+    let mut numbers = Vec::new();
+    for named in line
+        .into_inner()
+        .filter(|pair| pair.as_rule() == Rule::dropped)
+    {
+        let ends: Option<Vec<u32>> = named
+            .into_inner()
+            .filter(|pair| pair.as_rule() == Rule::number)
+            .map(|number| number.as_str().parse().ok())
+            .collect();
+        match ends.as_deref() {
+            Some([one]) => numbers.push(*one),
+            Some([from, to]) if from <= to && to - from < RANGE_MOST => {
+                numbers.extend(*from..=*to);
+            }
+            // A number past what a count holds, or a range past the bound.
+            None | Some([_, _]) => return Ok(None),
+            Some(_) => {
+                return Err(ParseError::Shape(
+                    "a drop naming other than one or two ends",
+                ));
+            }
+        }
+    }
+    if numbers.is_empty() {
+        return Err(ParseError::Shape("a drop with no number"));
+    }
+    Ok(Some(numbers))
 }
 
 /// A field's name and its value, the space around the value left out.
@@ -647,6 +684,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A drop may name several rows, in a list or a range: each number it
+    /// names is a drop of its own, the line as written beside each. A range
+    /// that runs backward, or longer than any list the ask shows, is text,
+    /// as a number no count holds is.
+    #[test]
+    fn a_drop_names_each_row_it_lists() {
+        let dropped = |line: &str| -> Vec<(u32, String)> {
+            parse(line)
+                .expect("an answer")
+                .parts
+                .into_iter()
+                .filter_map(|part| match part {
+                    Part::Drop { number, line } => Some((number, line)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let numbers = |line: &str| -> Vec<u32> {
+            dropped(line)
+                .into_iter()
+                .map(|(number, _)| number)
+                .collect()
+        };
+        assert_eq!(
+            dropped("drop 2, 5"),
+            [(2, "drop 2, 5".to_owned()), (5, "drop 2, 5".to_owned())]
+        );
+        assert_eq!(numbers("drop 2 and 5"), [2, 5]);
+        assert_eq!(numbers("drop 2-4"), [2, 3, 4]);
+        assert_eq!(numbers("drop 2–4 (all stale)"), [2, 3, 4]);
+        assert_eq!(numbers("- drop rows 2, 3, and 5"), [2, 3, 5]);
+        assert_eq!(numbers("drop #2 & #4"), [2, 4]);
+        assert_eq!(numbers("drop 3 - no longer needed"), [3]);
+        assert_eq!(numbers("drop 3 — 4 of its lines are wrong"), [3]);
+        assert_eq!(numbers("drop 3 and its notes"), [3]);
+        assert_eq!(numbers("drop 4-2"), Vec::<u32>::new());
+        assert_eq!(numbers("drop 1-1000"), Vec::<u32>::new());
     }
 
     #[test]

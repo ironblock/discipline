@@ -569,6 +569,27 @@ mod tests {
         assert_eq!(folded.unwritten, [(Unwritten::None, "NONE".to_owned())]);
     }
 
+    /// A drop that names several rows retires each it names that the ask
+    /// showed, and names the line for each that it did not.
+    #[test]
+    fn a_drop_of_several_rows_retires_each() {
+        let mut object = object();
+        answered(
+            &mut object,
+            10,
+            "found = one\n\nfound = two\n\nfound = three\n\nfound = four\n",
+        );
+        let folded = answered(&mut object, 20, "drop 1, 3 and 9\n");
+        assert_eq!(
+            folded.unwritten,
+            [(Unwritten::NoSuchRow, "drop 1, 3 and 9".to_owned())]
+        );
+        let found: Vec<&str> = rows(&object)
+            .filter_map(|row| row.content.lines().next())
+            .collect();
+        assert_eq!(found, ["found = two", "found = four"]);
+    }
+
     /// At most twelve rows are live: past that the oldest retire.
     #[test]
     fn past_twelve_rows_the_oldest_retire() {
