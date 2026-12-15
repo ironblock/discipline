@@ -1,0 +1,12 @@
+1. **found**: the schema is version 3
+   **see**: `head -5 schema.sql`
+   **then**: migrate from 2 before anything else
+
+- Found = the fixture names are lower case
+- See = ls tests/fixtures
+- Then = name new ones the same way
+
+**found:** the linter is clippy, with pedantic on
+**see =** `cat Cargo.toml`
+**PLAN:**
+migrate, then lint

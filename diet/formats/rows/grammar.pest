@@ -1,0 +1,112 @@
+// The `rows` format, v0. This file is NORMATIVE for what a LINE is: the Rust
+// parser in diet/src/formats/rows.rs implements it, and does the three
+// things a PEG cannot -- group the field lines into rows, join a wrapped line
+// to the field above it, and take every line under the first PLAN line as
+// the plan.
+//
+// It reads the answer to the interview a meditation asks before it rebuilds
+// the context (the dogma's MEDITATION_INTERVIEW and
+// MEDITATION_INTERVIEW_KEPT). The ask wants rows of three lines,
+//
+//   found = what was found or decided
+//   see = the command that shows it again, or none
+//   then = what is meant to be done about it
+//
+// then `NONE` when nothing is new, `drop N` for a kept row that no longer
+// holds, and `PLAN` on a line of its own with the plan under it.
+//
+// A model does not write that shape every time, so the grammar is loose
+// where answers were seen to differ:
+//
+//   found: value                 a colon for the equals sign
+//   - found = value              a bullet
+//   1. found = value             a number
+//   **found** = value            emphasis, around the name
+//   **found:** value             emphasis, around the separator too
+//   Row 1 — found = value        the row named first
+//   found = a see = b then = c   a row on one line
+//   Row 2:                       a row's heading, on a line of its own
+//   drop 3 — no longer needed    a drop with its reason
+//   **PLAN**, PLAN:, ## Plan     the plan's line
+//
+// A DOCUMENT IS A SEQUENCE OF LINES, and every byte of the input is inside
+// exactly one of them, as in the `interview` format and for its reason: a
+// reader that chooses what to keep is a reader that drops. A line that is
+// none of the kinds below is text, and text is kept as written.
+
+document = { SOI ~ line* ~ EOI }
+line = { plan_line | field_line | drop_line | none_line | row_line | text_line }
+
+// ---------------------------------------------------------------------------
+// the plan's line
+// ---------------------------------------------------------------------------
+
+// On a line of its own, as the ask says: `Plan: first the loader` is text,
+// since a sentence that opens with the word must not turn every row after it
+// into the plan.
+plan_line = { hspace* ~ heading? ~ mark? ~ ^"plan" ~ mark? ~ hspace* ~ ":"? ~ mark? ~ hspace* ~ line_end }
+
+// ---------------------------------------------------------------------------
+// a row's fields
+// ---------------------------------------------------------------------------
+
+// A field opens a line, after what may stand before it: a bullet or a
+// number, and the row's own name. Then the fields a row on one line writes
+// after the first.
+field_line = { hspace* ~ bullet? ~ row_mark? ~ field ~ inline* ~ line_end }
+
+field = { (through_separator | opened) ~ hspace* ~ value }
+// `**found:** value`, the emphasis closing after the separator. Tried first:
+// PEG choice is ordered and does not re-enter.
+through_separator = _{ PUSH(mark) ~ name ~ hspace* ~ separator ~ POP }
+opened = _{ (PUSH(mark) ~ name ~ POP | name) ~ hspace* ~ separator }
+name = { ^"found" | ^"see" | ^"then" }
+separator = _{ "=" | ":" }
+
+// The rest of the line, up to a field written after it on the same line.
+// Nothing after the separator is taken for emphasis: `see = `ls src`` keeps
+// both of its backticks.
+value = @{ (!(nl | inline_ahead) ~ ANY)* }
+
+// `see` and `then` written after another field, with an equals sign: a colon
+// there is punctuation in a sentence far more often than it is a field.
+inline = { hspace+ ~ mark? ~ inline_name ~ mark? ~ hspace* ~ "=" ~ hspace* ~ value }
+inline_name = { ^"see" | ^"then" }
+inline_ahead = _{ hspace+ ~ mark? ~ (^"see" | ^"then") ~ mark? ~ hspace* ~ "=" }
+
+// ---------------------------------------------------------------------------
+// drop, none, and a row's heading
+// ---------------------------------------------------------------------------
+
+// `drop N`, and whatever the line says after the number: its reason.
+drop_line = { hspace* ~ bullet? ~ mark? ~ ^"drop" ~ hspace+ ~ (drop_noun ~ hspace+)? ~ "#"? ~ number ~ rest ~ line_end }
+drop_noun = _{ ^"row" | ^"line" }
+number = @{ ASCII_DIGIT+ }
+
+// A line that opens with the word: `NONE`, `None.`, `NONE — nothing new`.
+none_line = { hspace* ~ bullet? ~ mark? ~ ^"none" ~ !word ~ rest ~ line_end }
+
+// `Row 2`, `Row 2:`, `## Row 2 — the loader`: the heading of the row whose
+// fields follow, and never a wrapped line of the row above.
+row_line = { hspace* ~ bullet? ~ heading? ~ row_mark ~ rest ~ line_end }
+row_mark = { mark? ~ ^"row" ~ mark? ~ hspace* ~ ASCII_DIGIT+ ~ mark? ~ hspace* ~ (":" | "." | ")" | dash)? ~ mark? ~ hspace* }
+
+// ---------------------------------------------------------------------------
+// text
+// ---------------------------------------------------------------------------
+
+// Consumes a newline, or at least one character at end of input: a rule that
+// can match the empty string inside a repetition never terminates.
+text_line = { line_content ~ nl | line_rest }
+line_content = @{ (!nl ~ ANY)* }
+line_rest = @{ (!nl ~ ANY)+ ~ &EOI }
+
+rest = @{ (!nl ~ ANY)* }
+bullet = { (("-" | "*" | "+") ~ hspace+) | (ASCII_DIGIT+ ~ ("." | ")") ~ hspace+) }
+heading = _{ "#"+ ~ hspace* }
+mark = { "***" | "**" | "__" | "*" | "_" | "`" }
+dash = _{ "—" | "–" | "--" | "-" }
+word = _{ ASCII_ALPHANUMERIC | "_" }
+line_end = _{ nl | &EOI }
+nl = _{ "\r\n" | "\n" }
+hspace = _{ " " | "\t" }

@@ -1,0 +1,13 @@
+{
+  "parts": [
+    {
+      "drop": 1,
+      "line": "drop 1"
+    },
+    {
+      "drop": 3,
+      "line": "Drop row 3"
+    }
+  ],
+  "plan": "found = a line shaped like a field\nthen: the next step\nPLAN\ndrop 9"
+}

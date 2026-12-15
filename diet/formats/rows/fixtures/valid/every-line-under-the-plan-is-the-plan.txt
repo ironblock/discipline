@@ -1,0 +1,7 @@
+drop 1
+Drop row 3
+PLAN
+found = a line shaped like a field
+then: the next step
+PLAN
+drop 9

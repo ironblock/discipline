@@ -78,6 +78,7 @@ const COMMANDS: &[(&str, Operation)] = &[
     ("check-phase", Operation::Format("phase")),
     ("parse-shell", Operation::Format("shell")),
     ("parse-audit", Operation::Format("audit")),
+    ("parse-rows", Operation::Format("rows")),
     ("route", Operation::Route),
     ("replay", Operation::Replay),
 ];
