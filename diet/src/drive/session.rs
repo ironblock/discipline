@@ -7979,9 +7979,11 @@ fn run_calls<S: Streaming + 'static>(
     apply_wraps(&mut state, shape, Some(exchange), turn);
     // The interview a meditation due at this boundary asks before it
     // rebuilds the context: cut as the conversation stands after the step's
-    // results, and answered before the context is rebuilt.
-    if let Some(firing) = meditation_due(&shared.template, &state, shape)
-        .and_then(|reason| interview_firing(&state, reason))
+    // results, and answered before the context is rebuilt. Once it is asked
+    // the meditation is made, whatever its answer did to the window's line.
+    let mut asked = None;
+    if let Some((reason, firing)) = meditation_due(&shared.template, &state, shape)
+        .and_then(|reason| Some((reason, interview_firing(&state, reason)?)))
     {
         state = waited_at_the_boundary(
             shared,
@@ -7995,6 +7997,7 @@ fn run_calls<S: Streaming + 'static>(
             stopped_at_the_boundary(shared, state, exchange, turn);
             return None;
         }
+        asked = Some(reason);
     }
     // A move the model accepted to meditate into (N2 (b)), made here, at the
     // turn's next request boundary, rather than after the turn.
@@ -8013,7 +8016,8 @@ fn run_calls<S: Streaming + 'static>(
         shared.changed.notify_all();
         return None;
     };
-    if window_meditation(&shared.template, &mut state, shape, false, summary.as_ref()) {
+    let asked = asked == Some(crate::meditation::Reason::Window);
+    if window_meditation(&shared.template, &mut state, shape, asked, summary.as_ref()) {
         compacted_out(&mut state, shape, exchange);
     }
     // A refill made at this boundary is the stop's too (#1151): the request
@@ -8900,9 +8904,12 @@ fn trunk_opening(
     apply_wraps(state, shape, None, turn);
     // Under a native summary a due meditation was made on the turn's
     // thread before this (#936); here it refills with none. A resumed
-    // turn's first request was sent after a refill, never before one.
+    // turn's first request was sent after a refill, never before one. Its
+    // interview asked on arrival, the meditation is made whatever the
+    // answer did to the window's line.
     if state.resuming != Some(turn) {
-        window_meditation(template, state, shape, false, None);
+        let asked = asked_on_arrival(&state.log, turn);
+        window_meditation(template, state, shape, asked, None);
     }
     // A refill just made is the stop's too.
     if state.stop_due() {
@@ -15322,6 +15329,26 @@ fn interviewed<'a, S: Streaming>(
     state.forking = None;
     state.aside_sizing(|state| settle_fork(state, &fired, run));
     state
+}
+
+/// Whether the interview of a window meditation was asked as turn `turn`'s
+/// message arrived ([`interview_on_arrival`]) and no meditation has been
+/// made since: the meditation it was asked for is still to be made.
+fn asked_on_arrival(log: &[Logged], turn: u32) -> bool {
+    for logged in log.iter().rev() {
+        match &logged.event {
+            Event::Meditated { .. } => return false,
+            Event::Forked {
+                of_turn,
+                why: log::Warrant::Meditation,
+                timing: Timing::Arrival,
+                ..
+            } if *of_turn == turn => return true,
+            Event::Asked { turn: asked, .. } if *asked == turn => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The interview a window meditation due before turn `turn`'s first request
@@ -35459,6 +35486,95 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "the third meditation", meditations_logged(3));
         assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A session that asks before it rebuilds the context, over a
+    /// 100,000-token window, its working memory holding twelve long rows:
+    /// shown in the ask, they hold the window's line near 62,000 tokens, and
+    /// with none kept it is 66,716.
+    fn rebuilding_over_rows(tree: &Path, acts: Vec<Vec<Step>>) -> Session<Canned> {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        for n in 1..=12 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("row-{n:08}")).expect("an id"),
+                    content: format!("found = {n} {}\nsee = none\nthen = none", "x".repeat(1_600)),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a row");
+        }
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        assert!(window_line(&shape, Some(&interview)) < Some(63_000));
+        Session::open_with(
+            Canned::new(acts),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                tree,
+                &["true"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        )
+    }
+
+    /// Once its interview is asked, the meditation it was asked for is
+    /// made, whatever the answer does to the window's line: here it drops
+    /// every row, so the ask, and the reserve that holds its room, shrink,
+    /// and the prompt of 64,000 tokens is under the line again. Under a
+    /// turn, and on arrival.
+    #[test]
+    fn the_meditation_an_interview_was_asked_for_is_made() {
+        let tree = scratch("interview-then-the-meditation");
+        let session = rebuilding_over_rows(
+            &tree,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 64_000),
+                deltas(&["drop 1-12\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+
+        let tree = scratch("interview-on-arrival-then-the-meditation");
+        let session = rebuilding_over_rows(
+            &tree,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(64_000),
+                ],
+                deltas(&["drop 1-12\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
     }
