@@ -313,7 +313,7 @@ pub fn folded(
                 }
                 patches.push(patch);
             }
-            _ => unwritten.push((Unwritten::Refused, content)),
+            _ => unwritten.push((Unwritten::Refused, row.written.clone())),
         }
     }
     if let Some(said) = answer.plan.as_deref() {
@@ -338,7 +338,7 @@ pub fn folded(
             // The plan as it stands, said again: nothing to write.
             _ if held.as_ref().is_some_and(|(_, held)| same(held)) => {}
             Some(patch) if staged.apply(&patch).is_ok() => patches.push(patch),
-            _ => unwritten.push((Unwritten::Refused, content)),
+            _ => unwritten.push((Unwritten::Refused, said.to_owned())),
         }
     }
     for target in past_the_bound(&staged, &newest) {
@@ -867,6 +867,36 @@ mod tests {
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.len()),
             Some(PLAN_CHARS)
+        );
+    }
+
+    /// A plan working memory would not take -- in the words of a live entry
+    /// that is not the plan -- is named as the model wrote it, not as the
+    /// entry the fold made of it: whole, not cut to its bound.
+    #[test]
+    fn a_refused_plan_is_named_as_written() {
+        let mut object = object();
+        answered(&mut object, 10, "NONE\n\nPLAN\nthe first plan\n");
+        let words = "x".repeat(PLAN_CHARS);
+        object
+            .apply(&Patch::Add {
+                id: EntryId::new("a-note").expect("an id"),
+                content: words.clone(),
+                provenance: Provenance {
+                    turn: 2,
+                    lane: "self-capture".to_owned(),
+                    fork: None,
+                    tangent: None,
+                    index: 0,
+                },
+            })
+            .expect("a note");
+        let written = format!("{words} and more");
+        let folded = answered(&mut object, 20, &format!("PLAN\n{written}\n"));
+        assert_eq!(folded.unwritten, [(Unwritten::Refused, written)]);
+        assert_eq!(
+            super::plan(&object).map(|plan| plan.content.as_str()),
+            Some("the first plan")
         );
     }
 

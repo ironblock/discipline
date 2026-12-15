@@ -51,6 +51,8 @@ pub struct Row {
     pub see: Option<String>,
     /// What is meant to be done about it, when the row says.
     pub then: Option<String>,
+    /// Its lines as written, the heading's on a line of its own among them.
+    pub written: String,
 }
 
 /// One part of an answer above its plan, in the order written.
@@ -306,6 +308,7 @@ impl Open {
             found: self.found,
             see: said(self.see),
             then: said(self.then),
+            written: self.written.join("\n"),
         })
     }
 }
@@ -538,6 +541,7 @@ mod tests {
                     found: "a and more of a".to_owned(),
                     see: None,
                     then: None,
+                    written: "found = a\nand more of a".to_owned(),
                 }),
                 Part::Text("a remark".to_owned()),
                 Part::Text("see = b".to_owned()),
