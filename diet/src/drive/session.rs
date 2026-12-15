@@ -10258,9 +10258,9 @@ fn refill_outputs(
 ///
 /// Where the meditation asks its interview first, the render opens with one
 /// sentence saying whose record the summary is
-/// ([`crate::meditation::rows::standing`]), naming the parts it holds: rows
-/// or a plan, the changed-files line, and -- `said` -- the user's messages,
-/// which follow the render in the same summary.
+/// ([`crate::meditation::rows::standing`]), naming the parts it holds: the
+/// rows, the plan, the changed-files line, and -- `said` -- the user's
+/// messages, which follow the render in the same summary.
 fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
     let changed = state
         .worktree
@@ -10273,11 +10273,7 @@ fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> St
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
         .map(|interview| {
-            let kept = crate::meditation::rows::rows(&interview.object)
-                .next()
-                .is_some()
-                || crate::meditation::rows::plan(&interview.object).is_some();
-            crate::meditation::rows::standing(kept, changed.is_some(), said)
+            crate::meditation::rows::standing(&interview.object, changed.is_some(), said)
         });
     let render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
@@ -35453,6 +35449,39 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "the third meditation", meditations_logged(3));
         assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// An answer of `NONE` and a plan keeps the plan and no row, and the
+    /// sentence the rebuilt context opens with names the plan alone.
+    #[test]
+    fn after_none_and_a_plan_the_sentence_names_the_plan_alone() {
+        let tree = scratch("interview-plan-alone");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&["NONE\n\nPLAN\n1. write the cache\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let rebuilt = rebuilds(&log);
+        let [(_, _, render, _)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert!(
+            render.starts_with(
+                "The lines under <summary> are your own record from a moment ago: the plan \
+                 you wrote for yourself at pauses. Nothing has changed since"
+            ),
+            "{render}"
+        );
         reads_whole(&session);
         tidy(&[&tree]);
     }

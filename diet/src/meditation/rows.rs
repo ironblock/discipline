@@ -391,20 +391,24 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
 
 /// The sentence a rebuilt context opens with: whose record the summary is,
 /// what it holds, and that nothing has changed since. It names only the
-/// parts the summary does hold: `kept`, rows or a plan; `changed`, the line
-/// of the files the model changed; `said`, the user's messages, verbatim.
+/// parts the summary does hold: the rows `object` holds, its plan, or both;
+/// `changed`, the line of the files the model changed; `said`, the user's
+/// messages, verbatim.
 #[must_use]
-pub fn standing(kept: bool, changed: bool, said: bool) -> String {
+pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
+    let kept = match (rows(object).next().is_some(), plan(object).is_some()) {
+        (true, true) => Some("the lines and the plan you wrote for yourself at pauses"),
+        (true, false) => Some("the lines you wrote for yourself at pauses"),
+        (false, true) => Some("the plan you wrote for yourself at pauses"),
+        (false, false) => None,
+    };
     let parts: Vec<&str> = [
-        (
-            kept,
-            "the lines and the plan you wrote for yourself at pauses",
-        ),
-        (changed, "the files you changed"),
-        (said, "what the user said to you, word for word"),
+        kept,
+        changed.then_some("the files you changed"),
+        said.then_some("what the user said to you, word for word"),
     ]
     .into_iter()
-    .filter_map(|(held, part)| held.then_some(part))
+    .flatten()
     .collect();
     let holds = match parts.as_slice() {
         [] => String::new(),
@@ -959,33 +963,36 @@ mod tests {
     /// The sentence names only the parts the summary holds.
     #[test]
     fn the_sentence_names_only_what_the_summary_holds() {
+        const OPENS: &str = "The lines under <summary> are your own record from a moment ago";
         const ENDS: &str = " Nothing has changed since, so you don't need to re-read files to \
                             check what it says.";
+        let mut both = object();
+        assert_eq!(standing(&both, false, false), format!("{OPENS}.{ENDS}"));
         assert_eq!(
-            standing(true, true, true),
+            standing(&both, true, true),
             format!(
-                "The lines under <summary> are your own record from a moment ago: the lines \
-                 and the plan you wrote for yourself at pauses, the files you changed, and \
-                 what the user said to you, word for word.{ENDS}"
+                "{OPENS}: the files you changed, and what the user said to you, word for \
+                 word.{ENDS}"
             )
         );
+        answered(&mut both, 10, "NONE\n\nPLAN\nthe plan\n");
         assert_eq!(
-            standing(false, true, true),
+            standing(&both, false, false),
+            format!("{OPENS}: the plan you wrote for yourself at pauses.{ENDS}")
+        );
+        answered(&mut both, 20, "found = a\n");
+        assert_eq!(
+            standing(&both, true, true),
             format!(
-                "The lines under <summary> are your own record from a moment ago: the files \
+                "{OPENS}: the lines and the plan you wrote for yourself at pauses, the files \
                  you changed, and what the user said to you, word for word.{ENDS}"
             )
         );
+        let mut rows_alone = object();
+        answered(&mut rows_alone, 10, "found = a\n");
         assert_eq!(
-            standing(true, false, false),
-            format!(
-                "The lines under <summary> are your own record from a moment ago: the lines \
-                 and the plan you wrote for yourself at pauses.{ENDS}"
-            )
-        );
-        assert_eq!(
-            standing(false, false, false),
-            format!("The lines under <summary> are your own record from a moment ago.{ENDS}")
+            standing(&rows_alone, false, false),
+            format!("{OPENS}: the lines you wrote for yourself at pauses.{ENDS}")
         );
     }
 }
