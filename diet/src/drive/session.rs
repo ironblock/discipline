@@ -35072,16 +35072,16 @@ pub(in crate::drive) mod tests {
             2,
             "{asked:#?}"
         );
-        // Working memory holds the row and the plan, under the fork's seq.
+        // Working memory holds the row and the plan, the first of each.
         assert_eq!(
             live_entries(&session),
             [
                 (
-                    format!("plan-{fork}"),
+                    "plan-00000001".to_owned(),
                     "1. write the cache\n2. run the tests".to_owned()
                 ),
                 (
-                    format!("row-{fork:08}-001"),
+                    "row-00000001".to_owned(),
                     "found = the loader reads config.toml\nsee = grep -n config.toml \
                      src/loader.rs\nthen = keep the path relative"
                         .to_owned()
@@ -35589,14 +35589,14 @@ pub(in crate::drive) mod tests {
         session.declare_meditation(None).expect("admitted");
         let log = wait_until(&session, "the second meditation", meditations_logged(2));
         let forks = interview_forks(&log);
-        let [(first, ..), (second, _, _, _, _, pinned, shown)] = forks.as_slice() else {
+        let [_, (second, _, _, _, _, pinned, shown)] = forks.as_slice() else {
             panic!("two interviews: {forks:?}");
         };
         assert_eq!(
             *pinned,
             Some(crate::dogma::Template::MeditationInterviewKept)
         );
-        assert_eq!(shown.as_deref(), Some(&[format!("row-{first:08}-001")][..]));
+        assert_eq!(shown.as_deref(), Some(&["row-00000001".to_owned()][..]));
         let sent = session.shared.transport.sent();
         let asked = &sent[4].messages.last().expect("its ask").content;
         assert!(
@@ -35616,11 +35616,11 @@ pub(in crate::drive) mod tests {
             live_entries(&session),
             [
                 (
-                    format!("plan-{second}"),
+                    "plan-00000002".to_owned(),
                     "1. key the cache by path".to_owned()
                 ),
                 (
-                    format!("row-{second:08}-001"),
+                    "row-00000002".to_owned(),
                     "found = the cache is keyed by path\nsee = none\nthen = none".to_owned()
                 ),
             ]
@@ -35643,12 +35643,12 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             written,
             [
-                (log::PatchOp::Retire, format!("row-{first:08}-001"), None),
-                (log::PatchOp::Add, format!("row-{second:08}-001"), None),
+                (log::PatchOp::Retire, "row-00000001".to_owned(), None),
+                (log::PatchOp::Add, "row-00000002".to_owned(), None),
                 (
                     log::PatchOp::Supersede,
-                    format!("plan-{second}"),
-                    Some(format!("plan-{first}"))
+                    "plan-00000002".to_owned(),
+                    Some("plan-00000001".to_owned())
                 ),
             ]
         );

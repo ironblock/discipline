@@ -32,12 +32,15 @@ use crate::object::{Entry, EntryId, Patch, Provenance, WorkingObject};
 // Accepted for now (the maintainer's ruling, 2026-12-15). An entry another
 // lane writes under one of these prefixes would be read as a row or a plan.
 
-/// What a row's entry id starts with: `row-<fork>-<n>`, the fork's `seq`
-/// and the row's number in its answer, each padded so that the ids' order
-/// is the order the rows were written in.
+/// What a row's entry id starts with: `row-<n>`, `n` one more than the
+/// highest number a row's id in working memory holds, live or not, padded
+/// so that the ids' order is the order the rows were written in. Numbered
+/// from working memory and not from the fork, whose `seq` starts again in
+/// a session carried from another.
 pub const ROW_PREFIX: &str = "row-";
 
-/// What the plan's entry id starts with: `plan-<fork>`.
+/// What the plan's entry id starts with: `plan-<n>`, numbered as a row's
+/// is.
 pub const PLAN_PREFIX: &str = "plan-";
 
 /// The most rows live at once: past it the oldest retires.
@@ -149,6 +152,28 @@ fn cut(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
 
+/// The id the next entry under `prefix` takes in `object`: one more than
+/// the highest number an id under it holds, live or not, an alias's too, so
+/// that it names nothing already held.
+fn next_id(object: &WorkingObject, prefix: &str) -> Option<EntryId> {
+    let highest = object
+        .entries()
+        .map(|entry| &entry.id)
+        .chain(object.aliases().map(|(alias, _)| alias))
+        .filter_map(|id| {
+            let digits: String = id
+                .as_str()
+                .strip_prefix(prefix)?
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u64>().ok()
+        })
+        .max()
+        .unwrap_or(0);
+    EntryId::new(&format!("{prefix}{:08}", highest.saturating_add(1))).ok()
+}
+
 /// A row as its entry holds it: three lines, a field the row does not say
 /// written `none`.
 fn lines_of(row: &Row) -> String {
@@ -170,11 +195,11 @@ fn lines_of(row: &Row) -> String {
 /// ([`ask`]).
 ///
 /// In order: each `drop N` retires the row shown as `N`; each row is added
-/// as `row-<fork>-<n>`; the plan is added as `plan-<fork>`, superseding the
-/// live plan when there is one and left alone when it says the same; and,
-/// with more than [`MAX_ROWS`] rows then live, the oldest retire. A patch
-/// working memory would refuse is left out and named in
-/// [`Folded::unwritten`], so the rest still apply.
+/// under the next [`ROW_PREFIX`] id; the plan is added under the next
+/// [`PLAN_PREFIX`] id, superseding the live plan when there is one and left
+/// alone when it says the same; and, with more than [`MAX_ROWS`] rows then
+/// live, the oldest retire. A patch working memory would refuse is left out
+/// and named in [`Folded::unwritten`], so the rest still apply.
 #[must_use]
 pub fn folded(
     object: &WorkingObject,
@@ -220,15 +245,13 @@ pub fn folded(
         Part::Row(row) => Some(row),
         _ => None,
     });
-    for (n, row) in (1..).zip(written) {
+    for row in written {
         let content = lines_of(row);
-        let added = EntryId::new(&format!("{ROW_PREFIX}{fork:08}-{n:03}"))
-            .ok()
-            .map(|id| Patch::Add {
-                id,
-                content: content.clone(),
-                provenance: at(&patches),
-            });
+        let added = next_id(&staged, ROW_PREFIX).map(|id| Patch::Add {
+            id,
+            content: content.clone(),
+            provenance: at(&patches),
+        });
         match added {
             Some(patch) if staged.apply(&patch).is_ok() => patches.push(patch),
             _ => unwritten.push((Unwritten::Refused, content)),
@@ -238,22 +261,20 @@ pub fn folded(
         let content = cut(said, PLAN_CHARS);
         let held = plan(&staged).map(|held| (held.id.clone(), held.content.clone()));
         let same = |held: &str| held.split_whitespace().eq(content.split_whitespace());
-        let patch = EntryId::new(&format!("{PLAN_PREFIX}{fork}"))
-            .ok()
-            .map(|id| match &held {
-                Some((voids, _)) => Patch::Supersede {
-                    id,
-                    content: content.clone(),
-                    voids: voids.clone(),
-                    provenance: at(&patches),
-                    refuted: None,
-                },
-                None => Patch::Add {
-                    id,
-                    content: content.clone(),
-                    provenance: at(&patches),
-                },
-            });
+        let patch = next_id(&staged, PLAN_PREFIX).map(|id| match &held {
+            Some((voids, _)) => Patch::Supersede {
+                id,
+                content: content.clone(),
+                voids: voids.clone(),
+                provenance: at(&patches),
+                refuted: None,
+            },
+            None => Patch::Add {
+                id,
+                content: content.clone(),
+                provenance: at(&patches),
+            },
+        });
         match patch {
             // The plan as it stands, said again: nothing to write.
             _ if held.as_ref().is_some_and(|(_, held)| same(held)) => {}
@@ -387,13 +408,13 @@ mod tests {
         assert_eq!(
             live(&object),
             [
-                ("plan-42", "1. write the client\n2. test it"),
+                ("plan-00000001", "1. write the client\n2. test it"),
                 (
-                    "row-00000042-001",
+                    "row-00000001",
                     "found = the port is 8080\nsee = cat server.toml\nthen = use it"
                 ),
                 (
-                    "row-00000042-002",
+                    "row-00000002",
                     "found = two workers\nsee = none\nthen = none"
                 ),
             ]
@@ -407,7 +428,7 @@ mod tests {
         }
         let (template, text, shown) = ask(&object).expect("an ask");
         assert_eq!(template, Template::MeditationInterviewKept);
-        assert_eq!(shown, ["row-00000042-001", "row-00000042-002"]);
+        assert_eq!(shown, ["row-00000001", "row-00000002"]);
         assert!(
             text.contains(
                 "These are the lines you have kept so far:\n\
@@ -443,20 +464,17 @@ mod tests {
             ]
         );
         let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
-        assert_eq!(
-            shown,
-            ["row-00000010-001", "row-00000010-003", "row-00000020-001"]
-        );
+        assert_eq!(shown, ["row-00000001", "row-00000003", "row-00000004"]);
         let state = |id: &str| {
             object
                 .entry(&EntryId::new(id).expect("an id"))
                 .map(|entry| entry.state.clone())
         };
-        assert_eq!(state("row-00000010-002"), Some(EntryState::Retired));
+        assert_eq!(state("row-00000002"), Some(EntryState::Retired));
         assert_eq!(
-            state("plan-10"),
+            state("plan-00000001"),
             Some(EntryState::Voided {
-                by: EntryId::new("plan-20").expect("an id")
+                by: EntryId::new("plan-00000002").expect("an id")
             })
         );
         assert_eq!(
@@ -478,8 +496,8 @@ mod tests {
         }
         let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
         assert_eq!(shown.len(), MAX_ROWS);
-        assert_eq!(shown[0], "row-00000010-004");
-        assert_eq!(shown[11], "row-00000030-005");
+        assert_eq!(shown[0], "row-00000004");
+        assert_eq!(shown[11], "row-00000015");
         assert_eq!(numbered(&object).lines().count(), MAX_ROWS * 3);
         assert!(numbered(&object).contains("\n12. found = c 5\n   see = none"));
     }
@@ -523,7 +541,50 @@ mod tests {
             )]
         );
         let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
-        assert_eq!(shown, ["row-00000030-002"]);
+        assert_eq!(shown, ["row-00000002"]);
+    }
+
+    /// A session carried from another (`serve --carry`) starts its log
+    /// again, so its forks' `seq` start low again. Rows and the plan are
+    /// numbered from what working memory holds, so an answer there is
+    /// numbered after the rows it carried, is shown newest last and leaves
+    /// the carried rows to the bound, and a `seq` the first session also
+    /// used names nothing already held.
+    #[test]
+    fn rows_and_the_plan_are_numbered_from_working_memory_not_the_fork() {
+        let mut first = object();
+        for (fork, about) in [(40, "a"), (50, "b")] {
+            answered(&mut first, fork, &five_rows(about));
+        }
+        answered(
+            &mut first,
+            60,
+            "found = c 1\n\nfound = c 2\n\nPLAN\nthe carried plan\n",
+        );
+        let mut carried =
+            WorkingObject::from_dump(first.regime().clone(), &first.dump()).expect("it reads");
+        let folded = answered(
+            &mut carried,
+            3,
+            "found = d 1\n\nPLAN\nthe plan after the carry\n",
+        );
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let folded = answered(&mut carried, 60, "found = e 1\n\nPLAN\nthe plan at 60\n");
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        // The two oldest carried rows retired, and the two new ones last.
+        let found: Vec<&str> = rows(&carried)
+            .filter_map(|row| row.content.lines().next())
+            .collect();
+        let written: Vec<String> = [
+            "a 3", "a 4", "a 5", "b 1", "b 2", "b 3", "b 4", "b 5", "c 1", "c 2", "d 1", "e 1",
+        ]
+        .map(|about| format!("found = {about}"))
+        .into();
+        assert_eq!(found, written);
+        assert_eq!(
+            super::plan(&carried).map(|plan| plan.content.as_str()),
+            Some("the plan at 60")
+        );
     }
 
     /// A row and a plan are kept to the recorder's lengths.
