@@ -1,0 +1,42 @@
+# The long task: T1's messages (docs/trajectories/t1.md) sent one after another to Inkling 2 Mini, with nobody in the
+# operator's seat. drafts/long-task.sh runs it.
+#
+# From the T1 drafts (drafts/t1-session-one-flashnext.regimen.toml): the sandbox, host network, reads everywhere, no
+# approval prompts, the chrome-devtools passthrough, and the standard tools beside bash.
+# Bound here and nowhere else: the substrate, its sampler and the declared window.
+# Every other lever is unbound, so it is at the harness's default. No interview lever is bound: no fork fires, no
+# working memory is kept, and nothing rebuilds the context when the window fills.
+#
+# The endpoint, the head, the worktree and the output cap are `serve`'s command line, not this file.
+arm = "long-task"
+dogma_version = 0
+
+substrate = "ada48-vllm-inkling2mini-nvfp4"
+substrate_reasoning = "on"
+# The registry's hardware_fingerprint for the entry's equipment.
+substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128aa10c7b"
+
+# The session's declared window, below the 524,288 the server serves. This one line sets it; the runner's --window
+# writes another value into the copy a run is started under.
+context_window = 131072
+
+isolation = "sandbox"
+network = "host"
+sandbox_reads = "all"
+# The reference is read-only: no `sandbox_writable` entry (docs/trajectories/t1.md).
+# The run's browser socket is `serve`'s --sandbox-unix-socket, a run's own fact, so no line here names it.
+
+approval = "none"
+# Names only: the values are set by whoever starts `serve`. The chrome-devtools CLI: CD4A_INTERNAL_DAEMON_SESSION_ID
+# selects the run's own daemon; the other two keep the CLI from calling home.
+env_passthrough = ["npm_config_cache", "pnpm_config_store_dir", "CD4A_INTERNAL_DAEMON_SESSION_ID", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS", "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS"]
+approval_policy = "approvals are off: every command runs without a gate decision or a prompt; Seatbelt confines writes to the worktree and the session's TMPDIR"
+
+tool_surface = "standard"
+
+# No `[reasoning]` table: no effort is sent, so the chat template renders its own default level.
+
+# A regimen on a server we run pins at least one sampler setting. This is the entry's `sampler_card`, which the
+# registry gives as the model's own default (`sampler_card_is`): no other setting is sent.
+[sampler]
+temperature = 1.0
