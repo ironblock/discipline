@@ -11843,8 +11843,20 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
             return;
         }
     }
-    // The interview the meditation asks before it rebuilds the context.
-    state = interviewed(shared, state, reason);
+    // The interview the meditation asks before it rebuilds the context. An
+    // `end` admitted while it was in flight ends the session there, with no
+    // rebuild.
+    let (again, ended) = interviewed(shared, state, reason);
+    state = again;
+    if ended {
+        state.meditating = None;
+        state.move_to(Settlement::Awaiting);
+        state.ending = false;
+        state.move_to(Settlement::Ended);
+        drop(state);
+        shared.changed.notify_all();
+        return;
+    }
     // Under a native summary (#936), the summary of the trunk first. One
     // that fails is no meditation: the request's line says why, and the
     // render is never carried in its place.
@@ -15308,15 +15320,19 @@ fn interview_cut(state: &State) -> Option<(u32, u64)> {
 /// as it stands, whatever the regimen's fork view, streamed and settled on
 /// this thread, which waits for it, the lock let go meanwhile and taken
 /// back. A fork that is refused unsent, stopped or failed folds nothing,
-/// and the meditation goes on.
+/// and the meditation goes on; but an `end` admitted while it was in
+/// flight ends the session with no rebuild, as it ends a gap fork's: the
+/// `bool` says one was. None is sent once an `end` is admitted.
 fn interviewed<'a, S: Streaming>(
     shared: &'a Shared<S>,
     mut state: MutexGuard<'a, State>,
     reason: crate::meditation::Reason,
-) -> MutexGuard<'a, State> {
-    let Some(((turn, at), firing)) = interview_cut(&state).zip(interview_firing(&state, reason))
+) -> (MutexGuard<'a, State>, bool) {
+    let Some(((turn, at), firing)) = interview_cut(&state)
+        .zip(interview_firing(&state, reason))
+        .filter(|_| !state.ending)
     else {
-        return state;
+        return (state, false);
     };
     let conversation = state.trunk.clone();
     let Some(fired) = fire_on(
@@ -15327,7 +15343,7 @@ fn interviewed<'a, S: Streaming>(
         (Some(conversation), Timing::Gap, None),
         None,
     ) else {
-        return state;
+        return (state, false);
     };
     drop(state);
     shared.changed.notify_all();
@@ -15336,7 +15352,8 @@ fn interviewed<'a, S: Streaming>(
     state.flight = None;
     state.forking = None;
     state.aside_sizing(|state| settle_fork(state, &fired, run));
-    state
+    let ended = state.ending;
+    (state, ended)
 }
 
 /// Whether the interview of a window meditation was asked as turn `turn`'s
@@ -35583,6 +35600,52 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "turn two", two_settled);
         assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// An `end` admitted while a meditation's interview is in flight between
+    /// turns ends the session there, as it ends a gap fork's: the interview
+    /// settles `cancelled`, and the context is not rebuilt.
+    #[test]
+    fn an_end_during_the_interview_ends_the_session_with_no_rebuild() {
+        let tree = scratch("interview-ended");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let before = session.trunk();
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        assert_eq!(session.end(None), Ok(()));
+        gate.open();
+        let log = wait_until(&session, "the end", |log| {
+            log.iter()
+                .any(|logged| matches!(logged.event, Event::ForkSettled { .. }))
+                && log.last().is_some_and(|logged| {
+                    matches!(
+                        logged.event,
+                        Event::Settled {
+                            to: Settlement::Ended,
+                            ..
+                        }
+                    )
+                })
+        });
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        assert_eq!(session.settlement(), Settlement::Ended);
+        assert_eq!(session.trunk(), before);
         reads_whole(&session);
         tidy(&[&tree]);
     }
