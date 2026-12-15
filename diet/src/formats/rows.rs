@@ -22,9 +22,13 @@
 //!   looks like: a plan's step may open with `then:`. So is what follows
 //!   the word on that line when it is written `PLAN: first step`.
 //!
+//! * **A code fence or a horizontal rule is the frame around the rows**,
+//!   never a part of one: it ends the field above it, as a blank line does,
+//!   and is dropped.
+//!
 //! As in the `interview` format, **silent drop is not an outcome**: every
-//! line of the answer that is not blank is in a row, a drop, a `NONE`, the
-//! plan, or a [`Part::Text`] kept as written.
+//! line of the answer that is not blank, a fence or a rule is in a row, a
+//! drop, a `NONE`, the plan, or a [`Part::Text`] kept as written.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -149,6 +153,8 @@ enum Line {
     None,
     /// A row's heading on a line of its own.
     Heading,
+    /// A code fence or a horizontal rule: read as a blank line.
+    Frame,
     /// Anything else.
     Text,
 }
@@ -194,6 +200,7 @@ pub fn parse(input: &str) -> Result<Answer, ParseError> {
                 reading.end_heading();
                 reading.heading = Some(written);
             }
+            Line::Frame => reading.blank(),
             Line::Text | Line::Drop(None) => reading.other(written),
         }
     }
@@ -241,6 +248,7 @@ fn classify(line: &Pair<'_, Rule>) -> Result<Line, ParseError> {
         Rule::drop_line => dropped(inner).map(Line::Drop),
         Rule::none_line => Ok(Line::None),
         Rule::row_line => Ok(Line::Heading),
+        Rule::frame_line => Ok(Line::Frame),
         Rule::text_line => Ok(Line::Text),
         _ => Err(ParseError::Shape("an unexpected kind of line")),
     }
@@ -435,14 +443,19 @@ impl Reading {
         self.in_text = false;
     }
 
-    /// A line that is no field, drop, `NONE` or heading. Blank, it ends a
-    /// passage of text and a field's wrapped lines, and nothing else. Right
-    /// under a field, it is that field's wrapped line. Otherwise it is
-    /// text, and the row above it is over.
+    /// A blank line, or a fence or a rule read as one: it ends a passage
+    /// of text and a field's wrapped lines, and nothing else.
+    fn blank(&mut self) {
+        self.wraps = false;
+        self.in_text = false;
+    }
+
+    /// A line that is no field, drop, `NONE`, heading or frame. Blank, it
+    /// is [`Self::blank`]. Right under a field, it is that field's wrapped
+    /// line. Otherwise it is text, and the row above it is over.
     fn other(&mut self, written: String) {
         if written.trim().is_empty() {
-            self.wraps = false;
-            self.in_text = false;
+            self.blank();
             return;
         }
         if let Some(open) = self.open.as_mut().filter(|_| self.wraps) {
@@ -589,6 +602,50 @@ mod tests {
                 }),
                 Part::Text("a remark".to_owned()),
                 Part::Text("see = b".to_owned()),
+            ]
+        );
+    }
+
+    /// A code fence or a horizontal rule is the frame an answer puts around
+    /// its rows and never part of one: it ends the field above it, as a
+    /// blank line does, and is dropped.
+    #[test]
+    fn a_fence_or_a_rule_ends_the_field_above_it() {
+        let answer = parse(
+            "```text\nfound = a\nsee = ls src\n```\n\nfound = b\nthen = go on\n---\n\
+             found = c\n* * *\n~~~\n",
+        )
+        .expect("an answer");
+        let read: Vec<(&str, Option<&str>, Option<&str>)> = answer
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Row(row) => (row.found.as_str(), row.see.as_deref(), row.then.as_deref()),
+                other => panic!("{other:?} in {answer:?}"),
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("a", Some("ls src"), None),
+                ("b", None, Some("go on")),
+                ("c", None, None)
+            ]
+        );
+        // What a fence holds is text, and the row above it is over.
+        let answer = parse("found = a\nsee =\n```\nls src\n```\nthen = b\n").expect("an answer");
+        assert_eq!(
+            answer.parts,
+            [
+                Part::Row(Row {
+                    heading: None,
+                    found: "a".to_owned(),
+                    see: None,
+                    then: None,
+                    written: "found = a\nsee =".to_owned(),
+                }),
+                Part::Text("ls src".to_owned()),
+                Part::Text("then = b".to_owned()),
             ]
         );
     }

@@ -29,6 +29,7 @@
 //   drop 3 — no longer needed    a drop with its reason
 //   drop 2, 5 / drop 2-4         a drop of several rows
 //   **PLAN**, PLAN:, ## Plan     the plan's line, and its forms below
+//   ```, ---, ***                the frame around the rows, read as a blank line
 //   PLAN: first step             in capitals, with the plan's first line
 //
 // A DOCUMENT IS A SEQUENCE OF LINES, and every byte of the input is inside
@@ -37,7 +38,7 @@
 // none of the kinds below is text, and text is kept as written.
 
 document = { SOI ~ line* ~ EOI }
-line = { plan_line | field_line | drop_line | none_line | row_line | text_line }
+line = { plan_line | field_line | drop_line | none_line | row_line | frame_line | text_line }
 
 // ---------------------------------------------------------------------------
 // the plan's line
@@ -107,6 +108,17 @@ none_line = { hspace* ~ bullet? ~ mark? ~ ^"none" ~ !word ~ rest ~ line_end }
 // fields follow, and never a wrapped line of the row above.
 row_line = { hspace* ~ bullet? ~ heading? ~ row_mark ~ rest ~ line_end }
 row_mark = { mark? ~ ^"row" ~ mark? ~ hspace* ~ ASCII_DIGIT+ ~ mark? ~ hspace* ~ (":" | "." | ")" | dash)? ~ mark? ~ hspace* }
+
+// ---------------------------------------------------------------------------
+// a code fence or a horizontal rule
+// ---------------------------------------------------------------------------
+
+// The frame an answer may put around its rows, and never a part of one: a
+// code fence, its language after it, or a rule of three or more `-`, `*` or
+// `_`. It ends the field above it, as a blank line does, and is dropped.
+frame_line = { hspace* ~ (fence | rule) ~ line_end }
+fence = _{ ("```" | "~~~") ~ (!(nl | "`") ~ ANY)* }
+rule = _{ ("-" ~ hspace*){3, } | ("*" ~ hspace*){3, } | ("_" ~ hspace*){3, } }
 
 // ---------------------------------------------------------------------------
 // text
