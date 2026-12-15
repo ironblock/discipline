@@ -6133,7 +6133,10 @@ impl<S: Streaming + 'static> Session<S> {
     /// fit the window it is made in may elide more, one under a native
     /// summary carries the summary in the render's place, and one made
     /// mid-turn also compacts the steps it drops: the preview is the next
-    /// refill between turns. `None` for a session with no working memory.
+    /// refill between turns. Under `meditation_interview` a meditation asks
+    /// its interview first, and what the answer writes is in the render it
+    /// sends and not in the preview, so the two can differ. `None` for a
+    /// session with no working memory.
     #[must_use]
     pub fn refill_preview(&self) -> Option<Value> {
         let state = self.shared.lock();
@@ -10481,11 +10484,11 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// interview forks on, a fork's room on top -- the longest ask its ask set
 /// holds and its output cap. The maintainer (#931): "we _need_ to reserve
 /// more to create room for interview forks". The second belongs to the
-/// interview lever, so a session with interviews off reserves exactly the
-/// native room. A meditation's interview
+/// interview lever. A meditation's interview
 /// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) is a fork too, and
 /// its room is held the same way: its ask as it stands, over the rows kept,
-/// and its output cap. With both on, the larger room is held.
+/// and its output cap. With both on, the larger room is held; with neither,
+/// none, and a session reserves exactly the native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
@@ -35080,8 +35083,9 @@ pub(in crate::drive) mod tests {
     /// `tool_call`, on the conversation as it stands -- the turn's ask, its
     /// steps and their results -- and waited for. Its rows and its plan are
     /// working memory's before the context is rebuilt, and the rebuilt
-    /// context opens with the sentence of standing and shows them as
-    /// written. Working memory was empty, and the meditation was made.
+    /// context opens with the sentence saying whose record the summary is,
+    /// and shows them as written. Working memory was empty, and the
+    /// meditation was made.
     #[test]
     #[allow(clippy::too_many_lines)] // one turn, then each thing the interview left
     fn a_window_meditation_under_a_turn_asks_its_interview_first() {

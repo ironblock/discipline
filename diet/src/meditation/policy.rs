@@ -83,9 +83,14 @@ levers! {
     ///
     /// The ask is one fork on the conversation as it stands, waited for: the
     /// dogma's pinned `MEDITATION_INTERVIEW`, or over rows already kept
-    /// `MEDITATION_INTERVIEW_KEPT`. It is sent before a window meditation,
-    /// under a turn or at a turn's first request, and before a meditation
-    /// made between turns when the latest turn settled `final`. Its answer is
+    /// `MEDITATION_INTERVIEW_KEPT`. It is sent before a meditation made
+    /// under a turn, at a step's boundary (the window's, or a phase move the
+    /// model accepted); before the window's meditation due at a turn's first
+    /// request, as the user's message arrives; and before any meditation
+    /// made between turns, when the latest turn settled `final` and no
+    /// meditation has rebuilt the context since. Not before the meditation
+    /// of the retry after an overflow. Once it is asked, the meditation is
+    /// made, whatever the answer did to the window's line. Its answer is
     /// read by the `rows` format and folded into working memory
     /// ([`super::rows`]), and the rebuilt context opens with one sentence
     /// saying whose record it is. With it on, an empty working memory stops
