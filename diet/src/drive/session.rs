@@ -11814,6 +11814,10 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
         return;
     };
     state.meditating = Some(reason);
+    // The trunk's own sizing, before an audit's request moves it: what the
+    // interview, sent on the trunk and not on the audit's prompt, is sized
+    // from.
+    let trunk_sizing = state.sizing();
     if !anyway {
         state = audit_and_gate(shared, state, reason);
         if let Some(left) = left_unaddressed(&state)
@@ -11846,8 +11850,11 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
     // The interview the meditation asks before it rebuilds the context. An
     // `end` admitted while it was in flight ends the session there, with no
     // rebuild.
+    let audited = state.sizing();
+    state.set_sizing(trunk_sizing);
     let (again, ended) = interviewed(shared, state, reason);
     state = again;
+    state.set_sizing(audited);
     if ended {
         state.meditating = None;
         state.move_to(Settlement::Awaiting);
@@ -35602,6 +35609,73 @@ pub(in crate::drive) mod tests {
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
+    }
+
+    /// Between turns an audit's request moves the measurement the trunk's
+    /// next request is sized from, and the interview after it is sent on
+    /// the trunk, not on the audit's prompt: it is sized from the trunk's
+    /// own measurement. Sized from the audit's, a prompt estimated under the
+    /// audit's fell back to its estimate padded by 20,000 tokens: in a
+    /// window of 32,768 it was refused unsent.
+    #[test]
+    fn the_interview_after_an_audit_is_sized_from_the_trunk() {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.audit = true;
+        for n in 0..10 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("note-{n}")).expect("an id"),
+                    content: format!("note {n}: {}", "y".repeat(200)),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "self-capture".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a note");
+        }
+        let mut shape = template();
+        shape.limits.context_window = Some(32_768);
+        shape.limits.max_output_tokens = 8_192;
+        let audit: String = (1..=10).fold(String::new(), |mut audit, n| {
+            use std::fmt::Write as _;
+            let _ = writeln!(audit, "{n}. KEEP");
+            audit
+        });
+        let session = Session::open_with(
+            Canned::new(vec![
+                vec![Step::Delta("read".to_owned()), measured(12_000)],
+                vec![Step::Delta(audit), measured(12_900)],
+                deltas(&[ROWS]),
+            ]),
+            shape,
+            None,
+            None,
+            None,
+            Some(interview),
+        );
+        session.ask(&"z".repeat(48_000), None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let lanes: Vec<(Lane, u32)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Requested {
+                    lane: lane @ (Lane::Audit | Lane::Interview),
+                    max_tokens,
+                    ..
+                } => Some((*lane, *max_tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lanes.first().map(|(lane, _)| *lane), Some(Lane::Audit));
+        assert_eq!(lanes.last(), Some(&(Lane::Interview, 8_192)), "{log:#?}");
+        reads_whole(&session);
     }
 
     /// An `end` admitted while a meditation's interview is in flight between
