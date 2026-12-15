@@ -194,7 +194,17 @@ pub mod vocabulary;
 ///   audit set joins, t1 with `AUDIT_Q_HUMAN` saying "the user", and is the
 ///   set a tools-route audit asks in. No set already pinned changed: t1, and
 ///   the t2 and t3 fork-ask sets' priming, still say "operator".
-pub const VERSION: u32 = 21;
+/// * 22, 2026-12-15: `MEDITATION_INTERVIEW` and `MEDITATION_INTERVIEW_KEPT`
+///   join: the interview a meditation asks before it rebuilds the context,
+///   under `meditation_interview`. It asks for what so far stands only in the
+///   model's own thinking, in at most five rows of `found`, `see` and `then`,
+///   or `NONE`, and then for the plan under `PLAN`; over rows already kept,
+///   it shows them numbered, asks only for what is new since, and takes
+///   `drop N`. The words are the ask a recorder put to the same model
+///   before another harness's compactions, kept word for word so that what
+///   was measured of it there still describes it here. No template and no
+///   set already pinned changed.
+pub const VERSION: u32 = 22;
 
 /// The digest of `diet/dogma/MANIFEST.tsv` that [`VERSION`] was declared
 /// against.
@@ -204,7 +214,7 @@ pub const VERSION: u32 = 21;
 /// that recomputes it fails until both lines are edited together. Without it
 /// the manifest could be regenerated after an edit and the version left at
 /// what it was, which is a bump that never happened.
-pub const MANIFEST_DIGEST: &str = "ffce6b2f5945d971";
+pub const MANIFEST_DIGEST: &str = "c1424e6dcea50c81";
 
 /// The per-model operating points, as TOML text, exactly as pinned.
 ///
@@ -312,7 +322,8 @@ pub enum Hole {
     /// How many lines the audited list has, and so how many the answer must.
     LineCount,
     /// The list of working notes an ask is about: numbered, to audit; by
-    /// id, for a refutation (#878).
+    /// id, for a refutation (#878); the rows kept, numbered, for a
+    /// meditation's interview.
     Items,
     /// The material the ask is about: its name in one template, its full
     /// text in another. Which is which is the template's business.
@@ -458,6 +469,12 @@ pub enum Template {
     /// The note that tells the model the operator declined its phase
     /// proposal (`stay`).
     PhaseDeclined,
+    /// Before a meditation rebuilds the context: what so far stands only in
+    /// the model's own thinking, in rows, and its plan.
+    MeditationInterview,
+    /// [`Self::MeditationInterview`] over the rows already kept: what is new
+    /// since them, and which of them to drop.
+    MeditationInterviewKept,
 }
 
 impl Template {
@@ -496,6 +513,8 @@ impl Template {
         Self::PhaseOperatorProposal,
         Self::StartCwd,
         Self::PhaseDeclined,
+        Self::MeditationInterview,
+        Self::MeditationInterviewKept,
     ];
 
     /// The name the manifest pins this template under, and the stem of its
@@ -536,6 +555,8 @@ impl Template {
             Self::PhaseOperatorProposal => "PHASE_OPERATOR_PROPOSAL",
             Self::StartCwd => "START_CWD",
             Self::PhaseDeclined => "PHASE_DECLINED",
+            Self::MeditationInterview => "MEDITATION_INTERVIEW",
+            Self::MeditationInterviewKept => "MEDITATION_INTERVIEW_KEPT",
         }
     }
 
@@ -595,6 +616,12 @@ impl Template {
             }
             Self::StartCwd => include_str!("../../dogma/templates/START_CWD.txt"),
             Self::PhaseDeclined => include_str!("../../dogma/templates/PHASE_DECLINED.txt"),
+            Self::MeditationInterview => {
+                include_str!("../../dogma/templates/MEDITATION_INTERVIEW.txt")
+            }
+            Self::MeditationInterviewKept => {
+                include_str!("../../dogma/templates/MEDITATION_INTERVIEW_KEPT.txt")
+            }
         }
     }
 
@@ -634,7 +661,9 @@ impl Template {
             | Self::AuditQHumanReconcile
             | Self::AuditGoalNote
             | Self::AuditOpenNote
-            | Self::AddQ => Site::Fork,
+            | Self::AddQ
+            | Self::MeditationInterview
+            | Self::MeditationInterviewKept => Site::Fork,
         }
     }
 
@@ -657,6 +686,7 @@ impl Template {
             Self::PhaseProposed => &[Hole::To],
             Self::PhaseOperatorProposal | Self::PhaseDeclined => &[Hole::From, Hole::To],
             Self::StartCwd => &[Hole::Cwd],
+            Self::MeditationInterviewKept => &[Hole::Items],
             Self::AuditQ
             | Self::AuditQCadence
             | Self::AuditQHuman
@@ -676,7 +706,8 @@ impl Template {
             | Self::NativeGenerate
             | Self::PhaseTool
             | Self::PhaseToolTo
-            | Self::PhaseToolReason => &[],
+            | Self::PhaseToolReason
+            | Self::MeditationInterview => &[],
         }
     }
 
@@ -1097,6 +1128,49 @@ mod tests {
                 template.text()
             );
         }
+    }
+
+    // The interview a meditation asks before it rebuilds the context, word
+    // for word: with no row kept yet, and over the rows kept.
+    #[test]
+    fn the_meditation_interview_asks_in_these_words() {
+        const OPENS: &str = "Pause before your next step. No tool can run in this reply: answer \
+                             in text, from what you have already read.\n";
+        const ROW: &str = "Write at most five new rows, the ones your later work depends on most \
+                           first. A row is three lines:\n\
+                           found = what you found or decided, in one sentence, with the exact \
+                           names and values\n\
+                           see = the command that shows it again, or none if no command shows it\n\
+                           then = what you mean to do about it, in a few words\n";
+        const PLAN: &str = "Then write PLAN on a line of its own and, under it, your plan for \
+                            the work as it stands now where it is not yet in a file: the \
+                            decisions you have made, with the values you chose where there are \
+                            values, and then the next steps in order. At most twelve lines, one \
+                            decision or one step a line.\n";
+        const KEPT: &str =
+            "1. found = the port is 8080\n   see = cat server.toml\n   then = use it";
+        assert_eq!(
+            Template::MeditationInterview
+                .fill(&[])
+                .expect("nothing to fill"),
+            format!(
+                "{OPENS}First: is there anything you have found out or decided that so far \
+                 stands only in your own thinking: not in a file, not in a reply to me? \
+                 {ROW}If there is nothing new, write NONE.\n{PLAN}"
+            )
+        );
+        assert_eq!(
+            Template::MeditationInterviewKept
+                .fill(&[(Hole::Items, KEPT)])
+                .expect("its rows given"),
+            format!(
+                "{OPENS}These are the lines you have kept so far:\n{KEPT}\nFirst: is there \
+                 anything you have found out or decided since those lines that so far stands \
+                 only in your own thinking: not in a file, not in a reply to me, and not in \
+                 those lines? {ROW}If there is nothing new, write NONE. If one of the kept \
+                 lines is no longer true or no longer needed, write: drop N\n{PLAN}"
+            )
+        );
     }
 
     #[test]
