@@ -89,8 +89,9 @@ levers! {
     /// read by the `rows` format and folded into working memory
     /// ([`super::rows`]), and the rebuilt context opens with one sentence
     /// saying whose record it is. With it on, an empty working memory stops
-    /// no meditation. It asks nothing under [`MEDITATION_CARRY`]
-    /// `native_summary`, which carries no working memory.
+    /// no meditation that asks first; one that asks nothing keeps the rule.
+    /// It asks nothing under [`MEDITATION_CARRY`] `native_summary`, which
+    /// carries no working memory.
     ///
     /// It exists because a rebuilt context carries what working memory
     /// holds, and what the model decided only in its thinking is not there.

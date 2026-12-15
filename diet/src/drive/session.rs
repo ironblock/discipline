@@ -11946,7 +11946,8 @@ fn summary_failed(state: &mut State, turn: u32) {
 /// entry, so a refill would drop every turn and carry nothing in their
 /// place. A native summary (#936) is written from the trunk itself, so it
 /// needs only a turn; and so does a meditation that asks its interview
-/// first, where an empty working memory stops no meditation.
+/// first ([`interview_cut`]), where an empty working memory stops no
+/// meditation. One under the key that will not ask keeps the rule.
 fn nothing_to_refill(state: &State) -> bool {
     // A session that never meditates (#932) refills nothing either way: an
     // empty working memory does not refuse what it would only skip.
@@ -11957,9 +11958,9 @@ fn nothing_to_refill(state: &State) -> bool {
                     && interview.object.live().next().is_none()
                     // An experiment refills anyway, carrying nothing (#942).
                     && !interview.meditations.refill_empty
-                    // And so does a session whose meditations ask first:
-                    // the interview is what fills working memory.
-                    && !interview.meditations.interview
+                    // And so does a meditation that asks first: the
+                    // interview is what fills working memory.
+                    && interview_cut(state).is_none()
             }))
 }
 
@@ -13308,9 +13309,16 @@ fn retried(
     summary: Option<&crate::meditation::native::Summary>,
 ) -> Option<u64> {
     // The session's stop (#1151) sends no retry, and makes no refill for one
-    // once its Nth call is made.
+    // once its Nth call is made. The retry's meditation asks no interview,
+    // so an empty working memory stops it under `meditation_interview` too:
+    // there is nothing to refill from.
+    let nothing_held = state.interview.as_ref().is_some_and(|interview| {
+        interview.meditations.carry == log::MeditationCarry::Render
+            && interview.object.live().next().is_none()
+    });
     if state.stop_due()
         || state.overflow_retried == Some(turn)
+        || nothing_held
         || !window_meditation(template, state, shape, true, summary)
         || state.stop_due()
     {
@@ -35577,6 +35585,69 @@ pub(in crate::drive) mod tests {
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
+    }
+
+    /// A rebuild that asks no interview keeps the rule an empty working
+    /// memory stops a rebuild by, as with the key absent: a meditation
+    /// declared after a turn that did not settle `final` is refused, and a
+    /// request that overflowed is not retried on a refill that carries
+    /// nothing.
+    #[test]
+    fn a_rebuild_that_asks_nothing_keeps_the_empty_memory_rule() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let tree = scratch("interview-none-after-a-failed-turn");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![vec![Step::Fail(TransportFailure::Connect(
+                "nobody answered".to_owned(),
+            ))]],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        let log = wait_until(&session, "turn one", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Failed), "{log:#?}");
+        assert!(matches!(
+            session.declare_meditation(None),
+            Err(Rejected::Refused(Refusal::NothingToMeditate))
+        ));
+        tidy(&[&tree]);
+
+        let mut acts = two_turns_measuring(1_000);
+        acts.truncate(2);
+        acts[0][1] = record(
+            "call-1",
+            "fact",
+            "The cache is flushed every ninety seconds.",
+        );
+        acts.push(vec![Step::Reject(400, TYPED.to_owned())]);
+        acts.push(deltas(&["after a refill"]));
+        let session = windowed(
+            acts,
+            1_000_000,
+            crate::meditation::policy::Served {
+                interview: true,
+                ..crate::meditation::policy::Served::default()
+            },
+        );
+        session
+            .ask("how are blank lines treated?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("second", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        assert!(
+            log.iter().any(|logged| matches!(
+                logged.event,
+                Event::TurnSettled {
+                    turn: 2,
+                    reason: SettleReason::Failed
+                }
+            )),
+            "{log:#?}"
+        );
+        reads_whole(&session);
     }
 
     /// An answer of `NONE` and a plan keeps the plan and no row, and the
