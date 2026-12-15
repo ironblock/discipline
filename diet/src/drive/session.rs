@@ -10737,13 +10737,13 @@ pub const OPERATOR_TEXT_ASK: &str = "operator-text";
 
 /// The firing the operator's `ask` makes (#1021), or why it is refused.
 fn operator_firing(ask: &OperatorAsk) -> Result<Firing, Refusal> {
-    use crate::dogma::{Site, Template};
+    use crate::dogma::Template;
     let (pinned, question) = match ask {
         OperatorAsk::Text(text) if text.trim().is_empty() => return Err(Refusal::Empty),
         OperatorAsk::Text(text) => (None, text.clone()),
         OperatorAsk::Pinned(name) => {
             let template = Template::from_name(name)
-                .filter(|template| template.site() == Site::Fork && template.holes().is_empty())
+                .filter(|template| template.operator_may_ask())
                 .ok_or(Refusal::NotAPinnedAsk)?;
             let question = template.fill(&[]).map_err(|_| Refusal::NotAPinnedAsk)?;
             (Some(template), question)
@@ -32012,6 +32012,16 @@ pub(in crate::drive) mod tests {
             session.fork(Some(called), &OperatorAsk::Pinned("NO_SUCH_ASK".to_owned())),
             Err(Rejected::Refused(Refusal::NotAPinnedAsk))
         ));
+        // The interview a meditation asks is the meditation's alone.
+        for name in ["MEDITATION_INTERVIEW", "MEDITATION_INTERVIEW_KEPT"] {
+            assert!(
+                matches!(
+                    session.fork(Some(called), &OperatorAsk::Pinned(name.to_owned())),
+                    Err(Rejected::Refused(Refusal::NotAPinnedAsk))
+                ),
+                "{name}"
+            );
+        }
         let trunk = session.trunk();
         let result = trunk
             .iter()

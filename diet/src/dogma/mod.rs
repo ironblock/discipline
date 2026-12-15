@@ -711,6 +711,19 @@ impl Template {
         }
     }
 
+    /// Whether the operator's `fork` may name this template (#1021): a
+    /// holeless fork-site ask, but for the interview a meditation asks,
+    /// which is the meditation's alone.
+    #[must_use]
+    pub fn operator_may_ask(self) -> bool {
+        self.site() == Site::Fork
+            && self.holes().is_empty()
+            && !matches!(
+                self,
+                Self::MeditationInterview | Self::MeditationInterviewKept
+            )
+    }
+
     /// The text with every hole filled.
     ///
     /// One value per hole, every hole filled, no hole the template lacks.
@@ -917,9 +930,10 @@ pub fn operating_points() -> Result<&'static str, PinDrift> {
 pub const FORK_ASKS_BINDINGS: &str = "dogma/fork-asks.ts";
 
 /// The pinned fork asks the operator's `fork` may name (#1021), as the
-/// page's TypeScript: each holeless fork-site template, by name, with the
-/// text it sends, in declaration order -- what `session::operator_firing`
-/// admits, generated so the page's picker cannot drift from it.
+/// page's TypeScript: each template [`Template::operator_may_ask`] admits,
+/// by name, with the text it sends, in declaration order -- what
+/// `session::operator_firing` admits, generated so the page's picker cannot
+/// drift from it.
 #[must_use]
 pub fn fork_asks_typescript() -> String {
     use std::fmt::Write as _;
@@ -932,7 +946,7 @@ pub fn fork_asks_typescript() -> String {
          export const FORK_ASKS: readonly ForkAsk[] = [\n",
     );
     for template in Template::ALL {
-        if template.site() != Site::Fork || !template.holes().is_empty() {
+        if !template.operator_may_ask() {
             continue;
         }
         let Ok(text) = template.fill(&[]) else {
