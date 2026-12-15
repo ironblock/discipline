@@ -19,7 +19,8 @@
 //!   written right under one, is the rest of that field's sentence. After a
 //!   blank line it is text, and the row above it is over.
 //! * **Every line under the first `PLAN` line is the plan**, whatever it
-//!   looks like: a plan's step may open with `then:`.
+//!   looks like: a plan's step may open with `then:`. So is what follows
+//!   the word on that line when it is written `PLAN: first step`.
 //!
 //! As in the `interview` format, **silent drop is not an outcome**: every
 //! line of the answer that is not blank is in a row, a drop, a `NONE`, the
@@ -131,8 +132,8 @@ enum Name {
 /// One line of an answer, classified.
 #[derive(Debug)]
 enum Line {
-    /// The plan's line.
-    Plan,
+    /// The plan's line, and the plan's first line when it follows the word.
+    Plan(Option<String>),
     /// A row's fields: the row's name when the line opens with one, then
     /// each field the line writes, in order.
     Fields {
@@ -171,8 +172,8 @@ pub fn parse(input: &str) -> Result<Answer, ParseError> {
     for pair in lines.by_ref() {
         let written = strip_eol(pair.as_str()).to_owned();
         match classify(&pair)? {
-            Line::Plan => {
-                plan = Some(Vec::new());
+            Line::Plan(first) => {
+                plan = Some(first);
                 break;
             }
             Line::Fields { heading, fields } => reading.fields(heading, fields, written),
@@ -192,8 +193,9 @@ pub fn parse(input: &str) -> Result<Answer, ParseError> {
     reading.end_row();
     reading.end_heading();
     // Every line under the plan's, whatever it looks like.
-    let plan = plan.map(|mut under: Vec<&str>| {
-        under.extend(lines.map(|pair| strip_eol(pair.as_str())));
+    let plan = plan.map(|first: Option<String>| {
+        let mut under: Vec<String> = first.into_iter().collect();
+        under.extend(lines.map(|pair| strip_eol(pair.as_str()).to_owned()));
         under.join("\n").trim().to_owned()
     });
     Ok(Answer {
@@ -210,7 +212,12 @@ fn classify(line: &Pair<'_, Rule>) -> Result<Line, ParseError> {
         .next()
         .ok_or(ParseError::Shape("a line with no content"))?;
     match inner.as_rule() {
-        Rule::plan_line => Ok(Line::Plan),
+        Rule::plan_line => Ok(Line::Plan(
+            inner
+                .into_inner()
+                .find(|pair| pair.as_rule() == Rule::plan_first)
+                .map(|first| first.as_str().trim().to_owned()),
+        )),
         Rule::field_line => {
             let mut heading = None;
             let mut fields = Vec::new();
@@ -564,6 +571,43 @@ mod tests {
         assert_eq!(answer.plan.as_deref(), Some("one\nPLAN\ntwo"));
         assert_eq!(parse("found = a\nPLAN\n \n").expect("an answer").plan, None);
         assert_eq!(parse("found = a\n").expect("an answer").plan, None);
+    }
+
+    /// The plan's line in the forms answers write it: after a bullet or a
+    /// heading's hashes, and closed by a remark in brackets, a colon, a
+    /// period or a dash. The lines under it are the plan, so none of them is
+    /// read as a row, a drop or `NONE`. In capitals, the word may have the
+    /// plan's first line after a colon or a dash.
+    #[test]
+    fn the_plans_line_in_the_forms_answers_write_it() {
+        const STEPS: &str = "1. Drop 2 unused imports\n2. None of the tests cover it";
+        for line in [
+            "PLAN (as it stands):",
+            "PLAN.",
+            "PLAN —",
+            "- PLAN",
+            "## PLAN",
+            "**PLAN:**",
+            "Plan (next steps)",
+        ] {
+            let answer =
+                parse(&format!("found = a\nsee = b\n{line}\n{STEPS}\n")).expect("an answer");
+            assert_eq!(answer.parts.len(), 1, "{line:?}: {answer:?}");
+            assert_eq!(answer.plan.as_deref(), Some(STEPS), "{line:?}");
+        }
+        for line in [
+            "PLAN: 1. Drop 2 unused imports",
+            "PLAN — 1. Drop 2 unused imports",
+            "**PLAN:** 1. Drop 2 unused imports",
+            "PLAN (as it stands): 1. Drop 2 unused imports",
+        ] {
+            let answer = parse(&format!(
+                "found = a\n\n{line}\n2. None of the tests cover it\n"
+            ))
+            .expect("an answer");
+            assert_eq!(answer.parts.len(), 1, "{line:?}: {answer:?}");
+            assert_eq!(answer.plan.as_deref(), Some(STEPS), "{line:?}");
+        }
     }
 
     /// A row is what was found: a `found` with nothing after it, and no

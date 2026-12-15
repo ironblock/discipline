@@ -27,7 +27,8 @@
 //   found = a see = b then = c   a row on one line
 //   Row 2:                       a row's heading, on a line of its own
 //   drop 3 — no longer needed    a drop with its reason
-//   **PLAN**, PLAN:, ## Plan     the plan's line
+//   **PLAN**, PLAN:, ## Plan     the plan's line, and its forms below
+//   PLAN: first step             in capitals, with the plan's first line
 //
 // A DOCUMENT IS A SEQUENCE OF LINES, and every byte of the input is inside
 // exactly one of them, as in the `interview` format and for its reason: a
@@ -41,10 +42,20 @@ line = { plan_line | field_line | drop_line | none_line | row_line | text_line }
 // the plan's line
 // ---------------------------------------------------------------------------
 
-// On a line of its own, as the ask says: `Plan: first the loader` is text,
-// since a sentence that opens with the word must not turn every row after it
-// into the plan.
-plan_line = { hspace* ~ heading? ~ mark? ~ ^"plan" ~ mark? ~ hspace* ~ ":"? ~ mark? ~ hspace* ~ line_end }
+// The word on a line of its own, as the ask says, in any case: after a
+// bullet, a heading's hashes or emphasis, and closed by a remark in
+// brackets and a colon, a period or a dash -- `- PLAN`, `## Plan`,
+// `**PLAN:**`, `PLAN (as it stands):`, `PLAN.`, `PLAN —`. Or the word in
+// capitals, as the ask writes it, and after a colon or a dash the plan's
+// first line: `PLAN: write the lexer`. `Plan: first the loader` is text,
+// since a sentence that opens with the word must not turn every row after
+// it into the plan.
+plan_line = { hspace* ~ bullet? ~ heading? ~ mark? ~ (plan_opens | plan_alone) }
+plan_alone = _{ ^"plan" ~ plan_closes ~ hspace* ~ ("." | ":" | dash)? ~ mark? ~ hspace* ~ line_end }
+plan_opens = _{ "PLAN" ~ plan_closes ~ (hspace* ~ ":" | hspace+ ~ dash) ~ mark? ~ hspace* ~ plan_first ~ line_end }
+// What may close the word: emphasis, and a remark in brackets.
+plan_closes = _{ mark? ~ (hspace* ~ "(" ~ (!(")" | nl) ~ ANY)* ~ ")")? ~ mark? }
+plan_first = { (!nl ~ ANY)+ }
 
 // ---------------------------------------------------------------------------
 // a row's fields
