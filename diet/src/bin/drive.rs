@@ -1708,9 +1708,10 @@ fn capture_route(
 /// `regimen` lists under `interview_warrant`, a working object under
 /// `regime`, and the cadence and budget its derived meditations fire on, the
 /// budget taken of the substrate's registered `serving_context`. `None` when
-/// it lists no rule, or there is no regimen: then no fork and no derived
-/// meditation ever fires, and a regimen that declares a meditation trigger anyway is
-/// refused.
+/// it lists no rule and nothing else of it keeps working memory -- a
+/// meditation's interview among what does -- or there is no regimen: then no
+/// fork and no derived meditation ever fires, and a regimen that declares a
+/// meditation trigger anyway is refused.
 #[allow(clippy::too_many_lines)]
 fn serving_interview(
     regimen: Option<&str>,
@@ -1766,13 +1767,21 @@ fn serving_interview(
     // A native summary (#936) is written from the trunk, not working memory:
     // its meditations need nothing to fill it.
     let native = meditations.carry == diet::formats::log::MeditationCarry::NativeSummary;
-    if rules.is_empty() && !mechanical && !native && !phases.is_empty() {
+    // A meditation's interview fills working memory itself, at each
+    // meditation: its meditations need nothing else to.
+    let interviewed = meditations.interview;
+    if rules.is_empty() && !mechanical && !native && !interviewed && !phases.is_empty() {
         return Err(format!(
             "{path} declares phases and no `interview_warrant`: nothing fills working \
              memory, so no meditation could ever move between them"
         ));
     }
-    if rules.is_empty() && !mechanical && !native && meditations.declares_a_trigger() {
+    if rules.is_empty()
+        && !mechanical
+        && !native
+        && !interviewed
+        && meditations.declares_a_trigger()
+    {
         return Err(format!(
             "{path} declares a meditation trigger and no `interview_warrant`: nothing fills \
              working memory, so no meditation could ever fire"
@@ -1816,6 +1825,7 @@ fn serving_interview(
         || mechanical
         || refutation.is_some()
         || native
+        || interviewed
         // #932: a session that never meditates keeps its policy, so a
         // declared meditation is skipped rather than refused.
         || meditations.meditating == diet::meditation::policy::Meditating::Never)
