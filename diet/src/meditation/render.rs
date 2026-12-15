@@ -89,7 +89,7 @@ const BRIEF: &[&str] = &["goal: ", "constraint: "];
 /// (#878), which stays as what was believed.
 fn shown(object: &WorkingObject) -> impl Iterator<Item = &crate::object::Entry> {
     object.entries().filter(|entry| {
-        let kept = super::rows::is_row(entry) || super::rows::is_plan(entry);
+        let kept = super::rows::is_row(object, entry) || super::rows::is_plan(object, entry);
         (entry.state.is_live() && !kept) || entry.refuted.is_some()
     })
 }

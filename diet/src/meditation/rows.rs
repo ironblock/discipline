@@ -30,10 +30,13 @@ use crate::dogma::{FillError, Hole, Template};
 use crate::formats::rows::{Answer, Part, Row};
 use crate::object::{Applied, Entry, EntryId, Patch, Provenance, WorkingObject};
 
-// Rows and the plan are told from every other entry by the prefix of their
-// id, and by nothing else: an entry has no kind of its own to say it by.
-// Accepted for now (the maintainer's ruling, 2026-12-15). An entry another
-// lane writes under one of these prefixes would be read as a row or a plan.
+// Rows and the plan are told from every other entry by the prefix of the id
+// they were first written under, and by nothing else: an entry has no kind
+// of its own to say it by. Accepted for now (the maintainer's ruling,
+// 2026-12-15). An entry another lane writes under one of these prefixes
+// would be read as a row or a plan. An entry that supersedes one -- an
+// audit's `UPDATE`, the operator's edit -- is told by the id at the end of
+// its supersede links ([`first_written`]), so it stays a row or the plan.
 
 /// What a row's entry id starts with: `row-<n>`, `n` one more than the
 /// highest number a row's id in working memory holds, live or not, padded
@@ -64,27 +67,59 @@ pub const ROWS_SENTENCE: &str = "Your own lines, kept at pauses, newest last:";
 /// What the render says before the plan.
 pub const PLAN_SENTENCE: &str = "Your plan as you last wrote it:";
 
-/// Whether `entry` is a row.
-#[must_use]
-pub fn is_row(entry: &Entry) -> bool {
-    entry.id.as_str().starts_with(ROW_PREFIX)
+/// The id `entry` of `object` was first written under: the one at the end
+/// of the supersede links that lead back from it, its own when it
+/// supersedes nothing.
+fn first_written<'a>(object: &'a WorkingObject, entry: &'a Entry) -> &'a EntryId {
+    let mut at = entry;
+    // A dump read back could link round; nothing walks a link twice.
+    let mut seen = vec![&entry.id];
+    while let Some(older) = at
+        .supersedes
+        .as_ref()
+        .and_then(|id| object.entry(id))
+        .filter(|older| !seen.contains(&&older.id))
+    {
+        seen.push(&older.id);
+        at = older;
+    }
+    &at.id
 }
 
-/// Whether `entry` is a plan.
+/// Whether `entry` of `object` is a row: written as one, or superseding
+/// one.
 #[must_use]
-pub fn is_plan(entry: &Entry) -> bool {
-    entry.id.as_str().starts_with(PLAN_PREFIX)
+pub fn is_row(object: &WorkingObject, entry: &Entry) -> bool {
+    first_written(object, entry)
+        .as_str()
+        .starts_with(ROW_PREFIX)
 }
 
-/// The live rows of `object`, oldest first.
+/// Whether `entry` of `object` is a plan: written as one, or superseding
+/// one.
+#[must_use]
+pub fn is_plan(object: &WorkingObject, entry: &Entry) -> bool {
+    first_written(object, entry)
+        .as_str()
+        .starts_with(PLAN_PREFIX)
+}
+
+/// The live rows of `object`, oldest first: in the order of the ids they
+/// were first written under.
 pub fn rows(object: &WorkingObject) -> impl Iterator<Item = &Entry> {
-    object.live().filter(|entry| is_row(entry))
+    let mut rows: Vec<(&EntryId, &Entry)> = object
+        .live()
+        .map(|entry| (first_written(object, entry), entry))
+        .filter(|(first, _)| first.as_str().starts_with(ROW_PREFIX))
+        .collect();
+    rows.sort_by_key(|(first, _)| *first);
+    rows.into_iter().map(|(_, entry)| entry)
 }
 
 /// The live plan of `object`, when it holds one.
 #[must_use]
 pub fn plan(object: &WorkingObject) -> Option<&Entry> {
-    object.live().filter(|entry| is_plan(entry)).last()
+    object.live().filter(|entry| is_plan(object, entry)).last()
 }
 
 /// The live rows of `object` as the ask and the render show them: each
@@ -313,13 +348,15 @@ pub fn folded(
 /// The live rows of `object` past [`MAX_ROWS`], the oldest first: what the
 /// bound retires. A row in `newest`, one the answer wrote or said again, is
 /// newer than every row not in it, so the bound reaches one only when the
-/// answer itself holds more rows than the bound.
+/// answer itself holds more rows than the bound. A row the operator wrote
+/// changes only by the operator (#150), so the bound passes over it.
 fn past_the_bound(object: &WorkingObject, newest: &[EntryId]) -> Vec<EntryId> {
     let live: Vec<EntryId> = rows(object).map(|row| row.id.clone()).collect();
     let past = live.len().saturating_sub(MAX_ROWS);
     live.iter()
         .filter(|id| !newest.contains(id))
         .chain(newest.iter().filter(|id| live.contains(id)))
+        .filter(|id| !object.by_operator(id))
         .take(past)
         .cloned()
         .collect()
@@ -550,6 +587,106 @@ mod tests {
         assert_eq!(found, written);
     }
 
+    /// An entry that supersedes a row is that row, and one that supersedes
+    /// the plan is the plan, whoever wrote it: an audit's `UPDATE`, the
+    /// operator's edit. It is shown where the row or the plan is and not in
+    /// the working set, `drop N` reaches it, and the next plan supersedes
+    /// it, so one plan is carried.
+    #[test]
+    fn an_entry_that_supersedes_a_row_or_the_plan_is_one() {
+        let mut object = object();
+        answered(
+            &mut object,
+            10,
+            "found = one\n\nfound = two\n\nPLAN\nthe first plan\n",
+        );
+        let corrected = |id: &str, content: &str, voids: &str, lane: &str| Patch::Supersede {
+            id: EntryId::new(id).expect("an id"),
+            content: content.to_owned(),
+            voids: EntryId::new(voids).expect("an id"),
+            provenance: Provenance {
+                turn: 2,
+                lane: lane.to_owned(),
+                fork: None,
+                tangent: None,
+                index: 0,
+            },
+            refuted: None,
+        };
+        object
+            .apply(&corrected(
+                "audit-12-1",
+                "found = one, as the audit has it",
+                "row-00000001",
+                "audit",
+            ))
+            .expect("the audit's update");
+        object
+            .apply(&corrected(
+                "user-14",
+                "the operator's plan",
+                "plan-00000001",
+                "operator",
+            ))
+            .expect("the operator's edit");
+        let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
+        assert_eq!(shown, ["audit-12-1", "row-00000002"]);
+        assert_eq!(
+            super::plan(&object).map(|plan| plan.id.as_str()),
+            Some("user-14")
+        );
+        let text = render(&object, None);
+        let (working_set, kept) = text
+            .split_once("\nYour own lines, kept at pauses, newest last:\n")
+            .expect("the rows are shown");
+        assert!(
+            !working_set.contains("audit-12-1") && !working_set.contains("user-14"),
+            "{text}"
+        );
+        assert!(
+            kept.starts_with("1. found = one, as the audit has it\n2. found = two\n")
+                && kept.ends_with("\nYour plan as you last wrote it:\nthe operator's plan\n"),
+            "{text}"
+        );
+        let folded = answered(&mut object, 20, "drop 1\n\nPLAN\nthe second plan\n");
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let live: Vec<&str> = object.live().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(live, ["plan-00000002", "row-00000002"]);
+    }
+
+    /// A row the operator wrote, by an edit, changes only by the operator
+    /// (#150), so the bound passes over it and retires the oldest row the
+    /// model wrote.
+    #[test]
+    fn the_bound_passes_over_a_row_the_operator_wrote() {
+        let mut object = object();
+        answered(&mut object, 10, &five_rows("a"));
+        object
+            .apply(&Patch::Supersede {
+                id: EntryId::new("user-14").expect("an id"),
+                content: "found = a 1, as the user has it".to_owned(),
+                voids: EntryId::new("row-00000001").expect("an id"),
+                provenance: Provenance {
+                    turn: 2,
+                    lane: crate::object::OPERATOR.to_owned(),
+                    fork: None,
+                    tangent: None,
+                    index: 0,
+                },
+                refuted: None,
+            })
+            .expect("the operator's edit");
+        for (fork, about) in [(20, "b"), (30, "c")] {
+            answered(&mut object, fork, &five_rows(about));
+        }
+        let found: Vec<&str> = rows(&object)
+            .filter_map(|row| row.content.lines().next())
+            .collect();
+        assert_eq!(found.len(), MAX_ROWS);
+        assert_eq!(found[0], "found = a 1, as the user has it");
+        assert_eq!(found[1], "found = a 5");
+    }
+
     /// A plan written again in the words of an earlier one is the plan
     /// last written: it is shown, and the plan it replaced is not.
     #[test]
@@ -565,7 +702,7 @@ mod tests {
         );
         let plans: Vec<&str> = object
             .live()
-            .filter(|entry| super::is_plan(entry))
+            .filter(|entry| super::is_plan(&object, entry))
             .map(|entry| entry.content.as_str())
             .collect();
         assert_eq!(plans, ["plan A"]);
