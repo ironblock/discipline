@@ -24,6 +24,8 @@
 //   **found** = value            emphasis, around the name
 //   **found:** value             emphasis, around the separator too
 //   Row 1 — found = value        the row named first
+//   row A — found = value        named by a letter
+//   A. found = value             a letter, as a number
 //   found = a see = b then = c   a row on one line
 //   Row 2:                       a row's heading, on a line of its own
 //   drop 3 — no longer needed    a drop with its reason
@@ -63,10 +65,12 @@ plan_first = { (!nl ~ ANY)+ }
 // a row's fields
 // ---------------------------------------------------------------------------
 
-// A field opens a line, after what may stand before it: a bullet or a
-// number, and the row's own name. Then the fields a row on one line writes
-// after the first.
-field_line = { hspace* ~ bullet? ~ row_mark? ~ field ~ inline* ~ line_end }
+// A field opens a line, after what may stand before it: a bullet, a number
+// or a letter, and the row's own name. Then the fields a row on one line
+// writes after the first.
+field_line = { hspace* ~ (bullet | letter)? ~ row_mark? ~ field ~ inline* ~ line_end }
+// `A.`, `b)`: a row's label, as a number's is. Before a field only.
+letter = _{ ASCII_ALPHA ~ ("." | ")") ~ hspace+ }
 
 field = { (through_separator | opened) ~ hspace* ~ value }
 // `**found:** value`, the emphasis closing after the separator. Tried first:
@@ -104,10 +108,11 @@ number = @{ ASCII_DIGIT+ }
 // A line that opens with the word: `NONE`, `None.`, `NONE — nothing new`.
 none_line = { hspace* ~ bullet? ~ mark? ~ ^"none" ~ !word ~ rest ~ line_end }
 
-// `Row 2`, `Row 2:`, `## Row 2 — the loader`: the heading of the row whose
-// fields follow, and never a wrapped line of the row above.
+// `Row 2`, `Row 2:`, `## Row 2 — the loader`, `Row B`: the heading of the
+// row whose fields follow, and never a wrapped line of the row above. The
+// row is named by a number, or by a capital letter standing alone.
 row_line = { hspace* ~ bullet? ~ heading? ~ row_mark ~ rest ~ line_end }
-row_mark = { mark? ~ ^"row" ~ mark? ~ hspace* ~ ASCII_DIGIT+ ~ mark? ~ hspace* ~ (":" | "." | ")" | dash)? ~ mark? ~ hspace* }
+row_mark = { mark? ~ ^"row" ~ mark? ~ hspace* ~ (ASCII_DIGIT+ | ASCII_ALPHA_UPPER ~ !ASCII_ALPHANUMERIC) ~ mark? ~ hspace* ~ (":" | "." | ")" | dash)? ~ mark? ~ hspace* }
 
 // ---------------------------------------------------------------------------
 // a code fence or a horizontal rule

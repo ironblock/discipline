@@ -574,6 +574,44 @@ mod tests {
         }
     }
 
+    /// A row's first line may open with a label before `found`: the row's
+    /// name with a number or a capital letter, a letter or a number with a
+    /// period or a bracket, or a bullet. The label is no part of what was
+    /// found; the row's name is its heading, as before.
+    #[test]
+    fn a_label_before_found_opens_the_row() {
+        for (label, heading) in [
+            ("row A —", Some("row A —")),
+            ("Row 1:", Some("Row 1:")),
+            ("**Row 1** —", Some("**Row 1** —")),
+            ("**Row B** —", Some("**Row B** —")),
+            ("A.", None),
+            ("b)", None),
+            ("1)", None),
+            ("-", None),
+        ] {
+            let read = rows(&format!("{label} found = a\nsee = b\nthen = c\n"));
+            let [row] = read.as_slice() else {
+                panic!("{label:?}: {read:?}");
+            };
+            assert_eq!(
+                (
+                    row.heading.as_deref(),
+                    row.found.as_str(),
+                    row.see.as_deref(),
+                    row.then.as_deref()
+                ),
+                (heading, "a", Some("b"), Some("c")),
+                "{label:?}"
+            );
+        }
+        // A capital alone, as a word in a sentence, names no row.
+        assert_eq!(
+            parse("Row A is the loader.\n").expect("an answer").parts,
+            [Part::Text("Row A is the loader.".to_owned())]
+        );
+    }
+
     /// What a value says is the value: its own emphasis and backticks stay,
     /// and a colon inside it opens no field.
     #[test]
