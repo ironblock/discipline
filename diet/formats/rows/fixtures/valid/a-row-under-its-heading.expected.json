@@ -1,0 +1,23 @@
+{
+  "parts": [
+    {
+      "row": {
+        "found": "the worker count is 4",
+        "heading": "Row 1:",
+        "see": "none",
+        "then": "keep 4"
+      }
+    },
+    {
+      "row": {
+        "found": "the queue is bounded at 64",
+        "heading": "**Row** 2 —",
+        "see": "grep -n bound src/queue.rs",
+        "then": "size the buffer to match"
+      }
+    },
+    {
+      "text": "Row 3 — nothing else is new."
+    }
+  ]
+}

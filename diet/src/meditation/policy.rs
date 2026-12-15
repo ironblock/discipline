@@ -54,7 +54,7 @@ levers! {
     /// every trunk request a served session that keeps working memory and knows
     /// its window refills the trunk when the prompt would leave less than the
     /// [`native_reserve`] of the window -- plus, with interview forks on, a
-    /// fork's room (#931).
+    /// fork's room (#931), or with [`MEDITATION_INTERVIEW`] on its fork's.
     pub MEDITATION_WINDOW = "meditation_window";
 
     /// A meditation's audit (#504): `"on"` (or `true`) puts the dogma's pinned audit
@@ -76,6 +76,31 @@ levers! {
     /// another chunk's note, so there they run one at a time
     /// ([`Served::audit_concurrency`]).
     pub MEDITATION_AUDIT_CONCURRENCY = "meditation_audit_concurrency";
+
+    /// A meditation's interview: `"on"` (or `true`) has a meditation ask the
+    /// model, before it rebuilds the context, for what so far stands only in
+    /// its own thinking, and keep the answer. Off by default.
+    ///
+    /// The ask is one fork on the conversation as it stands, waited for: the
+    /// dogma's pinned `MEDITATION_INTERVIEW`, or over rows already kept
+    /// `MEDITATION_INTERVIEW_KEPT`. It is sent before a meditation made
+    /// under a turn, at a step's boundary (the window's, or a phase move the
+    /// model accepted); before the window's meditation due at a turn's first
+    /// request, as the user's message arrives; and before any meditation
+    /// made between turns, when the latest turn settled `final` and no
+    /// meditation has rebuilt the context since. Not before the meditation
+    /// of the retry after an overflow. Once it is asked, the meditation is
+    /// made, whatever the answer did to the window's line. Its answer is
+    /// read by the `rows` format and folded into working memory
+    /// ([`super::rows`]), and the rebuilt context opens with one sentence
+    /// saying whose record it is. With it on, an empty working memory stops
+    /// no meditation that asks first; one that asks nothing keeps the rule.
+    /// It asks nothing under [`MEDITATION_CARRY`] `native_summary`, which
+    /// carries no working memory.
+    ///
+    /// It exists because a rebuilt context carries what working memory
+    /// holds, and what the model decided only in its thinking is not there.
+    pub MEDITATION_INTERVIEW = "meditation_interview";
 
     /// A meditation's pre-warm (#504): `"on"` (or `true`) sends the refilled trunk
     /// once, with an output cap of one, so the next ask finds it cached; off by
@@ -395,6 +420,8 @@ impl Meditating {
 /// returns the session to awaiting, a cadence of operator turns since the
 /// last meditation, or the trunk reaching a token count. The operator's own
 /// declaration is not here: it is a command, always available.
+// Each flag is one of the regimen's own on-or-off keys, as it wrote it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Served {
     /// A meditation once this many operator turns have settled since the last.
@@ -420,6 +447,9 @@ pub struct Served {
     /// Whether a meditation puts the dogma's audit ask to the model before its
     /// refill ([`MEDITATION_AUDIT`], #504).
     pub audit: bool,
+    /// Whether a meditation asks the model, before it rebuilds the context,
+    /// for what stands only in its thinking ([`MEDITATION_INTERVIEW`]).
+    pub interview: bool,
     /// Whether a meditation sends its refilled trunk once to warm the cache
     /// ([`MEDITATION_WARM`], #504).
     pub warm: bool,
@@ -438,6 +468,15 @@ pub struct Served {
 }
 
 impl Served {
+    /// Whether a meditation asks its interview before it rebuilds the
+    /// context ([`MEDITATION_INTERVIEW`]): the key on, and the rebuilt
+    /// context carrying working memory's render, where the answer is kept.
+    /// A native summary (#936) carries none of it, so nothing is asked.
+    #[must_use]
+    pub fn asks_first(&self) -> bool {
+        self.interview && self.carry == crate::formats::log::MeditationCarry::Render
+    }
+
     /// The notes one audit fork asks over: the regimen's, else
     /// [`AUDIT_CHUNK_NOTES_DEFAULT`].
     #[must_use]
@@ -555,6 +594,7 @@ impl Served {
                 MEDITATION_EVERY_TURNS,
                 MEDITATION_AT_CONTEXT_FRACTION,
                 MEDITATION_AUDIT,
+                MEDITATION_INTERVIEW,
                 MEDITATION_WARM,
                 MEDITATION_CARRY,
                 MEDITATION_WINDOW,
@@ -603,6 +643,7 @@ impl Served {
                 _ => None,
             },
             audit_concurrency: audit_concurrency_declared(regimen)?,
+            interview: on(regimen, MEDITATION_INTERVIEW),
             warm: on(regimen, MEDITATION_WARM),
             meditating: if never {
                 Meditating::Never
@@ -779,6 +820,7 @@ mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -797,6 +839,7 @@ mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -825,6 +868,26 @@ mod tests {
         assert!(served("phases = [\"plan\", \"build\"]\n", None).is_ok());
     }
 
+    /// A meditation's interview is on as `"on"` or `true`, and off by
+    /// absence or any other word, as the audit and the pre-warm are read.
+    #[test]
+    fn the_interview_is_on_or_off() {
+        let interview = |text: &str| served(text, None).map(|read| read.interview);
+        assert_eq!(interview(""), Ok(false));
+        assert_eq!(interview("meditation_interview = \"on\"\n"), Ok(true));
+        assert_eq!(interview("meditation_interview = true\n"), Ok(true));
+        assert_eq!(interview("meditation_interview = \"off\"\n"), Ok(false));
+        assert_eq!(interview("meditation_interview = false\n"), Ok(false));
+        // It asks where the render is carried, which is where its answer is kept.
+        let asks = |text: &str| served(text, None).map(|read| read.asks_first());
+        assert_eq!(asks("meditation_interview = \"on\"\n"), Ok(true));
+        assert_eq!(
+            asks("meditation_interview = \"on\"\nmeditation_carry = \"native_summary\"\n"),
+            Ok(false)
+        );
+        assert_eq!(asks(""), Ok(false));
+    }
+
     #[test]
     fn the_budget_outranks_the_cadence_and_each_fires_only_when_reached() {
         let policy = Served {
@@ -837,6 +900,7 @@ mod tests {
             carry: crate::formats::log::MeditationCarry::Render,
             render_budget: None,
             meditating: Meditating::WithTheWindow,
+            interview: false,
             warm: false,
             audit: false,
             audit_chunk_notes: None,
@@ -865,6 +929,7 @@ mod tests {
             "meditation_every_turns = 3",
             "meditation_at_context_fraction = 0.5",
             "meditation_audit = \"on\"",
+            "meditation_interview = \"on\"",
             "meditation_warm = \"on\"",
             "meditation_carry = \"native_summary\"",
             "meditation_window = \"on\"",

@@ -1,0 +1,16 @@
+{
+  "parts": [
+    {
+      "row": {
+        "found": "the port is 8080, set in server.toml",
+        "see": "cat server.toml",
+        "then": "use 8080 in the client"
+      }
+    },
+    {
+      "drop": 2,
+      "line": "drop 2 — the old port no longer applies"
+    }
+  ],
+  "plan": "point the client at 8080"
+}

@@ -751,6 +751,11 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
             "meditation_audit_chunk".to_owned(),
             meditation_audit_chunk_lever(regimen),
         ),
+        // A meditation's interview before it rebuilds the context.
+        (
+            crate::meditation::policy::MEDITATION_INTERVIEW.to_owned(),
+            meditation_work_lever(regimen, crate::meditation::policy::MEDITATION_INTERVIEW),
+        ),
         (
             "meditation_warm".to_owned(),
             meditation_work_lever(regimen, crate::meditation::policy::MEDITATION_WARM),
@@ -1247,7 +1252,8 @@ pub fn meditation_audit_concurrency_lever(
     }
 }
 
-/// A meditation's audit or pre-warm lever's word (#504): `on` or `off`.
+/// A meditation's audit, interview or pre-warm lever's word (#504): `on` or
+/// `off`.
 fn meditation_work_lever(regimen: &Regimen, key: &str) -> String {
     let on = match regimen.get(key) {
         Some(regimen::Value::Boolean(on)) => *on,
@@ -1524,6 +1530,18 @@ mod tests {
             format!("on:t2:{}", crate::dogma::audits::T2.digest())
         );
         assert_eq!(lever("capture_modality = \"tools\"\n"), "off");
+    }
+
+    /// The start line says whether a meditation asks its interview first.
+    #[test]
+    fn the_meditation_interview_lever_is_on_or_off() {
+        let lever = |text: &str| {
+            serve_levers(&regimen::parse(text).expect("a regimen"), (64, "default"))
+                ["meditation_interview"]
+                .clone()
+        };
+        assert_eq!(lever(""), "off");
+        assert_eq!(lever("meditation_interview = \"on\"\n"), "on");
     }
 
     /// #787: the phase graph lever names the library and the starting phase

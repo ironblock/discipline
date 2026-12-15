@@ -70,6 +70,7 @@ pub mod outputs;
 pub mod phase;
 pub mod policy;
 pub mod render;
+pub mod rows;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

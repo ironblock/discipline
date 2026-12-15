@@ -83,12 +83,15 @@ pub const TIER_CHARS: usize = 80;
 /// the goal and the constraints, by the fold's `<kind>: ` prefix.
 const BRIEF: &[&str] = &["goal: ", "constraint: "];
 
-/// The entries the render shows, in id order: every live one, and every
-/// voided one a refutation voided (#878), which stays as what was believed.
+/// The entries the working set shows, in id order: every live one but the
+/// rows and the plan a meditation's interview keeps, which are written after
+/// it ([`super::rows::section`]); and every voided one a refutation voided
+/// (#878), which stays as what was believed.
 fn shown(object: &WorkingObject) -> impl Iterator<Item = &crate::object::Entry> {
-    object
-        .entries()
-        .filter(|entry| entry.state.is_live() || entry.refuted.is_some())
+    object.entries().filter(|entry| {
+        let kept = super::rows::is_row(object, entry) || super::rows::is_plan(object, entry);
+        (entry.state.is_live() && !kept) || entry.refuted.is_some()
+    })
 }
 
 /// What `entry`'s line says: its content; or, refuted (#878), the claim as it
@@ -135,15 +138,19 @@ pub fn flagged(note: &str) -> String {
 /// render whole; every other entry is kept whole newest first -- newest by
 /// its latest patch, the greatest of its provenances -- until the next would
 /// pass the budget, and that one and every older one is tiered or elided in
-/// place, with one line after the working set counting them.
+/// place, with one line after the working set counting them. The rows and
+/// the plan a meditation's interview keeps are written after that, as
+/// written: they count toward the budget and are never reduced.
 #[must_use]
 pub fn rendered(object: &WorkingObject, phase: Option<&str>, budget: Option<Budget>) -> Rendered {
     rendered_marked(object, phase, budget, &Marks::new())
 }
 
 /// [`rendered`], each entry in `marks` carrying its marker after its line
-/// (#150) -- whole, tiered or elided. With no mark, [`rendered`]'s bytes.
+/// (#150) -- whole, tiered or elided -- or, for a row or the plan, after its
+/// text ([`super::rows::section`]). With no mark, [`rendered`]'s bytes.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn rendered_marked(
     object: &WorkingObject,
     phase: Option<&str>,
@@ -165,6 +172,7 @@ pub fn rendered_marked(
         )
     };
     let over = budget.map_or(OverBudget::Tier, |budget| budget.over);
+    let kept = super::rows::section(object, marks);
     // The render with `reduced` shortened or elided, and how many were.
     let compose = |reduced: &std::collections::BTreeSet<&crate::object::EntryId>| {
         let mut out = head.clone();
@@ -201,6 +209,7 @@ pub fn rendered_marked(
             };
             let _ = writeln!(out, "{count} older entries {what}");
         }
+        out.push_str(&kept);
         (out, count)
     };
     let Some(budget) = budget else {
@@ -235,6 +244,7 @@ pub fn rendered_marked(
     // exactly, and reduced it.
     let chars = |text: &str| text.chars().count() as u64;
     let mut spent = chars(&head)
+        + chars(&kept)
         + shown(object)
             .filter(|entry| brief(entry))
             .map(|entry| chars(&line(entry, &said(entry))))
