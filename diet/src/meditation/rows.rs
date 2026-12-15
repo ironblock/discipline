@@ -28,6 +28,7 @@ use std::fmt::Write as _;
 
 use crate::dogma::{FillError, Hole, Template};
 use crate::formats::rows::{Answer, Part, Row};
+use crate::meditation::render::Marks;
 use crate::object::{Applied, Entry, EntryId, Patch, Provenance, WorkingObject};
 
 // Rows and the plan are told from every other entry by the prefix of the id
@@ -126,6 +127,12 @@ pub fn plan(object: &WorkingObject) -> Option<&Entry> {
 /// under its number, from 1, oldest first.
 #[must_use]
 pub fn numbered(object: &WorkingObject) -> String {
+    numbered_marked(object, &Marks::new())
+}
+
+/// [`numbered`], each row in `marks` carrying its marker after its text, as
+/// a working-set line does (#150).
+fn numbered_marked(object: &WorkingObject, marks: &Marks) -> String {
     let mut out = String::new();
     for (n, row) in (1..).zip(rows(object)) {
         for (at, line) in row.content.split('\n').enumerate() {
@@ -138,6 +145,7 @@ pub fn numbered(object: &WorkingObject) -> String {
                 write!(out, "   {line}")
             };
         }
+        out.push_str(marks.get(&row.id).map_or("", String::as_str));
     }
     out
 }
@@ -364,16 +372,19 @@ fn past_the_bound(object: &WorkingObject, newest: &[EntryId]) -> Vec<EntryId> {
 
 /// What the render writes after the working set: the live rows of `object`
 /// under [`ROWS_SENTENCE`], then its plan under [`PLAN_SENTENCE`], each as
-/// written and each after a blank line. Empty when it holds neither.
+/// written and each after a blank line, a row or the plan in `marks`
+/// carrying the operator's marker after its text (#150). Empty when it
+/// holds neither.
 #[must_use]
-pub fn section(object: &WorkingObject) -> String {
+pub fn section(object: &WorkingObject, marks: &Marks) -> String {
     let mut out = String::new();
-    let rows = numbered(object);
+    let rows = numbered_marked(object, marks);
     if !rows.is_empty() {
         let _ = write!(out, "\n{ROWS_SENTENCE}\n{rows}\n");
     }
     if let Some(plan) = plan(object) {
-        let _ = write!(out, "\n{PLAN_SENTENCE}\n{}\n", plan.content);
+        let mark = marks.get(&plan.id).map_or("", String::as_str);
+        let _ = write!(out, "\n{PLAN_SENTENCE}\n{}{mark}\n", plan.content);
     }
     out
 }
@@ -901,6 +912,48 @@ mod tests {
         );
         assert_eq!(tight.reduced, 1);
         assert!(!tight.fits);
+    }
+
+    /// The operator's markers (#150) ride on a row and on the plan as on a
+    /// working-set line: after the entry's text. The ask shows the rows
+    /// without them.
+    #[test]
+    fn the_operators_markers_ride_on_rows_and_the_plan() {
+        use crate::meditation::render::{EDITED, Marks, flagged, rendered_marked};
+        let mut object = object();
+        answered(
+            &mut object,
+            10,
+            "found = one\n\nfound = two\n\nPLAN\n1. first\n2. second\n",
+        );
+        let marks: Marks = [
+            (
+                EntryId::new("row-00000002").expect("an id"),
+                flagged("check it"),
+            ),
+            (
+                EntryId::new("plan-00000001").expect("an id"),
+                EDITED.to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let text = rendered_marked(&object, None, None, &marks).text;
+        assert!(
+            text.contains(
+                "1. found = one\n   see = none\n   then = none\n\
+                 2. found = two\n   see = none\n   then = none [flagged: check it]\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "Your plan as you last wrote it:\n1. first\n2. second [edited by the user]\n"
+            ),
+            "{text}"
+        );
+        let (_, asked, _) = ask(&object).expect("an ask");
+        assert!(!asked.contains("[flagged"), "{asked}");
     }
 
     /// The sentence names only the parts the summary holds.

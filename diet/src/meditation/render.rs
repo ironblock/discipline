@@ -147,7 +147,8 @@ pub fn rendered(object: &WorkingObject, phase: Option<&str>, budget: Option<Budg
 }
 
 /// [`rendered`], each entry in `marks` carrying its marker after its line
-/// (#150) -- whole, tiered or elided. With no mark, [`rendered`]'s bytes.
+/// (#150) -- whole, tiered or elided -- or, for a row or the plan, after its
+/// text ([`super::rows::section`]). With no mark, [`rendered`]'s bytes.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn rendered_marked(
@@ -171,7 +172,7 @@ pub fn rendered_marked(
         )
     };
     let over = budget.map_or(OverBudget::Tier, |budget| budget.over);
-    let kept = super::rows::section(object);
+    let kept = super::rows::section(object, marks);
     // The render with `reduced` shortened or elided, and how many were.
     let compose = |reduced: &std::collections::BTreeSet<&crate::object::EntryId>| {
         let mut out = head.clone();
