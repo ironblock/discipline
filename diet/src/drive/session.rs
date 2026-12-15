@@ -4444,8 +4444,8 @@ impl<S: Streaming + 'static> Session<S> {
         });
         // The interview a window meditation due before the first request
         // asks first is cut as the message arrives too, and waited for.
-        let arrival =
-            arrival.or_else(|| interview_on_arrival(&self.shared, &mut state, (turn, seq), &shape));
+        let arrival = arrival
+            .or_else(|| interview_on_arrival(&self.shared, &mut state, (turn, seq), &mut shape));
         // Pushed here, under the lock that admits the ask, and never on the
         // turn's thread: a thread that cannot start still settles with a
         // `request.failed` that cites a request that exists (#117, R2c
@@ -9062,7 +9062,7 @@ fn after_on_arrival<S>(
     shared: &Shared<S>,
     state: &mut State,
     forked: &Fired,
-    shape: &RequestShape,
+    shape: &mut RequestShape,
 ) -> Option<Fired> {
     let asked = state
         .log
@@ -15387,17 +15387,26 @@ fn asked_on_arrival(log: &[Logged], turn: u32) -> bool {
 /// asks before it rebuilds the context: cut as the user's message, logged
 /// at `asked`, arrives -- the conversation and the message, as `shape`
 /// holds them -- and the turn's first request waits for it, as it waits for
-/// a refutation's (#904). `None` where no meditation is due on `shape`, the
-/// session's stop has come, or the regimen asks for no interview.
+/// a refutation's (#904). The operator's wraps waiting for that request
+/// (#1030) are applied to `shape` first, so the interview is decided and
+/// cut on the conversation the request carries. `None` where no meditation
+/// is due on `shape`, the session's stop has come, or the regimen asks for
+/// no interview.
 fn interview_on_arrival<S>(
     shared: &Shared<S>,
     state: &mut State,
     (turn, asked): (u32, u64),
-    shape: &RequestShape,
+    shape: &mut RequestShape,
 ) -> Option<Fired> {
-    if state.stop_due() {
+    if state.stop_due()
+        || !state
+            .interview
+            .as_ref()
+            .is_some_and(|interview| interview.meditations.asks_first())
+    {
         return None;
     }
+    apply_wraps(state, shape, None, turn);
     window_split(&shared.template, state, shape, false)?;
     let firing = interview_firing(state, crate::meditation::Reason::Window)?;
     fire_on(
@@ -35607,6 +35616,49 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "turn two", two_settled);
         assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// At a turn's first request the operator's pending wraps (#1030) are
+    /// applied before its interview is decided, so the decision, the fork
+    /// and the request see one conversation: here a wrap clears a result
+    /// that held the prompt past the window's line, and nothing is asked
+    /// and nothing rebuilt.
+    #[test]
+    fn a_wrap_is_applied_before_the_interview_on_arrival_is_decided() {
+        let tree = scratch("interview-after-a-wrap");
+        std::fs::write(tree.join("big.txt"), "x".repeat(40_000)).expect("a file");
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        let session = Session::open_with(
+            Canned::new(vec![
+                vec![bash("call-1", "cat big.txt")],
+                vec![Step::Delta("Read it.".to_owned()), measured(70_000)],
+                deltas(&["Next."]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        );
+        session.ask("look", None).expect("accepted");
+        let log = wait_until(&session, "turn one", settled);
+        let called = seq_of(&log, |event| matches!(event, Event::ToolCalled(_)));
+        session.wrap_without_span(called).expect("wrapped");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
     }
