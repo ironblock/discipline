@@ -10,8 +10,11 @@
 //! * **A row** is three lines -- what was found or decided, the command
 //!   that shows it again, what is meant to be done about it -- kept as one
 //!   entry, as written. At most [`MAX_ROWS`] are live; past that the oldest
-//!   retires. `drop N` retires the row the ask showed as `N`.
-//! * **The plan** is one entry, and a plan written later replaces it.
+//!   retires. `drop N` retires the row the ask showed as `N`. A row written
+//!   again while it is live stays one row; written again after it was
+//!   retired, it is kept again.
+//! * **The plan** is one entry, and a plan written later replaces it, in
+//!   whatever words: an earlier plan's too.
 //!
 //! The render writes them after the working set ([`section`]), in the lines
 //! the ask shows them in ([`numbered`]), and a rebuilt context opens with
@@ -25,7 +28,7 @@ use std::fmt::Write as _;
 
 use crate::dogma::{FillError, Hole, Template};
 use crate::formats::rows::{Answer, Part, Row};
-use crate::object::{Entry, EntryId, Patch, Provenance, WorkingObject};
+use crate::object::{Applied, Entry, EntryId, Patch, Provenance, WorkingObject};
 
 // Rows and the plan are told from every other entry by the prefix of their
 // id, and by nothing else: an entry has no kind of its own to say it by.
@@ -132,8 +135,8 @@ pub enum Unwritten {
     None,
     /// A drop naming no row the ask showed, or one no longer live.
     NoSuchRow,
-    /// A row or a plan working memory would not take: its words are those
-    /// of an entry that is no longer live.
+    /// A row or a plan working memory would not take: a plan in the words
+    /// of a live entry that is not the plan.
     Refused,
 }
 
@@ -198,8 +201,9 @@ fn lines_of(row: &Row) -> String {
 /// under the next [`ROW_PREFIX`] id; the plan is added under the next
 /// [`PLAN_PREFIX`] id, superseding the live plan when there is one and left
 /// alone when it says the same; and, with more than [`MAX_ROWS`] rows then
-/// live, the oldest retire. A patch working memory would refuse is left out
-/// and named in [`Folded::unwritten`], so the rest still apply.
+/// live, the oldest retire, a row this answer wrote or said again counting
+/// as newer than every row it did not. A patch working memory would refuse
+/// is left out and named in [`Folded::unwritten`], so the rest still apply.
 #[must_use]
 pub fn folded(
     object: &WorkingObject,
@@ -245,6 +249,9 @@ pub fn folded(
         Part::Row(row) => Some(row),
         _ => None,
     });
+    // The rows this answer wrote, or said again while they were live, by
+    // the entry that holds each, in the order said.
+    let mut newest: Vec<EntryId> = Vec::new();
     for row in written {
         let content = lines_of(row);
         let added = next_id(&staged, ROW_PREFIX).map(|id| Patch::Add {
@@ -252,8 +259,17 @@ pub fn folded(
             content: content.clone(),
             provenance: at(&patches),
         });
-        match added {
-            Some(patch) if staged.apply(&patch).is_ok() => patches.push(patch),
+        let held = added.as_ref().and_then(|patch| match staged.apply(patch) {
+            Ok(Applied::Created(id) | Applied::Deduped(id) | Applied::Unchanged(id)) => Some(id),
+            _ => None,
+        });
+        match (added, held) {
+            (Some(patch), Some(id)) => {
+                if !newest.contains(&id) {
+                    newest.push(id);
+                }
+                patches.push(patch);
+            }
             _ => unwritten.push((Unwritten::Refused, content)),
         }
     }
@@ -282,10 +298,9 @@ pub fn folded(
             _ => unwritten.push((Unwritten::Refused, content)),
         }
     }
-    let live: Vec<EntryId> = rows(&staged).map(|row| row.id.clone()).collect();
-    for target in live.iter().take(live.len().saturating_sub(MAX_ROWS)) {
+    for target in past_the_bound(&staged, &newest) {
         let patch = Patch::Retire {
-            target: target.clone(),
+            target,
             provenance: at(&patches),
         };
         if staged.apply(&patch).is_ok() {
@@ -293,6 +308,21 @@ pub fn folded(
         }
     }
     Folded { patches, unwritten }
+}
+
+/// The live rows of `object` past [`MAX_ROWS`], the oldest first: what the
+/// bound retires. A row in `newest`, one the answer wrote or said again, is
+/// newer than every row not in it, so the bound reaches one only when the
+/// answer itself holds more rows than the bound.
+fn past_the_bound(object: &WorkingObject, newest: &[EntryId]) -> Vec<EntryId> {
+    let live: Vec<EntryId> = rows(object).map(|row| row.id.clone()).collect();
+    let past = live.len().saturating_sub(MAX_ROWS);
+    live.iter()
+        .filter(|id| !newest.contains(id))
+        .chain(newest.iter().filter(|id| live.contains(id)))
+        .take(past)
+        .cloned()
+        .collect()
 }
 
 /// What the render writes after the working set: the live rows of `object`
@@ -520,28 +550,97 @@ mod tests {
         assert_eq!(found, written);
     }
 
-    /// A row whose words are those of a row no longer live is one working
-    /// memory would refuse: it is left out and named, and the answer's
-    /// other rows are still kept.
+    /// A plan written again in the words of an earlier one is the plan
+    /// last written: it is shown, and the plan it replaced is not.
     #[test]
-    fn a_row_working_memory_would_refuse_is_left_out_and_named() {
+    fn a_plan_said_again_after_another_is_the_plan() {
         let mut object = object();
-        answered(&mut object, 10, "found = the port is 8080\n");
-        answered(&mut object, 20, "drop 1\n");
+        answered(&mut object, 10, "NONE\n\nPLAN\nplan A\n");
+        answered(&mut object, 20, "NONE\n\nPLAN\nplan B\n");
+        let folded = answered(&mut object, 30, "NONE\n\nPLAN\nplan A\n");
+        assert_eq!(folded.unwritten, [(Unwritten::None, "NONE".to_owned())]);
+        assert_eq!(
+            super::plan(&object).map(|plan| plan.content.as_str()),
+            Some("plan A")
+        );
+        let plans: Vec<&str> = object
+            .live()
+            .filter(|entry| super::is_plan(entry))
+            .map(|entry| entry.content.as_str())
+            .collect();
+        assert_eq!(plans, ["plan A"]);
+        // Two entries now hold its words, and a dump carries both.
+        let read =
+            WorkingObject::from_dump(object.regime().clone(), &object.dump()).expect("it reads");
+        assert_eq!(read, object);
+    }
+
+    /// A row said again after it was retired, by `drop N` or by the bound,
+    /// is kept again, as the newest row; the answer's other rows are kept
+    /// beside it.
+    #[test]
+    fn a_row_said_again_after_it_was_retired_is_kept_again() {
+        let first_lines = |object: &WorkingObject| -> Vec<String> {
+            rows(object)
+                .filter_map(|row| row.content.lines().next())
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut dropped = object();
+        answered(&mut dropped, 10, "found = the port is 8080\n");
+        answered(&mut dropped, 20, "drop 1\n");
         let folded = answered(
-            &mut object,
+            &mut dropped,
             30,
             "found = the port is 8080\n\nfound = the host is local\n",
         );
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
         assert_eq!(
-            folded.unwritten,
-            [(
-                Unwritten::Refused,
-                "found = the port is 8080\nsee = none\nthen = none".to_owned()
-            )]
+            first_lines(&dropped),
+            ["found = the port is 8080", "found = the host is local"]
         );
-        let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
-        assert_eq!(shown, ["row-00000002"]);
+        let read =
+            WorkingObject::from_dump(dropped.regime().clone(), &dropped.dump()).expect("it reads");
+        assert_eq!(read, dropped);
+        // Retired by the bound, then said again.
+        let mut bounded = object();
+        for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
+            answered(&mut bounded, fork, &five_rows(about));
+        }
+        let folded = answered(&mut bounded, 40, "found = a 1\nsee = none\nthen = go on\n");
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let found = first_lines(&bounded);
+        assert_eq!(found.len(), MAX_ROWS);
+        assert_eq!(found.last().map(String::as_str), Some("found = a 1"));
+    }
+
+    /// A row said again while it is live stays one row, and the bound
+    /// does not retire it in the fold that said it: a row the answer wrote
+    /// counts as newer than every row it did not.
+    #[test]
+    fn a_row_said_again_while_live_is_one_row_the_bound_leaves() {
+        let mut object = object();
+        for (fork, about) in [(10, "a"), (20, "b")] {
+            answered(&mut object, fork, &five_rows(about));
+        }
+        answered(&mut object, 30, "found = c 1\n\nfound = c 2\n");
+        let folded = answered(
+            &mut object,
+            40,
+            "found = a 1\nsee = none\nthen = go on\n\nfound = d 1\n",
+        );
+        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let found: Vec<&str> = rows(&object)
+            .filter_map(|row| row.content.lines().next())
+            .collect();
+        assert_eq!(found.len(), MAX_ROWS);
+        assert_eq!(
+            found.iter().filter(|line| **line == "found = a 1").count(),
+            1,
+            "{found:?}"
+        );
+        assert!(!found.contains(&"found = a 2"), "{found:?}");
+        assert_eq!(found.last(), Some(&"found = d 1"));
     }
 
     /// A session carried from another (`serve --carry`) starts its log
