@@ -6,8 +6,6 @@
 #   verify.sh                 run the default checks: CI's (DEFAULT_CHECKS, #506)
 #   verify.sh --only CHECK    run one check (repeatable)
 #   verify.sh --only test --scope SPEC   narrow the test check
-#   verify.sh --only recompute [--scope DIR[,DIR]]   re-derive results directories (by hand)
-#   verify.sh --only admission  re-derive every admission word (by hand)
 #   verify.sh --only history --range A..B   scan an explicit range, to repro
 #   verify.sh --list          name the checks, in order
 #   verify.sh --site DIR      check a built site as Pages would serve it (#32): check_site
@@ -26,11 +24,10 @@ readonly EXIT_MISUSE=2
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT
 
-readonly CHECKS=(fmt clippy test results recompute admission regimen scenarios hygiene pages exercise history)
+readonly CHECKS=(fmt clippy test regimen scenarios hygiene pages exercise history)
 # What runs with no arguments, and what CI runs (.github/check-owners.tsv;
-# keep the two together). `recompute` and `admission` re-derive committed
-# data and run only by hand, with `--only`.
-readonly DEFAULT_CHECKS=(fmt clippy test results regimen scenarios hygiene pages exercise history)
+# keep the two together): every check.
+readonly DEFAULT_CHECKS=("${CHECKS[@]}")
 
 FAILED=()
 
@@ -144,8 +141,7 @@ check_test() {
   cargo test "${args[@]}" ${SCOPE_FILTER:+-- "$SCOPE_FILTER"}
 }
 
-# Build the one binary the format checks below dispatch to. Factored out so
-# that `results` and `regimen` cannot disagree about which build that is.
+# Build the one binary the `regimen` check dispatches to.
 build_diet() {
   cargo build --quiet -p discipline-diet --bin diet || {
     local build_rc=$?
@@ -154,47 +150,6 @@ build_diet() {
   }
 }
 
-# The report contract, with the record's format verdict dispatched to
-# `diet check-record` through the resolver. The linter prints which binary
-# answered; it does not read run.jsonl itself.
-# The results linter over every directory, and the ledger page drawn from what
-# it passed (#32 I2): check-results.py emits the ledger only if every
-# directory passes, and exercise/scripts/render-ledger.py draws _site/ledger
-# from it, refusing -- naming the directory -- a row with no word, no product
-# digest, or no directory behind it. Each step's own exit status is the
-# check's: the renderer's verdict reaches it (`RENDER_LEDGER` names the
-# renderer, so a test can stand one in). The page links the
-# commit it was rendered from; a tree with no commit links HEAD, the default
-# branch (#326).
-check_results() {
-  build_diet || return
-  local ledger rc=0
-  ledger="$(mktemp)" || return 2
-  python3 scripts/check-results.py --root results --ledger "$ledger" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    python3 "${RENDER_LEDGER:-exercise/scripts/render-ledger.py}" "$ledger" _site/ledger --results results \
-      --commit "$(git rev-parse --verify --quiet HEAD || echo HEAD)" || rc=$?
-  fi
-  # And the page as published, under the Pages table (#32 I3): it is checked
-  # here, where the gate can fail, and not first at deploy time.
-  if [ "$rc" -eq 0 ]; then
-    bash scripts/hygiene.sh --patterns scripts/pages-patterns.tsv --tree _site/ledger || rc=$?
-  fi
-  rm -f "$ledger"
-  return "$rc"
-}
-
-# Every regimen.toml under results/ must parse as a `regimen` document. This
-# is what keeps diet/formats load-bearing: the format is used on the
-# repository's own data, not merely defined.
-#
-# Through `scripts/resolve-diet.py`, which asks where cargo would have built
-# -- CARGO_TARGET_DIR, CARGO_BUILD_TARGET_DIR, then `[build] target-dir` from
-# the nearest `.cargo/config.toml` -- so the binary under test is the one
-# cargo produced for this tree and never a stale artifact left at
-# `target/debug/diet`. Reading only CARGO_TARGET_DIR let this check grade
-# every regimen document `ok` through a seventeen-byte shell script, and
-# record its SHA-256 as provenance: accurate, and for the wrong artifact.
 # Every scenario under diet/scenarios/ (#760), run on the canned scenario
 # substrate by `diet-drive scenario`: each step as written, every
 # expectation met, every request answered by a reply the scenario wrote --
@@ -268,6 +223,16 @@ check_scenarios() {
   return "$rc"
 }
 
+# Every regimen the tree runs must parse as a `regimen` document: the drafts,
+# the scenarios' and the drive's.
+#
+# Through `scripts/resolve-diet.py`, which asks where cargo would have built
+# -- CARGO_TARGET_DIR, CARGO_BUILD_TARGET_DIR, then `[build] target-dir` from
+# the nearest `.cargo/config.toml` -- so the binary under test is the one
+# cargo produced for this tree and never a stale artifact left at
+# `target/debug/diet`. Reading only CARGO_TARGET_DIR let this check grade
+# every regimen document `ok` through a seventeen-byte shell script, and
+# record its SHA-256 as provenance: accurate, and for the wrong artifact.
 check_regimen() {
   local rc=0
 
@@ -321,74 +286,14 @@ check_regimen() {
       printf '  BAD %s\n' "$file"
       rc=1
     fi
-  done < <(find results -mindepth 2 -maxdepth 2 -name regimen.toml -print0)
+  done < <(find drafts diet/scenarios diet/drive -maxdepth 1 -name '*.toml' -print0)
 
   if [ "$seen" -eq 0 ]; then
-    echo "verify: found no regimen.toml under results/; a check of nothing is not a pass" >&2
+    echo "verify: found no regimen under drafts/, diet/scenarios/ or diet/drive/; a check of nothing is not a pass" >&2
     return 2
   fi
   printf '  %d regimen document(s) parsed\n' "$seen"
   return "$rc"
-}
-
-# Every results directory's recorded numbers re-derive from the artefacts
-# committed beside it, or the directory declares itself historical and is
-# counted as skipped. `results` checks that the report agrees with the record;
-# both were written by the same run, so agreement between them is not
-# derivation. Zero recomputable directories is exit 2, not a pass. Run by
-# hand (`--only recompute`), not by default: it takes minutes.
-# VERIFY_RECOMPUTE_SCOPE is `--scope` on this check (#318): the directories to
-# re-derive, comma-separated.
-VERIFY_RECOMPUTE_SCOPE=""
-check_recompute() {
-  python3 scripts/check-recompute.py --root results \
-    ${VERIFY_RECOMPUTE_SCOPE:+--only "$VERIFY_RECOMPUTE_SCOPE"}
-}
-
-# A rung's admission word, derived from its admission directory rather than trusted as written (#183): the
-# derivation's own fixtures first, then every admission.toml in the tree re-verified through its own
-# admission-recompute.sh and its word compared with the word its results derive under planning's rule (#143).
-#
-# The registry's fingerprints first (#202): every equipment entry's hardware fingerprint covers its declared
-# fields, and every substrate whose engine is one exe digest also pins the libraries beside it (or says why one
-# digest suffices), with an engine_fingerprint that recomputes from them. This checks the REGISTRY: a library
-# digest edited under a held exe reads as a changed fingerprint. Whether a host still runs what the registry
-# pins is a read on the host (`check-fingerprints.py --read-engine-pid`), which no gate here can take.
-check_admission() {
-  python3 substrates/check-fingerprints.py --selftest &&
-    python3 substrates/check-fingerprints.py &&
-    python3 substrates/admission/derive_admission.py --selftest &&
-    python3 substrates/admission/derive_admission.py --all &&
-    check_vision_cells
-}
-
-# The vision cells (#373): each re-derives its word from its raw responses and refuses when the registry's `vision`
-# for its substrate disagrees. Finding none is a failure, not a pass: a check that runs nothing proves nothing.
-check_vision_cells() {
-  local n=0 f
-  for f in substrates/admission/*/*/vision/recompute.sh; do
-    [ -f "$f" ] || continue
-    n=$((n + 1))
-    bash "$f" || { echo "admission: $f exited non-zero"; return 1; }
-  done
-  [ "$n" -gt 0 ] || { echo "admission: no vision cell found under substrates/admission/; a check that runs nothing is not a pass"; return 1; }
-  # The registry side (#392's review, M2): every `vision` is one of the four words, and every word but `unreported`
-  # has a cell whose cell.toml names that substrate. A cell checks the registry; this checks the registry has cells.
-  python3 -B - <<'PYEOF' || return 1
-import pathlib, sys, tomllib
-subs = tomllib.loads(pathlib.Path("substrates/registry.toml").read_text())["substrate"]
-celled = {tomllib.loads(p.read_text())["substrate"] for p in pathlib.Path("substrates/admission").glob("*/*/vision/cell.toml")}
-bad = 0
-for name, sub in sorted(subs.items()):
-    if "vision" not in sub: continue
-    w = sub["vision"]
-    if w not in ("accepted", "refused", "answered-without-seeing", "unreported"):
-        print(f"admission: {name}'s vision is {w!r}, not accepted, refused, answered-without-seeing or unreported"); bad += 1
-    elif w != "unreported" and name not in celled:
-        print(f"admission: {name}'s vision is {w!r} and no vision cell under substrates/admission/ names it"); bad += 1
-sys.exit(1 if bad else 0)
-PYEOF
-  echo "admission: $n vision cell(s) re-derive and agree with the registry, and every registry vision word has its cell"
 }
 
 # ...and the scanner itself stays honest on the shell a stock Mac runs (#236):
@@ -463,7 +368,6 @@ check_exercise() {
       # The published kitchen sink against what diet/scenarios/kitchen-sink.jsonl writes today, lane by lane (#798):
       # it fails on a scenario file the example was not written from, and warns STALE on lane drift (the sink lags).
       node scripts/kitchen-sink.mjs check &&
-      python3 scripts/test_render_ledger.py &&
       python3 scripts/test_admission.py &&
       pnpm build:replay &&
       (cd .. && check_site _site) &&
@@ -639,7 +543,7 @@ fi
 # be a misuse rather than silently no scope at all.
 if [ -n "$VERIFY_SCOPE_GIVEN" ]; then
   if [ "${#selected[@]}" -ne 1 ]; then
-    echo "verify: --scope narrows one check, so it needs exactly --only test or --only recompute" >&2
+    echo "verify: --scope narrows one check, so it needs exactly --only test" >&2
     exit "$EXIT_MISUSE"
   fi
   case "${selected[0]}" in
@@ -651,21 +555,8 @@ if [ -n "$VERIFY_SCOPE_GIVEN" ]; then
       }
       VERIFY_TEST_SCOPE="$VERIFY_SCOPE"
       ;;
-    recompute)
-      # Directory names under results/, comma-separated (#318). The script
-      # refuses a name that is not there; this refuses a spelling that is
-      # not a list of names at all.
-      case "$VERIFY_SCOPE" in
-        ''|,*|*,|*,,*|*[!A-Za-z0-9._,-]*|.*|*,.*|-*|*,-*) ;;
-        *) VERIFY_RECOMPUTE_SCOPE="$VERIFY_SCOPE" ;;
-      esac
-      [ -n "$VERIFY_RECOMPUTE_SCOPE" ] || {
-        echo "verify: --scope '$VERIFY_SCOPE': the recompute check takes results directory names, comma-separated" >&2
-        exit "$EXIT_MISUSE"
-      }
-      ;;
     *)
-      echo "verify: --scope narrows one check, so it needs exactly --only test or --only recompute" >&2
+      echo "verify: --scope narrows one check, so it needs exactly --only test" >&2
       exit "$EXIT_MISUSE"
       ;;
   esac

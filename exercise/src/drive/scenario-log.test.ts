@@ -59,11 +59,11 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(INTERLEAVED, moved)).not.toEqual([]);
   });
 
-  it('leaves a gate’s latency out, a clock like t, and compares its decision (#862)', () => {
-    const gated = (lines: LogLine[], request: number, latency: number, score: string) =>
-      [...lines, { seq: 90, t: 90, kind: 'warrant.gated', request, outcome: 'decided', probe: 'gotcha', score, fired: true, latency_ms: latency }] as unknown as LogLine[];
-    expect(laneDiff(gated(TRUNK_ASK, 2, 2, '0.930000'), gated(INTERLEAVED, 11, 41, '0.930000'))).toEqual([]);
-    expect(laneDiff(gated(TRUNK_ASK, 2, 2, '0.930000'), gated(INTERLEAVED, 11, 2, '0.040000')).join('\n')).toMatch(/trunk.*warrant\.gated.*score/);
+  it('leaves a trunk wait’s length out, a clock like t, and compares what it waited at (#782)', () => {
+    const waited = (lines: LogLine[], wait: number, cap: number) =>
+      [...lines, { seq: 90, t: 90, kind: 'trunk.waited', turn: 1, forks: [], wait_ms: wait, window_cap: cap, cap }] as unknown as LogLine[];
+    expect(laneDiff(waited(TRUNK_ASK, 2, 100), waited(INTERLEAVED, 41, 100))).toEqual([]);
+    expect(laneDiff(waited(TRUNK_ASK, 2, 100), waited(INTERLEAVED, 2, 50)).join('\n')).toMatch(/session.*trunk\.waited.*cap/);
   });
 
   it('reads a trigger that names a line by its seq as that line’s lane and place', () => {

@@ -46,15 +46,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use super::call_hook::{CallHook, Finished, HookLever};
 use crate::formats::regimen::{self, Regimen};
 use crate::meditation::changed;
 
 pub mod block;
 
-/// The regimen key of the per-call changes lever (#1149).
-pub const CALL_CHANGES: &str = "call_changes";
+levers! {
+    /// Whether each `bash`, `edit` and `write` result ends with the files the
+    /// call changed (#1149): `on`, or `off`, the default. It exists because a
+    /// model patches its files from memory after a refill.
+    pub CALL_CHANGES = "call_changes";
+}
 
 /// Whether each `bash`, `edit` and `write` result says what the call changed
 /// (#1149): `on`, or `off`, the default.
@@ -70,6 +77,122 @@ pub fn call_changes(regimen: &Regimen) -> Result<bool, String> {
         Some(other) => Err(format!(
             "`{CALL_CHANGES}` is {other:?}: it is `on`, or `off`"
         )),
+    }
+}
+
+/// The lever as a call hook ([`super::call_hook`]).
+pub const HOOK: HookLever = HookLever {
+    key: CALL_CHANGES,
+    word,
+    hook,
+};
+
+/// The start row's word for the lever: `on` or `off`.
+fn word(regimen: &Regimen) -> Result<&'static str, String> {
+    call_changes(regimen).map(|on| if on { "on" } else { "off" })
+}
+
+/// The hook over `worktree`, when the regimen turns the lever on.
+fn hook(regimen: &Regimen, worktree: &Path) -> Result<Option<Box<dyn CallHook>>, String> {
+    Ok(call_changes(regimen)?.then(|| Box::new(Counting::new(worktree)) as Box<dyn CallHook>))
+}
+
+/// The lever at work: the worktree counted around each call, and the block
+/// of what the call changed put on its result.
+#[derive(Debug)]
+pub struct Counting {
+    worktree: PathBuf,
+    /// The worktree as last counted.
+    tree: Mutex<Tree>,
+    /// Whether the count just before the running call listed the worktree.
+    listed: AtomicBool,
+}
+
+impl Counting {
+    /// The hook over `worktree`, counted at its first call.
+    #[must_use]
+    pub fn new(worktree: &Path) -> Self {
+        Self {
+            worktree: worktree.to_path_buf(),
+            tree: Mutex::new(Tree::new(worktree)),
+            listed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl CallHook for Counting {
+    /// The worktree counted just before the call runs, so the call is
+    /// charged with what it changes.
+    fn before(&self) {
+        let listed = self
+            .tree
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .before()
+            .is_ok();
+        self.listed.store(listed, Ordering::SeqCst);
+    }
+
+    /// `shown` with the block of what the call changed in the worktree since
+    /// [`Self::before`]: the files and their lines, or none; a file an
+    /// `edit` or `write` wrote outside the working directory, as not
+    /// counted. Then those of them, and the file an `edit` or `write`
+    /// names, whose text the context does not show. The call's own
+    /// successful `write` or `edit` shows its file.
+    fn after(&self, finished: &Finished<'_>, shown: String) -> String {
+        use block::Block;
+        let entries = if self.listed.load(Ordering::SeqCst) {
+            self.tree
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .after()
+        } else {
+            Err(String::new())
+        };
+        let Ok(entries) = entries else {
+            return block::appended(&shown, &Block::Unlisted);
+        };
+        let keys = Keys::of(&self.worktree);
+        let mut seen = (finished.shown_files)();
+        let mut marked: Vec<PathBuf> = entries
+            .iter()
+            .filter_map(Entry::file)
+            .map(|file| keys.key(file))
+            .collect();
+        let mut outside = Vec::new();
+        if let Some((file, wrote)) = finished.named {
+            let key = keys.key(file);
+            // Outside the working directory, named as not counted when it was
+            // written; a failed one changed nothing.
+            if wrote {
+                seen.insert(key.clone());
+                if !keys.inside(&key) {
+                    outside.push(keys.named(&key));
+                }
+            }
+            marked.push(key);
+        }
+        let mut not_shown: Vec<String> = Vec::new();
+        for key in marked.iter().filter(|key| !seen.contains(*key)) {
+            let name = keys.named(key);
+            if !not_shown.contains(&name) {
+                not_shown.push(name);
+            }
+        }
+        block::appended(
+            &shown,
+            &Block::Counted {
+                entries: &entries,
+                outside: &outside,
+                not_shown: &not_shown,
+            },
+        )
+    }
+
+    /// A call still running says its changes were not counted, never that
+    /// it changed no file.
+    fn still_running(&self, shown: String) -> String {
+        block::appended(&shown, &block::Block::StillRunning)
     }
 }
 
@@ -431,7 +554,7 @@ fn read_same(at: &Path, meta: &Metadata) -> Option<Vec<u8>> {
 
 /// The worktree's files, relative to `root`: each repository's by its own
 /// rules, every other file but those under a `.git` directory.
-fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
+pub(super) fn listed(root: &Path) -> Result<BTreeSet<String>, String> {
     match git_listed(root) {
         Some(listed) => Ok(listed),
         None => walked(root),

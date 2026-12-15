@@ -6,31 +6,32 @@ import type { LogLine } from './log.ts';
 import { clockCarried } from './scenario-log.ts';
 
 /**
- * A gate's `latency_ms` is wall time on the machine that ran (#862), as `t` is: carried from the example a write
+ * A trunk wait's `wait_ms` is wall time on the machine that ran (#782), as `t` is: carried from the example a write
  * replaces, matched by lane and place as `scenario-log.ts` compares lines, so a rewrite changes only what the session
  * changed, and says so.
  */
 const START = { seq: 0, t: 0, kind: 'session.start', version: 8, opened: 1, model: 'm', head: [{ role: 'system', content: 's' }] };
-const gated = (seq: number, request: number, latency: number) => ({
+const waited = (seq: number, wait: number) => ({
   seq,
   t: seq,
-  kind: 'warrant.gated',
-  request,
-  outcome: 'decided',
-  probe: 'gotcha',
-  latency_ms: latency,
+  kind: 'trunk.waited',
+  turn: 1,
+  forks: [],
+  wait_ms: wait,
+  window_cap: 100,
+  cap: 100,
 });
 const run = (latencies: readonly number[], first = 1) =>
   [
     START,
     { seq: first, t: first, kind: 'ask', turn: 1, text: 'go' },
     { seq: first + 1, t: first + 1, kind: 'request', lane: 'trunk', turn: 1 },
-    gated(first + 2, first + 1, latencies[0]!),
+    waited(first + 2, latencies[0]!),
     { seq: first + 3, t: first + 3, kind: 'request', lane: 'trunk', turn: 1 },
-    gated(first + 4, first + 3, latencies[1]!),
+    waited(first + 4, latencies[1]!),
   ] as unknown as LogLine[];
 const latencies = (log: readonly LogLine[]) =>
-  (log as unknown as readonly { kind: string; latency_ms?: number }[]).filter((l) => l.kind === 'warrant.gated').map((l) => l.latency_ms);
+  (log as unknown as readonly { kind: string; wait_ms?: number }[]).filter((l) => l.kind === 'trunk.waited').map((l) => l.wait_ms);
 
 describe("a rewrite's wall-clock fields", () => {
   it('are carried from the example it replaces, by lane and place, whatever the seqs', () => {
@@ -51,7 +52,7 @@ describe("a rewrite's wall-clock fields", () => {
     const second = kitchenSinkExample(today, first as { migration: string[]; log: LogLine[] }, [], 'c'.repeat(64));
     expect(serialize(second)).toBe(serialize(first));
     expect(latencies((first as { log: LogLine[] }).log)).toEqual([2, 3]);
-    expect((first as { migration: string[] }).migration.some((line) => line.includes('latency_ms') && line.includes('carried'))).toBe(true);
+    expect((first as { migration: string[] }).migration.some((line) => line.includes('wait_ms') && line.includes('carried'))).toBe(true);
   });
 });
 

@@ -16,7 +16,6 @@ import selfCapturePatch from '../../../diet/formats/log/fixtures/valid/a-v7-self
 import keptFromAsk from '../../../diet/formats/log/fixtures/valid/a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl?raw';
 import overflowInferred from '../../../diet/formats/log/fixtures/valid/a-v7-overflow-told-from-the-prompts-size.jsonl?raw';
 import windowMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-window-seam-under-the-turn-it-makes-fit.jsonl?raw';
-import pruneMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-prune-applied-at-the-turns-seam.jsonl?raw';
 import poolRefused from '../../../diet/formats/log/fixtures/valid/a-v7-fork-refused-for-the-pool-and-one-that-may-displace-the-trunk-cache.jsonl?raw';
 import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import triggeredForks from '../../../diet/formats/log/fixtures/valid/a-v7-gap-with-two-triggered-forks.jsonl?raw';
@@ -625,28 +624,6 @@ export const ServedNoLeverTable: Story = {
   },
 };
 
-/** diet's v5 forks with the first moved offboard (#615) -- WRITTEN HERE: no diet fixture has an offboard fork yet. */
-const offboardForks = (() => {
-  const lines = forks.trimEnd().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
-  const first = lines.find((l) => l['kind'] === 'fork')!;
-  return lines
-    .map((l) => (l === first ? { ...l, substrate: 'mac-pro-llamacpp-qwen3-4b', model: 'qwen3-4b' } : l['kind'] === 'fork.settled' && l['fork'] === first['seq'] ? { ...l, prompt_tokens: 1820, wall_ms: 4300 } : l))
-    .map((l) => JSON.stringify(l))
-    .join('\n');
-})();
-
-/** `?drive` (#570): an offboard fork names its seat on its branch, with its prefill and wall time; a warm one does not. */
-export const ServedOffboardFork: Story = {
-  name: '?drive: an offboard fork names its seat, prefill and wall time',
-  args: { drive: true, web: serving(offboardForks) },
-  play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-lane .ex-branch')).toHaveLength(2));
-    const [offboard, warm] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-lane .ex-branch')];
-    await expect(offboard?.querySelector('.ex-branch__seat')?.textContent).toBe('mac-pro-llamacpp-qwen3-4b · 1.8k tok · 4.3 s');
-    await expect(warm?.querySelector('.ex-branch__seat')).toBeNull();
-  },
-};
-
 /** `?drive`, log v7 (#627): a self-captured entry in the working-memory panel, marked with the lane that wrote it. */
 export const ServedSelfCapturedEntry: Story = {
   name: '?drive: a self-captured entry in working memory, marked self-capture',
@@ -712,20 +689,6 @@ export const ServedWindowMeditation: Story = {
       n.classList.contains('ex-meditation') ? 'meditation' : (n as HTMLElement).dataset['tone'],
     );
     await expect(order.slice(-3)).toEqual(['user', 'meditation', 'assistant']);
-  },
-};
-
-/** `?drive`, log v7 (#630): the model prunes a call's output, and the meditation replaces it with its pointer. */
-export const ServedPrunedOutput: Story = {
-  name: '?drive: a pruned output, replaced by its pointer at the meditation',
-  args: { drive: true, web: serving(pruneMeditation) },
-  play: async ({ canvasElement }) => {
-    const mark = await waitFor(async () => {
-      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk .ex-pruned');
-      await expect(found).not.toBeNull();
-      return found!;
-    });
-    await expect(mark.textContent).toBe('pruned by the model (14 B) · replaced by its pointer at the meditation');
   },
 };
 

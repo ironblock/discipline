@@ -2,10 +2,9 @@
 """Check that the `regimen` format really is the TOML subset it claims to be.
 
 `diet/formats/regimen/grammar.pest` states that a regimen document is a subset
-of TOML, and the claim is load-bearing: `regimen.toml` files under `results/`
-are read by that grammar (via the `diet` binary) and by Python's `tomllib`
-(via `check-results.py`). If the two ever disagree about the same bytes, one of
-the gates is lying about the file in front of it.
+of TOML, and the claim is load-bearing: a regimen is read by that grammar (via
+the `diet` binary) and by Python's `tomllib`. If the two ever disagree about
+the same bytes, one of them is wrong about the file in front of it.
 
 Two halves, because one alone cannot see the grammar widen:
 

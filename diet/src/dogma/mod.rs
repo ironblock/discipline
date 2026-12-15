@@ -192,9 +192,8 @@ pub mod vocabulary;
 ///   `AUDIT_Q_CADENCE_RECONCILE`, the reconciling asks quoting the edited
 ///   note's marker as `[edited by the user]`, as it now renders. The t2
 ///   audit set joins, t1 with `AUDIT_Q_HUMAN` saying "the user", and is the
-///   tools route's default; a regimen's `audit_asks = "t1"` keeps t1. No set
-///   already pinned changed: t1, and the t2 and t3 fork-ask sets' priming,
-///   still say "operator".
+///   set a tools-route audit asks in. No set already pinned changed: t1, and
+///   the t2 and t3 fork-ask sets' priming, still say "operator".
 pub const VERSION: u32 = 21;
 
 /// The digest of `diet/dogma/MANIFEST.tsv` that [`VERSION`] was declared

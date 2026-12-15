@@ -58,7 +58,7 @@
   color: var(--bad);
 }
 
-/* Output the model pruned (#630). */
+/* Output the operator wrapped (#1030). */
 .ex-pruned {
   margin: 0.35rem 0 0;
   color: var(--ink-faint);

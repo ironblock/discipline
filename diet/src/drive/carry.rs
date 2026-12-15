@@ -481,57 +481,63 @@ pub fn snapshot(worktree: &Path, recording: &Path) -> Result<String, String> {
 
 /// A worktree's files by path relative to it, each to what stands for its
 /// bytes (N5): a regular file's sha256, a file over [`SNAPSHOT_MAX_BYTES`]
-/// its size and modification time, a symlink its target. A `.git`
-/// directory is not walked: a commit is not a file the model changed.
+/// its size and modification time, a symlink its target. The files are the
+/// ones a call's changes are counted over
+/// ([`super::call_changes::listed`]): each git repository's by its own
+/// rules, so a path the project ignores stays out, and every file where
+/// there is no repository, but those under a `.git` directory.
 ///
 /// # Errors
 ///
-/// A directory or file that cannot be read.
+/// A worktree that cannot be listed, or a file that cannot be read.
 pub fn digests(worktree: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
     let mut files = std::collections::BTreeMap::new();
-    let mut stack = vec![worktree.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|why| format!("{}: {why}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|why| format!("{}: {why}", dir.display()))?;
-            let path = entry.path();
-            let kind = entry
-                .file_type()
-                .map_err(|why| format!("{}: {why}", path.display()))?;
-            let rel = path
-                .strip_prefix(worktree)
-                .map_err(|_| format!("{} is outside its worktree", path.display()))?
-                .to_string_lossy()
-                .into_owned();
-            if kind.is_symlink() {
-                let target = std::fs::read_link(&path)
-                    .map_err(|why| format!("{}: {why}", path.display()))?;
-                files.insert(rel, format!("link:{}", target.display()));
-            } else if kind.is_dir() {
-                if entry.file_name() != ".git" {
-                    stack.push(path);
-                }
-            } else if kind.is_file() {
-                let metadata = entry
-                    .metadata()
-                    .map_err(|why| format!("{}: {why}", path.display()))?;
-                let stands = if metadata.len() > SNAPSHOT_MAX_BYTES {
-                    let modified = metadata
-                        .modified()
-                        .ok()
-                        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |at| at.as_nanos());
-                    format!("bytes:{}:{modified}", metadata.len())
-                } else {
-                    let bytes =
-                        std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()))?;
-                    crate::digest::sha256_hex(&bytes)
-                };
-                files.insert(rel, stands);
-            }
-        }
+    for rel in super::call_changes::listed(worktree)? {
+        let path = worktree.join(&rel);
+        // git lists a tracked file that is gone from the worktree.
+        let Ok(metadata) = path.symlink_metadata() else {
+            continue;
+        };
+        let stands = if metadata.is_symlink() {
+            let target =
+                std::fs::read_link(&path).map_err(|why| format!("{}: {why}", path.display()))?;
+            format!("link:{}", target.display())
+        } else if !metadata.is_file() {
+            continue;
+        } else if metadata.len() > SNAPSHOT_MAX_BYTES {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |at| at.as_nanos());
+            format!("bytes:{}:{modified}", metadata.len())
+        } else {
+            let bytes = std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()))?;
+            crate::digest::sha256_hex(&bytes)
+        };
+        files.insert(rel, stands);
     }
     Ok(files)
+}
+
+/// A refill's changed-files line (N5) for `worktree`, counted from `before`,
+/// its [`digests`] when the session started; `None` when nothing changed or
+/// the worktree cannot be read. A file that left the listing and is still on
+/// disk became ignored, and is not named as deleted.
+#[must_use]
+pub fn changed_line(
+    worktree: &Path,
+    before: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let after = digests(worktree).ok()?;
+    let before = before
+        .iter()
+        .filter(|(path, _)| {
+            after.contains_key(*path) || worktree.join(path).symlink_metadata().is_err()
+        })
+        .map(|(path, stands)| (path.clone(), stands.clone()))
+        .collect();
+    crate::meditation::changed::line(&before, &after)
 }
 
 /// The worktree snapshot `manifest_sha256` names, restored into `into` from
@@ -644,6 +650,43 @@ mod tests {
             .collect();
         std::fs::write(dir.join("session.log"), text).expect("the log");
         dir
+    }
+
+    /// A refill's changed-files line names what the model changed and leaves
+    /// out what the project's own git ignores, so a build's output or a
+    /// package manager's log cannot fill it. A file that becomes ignored
+    /// was not deleted.
+    #[test]
+    fn the_changed_files_line_leaves_out_what_the_project_ignores() {
+        let tree = std::env::temp_dir().join(format!("diet-carry-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tree);
+        std::fs::create_dir_all(tree.join("dist")).expect("a scratch dir");
+        let init = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&tree)
+            .status()
+            .expect("git runs");
+        assert!(init.success());
+        let write =
+            |path: &str, text: &str| std::fs::write(tree.join(path), text).expect("written");
+        write(".gitignore", "dist/\n*.log\n");
+        write("app.py", "one\n");
+        write("notes.md", "kept\n");
+        write("dist/old.js", "built\n");
+        let before = digests(&tree).expect("read");
+        write("app.py", "two\n");
+        write("dist/out.js", "built again\n");
+        write("npm-debug.log", "noise\n");
+        assert_eq!(
+            changed_line(&tree, &before).as_deref(),
+            Some("You changed these files since the session started: app.py.")
+        );
+        write(".gitignore", "dist/\n*.log\nnotes.md\n");
+        assert_eq!(
+            changed_line(&tree, &before).as_deref(),
+            Some("You changed these files since the session started: .gitignore, app.py.")
+        );
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     /// #948: a carry is the trunk the meditation kept, exactly; its files

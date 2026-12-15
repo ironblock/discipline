@@ -1084,7 +1084,7 @@ pub fn operator_lines(log: &str) -> Result<Vec<Value>, Refusal> {
 
 /// The scenario `derived` makes, as JSON Lines: its header -- `name`, the
 /// regimen and head beside it, the files it seeds, the approvals scope and
-/// the fixed asks -- then the `reply` and `classify` lines of another
+/// the fixed asks -- then the `reply` lines of another
 /// scenario (`canned`) when a canned replay needs them, then its steps. A
 /// canned source's own `seed` joins the files seeded, each under `seed/`.
 #[must_use]
@@ -1128,12 +1128,12 @@ pub fn file_name(place: &str) -> &str {
 }
 
 /// What a derived script takes from another scenario to replay on the
-/// canned substrate: its `reply` and `classify` lines, as written, and its
+/// canned substrate: its `reply` lines, as written, and its
 /// worktree `seed` -- each path in the worktree, and its source relative to
 /// that scenario.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Canned {
-    /// The `reply` and `classify` lines.
+    /// The `reply` lines.
     pub lines: Vec<String>,
     /// The seed.
     pub seed: BTreeMap<String, String>,
@@ -1150,9 +1150,7 @@ pub fn canned_of(scenario: &str) -> Result<Canned, crate::drive::scenario::Scena
         lines: scenario
             .lines()
             .filter(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|value| {
-                    value.get("reply").is_some() || value.get("classify").is_some()
-                })
+                serde_json::from_str::<Value>(line).is_ok_and(|value| value.get("reply").is_some())
             })
             .map(str::to_owned)
             .collect(),

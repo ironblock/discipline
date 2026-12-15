@@ -246,9 +246,6 @@ export interface Fork extends At {
   readonly question: string;
   /** AHEAD (`forks`): prefix tokens shared with the trunk, the warm tail it forked from. `diet`'s fork line does not say. */
   readonly prefix_tokens?: number;
-  /** An offboard seat's registry id, when the fork ran off the warm trunk (log v7, #615); with the model it served. */
-  readonly substrate?: string;
-  readonly model?: string;
   /** What triggered it (log v7, #620): `turn_end`, or `call:<class>:<id>` for a call that warranted it mid-turn. */
   readonly trigger?: string;
   /** A hazard it was sent knowing (log v7, #637): `may-displace-trunk-cache` when its slot may evict the trunk's cache. */
@@ -269,10 +266,6 @@ export interface ForkSettled extends At {
   /** The `seq` of the `fork`. */
   readonly fork: number;
   readonly outcome: ForkOutcome;
-  /** An offboard fork's prompt as it read it cold (#615): its prefill, in tokens. */
-  readonly prompt_tokens?: number;
-  /** An offboard fork's wall time, from its request to its settle (#615). */
-  readonly wall_ms?: number;
   /** Why it was never sent, when its outcome is `refused` (log v7, #637): `pool` when the slots had no room for it. */
   readonly refused?: string;
   /** What its answer wrote after its last field, past a blank line (log v7): read as no entry. */
@@ -367,11 +360,6 @@ export type ForkQueued = V0.ForkQueuedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
-/** A step's warrant-gate decision by a classifier, one line per probe, or its fallback (v8, #850). Folded, not yet
- * drawn: the kitchen sink writes them (#862), and the page draws them next. */
-export type WarrantGated = V0.WarrantGatedLine;
-/** A tool result the model pruned, replaced at a later meditation (v7, `prune_output`, #612). */
-export type Pruned = V0.PrunedLine;
 /** A hosted API's 429 or 529, retried before its next attempt (v13, #555). Folded, not yet drawn. */
 export type RequestRetried = V0.RequestRetriedLine;
 /** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
@@ -411,7 +399,6 @@ export type LogLine =
   | Capture
   | TangentOpen
   | TangentClose
-  | Pruned
   | BackgroundEnded
   | Notice
   | TimeoutNear
@@ -428,7 +415,6 @@ export type LogLine =
   | MeditationSkipped
   | TrunkWaited
   | TrunkClamped
-  | WarrantGated
   | Flag
   | PatchRefused
   | MeditationHeld

@@ -269,7 +269,7 @@ fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Result<Vec<V
     let mut ends: Vec<Option<(usize, usize)>> = Vec::with_capacity(turns.len());
     for message in turns {
         let (role, blocks) = match message.role {
-            Role::User | Role::System | Role::Developer => ("user", user_blocks(message)),
+            Role::User | Role::System => ("user", user_blocks(message)),
             Role::Tool => ("user", vec![tool_result(message)]),
             Role::Assistant => ("assistant", assistant_blocks(message)?),
         };

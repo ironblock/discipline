@@ -33,9 +33,6 @@ pub struct Output {
     pub saved: Option<Saved>,
     /// The verbatim excerpts the read fork quoted from it: for `salient`.
     pub excerpts: Vec<String>,
-    /// Its reference line, when the model pruned it (#612): carried in
-    /// its place whatever the state.
-    pub pruned: Option<String>,
 }
 
 /// An output's whole, kept by digest.
@@ -54,26 +51,17 @@ pub struct Saved {
 /// and under `salient` when no fork quoted any of them.
 #[must_use]
 pub fn section(state: MeditationToolOutputs, outputs: &[Output]) -> Option<(String, u64)> {
-    // A pruned output is its reference line whatever the state (#612).
-    let entries: Vec<String> = outputs
-        .iter()
-        .filter_map(|output| match (&output.pruned, state) {
-            (Some(line), _) => Some(line.clone()),
-            (None, MeditationToolOutputs::Evict) => None,
-            (None, MeditationToolOutputs::Keep) => Some(kept(output)),
-            (None, MeditationToolOutputs::Reference) => Some(reference_line(output)),
-            (None, MeditationToolOutputs::Salient) => salient(output),
-        })
-        .collect();
+    let entries: Vec<String> = match state {
+        MeditationToolOutputs::Evict => return None,
+        MeditationToolOutputs::Keep => outputs.iter().map(kept).collect(),
+        MeditationToolOutputs::Reference => outputs.iter().map(reference_line).collect(),
+        MeditationToolOutputs::Salient => outputs.iter().filter_map(salient).collect(),
+    };
     if entries.is_empty() {
         return None;
     }
-    // Every entry a reference line -- the state's, or a prune's under
-    // `evict` -- is introduced as reference.
-    let referenced_only = state == MeditationToolOutputs::Reference
-        || (state == MeditationToolOutputs::Evict && outputs.iter().any(|o| o.pruned.is_some()));
     let sentence = match state {
-        _ if referenced_only => {
+        MeditationToolOutputs::Reference => {
             "The following tool results were produced before context was compacted. They are \
              listed as reference only: each was saved whole, and can be read at its path."
         }
@@ -119,7 +107,7 @@ fn call_line_of(turn: u32, name: &str, arguments: &str) -> String {
 /// Whether `text`, a message the context sends, holds this module's section
 /// with the text of a call's result (#1149, #1150): the call's line followed
 /// by its result, or by an excerpt of it -- what [`section`] writes under
-/// `keep` and `salient`. A reference line, or a prune's, carries none. The call is the one
+/// `keep` and `salient`. A reference line carries none. The call is the one
 /// `name` made with `arguments` in `turn`; `rewrite` is what the section's
 /// paths went through ([`crate::drive::shown::ShownRoots::text`]).
 #[must_use]
@@ -206,10 +194,8 @@ fn named_call(output: &Output) -> String {
 }
 
 /// `reference`: the call, named by its identifying arguments (#814), its
-/// whole's size and sha256, and where it was saved. What a pruned output
-/// is carried as (#612).
-#[must_use]
-pub fn reference_line(output: &Output) -> String {
+/// whole's size and sha256, and where it was saved.
+fn reference_line(output: &Output) -> String {
     let Some(saved) = &output.saved else {
         return format!("{}: not saved\n", named_call(output));
     };
@@ -255,24 +241,19 @@ mod tests {
             images: Vec::new(),
             saved: None,
             excerpts: Vec::new(),
-            pruned: None,
         }
     }
 
     /// #1149: a section carries a call's text where it prints the call's
     /// result or an excerpt of it, under each state, and never a reference
-    /// line or a prune's.
+    /// line.
     #[test]
     fn a_section_carries_a_calls_text_where_it_prints_its_result_or_an_excerpt() {
         let quoted = Output {
             excerpts: vec!["a".to_owned()],
             ..output(1, "a\nb\n")
         };
-        let pruned = Output {
-            pruned: Some("- turn 2: bash args={\"command\":\"ls\"}: 1 bytes\n".to_owned()),
-            ..output(2, "c\n")
-        };
-        let outputs = [quoted, output(3, "d\n"), pruned];
+        let outputs = [quoted, output(3, "d\n")];
         let same = |text: &str| text.to_owned();
         for state in [
             MeditationToolOutputs::Evict,
@@ -284,12 +265,11 @@ mod tests {
                 .map(|(text, _)| format!("<summary>\n{text}\n</summary>"))
                 .unwrap_or_default();
             for output in &outputs {
-                let printed = output.pruned.is_none()
-                    && match state {
-                        MeditationToolOutputs::Keep => true,
-                        MeditationToolOutputs::Salient => !output.excerpts.is_empty(),
-                        _ => false,
-                    };
+                let printed = match state {
+                    MeditationToolOutputs::Keep => true,
+                    MeditationToolOutputs::Salient => !output.excerpts.is_empty(),
+                    _ => false,
+                };
                 let call = (output.turn, output.name.as_str(), output.arguments.as_str());
                 assert_eq!(
                     carries_text_of(&text, call, &same),
@@ -361,29 +341,6 @@ mod tests {
             "{args}"
         );
         assert!(args.chars().count() < REFERENCE_ARGS_CHARS + 40, "{args}");
-    }
-
-    /// #612: a pruned output is its reference line whatever the state; under
-    /// `evict` it alone is carried, introduced as reference.
-    #[test]
-    fn a_pruned_output_is_its_line_under_every_state() {
-        let line = "- turn 1: bash args={\"command\":\"ls\"}: 4 bytes, sha256 x, not saved\n";
-        let pruned = Output {
-            pruned: Some(line.to_owned()),
-            ..output(1, "a\nb\n")
-        };
-        let outputs = [pruned, output(2, "c")];
-        let (evicted, count) = section(MeditationToolOutputs::Evict, &outputs).expect("the prune");
-        assert_eq!(count, 1);
-        assert!(evicted.contains("listed as reference only"), "{evicted}");
-        assert!(evicted.ends_with(line), "{evicted}");
-        let (kept, count) = section(MeditationToolOutputs::Keep, &outputs).expect("both");
-        assert_eq!(count, 2);
-        assert!(
-            kept.contains(line) && !kept.contains("[Tool result]: a\nb"),
-            "{kept}"
-        );
-        assert!(kept.contains("[Tool result]: c"), "{kept}");
     }
 
     #[test]

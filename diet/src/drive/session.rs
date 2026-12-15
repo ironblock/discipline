@@ -690,10 +690,6 @@ pub enum Event {
         /// What fired it under the interview cadence (#564): `turn_end`,
         /// or `call:<class>:<id>`.
         trigger: String,
-        /// The role it asked in (#599).
-        role: Role,
-        /// The offboard seat its call ran on (#570); `None` is warm.
-        seat: Option<log::ForkSeat>,
         /// Which ask of its set it sent (#595).
         ask: AskKind,
         /// The pinned dogma template it asked instead (#783), named on its
@@ -750,11 +746,6 @@ pub enum Event {
         fork: u64,
         /// How.
         outcome: log::ForkOutcome,
-        /// An offboard fork's prompt tokens its server evaluated -- its
-        /// `prompt_n`, the prefill -- as it reported them (#570).
-        prompt_tokens: Option<u64>,
-        /// An offboard fork's call, wall time, in milliseconds (#570).
-        wall_ms: Option<u64>,
         /// Why a fork settled `refused` was never sent (#406): `pool`.
         refused: Option<String>,
         /// What its answer wrote after its last field, past a blank line:
@@ -810,8 +801,6 @@ pub enum Event {
         render_budget: Option<log::RenderBudget>,
         /// The prompt that fired it and the window, on a `window` meditation (#617).
         fired: Option<log::MeditationFired>,
-        /// The calls whose pruned results it replaced (#612), when any.
-        pruned: Option<Vec<String>>,
         /// The operator's edits and flags it carried (#150), when any.
         operator_changes: Option<Vec<log::OperatorChange>>,
         /// Of those, the entries no answer addressed (#150): carried on.
@@ -854,24 +843,6 @@ pub enum Event {
         /// compacted away, verbatim and in order (N3), when there were any.
         asks: Option<String>,
     },
-    /// Forks' patches delivered at the tail of a trunk request, after its
-    /// ask (the fork delivery lever): the note stays on the trunk.
-    /// A tool result the model pruned (#612): logged when `prune_output`
-    /// answered; a later meditation carries `text` in its place.
-    Pruned {
-        /// The turn the prune was called in.
-        turn: u32,
-        /// The call whose result it pruned.
-        call: String,
-        /// The sha256 of the result's whole, as saved.
-        sha256: String,
-        /// The bytes of the result the trunk carried.
-        bytes: u64,
-        /// Its reference line (#596).
-        text: String,
-    },
-    /// The operator flagged an entry (#150): a note on it, the entry
-    /// unchanged, kept until a meditation addresses it.
     /// A meditation held for the operator (#150's gate): an operator change no
     /// answer addressed under `reconcile_gate = "refuse"`, after the
     /// reconciling audit and its one re-ask; the trunk is not refilled.
@@ -883,6 +854,8 @@ pub enum Event {
         /// The entries whose changes stay unaddressed.
         unaddressed: Vec<String>,
     },
+    /// The operator flagged an entry (#150): a note on it, the entry
+    /// unchanged, kept until a meditation addresses it.
     Flagged {
         /// The latest turn.
         turn: u32,
@@ -980,6 +953,8 @@ pub enum Event {
         /// Each item, in rank order.
         items: Vec<log::RecalledItem>,
     },
+    /// Forks' patches delivered at the tail of a trunk request, after its
+    /// ask (the fork delivery lever): the note stays on the trunk.
     Delivered {
         /// The turn whose first request carried it.
         turn: u32,
@@ -1009,9 +984,6 @@ pub enum Event {
         /// Why the entry it voided or retired went (#812), when the fork
         /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason.
         reason: Option<String>,
-        /// The live entry an `add` was merged into for its likeness, and
-        /// their cosine (the note dedupe lever).
-        merged: Option<log::Merged>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
     },
@@ -1190,24 +1162,6 @@ pub enum Event {
         /// Accepted, the operator's fork it fired.
         fork: Option<u64>,
     },
-    /// The step warrants' classifier gate on one step: a probe's decision,
-    /// the step's fallback to the patterns, or its decision dropped as stale.
-    WarrantGated {
-        /// The step's trunk request.
-        request: u64,
-        /// What the gate said.
-        outcome: WarrantOutcome,
-        /// The model Sidekick reported serving, or the declared one.
-        model: String,
-        /// The model's revision, as declared.
-        revision: String,
-        /// The compute units Sidekick reported, or the declared ones.
-        compute_units: String,
-        /// The step's calls to the classifier, wall time.
-        latency_ms: u64,
-        /// Replayed from a recorded run, the classifier not called.
-        replayed: bool,
-    },
     /// A trunk request's output cap cut to what the forks in flight leave
     /// of the pool, below what the window alone gives it.
     TrunkClamped {
@@ -1320,8 +1274,8 @@ pub struct ToolLine {
     pub stderr: Option<log::Output>,
     /// The decision it ran under.
     pub approval: Option<log::Approval>,
-    /// Exactly what the model was given as the call's result, when it was
-    /// given one (#472).
+    /// The result message the call produced, exactly (#472). The model is
+    /// given it only when the step's results reach the trunk.
     pub shown: Option<String>,
     /// The whole output, kept in the recording by digest, when what the
     /// model was shown is capped (#554), or the image `read` returned
@@ -1376,24 +1330,77 @@ impl ToolLine {
     }
 }
 
-/// The regimen key naming the rules that warrant a fork in the capture gap
-/// (#374, ruled 5985110649): a list of the log's [`log::Warrant`] words,
-/// `read` and `scoping`. A drive-read key, like
-/// [`tool_loop::APPROVAL_POLICY`]: the regimen format does not register it.
-/// Absent or empty, no fork ever fires.
-pub const INTERVIEW_WARRANT: &str = "interview_warrant";
+levers! {
+    /// The regimen key naming the rules that warrant a fork in the capture gap
+    /// (#374, ruled 5985110649): a list of the log's [`log::Warrant`] words,
+    /// `read` and `scoping`. A drive-read key, like
+    /// [`tool_loop::APPROVAL_POLICY`]: the regimen format does not register it.
+    /// Absent or empty, no fork ever fires.
+    pub INTERVIEW_WARRANT = "interview_warrant";
 
-/// The regimen key naming the warrants evaluated and never fired (#1021):
-/// each would-be fork is a `fork.shadowed` line, at no decode cost, so a
-/// manual session can score the automated policy against the operator's.
-pub const INTERVIEW_SHADOW: &str = "interview_shadow";
+    /// The regimen key naming the warrants evaluated and never fired (#1021):
+    /// each would-be fork is a `fork.shadowed` line, at no decode cost, so a
+    /// manual session can score the automated policy against the operator's.
+    pub INTERVIEW_SHADOW = "interview_shadow";
 
-/// The regimen key saying how the shadows appear while the operator drives
-/// (#1031): `hidden`, logged only, or `chips`, each offered on the step it
-/// names as a suggestion the operator accepts or rejects. Absent, `hidden`.
-/// Recorded on the start line: while chips are shown, the operator's own
-/// forks are no longer independent of the automation.
-pub const INTERVIEW_SHADOW_OFFER: &str = "interview_shadow_offer";
+    /// The regimen key saying how the shadows appear while the operator drives
+    /// (#1031): `hidden`, logged only, or `chips`, each offered on the step it
+    /// names as a suggestion the operator accepts or rejects. Absent, `hidden`.
+    /// Recorded on the start line: while chips are shown, the operator's own
+    /// forks are no longer independent of the automation.
+    pub INTERVIEW_SHADOW_OFFER = "interview_shadow_offer";
+
+    /// When a fork's result reaches the trunk: `meditation` (the default, at the
+    /// next meditation), `advisory` or `imperative`. Any other value is refused.
+    pub FORK_DELIVERY = "fork_delivery";
+
+    /// How often an interview fork fires (#564): `gap` (the default, at most one
+    /// in each gap), `per_call`, `per_class` or `turn_boundary`.
+    pub INTERVIEW_CADENCE = "interview_cadence";
+
+    /// When an interview fork is cut from the trunk (#782): `gap`, after the
+    /// turn settles and the default; or `during_turn`, after a step's tool
+    /// results, while the trunk goes on.
+    pub INTERVIEW_TIMING = "interview_timing";
+
+    /// The regimen key for the mechanical lane in the live loop (#784).
+    pub MECHANICAL_CAPTURE = "mechanical_capture";
+
+    /// The regimen key for skipping a fork the turn's self-capture already
+    /// recorded (#611).
+    pub INTERVIEW_SKIP_SELF_RECORDED = "interview_skip_self_recorded";
+
+    /// The regimen key for whether the operator may move the phase alone
+    /// (#788).
+    pub OPERATOR_UNILATERAL = "operator_unilateral";
+
+    /// Whether the model is offered tools to update working memory itself
+    /// (#609): `on` or `true`. Off by default.
+    pub SELF_CAPTURE = "self_capture";
+
+    /// The regimen key for the self-capture contract set (#609's c2).
+    pub SELF_CAPTURE_CONTRACT = "self_capture_contract";
+
+    /// What a fork sees of the trunk (#567): the whole trunk (the default),
+    /// `last_turn`, or `last:N` for the last N turns.
+    pub FORK_VIEW = "fork_view";
+
+    /// The set of asks an interview fork sends (#595), by its name in the dogma.
+    /// Absent or unknown, the dogma's default set.
+    pub FORK_ASKS = "fork_asks";
+
+    /// How an interview fork answers (#610): `fields`, prose fields parsed from
+    /// its text and the default; or `tools`, tool calls.
+    pub CAPTURE_MODALITY = "capture_modality";
+
+    /// The regimen key that turns the refutation interview on (#878): `on`, or
+    /// `true`; off unless declared.
+    pub REFUTATION_INTERVIEW = "refutation_interview";
+
+    /// The regimen key for the steps the operator's message waits after the last
+    /// operator message's refutation fork (#878): a whole number above 0.
+    pub REFUTATION_OPERATOR_COOLDOWN_STEPS = "refutation_operator_cooldown_steps";
+}
 
 /// How the shadows appear while the operator drives (#1031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1484,9 +1491,6 @@ pub fn interview_shadow(regimen: &Regimen) -> Result<Vec<log::Warrant>, String> 
         })
         .collect()
 }
-
-/// The regimen key for the fork delivery lever.
-pub const FORK_DELIVERY: &str = "fork_delivery";
 
 /// The fork delivery lever's state the regimen declares: `meditation` (the
 /// default, today's behaviour), `advisory` or `imperative`.
@@ -1631,25 +1635,16 @@ pub struct Interview {
     /// The regimen's phase graph (#563), read as the scripted drive reads
     /// it; empty when it declares none.
     pub phases: crate::meditation::phase::PhaseGraph,
-    /// The role a fork's interview question is asked in (#599): `user`, the
-    /// default, or `system` or `developer` where the served template
-    /// renders it (serve checks at start).
-    pub role: Role,
     /// The ask set its forks ask in (#595).
     pub asks: &'static crate::dogma::asks::AskSet,
-    /// The set a tools-route audit asks in: t2 unless the regimen names t1.
-    pub audits: &'static crate::dogma::audits::AuditSet,
     /// How archived items are recalled at an ask (#566): off, the default.
     pub recall: super::archive::Recall,
     /// What a fork sees of the trunk (#567): all of it, or its last whole
     /// turns after the head; `None` when the regimen does not say, which is
-    /// the whole trunk warm and the last turn offboard (#570).
+    /// the whole trunk.
     pub view: Option<ForkView>,
     /// When a fork fires, and on what (#564): one per gap, the default.
     pub cadence: Cadence,
-    /// The output size, in bytes, a read must reach to fork (#564); `None`,
-    /// the default, gates nothing.
-    pub threshold_bytes: Option<u64>,
     /// Whether a fork the turn's own self-capture already recorded is
     /// skipped (#611); off, the default.
     pub skip_self_recorded: bool,
@@ -1669,30 +1664,24 @@ pub struct Interview {
     /// How a fork answers (#610): in fields, the default, or through the
     /// self-capture tools.
     pub capture: crate::dogma::asks::Modality,
-    /// The output cap a fork's call is clamped from (#406): the regimen's
-    /// `fork_tail_tokens`, or `None`, the session's.
+    /// The output cap a fork's call is clamped from (#406), in place of
+    /// [`FORK_TAIL_DEFAULT`]: `None` in a served session. Only a test sets it.
     pub fork_tail: Option<u32>,
-    /// Whether the model is offered `prune_output`, and when its prunes
-    /// are applied (#612); `None`, the default, offers nothing.
-    pub prune: Option<super::prune::PruneMeditation>,
     /// When a fork a step warrants runs (#782): in the gap, the default, or
     /// during the turn.
     pub timing: Timing,
     /// The forks in flight at once during the turn (#782): the trunk's
-    /// server's slots less the trunk's own, or an offboard seat's; 0 under
-    /// the gap. [`fork_slots`] reads it at start.
+    /// server's slots less the trunk's own; 0 under the gap. [`fork_slots`]
+    /// reads it at start.
     pub fork_slots: u32,
     /// The forks cut during the turn that may wait for a slot (#822):
-    /// past it, the oldest queued are dropped, newest kept. [`fork_backlog`]
-    /// reads it at start.
+    /// past it, the oldest queued are dropped, newest kept.
+    /// [`FORK_BACKLOG_DEFAULT`] in a served session.
     pub fork_backlog: usize,
     /// Whether the trunk's server shares a prefix's pages between
     /// concurrent requests (#797): its entry's `served_prefix_shared`.
     /// [`crate::drive::registry::served_prefix_shared`] reads it at start.
     pub prefix_pages: PrefixPages,
-    /// The step warrants' gate: the patterns, or a classifier
-    /// ([`crate::drive::warrant_gate`]).
-    pub warrant_gate: crate::drive::warrant_gate::WarrantGate,
     /// The chunk the trunk's server allocates its pool in: its entry's
     /// `served_chunk_size`, else [`POOL_CHUNK_DEFAULT`]. Every job on it is
     /// counted rounded up to whole chunks, and two more ([`footprint`]).
@@ -1777,9 +1766,6 @@ impl Cadence {
     }
 }
 
-/// The regimen key for the interview cadence (#564).
-pub const INTERVIEW_CADENCE: &str = "interview_cadence";
-
 /// When a fork a step warrants runs (#782).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Timing {
@@ -1807,100 +1793,45 @@ impl Timing {
     }
 }
 
-/// The regimen key for the interview timing (#782).
-pub const INTERVIEW_TIMING: &str = "interview_timing";
-
-/// The regimen key for the shown output, in characters, an `evidence` fork
-/// needs (#783).
-pub const EVIDENCE_MIN_CHARS: &str = "evidence_min_chars";
-/// The regimen key for the `evidence` forks one step fires at most (#783).
-pub const EVIDENCE_PER_STEP: &str = "evidence_per_step";
-/// The regimen key for the steps the surprise path waits after the trio
-/// (#783).
-pub const TROUBLE_COOLDOWN_STEPS: &str = "trouble_cooldown_steps";
-/// The regimen key for the steps between `open` forks (#783).
-pub const OPEN_EVERY_STEPS: &str = "open_every_steps";
-
-/// The step warrants among `rules`, with the numbers the regimen declares,
-/// each the predecessor's default when it declares none (#783).
-///
-/// # Errors
-///
-/// A number that is not a positive whole number, naming its key.
-pub fn step_warrants(
-    regimen: &Regimen,
-    rules: &[log::Warrant],
-) -> Result<crate::drive::warrants::StepWarrants, String> {
-    let defaults = crate::drive::warrants::StepWarrants::DEFAULTS;
-    let count = |key: &str, default: u64| -> Result<u64, String> {
-        match regimen.get(key) {
-            None => Ok(default),
-            Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => {
-                u64::try_from(*n).map_err(|_| format!("`{key}` is too large"))
-            }
-            Some(_) => Err(format!("`{key}` is not a positive whole number")),
-        }
-    };
-    let small = |key: &str, default: u32| -> Result<u32, String> {
-        count(key, u64::from(default))
-            .and_then(|n| u32::try_from(n).map_err(|_| format!("`{key}` is too large")))
-    };
-    Ok(crate::drive::warrants::StepWarrants {
+/// The step warrants among `rules`, each with its numbers (#783).
+#[must_use]
+pub fn step_warrants(rules: &[log::Warrant]) -> crate::drive::warrants::StepWarrants {
+    crate::drive::warrants::StepWarrants {
         evidence: rules.contains(&log::Warrant::Evidence),
         trouble: rules.contains(&log::Warrant::Trouble),
         open: rules.contains(&log::Warrant::Open),
-        evidence_min_chars: count(EVIDENCE_MIN_CHARS, defaults.evidence_min_chars)?,
-        evidence_per_step: usize::try_from(small(
-            EVIDENCE_PER_STEP,
-            u32::try_from(defaults.evidence_per_step).unwrap_or(u32::MAX),
-        )?)
-        .unwrap_or(usize::MAX),
-        trouble_cooldown_steps: small(TROUBLE_COOLDOWN_STEPS, defaults.trouble_cooldown_steps)?,
-        open_every_steps: small(OPEN_EVERY_STEPS, defaults.open_every_steps)?,
-    })
+        ..crate::drive::warrants::StepWarrants::DEFAULTS
+    }
 }
 
 /// The forks a session runs at once during the turn (#782), from the
 /// registry's `serving_slots`: the trunk's server's slots less the trunk's
-/// own, or, when forks run on an offboard seat (`seat` is `Some`), the
-/// seat's -- which holds no trunk, so one is enough. 0 under the gap.
+/// own. 0 under the gap.
 ///
 /// # Errors
 ///
 /// During the turn: a server that declares no `serving_slots`, or a trunk's
 /// server with fewer than 2, which leaves no slot for a fork beside the
 /// trunk.
-pub fn fork_slots(
-    timing: Timing,
-    trunk_slots: Option<u32>,
-    seat: Option<Option<u32>>,
-) -> Result<u32, String> {
+pub fn fork_slots(timing: Timing, trunk_slots: Option<u32>) -> Result<u32, String> {
     if timing == Timing::Gap {
         return Ok(0);
     }
-    match seat {
-        Some(Some(slots)) if slots >= 1 => Ok(slots),
-        Some(_) => Err(format!(
-            "`{INTERVIEW_TIMING} = \"during_turn\"` needs the offboard seat's `serving_slots` \
-             in the registry, and it declares none"
+    match trunk_slots {
+        Some(slots) if slots >= 2 => Ok(slots - 1),
+        Some(slots) => Err(format!(
+            "`{INTERVIEW_TIMING} = \"during_turn\"` runs a fork beside the trunk, and the \
+             trunk's server declares {slots} `serving_slots`: it needs 2 or more"
         )),
-        None => match trunk_slots {
-            Some(slots) if slots >= 2 => Ok(slots - 1),
-            Some(slots) => Err(format!(
-                "`{INTERVIEW_TIMING} = \"during_turn\"` runs a fork beside the trunk, and the \
-                 trunk's server declares {slots} `serving_slots`: it needs 2 or more"
-            )),
-            None => Err(format!(
-                "`{INTERVIEW_TIMING} = \"during_turn\"` needs the trunk's server's \
-                 `serving_slots` in the registry, and it declares none"
-            )),
-        },
+        None => Err(format!(
+            "`{INTERVIEW_TIMING} = \"during_turn\"` needs the trunk's server's \
+             `serving_slots` in the registry, and it declares none"
+        )),
     }
 }
 
 /// The timing `regimen` declares and the forks it runs at once (#782), its
-/// trunk on substrate `trunk` and any offboard seat the regimen names, both
-/// read from `registry`.
+/// trunk on substrate `trunk`, read from `registry`.
 ///
 /// # Errors
 ///
@@ -1920,7 +1851,7 @@ pub fn timing_and_slots(
                 Cadence::PerClass | Cadence::PerCall
             );
         // Or a warrant that looks at what a step produced (#783).
-        let content = step_warrants(regimen, &rules).is_ok_and(|warrants| warrants.any());
+        let content = step_warrants(&rules).any();
         if !per_call && !content {
             return Err(format!(
                 "`{INTERVIEW_TIMING} = \"during_turn\"` cuts the forks a step warrants, and \
@@ -1930,16 +1861,9 @@ pub fn timing_and_slots(
             ));
         }
     }
-    let seat = match crate::drive::regimen::Seat::of(regimen) {
-        crate::drive::regimen::Seat::Warm => None,
-        crate::drive::regimen::Seat::Offboard(id) => {
-            Some(crate::drive::registry::serving_slots(registry, &id))
-        }
-    };
     let slots = fork_slots(
         timing,
         crate::drive::registry::serving_slots(registry, trunk),
-        seat,
     )?;
     Ok((timing, slots))
 }
@@ -1965,9 +1889,6 @@ pub fn interview_timing(regimen: &Regimen) -> Result<Timing, String> {
     }
 }
 
-/// The regimen key for the read fork's output threshold, in bytes (#564).
-pub const INTERVIEW_THRESHOLD_BYTES: &str = "interview_threshold_bytes";
-
 /// The cadence the regimen declares, leniently: a state's word, or `gap`.
 #[must_use]
 pub fn interview_cadence(regimen: &Regimen) -> Cadence {
@@ -1985,9 +1906,6 @@ pub fn interview_cadence(regimen: &Regimen) -> Cadence {
     .unwrap_or_default()
 }
 
-/// The regimen key for the mechanical lane in the live loop (#784).
-pub const MECHANICAL_CAPTURE: &str = "mechanical_capture";
-
 /// Whether the regimen turns mechanical capture on, leniently: `true` or
 /// `"on"`; anything else is off.
 #[must_use]
@@ -1999,10 +1917,6 @@ pub fn mechanical_capture(regimen: &Regimen) -> bool {
     }
 }
 
-/// The regimen key for skipping a fork the turn's self-capture already
-/// recorded (#611).
-pub const INTERVIEW_SKIP_SELF_RECORDED: &str = "interview_skip_self_recorded";
-
 /// Whether the regimen skips self-recorded forks, leniently: `true` or
 /// `"on"`; anything else is off.
 #[must_use]
@@ -2011,16 +1925,6 @@ pub fn interview_skip_self_recorded(regimen: &Regimen) -> bool {
         Some(crate::formats::regimen::Value::Boolean(on)) => *on,
         Some(crate::formats::regimen::Value::String(word)) => word == "on",
         _ => false,
-    }
-}
-
-/// The threshold the regimen declares, leniently: a positive whole number of
-/// bytes, or none.
-#[must_use]
-pub fn interview_threshold_bytes(regimen: &Regimen) -> Option<u64> {
-    match regimen.get(INTERVIEW_THRESHOLD_BYTES) {
-        Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => Some(n.unsigned_abs()),
-        _ => None,
     }
 }
 
@@ -2052,10 +1956,6 @@ pub fn declare_self_capture(shape: &mut RequestShape, interview: Option<&Intervi
     }
 }
 
-/// The regimen key for whether the operator may move the phase alone
-/// (#788).
-pub const OPERATOR_UNILATERAL: &str = "operator_unilateral";
-
 /// Whether the regimen lets the operator move the phase alone (#788): true
 /// unless it says `operator_unilateral = false`.
 ///
@@ -2070,15 +1970,6 @@ pub fn operator_unilateral(regimen: &Regimen) -> Result<bool, String> {
     }
 }
 
-/// The regimen key that turns self-capture on (#609).
-pub const SELF_CAPTURE: &str = "self_capture";
-
-/// The regimen key for the self-capture reminder's cadence (#609).
-pub const SELF_CAPTURE_CADENCE: &str = "self_capture_cadence";
-
-/// The regimen key for the self-capture contract set (#609's c2).
-pub const SELF_CAPTURE_CONTRACT: &str = "self_capture_contract";
-
 /// The self-capture contract set the regimen names, leniently: a set by
 /// its name, or else [`crate::dogma::capture::DEFAULT`], `c1`.
 #[must_use]
@@ -2092,9 +1983,8 @@ pub fn self_capture_contract(regimen: &Regimen) -> &'static crate::dogma::captur
 }
 
 /// Self-capture as the regimen declares it, leniently (#609): on for
-/// `self_capture = true` or `"on"`, with `self_capture_cadence` silent
-/// turns between reminders when it is a positive whole number, else the
-/// module's default; off otherwise.
+/// `self_capture = true` or `"on"`, with the module's default silent turns
+/// between reminders; off otherwise.
 #[must_use]
 pub fn self_capture(regimen: &Regimen) -> Option<crate::capture::tools::Cadence> {
     use crate::capture::tools::Cadence;
@@ -2107,39 +1997,7 @@ pub fn self_capture(regimen: &Regimen) -> Option<crate::capture::tools::Cadence>
     if !on {
         return None;
     }
-    let every = match regimen.get(SELF_CAPTURE_CADENCE) {
-        Some(Word::Integer(n)) if *n > 0 => u32::try_from(*n).ok(),
-        _ => None,
-    };
-    Some(
-        every
-            .and_then(|n| Cadence::every(n).ok())
-            .unwrap_or(Cadence::DEFAULT),
-    )
-}
-
-/// A tool result the model pruned (#612), until a meditation replaces it and
-/// after, so a later meditation still carries its line.
-#[derive(Debug, Clone)]
-struct Prune {
-    /// The call whose result it is.
-    call: String,
-    /// What the trunk carried as that result.
-    shown: String,
-    /// Its reference line, which a meditation carries in its place.
-    text: String,
-    /// Whether a meditation has replaced it yet.
-    applied: bool,
-}
-
-impl Prune {
-    /// Whether `message` is the result it prunes, as the trunk carried it
-    /// or as a meditation already replaced it.
-    fn is(&self, message: &Message) -> bool {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(self.call.as_str())
-            && (message.content == self.shown || message.content == self.text)
-    }
+    Some(Cadence::DEFAULT)
 }
 
 /// What a fork sees of the trunk (#567).
@@ -2164,9 +2022,6 @@ impl ForkView {
         }
     }
 }
-
-/// The regimen key for what a fork sees of the trunk (#567).
-pub const FORK_VIEW: &str = "fork_view";
 
 /// The fork view the regimen declares, leniently: `"last_turn"`, or
 /// `"last:N"` with N a positive whole number; anything else is the trunk.
@@ -2197,22 +2052,6 @@ fn viewed(trunk: &[Message], head: usize, view: ForkView) -> Vec<Message> {
     trunk[..head].iter().chain(turns).cloned().collect()
 }
 
-/// The regimen key for the role the interview asks in (#599).
-pub const INTERVIEW_ROLE: &str = "interview_role";
-
-/// The interview role the regimen declares, leniently: `"system"` or
-/// `"developer"`, or else `user`.
-#[must_use]
-pub fn interview_role(regimen: &Regimen) -> Role {
-    match regimen.get(INTERVIEW_ROLE) {
-        Some(crate::formats::regimen::Value::String(word)) if word == "system" => Role::System,
-        Some(crate::formats::regimen::Value::String(word)) if word == "developer" => {
-            Role::Developer
-        }
-        _ => Role::User,
-    }
-}
-
 /// The priming paragraph a session under `regimen` opens with (#598): its
 /// fork ask set's, when the regimen warrants forks and the set carries one.
 /// It joins the system prompt once, at the session's start, and is never
@@ -2232,15 +2071,6 @@ pub fn primed(head: &str, priming: Option<&str>) -> String {
         None => head.to_owned(),
     }
 }
-
-/// The regimen key for the fork ask set (#595).
-pub const FORK_ASKS: &str = "fork_asks";
-
-/// The regimen key for the tools-route audit set: `t1` or `t2`, the default.
-pub const AUDIT_ASKS: &str = "audit_asks";
-
-/// The regimen key for how a fork answers (#610).
-pub const CAPTURE_MODALITY: &str = "capture_modality";
 
 /// How the regimen has a fork answer (#610): `fields`, the default when it
 /// says nothing, or `tools`.
@@ -2276,18 +2106,6 @@ pub fn fork_asks(regimen: &Regimen) -> &'static crate::dogma::asks::AskSet {
     }
 }
 
-/// The tools-route audit set the regimen names, leniently as [`fork_asks`]:
-/// a set by its name, or else [`crate::dogma::audits::DEFAULT`].
-#[must_use]
-pub fn audit_asks(regimen: &Regimen) -> &'static crate::dogma::audits::AuditSet {
-    match regimen.get(AUDIT_ASKS) {
-        Some(crate::formats::regimen::Value::String(name)) => {
-            crate::dogma::audits::set(name).unwrap_or(crate::dogma::audits::DEFAULT)
-        }
-        _ => crate::dogma::audits::DEFAULT,
-    }
-}
-
 /// One fork the cadence fires in a gap (#564): the rule that warranted it,
 /// what it asks, and what fired it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2319,8 +2137,6 @@ struct Routed {
     routing: Routing,
     /// `bash`'s command, quoted back by the ask; a standard tool has none.
     command: Option<String>,
-    /// Its output's size: what the threshold reads.
-    bytes: u64,
 }
 
 /// The forks to fire after `turn` settled `final`, in order, under the
@@ -2459,12 +2275,6 @@ fn firings_over(
         && log.iter().any(|logged| {
             matches!(&logged.event, Event::Asked { turn: asked, scoping: true, .. } if *asked == turn)
         });
-    let enough = |call: &&Routed| {
-        !READS.contains(&call.class)
-            || interview
-                .threshold_bytes
-                .is_none_or(|bytes| call.bytes >= bytes)
-    };
     let fork = |call: &Routed, kind: AskKind| {
         let (kind, question) = ask(kind, call.command.clone());
         Firing {
@@ -2486,7 +2296,6 @@ fn firings_over(
                 .iter()
                 .rev()
                 .filter(|call| READS.contains(&call.class))
-                .filter(enough)
                 .find_map(|call| match call.routing {
                     Routing::Fork(kind) => Some(fork(call, kind)),
                     Routing::Silent | Routing::Defer => None,
@@ -2503,7 +2312,6 @@ fn firings_over(
         }
         Cadence::PerClass => calls
             .iter()
-            .filter(enough)
             .filter_map(|call| match call.routing {
                 Routing::Fork(kind) => Some(fork(call, kind)),
                 Routing::Silent | Routing::Defer => None,
@@ -2511,7 +2319,6 @@ fn firings_over(
             .collect(),
         Cadence::PerCall => calls
             .iter()
-            .filter(enough)
             .map(|call| match call.routing {
                 Routing::Fork(kind) => fork(call, kind),
                 // The router's declared default for a call it would not
@@ -2699,16 +2506,11 @@ fn routed(log: &[Logged], turn: u32) -> Vec<Routed> {
                 lane: None,
             });
             let class = decided.first()?.class;
-            let bytes = match (&line.stdout, &line.stderr) {
-                (Some(out), err) => out.bytes + err.as_ref().map_or(0, |err| err.bytes),
-                (None, _) => line.shown.as_ref().map_or(0, |shown| shown.len() as u64),
-            };
             Some(Routed {
                 id: line.id.clone(),
                 class,
                 routing: class.routing(),
                 command,
-                bytes,
             })
         })
         .collect()
@@ -2779,15 +2581,6 @@ struct Flight {
     cancel: Cancel,
 }
 
-/// Where a session's forks run (#570, #931).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ForkSeat {
-    /// On the trunk's server, in its window.
-    Warm,
-    /// On an offboard seat, in the seat's own window.
-    Offboard,
-}
-
 struct State {
     settlement: Settlement,
     trunk: Vec<Message>,
@@ -2807,9 +2600,9 @@ struct State {
     /// The phase the session is in, under a phase graph (#563): the graph's
     /// first at open, then where each meditation's move took it.
     phase: Option<String>,
-    /// The open tangent (#22), and the trunk at its fork point, which its
-    /// close restores.
-    tangent: Option<(crate::object::tangent::Tangent, Vec<Message>)>,
+    /// The open tangent (#22), and the trunk at its fork point with what its
+    /// next request was sized from, both of which its close restores.
+    tangent: Option<(crate::object::tangent::Tangent, Vec<Message>, Measured)>,
     /// The self-capture reminder (#609), when self-capture is on.
     reminder: Option<crate::capture::tools::Reminder>,
     /// Whether the turn in flight elected `update_record`.
@@ -2915,10 +2708,6 @@ struct State {
     /// The turn that last meditated and went again after an overflow (#617):
     /// once per turn.
     overflow_retried: Option<u32>,
-    /// Where the session's forks run (#570): on an offboard seat a fork
-    /// takes nothing of the trunk's window, and the reserve keeps no fork's
-    /// room (#931).
-    fork_seat: ForkSeat,
     /// A meditation queued for its audit or pre-warm (#504), until [`meditation_work`]
     /// takes it.
     meditation_pending: Option<PendingMeditation>,
@@ -2962,8 +2751,6 @@ struct State {
     /// The running foreground `bash` call's promotion (#614): the job it
     /// becomes, once the operator asks.
     promotable: Option<Arc<Mutex<Option<super::background::Job>>>>,
-    /// The results the model pruned (#612), in the order it pruned them.
-    pruned: Vec<Prune>,
     /// The operator's edits and flags since a meditation last addressed them
     /// (#150), in order.
     operator_pending: Vec<Pending>,
@@ -3027,11 +2814,6 @@ struct State {
     /// next request boundary, or at the gap if the turn ends first. One at
     /// a time.
     queued_fork: Option<QueuedFork>,
-    /// The previous step's windows, for a classifier that scores them too.
-    gate_previous: Option<crate::drive::warrant_gate::Windows>,
-    /// A recorded run's gate decisions, by the step's trunk request `seq`:
-    /// replayed in place of the classifier, which is never called.
-    gate_replay: Option<BTreeMap<u64, crate::drive::warrant_gate::Gated>>,
     /// How many times the trunk has been refilled: a fork cut before the
     /// latest shares no prefix with the trunk now.
     refills: u64,
@@ -3136,7 +2918,6 @@ impl State {
             sent_estimate: None,
             last_sized: None,
             overflow_retried: None,
-            fork_seat: ForkSeat::Warm,
             meditation_pending: None,
             meditating: None,
             held: None,
@@ -3205,7 +2986,6 @@ impl State {
             worktree: tools.map(|t| t.worktree.clone()),
             shown_roots: tools.map(|t| t.shown_roots.clone()).unwrap_or_default(),
             jobs_made: 0,
-            pruned: Vec::new(),
             operator_pending: Vec::new(),
             operator_addressed: Vec::new(),
             refilled: false,
@@ -3227,8 +3007,6 @@ impl State {
             declared_after_pool: None,
             trunk_waiting: None,
             queued_fork: None,
-            gate_previous: None,
-            gate_replay: None,
             refills: 0,
             operator_note_due: None,
             proposal_ends_turn: None,
@@ -3325,27 +3103,27 @@ impl State {
     }
 
     /// How a fork's call on `shape` fits (#406). Its prompt: on the trunk's
-    /// server and the trunk's prefix, sized as the trunk's is, from the
-    /// trunk's measurement; otherwise the trunk's measurement says nothing
-    /// of it, and its estimate is all there is. A prefix that extends the
+    /// prefix, sized as the trunk's is, from the trunk's measurement;
+    /// otherwise the trunk's measurement says nothing of it, and its
+    /// estimate is all there is. A prefix that extends the
     /// trunk -- an arrival fork's, the trunk and the operator's message
     /// (#904), the trunk's own next prompt -- is on it too. Whether it may
-    /// displace the trunk's cache: on the trunk's server, off its prefix. Whether it is
+    /// displace the trunk's cache: off its prefix. Whether it is
     /// refused unsent: its window leaves less than the clamp's floor (or
     /// `ceiling`, its tail, if that is less), the room the trunk's own clamp
     /// never goes below (#588).
-    fn fork_fit(&self, shape: &RequestShape, offboard: bool, ceiling: u32) -> ForkFit {
+    fn fork_fit(&self, shape: &RequestShape, ceiling: u32) -> ForkFit {
         let before_the_ask = &shape.messages[..shape.messages.len() - 1];
         let on_the_trunks_prefix =
             self.trunk.starts_with(before_the_ask) || before_the_ask.starts_with(&self.trunk);
-        let prompt = if !offboard && on_the_trunks_prefix {
+        let prompt = if on_the_trunks_prefix {
             self.prompt_of(shape)
         } else {
             estimate_of(shape)
         };
         ForkFit {
             prompt,
-            displaces: !offboard && !on_the_trunks_prefix,
+            displaces: !on_the_trunks_prefix,
             refused: shape.limits.context_window.is_some_and(|window| {
                 window.saturating_sub(prompt) < u64::from(ceiling).min(CLAMP_FLOOR)
             }),
@@ -3825,29 +3603,11 @@ struct Shared<S> {
     /// Where a started background job's child goes to be waited on (#614):
     /// the session's reaper, when background commands are on.
     reap: Mutex<Option<std::sync::mpsc::Sender<(String, std::process::Child)>>>,
-    /// Where the interview fork runs when it is not the trunk's server
-    /// (#570); unset is warm. Set once, whatever else holds the session:
-    /// the reaper holds it from the start.
-    seat: std::sync::OnceLock<Offboard<S>>,
     /// A fork's own transport on the trunk's server, when it asks the cache
     /// differently (#556); unset when a fork's calls are the trunk's. Set
-    /// once, as `seat` is.
+    /// once, whatever else holds the session: the reaper holds it from the
+    /// start.
     forks: std::sync::OnceLock<S>,
-}
-
-/// An offboard extraction seat (#570): the second server a fork's call is
-/// made to, the registry id it was checked as, the model its request names,
-/// and the context window it serves, when the registry declares one.
-#[derive(Debug)]
-pub struct Offboard<S> {
-    /// The seat's server.
-    pub transport: S,
-    /// Its registry id.
-    pub substrate: String,
-    /// The model a fork's request names.
-    pub model: String,
-    /// The context window a fork's output cap is clamped to.
-    pub context_window: Option<u64>,
 }
 
 impl<S> Shared<S> {
@@ -4089,7 +3849,6 @@ impl<S: Streaming + 'static> Session<S> {
             changed: Condvar::new(),
             tools,
             reap: Mutex::new(None),
-            seat: std::sync::OnceLock::new(),
             forks: std::sync::OnceLock::new(),
         })
     }
@@ -4102,26 +3861,8 @@ impl<S: Streaming + 'static> Session<S> {
         Self { shared }
     }
 
-    /// This session, its interview fork seated offboard (#570): every fork's
-    /// call is made to `seat`, naming its model, and the fork's log line
-    /// names both. The trunk is untouched.
-    ///
-    /// # Panics
-    ///
-    /// When the session is already seated.
-    #[must_use]
-    pub fn seated(self, seat: Offboard<S>) -> Self {
-        assert!(
-            self.shared.seat.set(seat).is_ok(),
-            "a session is seated once"
-        );
-        self.shared.lock().fork_seat = ForkSeat::Offboard;
-        self
-    }
-
     /// This session, its forks on the trunk's server made through `forks`
     /// (#556): the same server, asked to cache a fork's tail differently.
-    /// An offboard seat, when there is one, still takes them.
     ///
     /// # Panics
     ///
@@ -4161,9 +3902,9 @@ impl<S: Streaming + 'static> Session<S> {
 
     /// This session, started from another's meditation (#948): its trunk the
     /// refilled trunk that meditation kept, and its working memory the
-    /// object it kept, loaded under this session's own regime and dedupe
-    /// threshold. Its trunk's growth counts from the carried trunk, and its
-    /// `session.start` names what it carried.
+    /// object it kept, loaded under this session's own regime. Its trunk's
+    /// growth counts from the carried trunk, and its `session.start` names
+    /// what it carried.
     ///
     /// # Errors
     ///
@@ -4254,13 +3995,8 @@ impl<S: Streaming + 'static> Session<S> {
             let opened_document = state.phase_document();
             match (&carry.object, state.interview.as_mut()) {
                 (Some(dump), Some(interview)) => {
-                    let threshold = interview.object.similar().map(str::to_owned);
-                    let mut object =
+                    interview.object =
                         WorkingObject::from_dump(interview.object.regime().clone(), dump)?;
-                    if let Some(threshold) = threshold {
-                        object = object.merging_similar(&threshold);
-                    }
-                    interview.object = object;
                 }
                 (Some(_), None) => {
                     return Err(
@@ -4772,12 +4508,6 @@ impl<S: Streaming + 'static> Session<S> {
         Err(Rejected::Refused(refused))
     }
 
-    /// Replay a recorded run's gate decisions ([`recorded_gates`]) in place
-    /// of the classifier, which this session then never calls.
-    pub fn replaying_gates(&self, recorded: BTreeMap<u64, crate::drive::warrant_gate::Gated>) {
-        self.shared.lock().gate_replay = Some(recorded);
-    }
-
     /// Declare a meditation (#493): the trunk is refilled from working memory --
     /// the head, with the working object rendered after it
     /// ([`crate::meditation::render::refill`]) -- and the next ask is sent on it.
@@ -5177,7 +4907,8 @@ impl<S: Streaming + 'static> Session<S> {
         let at_turn = state.turns;
         let trunk_messages = state.trunk.len() as u64;
         let fork_point = state.trunk.clone();
-        state.tangent = Some((tangent, fork_point));
+        let sizing = state.sizing();
+        state.tangent = Some((tangent, fork_point, sizing));
         state.push(Event::TangentOpened {
             id: id.to_owned(),
             at_turn,
@@ -5226,7 +4957,7 @@ impl<S: Streaming + 'static> Session<S> {
             (None, Some(map)) => {
                 let state = &mut *state;
                 match (state.tangent.as_ref(), state.interview.as_mut()) {
-                    (Some((tangent, _)), Some(interview)) => tangent
+                    (Some((tangent, ..)), Some(interview)) => tangent
                         .close(&mut interview.object, at_turn, &map)
                         .map_err(|_| Refusal::NotTheScope),
                     _ => Err(Refusal::NoTangent),
@@ -5242,11 +4973,14 @@ impl<S: Streaming + 'static> Session<S> {
                 return Err(Rejected::Refused(refused));
             }
         };
-        let Some((tangent, fork_point)) = state.tangent.take() else {
+        let Some((tangent, fork_point, sizing)) = state.tangent.take() else {
             unreachable!("a close that applied had a tangent open");
         };
         let rolled_back = state.trunk.len().saturating_sub(fork_point.len()) as u64;
         state.trunk = fork_point;
+        // The trunk is the one measured before the tangent opened, so its next
+        // request is sized from that measurement.
+        state.set_sizing(sizing);
         // What was measured of the trunk the rollback removed no longer holds.
         state.trunk_tokens = None;
         let ruled = |wanted: Disposition| {
@@ -5299,7 +5033,7 @@ impl<S: Streaming + 'static> Session<S> {
         let tangent = state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned());
+            .map(|(tangent, ..)| tangent.id().to_owned());
         let (Ok(voids), Ok(new)) = (crate::object::EntryId::new(id), user_entry_id(seq)) else {
             unreachable!("an id the object holds, and one this session coins");
         };
@@ -6952,8 +6686,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             question,
             view,
             trigger,
-            role,
-            seat,
             ask,
             pinned,
             displaces,
@@ -6984,9 +6716,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             // Absent is the whole trunk (#567).
             view: (*view != ForkView::Trunk).then(|| view.word()),
             trigger: Some(trigger.clone()),
-            // Absent is `user` (#599): a user-role fork's line is as before.
-            role: (*role != Role::User).then(|| role.tag().to_owned()),
-            seat: seat.clone(),
             // A pinned template by its dogma name, lower case, as an
             // audit's is (#783).
             // The operator's own words as `operator-text` (#1038).
@@ -7018,8 +6747,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             question: question.clone(),
             view: None,
             trigger: None,
-            role: None,
-            seat: None,
             // The pinned ask it put, by its dogma name, lower case.
             ask: Some(template.name().to_lowercase()),
             hazard: None,
@@ -7032,8 +6759,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
         Event::ForkSettled {
             fork,
             outcome,
-            prompt_tokens,
-            wall_ms,
             refused,
             trailer,
             pool,
@@ -7046,8 +6771,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             not_run_tools: Some(not_run.clone()),
             fork: *fork,
             outcome: *outcome,
-            prompt_tokens: *prompt_tokens,
-            wall_ms: *wall_ms,
             refused: refused.clone(),
             trailer: trailer.clone(),
         },
@@ -7081,7 +6804,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             supersedes,
             tangent,
             reason,
-            merged,
             refuted,
         } => log::Event::Patch {
             fork: *fork,
@@ -7091,7 +6813,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             supersedes: supersedes.clone(),
             tangent: tangent.clone(),
             reason: reason.clone(),
-            merged: merged.clone(),
             refuted: refuted.clone(),
         },
         Event::PhaseRuled {
@@ -7241,46 +6962,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             outcome: *outcome,
             fork: *fork,
         },
-        Event::WarrantGated {
-            request,
-            outcome,
-            model,
-            revision,
-            compute_units,
-            latency_ms,
-            replayed,
-        } => {
-            let (word, decided, reason) = match outcome {
-                WarrantOutcome::Decided {
-                    probe,
-                    class,
-                    score,
-                    threshold,
-                    fired,
-                } => (
-                    "decided",
-                    Some((probe, class, score, threshold, *fired)),
-                    None,
-                ),
-                WarrantOutcome::Fallback(reason) => ("fallback", None, Some(reason.clone())),
-                WarrantOutcome::Stale(reason) => ("stale", None, Some(reason.clone())),
-            };
-            log::Event::WarrantGated {
-                request: *request,
-                outcome: word.to_owned(),
-                probe: decided.map(|(probe, ..)| probe.clone()),
-                class: decided.map(|(_, class, ..)| class.word().to_owned()),
-                score: decided.map(|(_, _, score, ..)| score.clone()),
-                threshold: decided.map(|(.., threshold, _)| threshold.clone()),
-                fired: decided.map(|(.., fired)| fired),
-                reason,
-                model: model.clone(),
-                revision: revision.clone(),
-                compute_units: compute_units.clone(),
-                latency_ms: *latency_ms,
-                replayed: replayed.then_some(true),
-            }
-        }
         Event::TrunkClamped {
             turn,
             window_cap,
@@ -7366,7 +7047,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             background,
             render_budget,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             newest_turn_tokens,
@@ -7420,7 +7100,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             // A user message after the head (#597).
             placement: Some(log::RenderPlacement::Message),
             render_budget: render_budget.clone(),
-            pruned: pruned.clone(),
             operator_changes: operator_changes.clone(),
             unaddressed: unaddressed.clone(),
             newest_turn_tokens: *newest_turn_tokens,
@@ -7488,19 +7167,6 @@ pub fn line_of(logged: &Logged) -> log::Line {
             refused: *refused,
             outcome: *outcome,
             entry: entry.clone(),
-        },
-        Event::Pruned {
-            turn,
-            call,
-            sha256,
-            bytes,
-            text,
-        } => log::Event::Pruned {
-            turn: *turn,
-            call: call.clone(),
-            sha256: sha256.clone(),
-            bytes: *bytes,
-            text: text.clone(),
         },
     };
     log::Line {
@@ -7593,9 +7259,6 @@ fn gap_line(gap: &IdleGap) -> log::Event {
 fn role_of(role: Role) -> log::Role {
     match role {
         Role::Tool => unreachable!("a head holds no tool result: `open` asserts it"),
-        Role::Developer => {
-            unreachable!("a head holds no developer message, a fork's ask alone: `open` asserts it")
-        }
         Role::System => log::Role::System,
         Role::User => log::Role::User,
         Role::Assistant => log::Role::Assistant,
@@ -7610,7 +7273,6 @@ fn meditation_reason_of(reason: crate::meditation::Reason) -> log::MeditationRea
         crate::meditation::Reason::Budget => log::MeditationReason::Budget,
         crate::meditation::Reason::Cadence => log::MeditationReason::Cadence,
         crate::meditation::Reason::Window => log::MeditationReason::Window,
-        crate::meditation::Reason::Prune => log::MeditationReason::Prune,
     }
 }
 
@@ -7879,10 +7541,7 @@ fn step<S: Streaming + 'static>(
                 if let Some((text, reasoning)) = answered {
                     let mut said = Message::new(Role::Assistant, text);
                     said.reasoning = reasoning;
-                    let (held, verdict) = gate_step(shared, state, (request, &said, &[]), cancel);
-                    state = held;
-                    let content =
-                        content_firings(&mut state, (turn, request), (&said, &[]), &verdict);
+                    let content = content_firings(&mut state, (turn, request), (&said, &[]));
                     state.gap_firings.extend(content);
                 }
                 forked = gap(shared, &mut state, turn, request);
@@ -8200,22 +7859,13 @@ fn run_calls<S: Streaming + 'static>(
     } else {
         None
     };
-    // The step's gate, a classifier called with the lock released.
-    let ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
-    let verdict = if settled == Some(SettleReason::Cancelled) {
-        Verdict::Patterns
-    } else {
-        let (held, verdict) = gate_step(shared, state, (request, &said, &ids), cancel);
-        state = held;
-        verdict
-    };
     // The forks this step warrants (#782).
     cut_step(
         shared,
         &mut state,
         (turn, request, last_line),
         (shape, &said, &results, calls),
-        (settled, &verdict),
+        settled,
     );
     // A proposal of the model's own ends its turn after this step (#788):
     // the step joins the trunk, the result saying so the last thing on it.
@@ -8801,7 +8451,7 @@ fn mechanically_captured<S>(
     let tangent = state
         .tangent
         .as_ref()
-        .map(|(tangent, _)| tangent.id().to_owned());
+        .map(|(tangent, ..)| tangent.id().to_owned());
     let Some(interview) = state.interview.as_mut() else {
         return Vec::new();
     };
@@ -8913,7 +8563,7 @@ fn capture_patches(
     let tangent = state
         .tangent
         .as_ref()
-        .map(|(tangent, _)| tangent.id().to_owned());
+        .map(|(tangent, ..)| tangent.id().to_owned());
     state.vouched = effect.authority;
     state.confirmed.clone_from(&effect.confirms);
     // Replace by detail (c4, #1050): the voided entry's content with the
@@ -9071,43 +8721,63 @@ fn standard_call<S>(
     // before it runs; the file it names is marked when no text of it is in
     // the context.
     let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
-    let counted = writes.then(|| count_before(tools)).flatten();
-    // #1150: an `edit` of a file whose text the context does not show is
-    // refused before it runs, as the edit's own failure.
-    let (line, shown) = match unshown_edit(shared, tools, sent, call) {
+    // A hook may refuse the call before it runs, as the call's own failure.
+    let refused = if writes {
+        hooks_before(tools);
+        hook_refusal(shared, tools, sent, call)
+    } else {
+        None
+    };
+    let (line, shown) = match refused {
         Some(refused) => standard_line(tools, (turn, request), call, refused),
         None => standard_ran(tools, cancel, (turn, request), call),
     };
     let named = super::standard::shown_file(&call.name, &call.arguments)
         .filter(|_| writes)
         .map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
-    let shown = shown.map(|shown| count_after(shared, tools, (counted, sent), named, shown));
+    let shown = match shown {
+        Some(shown) if writes => Some(hooks_after(shared, tools, sent, named.as_ref(), shown)),
+        shown => shown,
+    };
     (line, shown)
 }
 
-/// The refusal of an `edit` of a file whose text the context `sent` does not
-/// show (#1150), with `edit_requires_shown` on: the one rule of
-/// [`shown_files`], #1149's. `None` with the lever off, for any other call,
-/// for arguments that name no file, and for a file that is not there: the
-/// edit reports those itself, as Qwen Code's check lets a missing file
-/// through to the edit.
-fn unshown_edit<S>(
+/// The first call hook's refusal of `call`, an `edit` or a `write`, before
+/// it runs ([`super::call_hook::CallHook::refuses`]). A hook may ask which
+/// files' text the context `sent` shows ([`shown_files`]). `None` when no
+/// hook is on, or none refuses.
+fn hook_refusal<S>(
     shared: &Shared<S>,
     tools: &Tools,
     sent: Sent<'_>,
     call: &Call,
 ) -> Option<super::standard::Done> {
-    if !tools.edit_requires_shown || call.name != super::standard::EDIT {
+    if tools.call_hooks.is_empty() {
         return None;
     }
-    let file = super::standard::shown_file(&call.name, &call.arguments)?;
+    let file = super::standard::shown_file(&call.name, &call.arguments);
+    let shown_now = || shown_keys(shared, tools, sent);
+    let starting = super::call_hook::Starting {
+        tool: &call.name,
+        file: file.as_deref(),
+        shown_files: &shown_now,
+    };
+    tools
+        .call_hooks
+        .iter()
+        .find_map(|hook| hook.refuses(&starting))
+}
+
+/// The files whose text the context `sent` shows, each by its key
+/// ([`shown_files`]).
+fn shown_keys<S>(
+    shared: &Shared<S>,
+    tools: &Tools,
+    sent: Sent<'_>,
+) -> std::collections::BTreeSet<std::path::PathBuf> {
     let keys = super::call_changes::Keys::of(&tools.worktree);
-    let key = keys.key(&file);
-    std::fs::symlink_metadata(&key).ok()?;
     let state = shared.lock();
-    let shown = shown_files(&state, &keys, sent).contains_key(&key);
-    drop(state);
-    (!shown).then(|| super::standard::unshown(&file))
+    shown_files(&state, &keys, sent).into_keys().collect()
 }
 
 /// [`standard_call`]'s run: its line, and its result under the session's
@@ -9170,96 +8840,6 @@ fn standard_line(
             (line, Some(CANCELLED_CALL.to_owned()))
         }
     }
-}
-
-/// `prune_output` (#612): the most recent earlier call whose string
-/// argument is the one named, pruned -- its whole saved by digest, its
-/// reference line kept for the meditation that replaces it -- and the answer
-/// saying when. A name no call matches, a result already pruned, or one a
-/// meditation already compacted away is answered with what is wrong, as a
-/// standard tool answers an error.
-fn prune_call<S>(
-    shared: &Shared<S>,
-    (turn, request): (u32, u64),
-    call: &Call,
-) -> (ToolLine, Option<String>) {
-    let line = ToolLine::of(request, turn, call, log::ToolOutcome::Ran);
-    let Some(named) = super::prune::target_of(&call.arguments) else {
-        return (line, Some(super::prune::unmatched("")));
-    };
-    let mut state = shared.lock();
-    let target = state
-        .log
-        .iter()
-        .rev()
-        .find_map(|logged| match &logged.event {
-            Event::ToolCalled(target)
-                if target.name != super::prune::PRUNE_OUTPUT
-                    && target.outcome == log::ToolOutcome::Ran
-                    && super::prune::names(&target.arguments, &named) =>
-            {
-                Some((target.as_ref().clone(), target.shown.clone()?))
-            }
-            _ => None,
-        });
-    let Some((target, shown)) = target else {
-        return (line, Some(super::prune::unmatched(&named)));
-    };
-    if state
-        .pruned
-        .iter()
-        .any(|prune| prune.call == target.id && prune.shown == shown)
-    {
-        return (line, Some(super::prune::ALREADY_PRUNED.to_owned()));
-    }
-    // On the trunk: a step of this turn's, or a result a meditation has not
-    // compacted away.
-    let on_trunk = target.request == request
-        || state.trunk.iter().chain(&state.ran).any(|message| {
-            message.role == Role::Tool
-                && message.tool_call_id.as_deref() == Some(target.id.as_str())
-                && message.content == shown
-        });
-    if !on_trunk {
-        return (line, Some(super::prune::ALREADY_COMPACTED.to_owned()));
-    }
-    let mut saved = saved_whole(
-        &shown,
-        target.files.first().cloned(),
-        state.recording.as_deref(),
-    );
-    saved.path = saved.path.map(|path| state.shown_roots.text(&path));
-    let text = crate::meditation::outputs::reference_line(&crate::meditation::outputs::Output {
-        turn: target.turn,
-        name: target.name.clone(),
-        arguments: target.arguments.clone(),
-        shown: shown.clone(),
-        images: Vec::new(),
-        saved: Some(saved.clone()),
-        excerpts: Vec::new(),
-        pruned: None,
-    });
-    state.push(Event::Pruned {
-        turn,
-        call: target.id.clone(),
-        sha256: saved.sha256,
-        bytes: shown.len() as u64,
-        text: text.clone(),
-    });
-    state.pruned.push(Prune {
-        call: target.id,
-        shown,
-        text,
-        applied: false,
-    });
-    let meditation = state
-        .interview
-        .as_ref()
-        .and_then(|interview| interview.prune)
-        .unwrap_or_default();
-    drop(state);
-    shared.changed.notify_all();
-    (line, Some(meditation.answer().to_owned()))
 }
 
 /// The patches a trunk call to a capture tool asks for, and a refutation's
@@ -9424,7 +9004,7 @@ fn on_arrival<S: Streaming>(
     let mut state = shared.lock();
     state.flight = None;
     state.forking = None;
-    let outcome = state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     let first = if outcome == log::ForkOutcome::Cancelled {
         state.trunk.extend(opening.iter().cloned());
         state
@@ -9464,14 +9044,6 @@ fn one_call<S: Streaming>(
         .tools
         .iter()
         .any(|tool| tool.name == call.name);
-    // `prune_output` (#612): answered from the session's own log, run
-    // under no confinement, since it runs nothing.
-    if declared && call.name == super::prune::PRUNE_OUTPUT {
-        if last {
-            return (refused(log::ToolRefusal::MaxSteps), None);
-        }
-        return prune_call(shared, (turn, request), call);
-    }
     // The phase tool (#788), whenever the session's phases are active.
     if declared
         && call.name == PHASE_TOOL
@@ -9711,9 +9283,9 @@ fn one_call<S: Streaming>(
             shared.changed.notify_all();
         }
     };
-    // #1149: the worktree counted just before the call runs, after any
-    // prompt to the user, so the call is charged with what it changes.
-    let counted = count_before(tools);
+    // The call hooks, just before the call runs and after any prompt to the
+    // user.
+    hooks_before(tools);
     // A stop reaches a running call: its whole process group is killed, and
     // the turn settles `cancelled` (#551). Its timeout ends it alone (#613).
     let finished = tools.confinement.run_promotable(
@@ -9796,20 +9368,16 @@ fn one_call<S: Streaming>(
         }
         Err(not_run) => never_ran(tools, line, &run, &not_run),
     };
-    let shown = shown.map(|shown| count_after(shared, tools, (counted, sent), None, shown));
+    let shown = shown.map(|shown| hooks_after(shared, tools, sent, None, shown));
     (line, shown)
 }
 
-/// The worktree counted just before a `bash`, `edit` or `write` call runs
-/// (#1149): `None` with the lever off; otherwise whether it was listed.
-fn count_before(tools: &Tools) -> Option<bool> {
-    let tree = tools.call_changes.as_ref()?;
-    Some(
-        tree.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .before()
-            .is_ok(),
-    )
+/// The call hooks, just before a `bash`, `edit` or `write` call runs
+/// ([`super::call_hook`]).
+fn hooks_before(tools: &Tools) {
+    for hook in &tools.call_hooks {
+        hook.before();
+    }
 }
 
 /// What the context sends as a step's calls run (#1149, #1150): the request
@@ -9837,86 +9405,45 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// `shown`, a call's result after the output cap, with the block of what it
-/// changed in the worktree since [`count_before`] (#1149): the files and
-/// their lines, or none; a file an `edit` or `write` wrote outside the
-/// working directory, as not counted. Then those of them, and the file an
-/// `edit` or `write` names (`named`, with whether it succeeded), whose text
-/// the context `sent` does not show ([`shown_files`]); the call's own
-/// successful `write` or `edit` shows its file. Unchanged with the lever off.
-fn count_after<S>(
+/// `shown`, a call's result after the output cap, as each call hook leaves
+/// it ([`super::call_hook`]). A hook may ask which files' text the context
+/// `sent` shows ([`shown_files`]); `named` is the file an `edit` or `write`
+/// names, with whether it succeeded. Unchanged when no hook is on.
+fn hooks_after<S>(
     shared: &Shared<S>,
     tools: &Tools,
-    (counted, sent): (Option<bool>, Sent<'_>),
-    named: Option<(String, bool)>,
+    sent: Sent<'_>,
+    named: Option<&(String, bool)>,
     shown: String,
 ) -> String {
-    use super::call_changes::block::{self, Block};
-    use super::call_changes::{Entry, Keys};
-    let (Some(counted), Some(tree)) = (counted, tools.call_changes.as_ref()) else {
+    if tools.call_hooks.is_empty() {
         return shown;
+    }
+    let shown_now = || shown_keys(shared, tools, sent);
+    let finished = super::call_hook::Finished {
+        named: named.map(|(file, wrote)| (file.as_str(), *wrote)),
+        shown_files: &shown_now,
     };
-    let entries = if counted {
-        tree.lock().unwrap_or_else(PoisonError::into_inner).after()
-    } else {
-        Err(String::new())
-    };
-    let Ok(entries) = entries else {
-        return block::appended(&shown, &Block::Unlisted);
-    };
-    let keys = Keys::of(&tools.worktree);
-    let state = shared.lock();
-    let mut seen: BTreeSet<std::path::PathBuf> =
-        shown_files(&state, &keys, sent).into_keys().collect();
-    drop(state);
-    let mut marked: Vec<std::path::PathBuf> = entries
+    tools
+        .call_hooks
         .iter()
-        .filter_map(Entry::file)
-        .map(|file| keys.key(file))
-        .collect();
-    let mut outside = Vec::new();
-    if let Some((file, wrote)) = named {
-        let key = keys.key(&file);
-        // Outside the working directory, named as not counted when it was
-        // written; a failed one changed nothing.
-        if wrote {
-            seen.insert(key.clone());
-            if !keys.inside(&key) {
-                outside.push(keys.named(&key));
-            }
-        }
-        marked.push(key);
-    }
-    let mut not_shown: Vec<String> = Vec::new();
-    for key in marked.iter().filter(|key| !seen.contains(*key)) {
-        let name = keys.named(key);
-        if !not_shown.contains(&name) {
-            not_shown.push(name);
-        }
-    }
-    block::appended(
-        &shown,
-        &Block::Counted {
-            entries: &entries,
-            outside: &outside,
-            not_shown: &not_shown,
-        },
-    )
+        .fold(shown, |shown, hook| hook.after(&finished, shown))
 }
 
 /// A call that returned while still running, in the background or moved
-/// there (#614): with the lever on, its result says its changes were not
-/// counted (#1149), never that it changed no file.
+/// there (#614): each call hook sees its result as one still running.
 fn still_running(
     tools: &Tools,
     line: ToolLine,
     shown: Option<String>,
 ) -> (ToolLine, Option<String>) {
-    use super::call_changes::block::{self, Block};
     let shown = match shown {
-        Some(shown) if tools.call_changes.is_some() && line.background.is_some() => {
-            Some(block::appended(&shown, &Block::StillRunning))
-        }
+        Some(shown) if line.background.is_some() => Some(
+            tools
+                .call_hooks
+                .iter()
+                .fold(shown, |shown, hook| hook.still_running(shown)),
+        ),
         shown => shown,
     };
     (line, shown)
@@ -10451,9 +9978,7 @@ fn refilled(
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
     // A running turn's steps it drops (#813) are compacted with the turns
-    // before it: archived, their outputs carried, their prunes applied.
-    let mut on_trunk = prunes_on(&state.pruned, turns);
-    on_trunk.extend(prunes_on(&state.pruned, steps));
+    // before it: archived, their outputs carried.
     let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let carried_tokens = kept
@@ -10469,8 +9994,6 @@ fn refilled(
         .cloned()
         .collect();
     let compacted = compacted.as_slice();
-    let mut kept = kept;
-    replaced_in_tail(&mut kept, &state.pruned);
     // The archive (#566): what this meditation drops from the trunk, and every
     // working-memory entry no longer live, for a recall to find later.
     let earlier = meditations_at(&state.log, state.turns);
@@ -10517,13 +10040,8 @@ fn refilled(
             ),
             background.as_deref().unwrap_or_default(),
         );
-    if let Some(line) = window_line(
-        template,
-        (
-            state.interview.as_ref(),
-            state.fork_seat == ForkSeat::Offboard,
-        ),
-    ) && native.is_none()
+    if let Some(line) = window_line(template, state.interview.as_ref())
+        && native.is_none()
         && rendered.tokens + around > line
     {
         let room = line.saturating_sub(around);
@@ -10614,7 +10132,6 @@ fn refilled(
     }
     state.turns_at_meditation = state.turns;
     state.trunk_tokens = None;
-    let pruned = prunes_applied(state, &on_trunk);
     let (operator_changes, unaddressed) = operator_carried(state);
     let at_turn = state.turns;
     Event::Meditated {
@@ -10634,7 +10151,6 @@ fn refilled(
         background,
         render_budget,
         fired,
-        pruned,
         operator_changes,
         unaddressed,
         newest_turn_tokens,
@@ -10678,7 +10194,7 @@ fn refill_outputs(
             &state.log,
             compacted,
             tool_outputs,
-            (state.recording.as_deref(), &state.pruned),
+            state.recording.as_deref(),
         ),
     )
     .map(|(text, n)| (state.shown_roots.text(&text), n))
@@ -10696,10 +10212,7 @@ fn render_as_sent(state: &State, render: String, native: bool) -> String {
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| {
-            let after = super::carry::digests(worktree).ok()?;
-            crate::meditation::changed::line(before, &after)
-        });
+        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
     let render = match changed {
         Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
         None => render,
@@ -10816,14 +10329,9 @@ fn fitted_items(
             .push(Message::new(Role::User, ask.text.clone()));
         state.prompt_of(&shape)
     };
-    let Some(line) = audit_line(
-        template,
-        (
-            state.interview.as_ref(),
-            state.fork_seat == ForkSeat::Offboard,
-        ),
-    )
-    .filter(|line| asking(&items).is_some_and(|ask| sized(&ask) > *line)) else {
+    let Some(line) = audit_line(template, state.interview.as_ref())
+        .filter(|line| asking(&items).is_some_and(|ask| sized(&ask) > *line))
+    else {
         return (Some(items), None);
     };
     // The operator's first, then the newest.
@@ -10886,16 +10394,13 @@ fn chosen_of(
 /// -- an audit fitted to the window's line alone left it what the margin
 /// did not take (11,765 of 32,768 on a 524,288 window, its answer cut off
 /// before the operator's flag); never above the window's line.
-fn audit_line(
-    template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
-) -> Option<u64> {
+fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
     let window = template.limits.context_window?;
     let margin = u64::try_from(margin(i128::from(window))).unwrap_or(u64::MAX);
     let room = window
         .saturating_sub(margin)
         .saturating_sub(u64::from(template.limits.max_output_tokens));
-    Some(window_line(template, (interview, seated)).map_or(room, |line| line.min(room)))
+    Some(window_line(template, interview).map_or(room, |line| line.min(room)))
 }
 
 /// The automatic meditation's reserve of `window` (#617, #931): the native
@@ -10904,20 +10409,15 @@ fn audit_line(
 /// holds and its output cap. The maintainer (#931): "we _need_ to reserve
 /// more to create room for interview forks". The second belongs to the
 /// interview lever, so a session with interviews off reserves exactly the
-/// native room. Forks on an offboard seat (`seated`) run in the seat's own
-/// window and take nothing of the trunk's: their room is 0, and how they
-/// fit the seat stays [`State::fork_fit`]'s.
+/// native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
+    interview: Option<&Interview>,
 ) -> (u64, Option<u64>) {
     let fork_room = interview
         .filter(|interview| !interview.rules.is_empty() || interview.refutation.is_some())
         .map(|interview| {
-            if seated {
-                return 0;
-            }
             let ask = interview
                 .asks
                 .files()
@@ -10937,12 +10437,9 @@ fn reserve_of(
 
 /// The window's line (#617, #814): the window less its reserve
 /// ([`reserve_of`]), when serve knows the window.
-fn window_line(
-    template: &RequestShape,
-    (interview, seated): (Option<&Interview>, bool),
-) -> Option<u64> {
+fn window_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
     template.limits.context_window.map(|window| {
-        let (native, forks) = reserve_of(window, template, (interview, seated));
+        let (native, forks) = reserve_of(window, template, interview);
         window
             .saturating_sub(native)
             .saturating_sub(forks.unwrap_or(0))
@@ -10973,14 +10470,12 @@ fn tail_kept(kept: &[Message], turns: &[Message], tail_tokens: u64) -> (u64, Opt
 }
 
 impl Event {
-    /// A fork's settle with nothing beside its outcome: no cost, no
-    /// refusal, no trailer.
+    /// A fork's settle with nothing beside its outcome: no refusal, no
+    /// trailer.
     fn settled(fork: u64, outcome: log::ForkOutcome) -> Self {
         Self::ForkSettled {
             fork,
             outcome,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             trailer: None,
             pool: None,
@@ -11084,7 +10579,7 @@ fn operator_provenance(state: &State) -> crate::object::Provenance {
         tangent: state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned()),
+            .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     }
 }
@@ -11352,7 +10847,7 @@ fn fire_operator_fork<S: Streaming + 'static>(
             let mut state = shared.lock();
             state.flight = None;
             state.forking = None;
-            state.aside_sizing(|state| settle_fork(&shared, state, &fired, run));
+            state.aside_sizing(|state| settle_fork(state, &fired, run));
             operator_fork_over(&mut state);
             drop(state);
             shared.changed.notify_all();
@@ -11365,8 +10860,6 @@ fn fire_operator_fork<S: Streaming + 'static>(
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Failed,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: None,
             pool: None,
             not_run: Vec::new(),
@@ -11420,7 +10913,7 @@ fn boundary_fork<'a, S: Streaming + 'static>(
     let mut state = shared.lock();
     state.flight = flight;
     state.forking = None;
-    state.aside_sizing(|state| settle_fork(shared, state, &fired, run));
+    state.aside_sizing(|state| settle_fork(state, &fired, run));
     drop(state);
     shared.changed.notify_all();
     shared.lock()
@@ -11805,7 +11298,7 @@ fn kept_patch(state: &State, span: &str) -> Patch {
             tangent: state
                 .tangent
                 .as_ref()
-                .map(|(tangent, _)| tangent.id().to_owned()),
+                .map(|(tangent, ..)| tangent.id().to_owned()),
             index: 0,
         },
     }
@@ -12895,7 +12388,7 @@ fn audit_asked(
     };
     let asking = |items: &[(crate::object::EntryId, String)]| {
         if tools {
-            crate::meditation::audit_ask_tools(reason, items, interview.audits)
+            crate::meditation::audit_ask_tools(reason, items, crate::dogma::audits::DEFAULT)
         } else {
             crate::meditation::audit_ask_marked(reason, items, &marks)
         }
@@ -13427,11 +12920,7 @@ fn window_split(
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
-    let (native, fork_room) = reserve_of(
-        window,
-        template,
-        (Some(interview), state.fork_seat == ForkSeat::Offboard),
-    );
+    let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
     let (ask, steps, keep_from) = split_turn(&shape.messages[state.trunk.len()..]);
     // Nothing to drop: no turn before this one past the tail, and none of
@@ -13699,29 +13188,6 @@ fn retried(
     Some(next)
 }
 
-/// Each pruned result in a meditation's kept tail replaced in place by its line
-/// (#612): the tool message stays, answering its call.
-fn replaced_in_tail(kept: &mut [Message], pruned: &[Prune]) {
-    for message in kept {
-        if let Some(prune) = pruned.iter().find(|prune| prune.is(message)) {
-            message.content.clone_from(&prune.text);
-            message.images.clear();
-        }
-    }
-}
-
-/// The calls of `pruned` whose result is in `turns`, the trunk a meditation
-/// replaces (#728): one made in a turn a window meditation interrupts is in
-/// that turn's own messages, which ride after the refill unreplaced, and
-/// stays due.
-fn prunes_on(pruned: &[Prune], turns: &[Message]) -> Vec<String> {
-    pruned
-        .iter()
-        .filter(|prune| turns.iter().any(|message| prune.is(message)))
-        .map(|prune| prune.call.clone())
-        .collect()
-}
-
 /// How many meditations `log` holds at turn `turn` (#728): a window one
 /// under the turn, then the operator's after it, archive under keys of
 /// their own.
@@ -13731,22 +13197,6 @@ fn meditations_at(log: &[Logged], turn: u32) -> usize {
             |logged| matches!(&logged.event, Event::Meditated { at_turn, .. } if *at_turn == turn),
         )
         .count()
-}
-
-/// The prunes a meditation applies -- every one since the last (#612) whose
-/// result was on the trunk it replaced, `on_trunk` (#728) -- marked applied,
-/// so none is due any more; `None` when there were none.
-fn prunes_applied(state: &mut State, on_trunk: &[String]) -> Option<Vec<String>> {
-    let applied: Vec<String> = state
-        .pruned
-        .iter_mut()
-        .filter(|prune| !prune.applied && on_trunk.contains(&prune.call))
-        .map(|prune| {
-            prune.applied = true;
-            prune.call.clone()
-        })
-        .collect();
-    (!applied.is_empty()).then_some(applied)
 }
 
 /// What a meditation at `at_turn` archives (#566): each message of `compacted`,
@@ -13810,7 +13260,7 @@ fn compacted_outputs(
     log: &[Logged],
     compacted: &[Message],
     state: log::MeditationToolOutputs,
-    (recording, pruned): (Option<&std::path::Path>, &[Prune]),
+    recording: Option<&std::path::Path>,
 ) -> Vec<crate::meditation::outputs::Output> {
     use crate::meditation::outputs::Output;
     let lines: Vec<&ToolLine> = log
@@ -13838,27 +13288,6 @@ fn compacted_outputs(
         else {
             continue;
         };
-        // A pruned result is its line, whatever was shown (#612): one an
-        // earlier meditation already replaced in the tail has no line to match.
-        if let Some(prune) = pruned.iter().find(|prune| prune.is(message)) {
-            if let Some(at) = lines.iter().skip(cursor).position(|line| {
-                line.id == call.id && line.shown.as_deref() == Some(message.content.as_str())
-            }) {
-                cursor += at + 1;
-            }
-            files.push(None);
-            outputs.push(Output {
-                turn: 0,
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-                shown: String::new(),
-                images: Vec::new(),
-                saved: None,
-                excerpts: Vec::new(),
-                pruned: Some(prune.text.clone()),
-            });
-            continue;
-        }
         let Some(at) = lines.iter().skip(cursor).position(|line| {
             line.id == call.id && line.shown.as_deref() == Some(message.content.as_str())
         }) else {
@@ -13879,15 +13308,10 @@ fn compacted_outputs(
                 .collect(),
             saved: None,
             excerpts: Vec::new(),
-            pruned: None,
         });
     }
     if state == log::MeditationToolOutputs::Reference {
-        for (output, file) in outputs
-            .iter_mut()
-            .zip(files)
-            .filter(|(output, _)| output.pruned.is_none())
-        {
+        for (output, file) in outputs.iter_mut().zip(files) {
             output.saved = Some(saved_whole(&output.shown, file, recording));
         }
     }
@@ -13895,10 +13319,7 @@ fn compacted_outputs(
         for (turn, excerpt) in read_excerpts(log) {
             let quoted = excerpt.trim();
             if let Some(output) = outputs.iter_mut().find(|output| {
-                output.pruned.is_none()
-                    && output.turn == turn
-                    && !quoted.is_empty()
-                    && output.shown.contains(quoted)
+                output.turn == turn && !quoted.is_empty() && output.shown.contains(quoted)
             }) {
                 output.excerpts.push(quoted.to_owned());
             }
@@ -14013,13 +13434,6 @@ fn turn_over(template: &RequestShape, state: &mut State) {
             interview
                 .meditations
                 .due(state.turns - state.turns_at_meditation, state.trunk_tokens)
-                // A prune applied as its turn settles (#612): deferred, as
-                // any derived meditation is, while it cannot fire.
-                .or_else(|| {
-                    (state.pruned.iter().any(|prune| !prune.applied)
-                        && interview.prune == Some(super::prune::PruneMeditation::TurnEnd))
-                    .then_some(crate::meditation::Reason::Prune)
-                })
         });
     if let Some(reason) = due {
         meditation(template, state, reason, None);
@@ -14030,11 +13444,7 @@ fn turn_over(template: &RequestShape, state: &mut State) {
 /// (#588): Qwen Code's 4,000.
 pub const CLAMP_FLOOR: u64 = 4_000;
 
-/// The regimen key for a fork's tail (#406): the output cap a fork's call
-/// is clamped from, in place of the session's.
-pub const FORK_TAIL_TOKENS: &str = "fork_tail_tokens";
-
-/// A fork's output cap unless the regimen declares one (#826): sized for
+/// A fork's output cap (#826): sized for
 /// what an interview answers. Across three agent-driven T1 runs (two on the
 /// floor, one on the 3090 line, 2026-10-11/12), 511 fork answers sent with
 /// the session's 32,768 used at most 7,627 tokens, p99 6,416, reasoning
@@ -14043,22 +13453,10 @@ pub const FORK_TAIL_TOKENS: &str = "fork_tail_tokens";
 /// checked against live runs.
 pub const FORK_TAIL_DEFAULT: u32 = 8_192;
 
-/// A fork's output cap (#406, #826): the regimen's `fork_tail_tokens`,
-/// else [`FORK_TAIL_DEFAULT`], never more than the session's `cap` unless
-/// declared.
+/// A fork's output cap (#406, #826): [`FORK_TAIL_DEFAULT`], never more than
+/// the session's `cap`. A test may set `declared` in its place.
 fn fork_ceiling(declared: Option<u32>, cap: u32) -> u32 {
     declared.unwrap_or_else(|| FORK_TAIL_DEFAULT.min(cap))
-}
-
-/// The fork tail the regimen declares (#406), leniently: a positive whole
-/// number, or else none, [`FORK_TAIL_DEFAULT`] or the session's output cap
-/// if less.
-#[must_use]
-pub fn fork_tail(regimen: &Regimen) -> Option<u32> {
-    match regimen.get(FORK_TAIL_TOKENS) {
-        Some(crate::formats::regimen::Value::Integer(n)) if *n > 0 => u32::try_from(*n).ok(),
-        _ => None,
-    }
 }
 
 /// Whether `state`'s shadows are kept off the live operator's view
@@ -14245,34 +13643,11 @@ struct DeclaredMeditation {
     to: Option<String>,
 }
 
-/// The forks cut during the turn that wait for a slot unless the regimen
-/// says otherwise (#822): one step's trouble trio (#783) -- every failing
+/// The forks cut during the turn that wait for a slot (#822): one step's trouble trio (#783) -- every failing
 /// command fires all three asks -- so the newest step's full set is never
 /// cut short, and on a two-slot server (one spare) the queue drains in
 /// three fork calls after the turn.
 pub const FORK_BACKLOG_DEFAULT: usize = 3;
-
-/// The regimen key for [`FORK_BACKLOG_DEFAULT`]'s bound (#822).
-pub const FORK_BACKLOG: &str = "fork_backlog";
-
-/// The bound the regimen declares on the forks waiting for a slot (#822):
-/// a whole number, 0 or more; [`FORK_BACKLOG_DEFAULT`] when it declares
-/// none.
-///
-/// # Errors
-///
-/// Any other value, naming it.
-pub fn fork_backlog(regimen: &Regimen) -> Result<usize, String> {
-    match regimen.get(FORK_BACKLOG) {
-        None => Ok(FORK_BACKLOG_DEFAULT),
-        Some(crate::formats::regimen::Value::Integer(n)) if *n >= 0 => {
-            usize::try_from(*n).map_err(|_| format!("`{FORK_BACKLOG} = {n}` is too large"))
-        }
-        Some(other) => Err(format!(
-            "`{FORK_BACKLOG}` is {other:?}, not a whole number of forks"
-        )),
-    }
-}
 
 /// A meditation queued for [`meditation_work`] (#504): what fired it, and the phase it
 /// moves to.
@@ -14861,17 +14236,15 @@ fn margin(window: i128) -> i128 {
 
 /// That `messages` can open a session: a head is the trunk before any
 /// turn; a tool result answers a call made in one, and the log's head has
-/// no word for it or for a developer message (`role_of`).
+/// no word for it (`role_of`).
 ///
 /// # Panics
 ///
-/// When it holds either.
+/// When it holds one.
 fn a_head(messages: &[Message]) {
     assert!(
-        messages
-            .iter()
-            .all(|m| m.role != Role::Tool && m.role != Role::Developer),
-        "a session's head holds no tool result and no developer message"
+        messages.iter().all(|m| m.role != Role::Tool),
+        "a session's head holds no tool result"
     );
 }
 
@@ -15059,9 +14432,20 @@ struct Fired {
 /// off the warm trunk -- its messages, then the question -- and never
 /// appended to it. Called once per `final` settling -- a final answer, or a
 /// step whose phase proposal ended the turn (#1015), whose text stands in
-/// for the answer -- so one gap cannot fire two. With no warrant, or an `end` admitted meanwhile, the gap
-/// passes through to `awaiting`.
+/// for the answer -- so one gap cannot fire two. With no warrant, or an `end`
+/// or a stop admitted meanwhile, the gap passes through to `awaiting`.
 fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<Fired> {
+    // A stop admitted after the turn's last stream ended reaches no call:
+    // the turn settles `final`, and a fork fired here would run on past it.
+    let held = state.ending
+        || state
+            .log
+            .iter()
+            .rev()
+            .take_while(|logged| logged.seq > at)
+            .any(
+                |logged| matches!(logged.event, Event::StopAsked { turn: asked } if asked == turn),
+            );
     let answer = state
         .log
         .iter()
@@ -15079,7 +14463,7 @@ fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<F
     let mut fired: std::collections::VecDeque<Firing> = state
         .interview
         .as_ref()
-        .filter(|_| !state.ending)
+        .filter(|_| !held)
         .map(|interview| {
             let (kept, skips) = screened(
                 interview,
@@ -15110,13 +14494,13 @@ fn gap<S>(shared: &Shared<S>, state: &mut State, turn: u32, at: u64) -> Option<F
     }
     // Then what the turn's steps warranted by their output (#783).
     let content = std::mem::take(&mut state.gap_firings);
-    if !state.ending {
+    if !held {
         fired.extend(content);
     }
     // And last, the refutation interview (#878): it lists the notes as the
     // gap's other forks leave them to fold into.
     if let Some(firing) = refutation_firing(state, turn)
-        && !state.ending
+        && !held
     {
         fired.push_back(firing);
     }
@@ -15186,22 +14570,12 @@ fn fire_on<S>(
         offered,
         own_words,
     } = firing;
-    let role = state
-        .interview
-        .as_ref()
-        .map_or(Role::User, |interview| interview.role);
     let mut shape = shared.template.clone();
     let declared = state
         .interview
         .as_ref()
         .and_then(|interview| interview.view);
-    // An offboard seat holds none of the trunk warm, so it is shown the last
-    // turn unless the regimen says otherwise (#570).
-    let view = declared.unwrap_or(if shared.seat.get().is_some() {
-        ForkView::Last(1)
-    } else {
-        ForkView::Trunk
-    });
+    let view = declared.unwrap_or(ForkView::Trunk);
     let view = if prefix.is_some() {
         ForkView::Trunk
     } else {
@@ -15219,17 +14593,9 @@ fn fire_on<S>(
         .and_then(|interview| interview.asks.operator_imperative())
         .filter(|_| why == log::Warrant::Operator && (own_words || pinned.is_some()));
     shape.messages.push(Message::new(
-        role,
+        Role::User,
         imperative.map_or_else(|| question.clone(), |line| format!("{line}\n{question}")),
     ));
-    let seat = shared.seat.get().map(|seat| {
-        shape.model.clone_from(&seat.model);
-        shape.limits.context_window = seat.context_window;
-        log::ForkSeat {
-            substrate: seat.substrate.clone(),
-            model: seat.model.clone(),
-        }
-    });
     // Its tail: the regimen's, or the default (#826), clamped as the trunk's
     // is (#588); refused unsent when its window leaves less than the floor.
     let ceiling = fork_ceiling(
@@ -15243,7 +14609,7 @@ fn fire_on<S>(
         prompt,
         displaces,
         refused,
-    } = state.fork_fit(&shape, seat.is_some(), ceiling);
+    } = state.fork_fit(&shape, ceiling);
     let fork = state.push(Event::Forked {
         own_words,
         of_turn: turn,
@@ -15254,8 +14620,6 @@ fn fire_on<S>(
         trigger,
         ask,
         pinned,
-        role,
-        seat,
         displaces,
         cut,
         timing,
@@ -15276,8 +14640,6 @@ fn fire_on<S>(
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Refused,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: Some(REFUSED_POOL.to_owned()),
             pool: room,
             not_run: Vec::new(),
@@ -15341,7 +14703,7 @@ fn cut_step<S: Streaming + 'static>(
     state: &mut State,
     at: (u32, u64, u64),
     (shape, said, results, calls): (&RequestShape, &Message, &[Message], &[Call]),
-    (settled, verdict): (Option<SettleReason>, &Verdict),
+    settled: Option<SettleReason>,
 ) {
     // A cancelled step warrants none.
     if settled == Some(SettleReason::Cancelled) {
@@ -15351,7 +14713,7 @@ fn cut_step<S: Streaming + 'static>(
     // A failed command, for the refutation interview at the gap (#878).
     refutation_seen(state, at.1, &ids);
     // What the step produced (#783): every step's gates count, either timing.
-    let content = content_firings(state, (at.0, at.1), (said, &ids), verdict);
+    let content = content_firings(state, (at.0, at.1), (said, &ids));
     if !state
         .interview
         .as_ref()
@@ -15366,264 +14728,6 @@ fn cut_step<S: Streaming + 'static>(
     cut_forks(shared, state, at, &cut, ((&said.content, &ids), content));
 }
 
-/// What a classifier gate said of one probe, or of the step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WarrantOutcome {
-    /// A probe's decision, its score written to six places.
-    Decided {
-        /// The probe.
-        probe: String,
-        /// Its class.
-        class: crate::drive::warrant_gate::GateClass,
-        /// Its aggregate score.
-        score: String,
-        /// Its threshold, as written.
-        threshold: String,
-        /// Whether it fired.
-        fired: bool,
-    },
-    /// The step fell back to the patterns, and why.
-    Fallback(String),
-    /// The decision came back after the turn moved on, and was dropped.
-    Stale(String),
-}
-
-/// A recorded run's gate decisions, by the step's trunk request `seq`, read
-/// back from its log's `warrant.gated` lines: each step's decisions, or its
-/// fallback. A stale line records no decision to replay.
-#[must_use]
-pub fn recorded_gates(lines: &[log::Line]) -> BTreeMap<u64, crate::drive::warrant_gate::Gated> {
-    use crate::drive::warrant_gate::{Decision, GateClass, Gated};
-    let mut out: BTreeMap<u64, Gated> = BTreeMap::new();
-    for line in lines {
-        let log::Event::WarrantGated {
-            request,
-            outcome,
-            probe,
-            class,
-            score,
-            threshold,
-            fired,
-            reason,
-            model,
-            compute_units,
-            latency_ms,
-            ..
-        } = &line.event
-        else {
-            continue;
-        };
-        match outcome.as_str() {
-            "decided" => {
-                let decision = Decision {
-                    probe: probe.clone().unwrap_or_default(),
-                    class: GateClass::ALL
-                        .into_iter()
-                        .find(|known| Some(known.word()) == class.as_deref())
-                        .unwrap_or(GateClass::Gotcha),
-                    score: score
-                        .as_deref()
-                        .and_then(|score| score.parse().ok())
-                        .unwrap_or(0.0),
-                    threshold: threshold.clone().unwrap_or_default(),
-                    fired: fired.unwrap_or(false),
-                };
-                match out.entry(*request).or_insert_with(|| Gated::Decided {
-                    decisions: Vec::new(),
-                    model: model.clone(),
-                    compute_units: compute_units.clone(),
-                    latency_ms: *latency_ms,
-                }) {
-                    Gated::Decided { decisions, .. } => decisions.push(decision),
-                    Gated::Fallback { .. } => {}
-                }
-            }
-            "fallback" => {
-                out.insert(
-                    *request,
-                    Gated::Fallback {
-                        reason: reason.clone().unwrap_or_default(),
-                        latency_ms: *latency_ms,
-                    },
-                );
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// How a step's `trouble` and `open` forks are gated.
-#[derive(Debug, Clone, PartialEq)]
-enum Verdict {
-    /// By the patterns: the regex gate, or a classifier's fallback.
-    Patterns,
-    /// By a classifier: the classes that fired, and whether a probe gates
-    /// `open`.
-    Classified(Vec<crate::drive::warrant_gate::GateClass>, bool),
-    /// Not at all: the decision was stale. Whether a probe gates `open`.
-    Dropped(bool),
-}
-
-/// The step of trunk request `request` gated (the step's `turn`, what it
-/// `said`, its calls `ids`): under the patterns, nothing to do; under a
-/// classifier, its windows built under the lock, the lock released for the
-/// call and taken again -- a stop or the session's end meanwhile drops the
-/// decision as stale -- and every probe's decision logged, or the fallback
-/// with its reason. A recorded run's decision is replayed instead, the
-/// classifier never called.
-fn gate_step<'a, S>(
-    shared: &'a Shared<S>,
-    mut state: std::sync::MutexGuard<'a, State>,
-    (request, said, ids): (u64, &Message, &[String]),
-    cancel: &Cancel,
-) -> (std::sync::MutexGuard<'a, State>, Verdict) {
-    use crate::drive::warrant_gate::{GateClass, Gated, WarrantGate, Windows};
-    let Some((classifier, step)) = state
-        .interview
-        .as_ref()
-        .and_then(|interview| match &interview.warrant_gate {
-            WarrantGate::Classifier(classifier)
-                if interview.step.trouble || interview.step.open =>
-            {
-                Some((classifier.as_ref().clone(), interview.step))
-            }
-            _ => None,
-        })
-    else {
-        return (state, Verdict::Patterns);
-    };
-    let open_gated = step.open
-        && classifier
-            .probes
-            .iter()
-            .any(|probe| probe.class == GateClass::Open);
-    let (gated, replayed) = if let Some(replay) = state.gate_replay.as_ref() {
-        let gated = replay.get(&request).cloned().unwrap_or(Gated::Fallback {
-            reason: "replay: no recorded decision for this step".to_owned(),
-            latency_ms: 0,
-        });
-        (gated, true)
-    } else {
-        let text = step_text(&state, (request, said, ids));
-        let windows = Windows::of(&classifier, &text);
-        let previous = state.gate_previous.replace(windows.clone());
-        drop(state);
-        let gated = crate::drive::warrant_gate::gate(&classifier, &windows, previous.as_ref());
-        state = shared.lock();
-        if cancel.is_asked() || state.ending {
-            let latency_ms = match &gated {
-                Gated::Decided { latency_ms, .. } | Gated::Fallback { latency_ms, .. } => {
-                    *latency_ms
-                }
-            };
-            state.push(Event::WarrantGated {
-                request,
-                outcome: WarrantOutcome::Stale(
-                    "the turn was stopped or the session ended".to_owned(),
-                ),
-                model: classifier.model.clone(),
-                revision: classifier.revision.clone(),
-                compute_units: classifier.compute_units.clone(),
-                latency_ms,
-                replayed: false,
-            });
-            return (state, Verdict::Dropped(open_gated));
-        }
-        (gated, false)
-    };
-    let verdict = logged_gate(
-        &mut state,
-        request,
-        (&classifier, &gated, replayed),
-        open_gated,
-    );
-    (state, verdict)
-}
-
-/// The step of trunk request `request` as a classifier reads it: what it
-/// `said` -- its reasoning, a newline, then its text -- and the arguments and
-/// shown output of each of its calls `ids`, those refused or cancelled too,
-/// as the register reads them.
-fn step_text(
-    state: &State,
-    (request, said, ids): (u64, &Message, &[String]),
-) -> crate::drive::warrant_gate::StepText {
-    let outputs = state
-        .log
-        .iter()
-        .filter_map(|logged| match &logged.event {
-            Event::ToolCalled(line) if line.request == request && ids.contains(&line.id) => Some((
-                line.arguments.clone(),
-                line.shown.clone().unwrap_or_default(),
-            )),
-            _ => None,
-        })
-        .collect();
-    crate::drive::warrant_gate::StepText {
-        said: format!(
-            "{}\n{}",
-            said.reasoning.as_deref().unwrap_or_default(),
-            said.content
-        ),
-        outputs,
-    }
-}
-
-/// A step's classifier result logged -- each probe's decision, or the
-/// fallback with its reason -- and the verdict it makes.
-fn logged_gate(
-    state: &mut State,
-    request: u64,
-    (classifier, gated, replayed): (
-        &crate::drive::warrant_gate::Classifier,
-        &crate::drive::warrant_gate::Gated,
-        bool,
-    ),
-    open_gated: bool,
-) -> Verdict {
-    use crate::drive::warrant_gate::Gated;
-    match gated {
-        Gated::Decided {
-            decisions,
-            model,
-            compute_units,
-            latency_ms,
-        } => {
-            for decision in decisions {
-                state.push(Event::WarrantGated {
-                    request,
-                    outcome: WarrantOutcome::Decided {
-                        probe: decision.probe.clone(),
-                        class: decision.class,
-                        score: format!("{:.6}", decision.score),
-                        threshold: decision.threshold.clone(),
-                        fired: decision.fired,
-                    },
-                    model: model.clone(),
-                    revision: classifier.revision.clone(),
-                    compute_units: compute_units.clone(),
-                    latency_ms: *latency_ms,
-                    replayed,
-                });
-            }
-            Verdict::Classified(gated.fired().unwrap_or_default(), open_gated)
-        }
-        Gated::Fallback { reason, latency_ms } => {
-            state.push(Event::WarrantGated {
-                request,
-                outcome: WarrantOutcome::Fallback(reason.clone()),
-                model: classifier.model.clone(),
-                revision: classifier.revision.clone(),
-                compute_units: classifier.compute_units.clone(),
-                latency_ms: *latency_ms,
-                replayed,
-            });
-            Verdict::Patterns
-        }
-    }
-}
-
 /// The forks a trunk step's own output warrants (#783): the step's gates,
 /// read off what it said -- its reasoning, a line break, then its text --
 /// and its calls' lines of request `request`, each fired as its pinned
@@ -15632,7 +14736,6 @@ fn content_firings(
     state: &mut State,
     (turn, request): (u32, u64),
     (said, ids): (&Message, &[String]),
-    verdict: &Verdict,
 ) -> Vec<Firing> {
     use crate::drive::warrants::{Step, StepCall, ident};
     let Some((warrants, shadow)) = state
@@ -15688,14 +14791,14 @@ fn content_firings(
         return Vec::new();
     }
     let mut counters = std::mem::take(&mut state.step_counters);
-    let fired = verdict_gates(&warrants, &mut counters, &step, verdict);
+    let fired = crate::drive::warrants::gates(&warrants, &mut counters, &step);
     state.step_counters = counters;
     pinned_firings(fired, request)
 }
 
 /// The shadow step warrants on one step (#1021): evaluated on the
-/// patterns, never a classifier, with counts of their own; each fork they
-/// would have cut logged, none fired.
+/// patterns, with counts of their own; each fork they would have cut
+/// logged, none fired.
 fn shadow_step(
     state: &mut State,
     (turn, request): (u32, u64),
@@ -15745,59 +14848,22 @@ fn shadowed(state: &mut State, (turn, at): (u32, u64), firing: &Firing) {
     }
 }
 
-/// The gates one step fires under `verdict`: the patterns'; a classifier's
-/// fired classes; or, its decision stale, none of the classifier's -- the
-/// step's `evidence` and `open`'s cadence still counting as they do.
-fn verdict_gates(
-    warrants: &crate::drive::warrants::StepWarrants,
-    counters: &mut crate::drive::warrants::Counters,
-    step: &crate::drive::warrants::Step,
-    verdict: &Verdict,
-) -> Vec<crate::drive::warrants::Gate> {
-    use crate::drive::warrants::{classified_gates, gates};
-    match verdict {
-        Verdict::Patterns => gates(warrants, counters, step),
-        Verdict::Classified(classes, open_gated) => {
-            classified_gates(warrants, counters, step, (classes, *open_gated))
-        }
-        Verdict::Dropped(open_gated) => {
-            classified_gates(warrants, counters, step, (&[], *open_gated))
-        }
-    }
-}
-
-/// The regimen key that turns the refutation interview on (#878): `on`, or
-/// `true`; off unless declared.
-pub const REFUTATION_INTERVIEW: &str = "refutation_interview";
-
-/// The regimen key for the steps a failed command waits after the last
-/// failed command's refutation fork (#878): a whole number above 0. Cooled,
-/// as `trouble`'s errors were not: those were T1's measured overcollector.
-pub const REFUTATION_FAILED_COOLDOWN_STEPS: &str = "refutation_failed_cooldown_steps";
-
-/// The regimen key for the steps the operator's message waits after the last
-/// operator message's refutation fork (#878): a whole number above 0.
-pub const REFUTATION_OPERATOR_COOLDOWN_STEPS: &str = "refutation_operator_cooldown_steps";
-
-/// Each cooldown when undeclared: `trouble`'s (#783).
+/// A failed command's cooldown, and the operator's when undeclared:
+/// `trouble`'s (#783).
 pub const REFUTATION_COOLDOWN_DEFAULT: u64 = 3;
 
-/// The regimen key for how many live notes a refutation interview offers
-/// (#878): those most like its trigger's text, by `note_dedupe`'s TF-IDF
-/// cosine; a whole number above 0. Its cost is interviews times this.
-pub const REFUTATION_CANDIDATES: &str = "refutation_candidates";
-
-/// The notes offered when undeclared.
+/// The notes a refutation interview offers.
 pub const REFUTATION_CANDIDATES_DEFAULT: u64 = 8;
 
 /// The refutation interview `regimen` declares (#878): its two cooldowns in
 /// steps -- failed commands', the operator's messages' -- and the notes it
-/// offers, or `None` when it is off.
+/// offers, or `None` when it is off. Only the operator's cooldown is the
+/// regimen's to set.
 ///
 /// # Errors
 ///
-/// A word other than `on`, `off`, `true` or `false`; a cooldown or a count
-/// that is not a whole number above 0; or either with the interview off.
+/// A word other than `on`, `off`, `true` or `false`; an operator's cooldown
+/// that is not a whole number above 0, or one with the interview off.
 pub fn refutation_interview(regimen: &Regimen) -> Result<Option<(u64, u64, u64)>, String> {
     let on = match regimen.get(REFUTATION_INTERVIEW) {
         None => false,
@@ -15809,49 +14875,45 @@ pub fn refutation_interview(regimen: &Regimen) -> Result<Option<(u64, u64, u64)>
             ));
         }
     };
-    let cooldown = |key: &str| match regimen.get(key) {
-        None => Ok(None),
-        Some(regimen::Value::Integer(n)) if *n > 0 => Ok(u64::try_from(*n).ok()),
-        Some(_) => Err(format!("`{key}` is a whole number above 0")),
+    let operator = match regimen.get(REFUTATION_OPERATOR_COOLDOWN_STEPS) {
+        None => None,
+        Some(regimen::Value::Integer(n)) if *n > 0 => u64::try_from(*n).ok(),
+        Some(_) => {
+            return Err(format!(
+                "`{REFUTATION_OPERATOR_COOLDOWN_STEPS}` is a whole number above 0"
+            ));
+        }
     };
-    let failed = cooldown(REFUTATION_FAILED_COOLDOWN_STEPS)?;
-    let operator = cooldown(REFUTATION_OPERATOR_COOLDOWN_STEPS)?;
-    let candidates = cooldown(REFUTATION_CANDIDATES)?;
     if !on {
-        return match failed.or(operator).or(candidates) {
+        return match operator {
             Some(_) => Err(format!(
-                "a refutation lever is set but `{REFUTATION_INTERVIEW}` is off"
+                "`{REFUTATION_OPERATOR_COOLDOWN_STEPS}` is set but `{REFUTATION_INTERVIEW}` is off"
             )),
             None => Ok(None),
         };
     }
     Ok(Some((
-        failed.unwrap_or(REFUTATION_COOLDOWN_DEFAULT),
+        REFUTATION_COOLDOWN_DEFAULT,
         operator.unwrap_or(REFUTATION_COOLDOWN_DEFAULT),
-        candidates.unwrap_or(REFUTATION_CANDIDATES_DEFAULT),
+        REFUTATION_CANDIDATES_DEFAULT,
     )))
 }
 
 /// The refutation interview's word for the session's start (#878): `off`,
 /// or `on:failed-cooldown-<n>-steps:operator-cooldown-<m>-steps:candidates-<k>`,
-/// each with `:default` after it when the regimen names none;
+/// the operator's with `:default` after it when the regimen names none;
 /// [`crate::drive::regimen::UNDECLARED`] for one serve refuses.
 #[must_use]
 pub fn refutation_lever(regimen: &Regimen) -> String {
-    let default = |key: &str| {
-        if regimen.get(key).is_none() {
-            ":default"
-        } else {
-            ""
-        }
+    let default = if regimen.get(REFUTATION_OPERATOR_COOLDOWN_STEPS).is_none() {
+        ":default"
+    } else {
+        ""
     };
     match refutation_interview(regimen) {
         Ok(None) => "off".to_owned(),
         Ok(Some((failed, operator, candidates))) => format!(
-            "on:failed-cooldown-{failed}-steps{}:operator-cooldown-{operator}-steps{}:candidates-{candidates}{}",
-            default(REFUTATION_FAILED_COOLDOWN_STEPS),
-            default(REFUTATION_OPERATOR_COOLDOWN_STEPS),
-            default(REFUTATION_CANDIDATES)
+            "on:failed-cooldown-{failed}-steps:operator-cooldown-{operator}-steps{default}:candidates-{candidates}"
         ),
         Err(_) => crate::drive::regimen::UNDECLARED.to_owned(),
     }
@@ -16030,7 +15092,7 @@ fn refutation_asked(state: &State, due: &RefuteDue, candidates: u64) -> Option<F
 }
 
 /// The live notes of `object` a refutation interview offers (#878): the
-/// `k` most like `text`, by `note_dedupe`'s TF-IDF cosine over each note's
+/// `k` most like `text`, by the TF-IDF cosine ([`crate::tfidf`]) of each note's
 /// words after its kind, nearest first and equals in the object's order.
 fn refutation_candidates<'a>(
     object: &'a crate::object::WorkingObject,
@@ -16040,12 +15102,12 @@ fn refutation_candidates<'a>(
     let held: Vec<(&crate::object::Entry, &str)> = object
         .live()
         .map(|entry| {
-            let said = crate::dedupe::kind_of(&entry.content)
+            let said = crate::tfidf::kind_of(&entry.content)
                 .map_or(entry.content.as_str(), |(_, said)| said);
             (entry, said)
         })
         .collect();
-    crate::dedupe::ranked(&held, text)
+    crate::tfidf::ranked(&held, text)
         .into_iter()
         .take(usize::try_from(k).unwrap_or(usize::MAX))
         .map(|(entry, _)| *entry)
@@ -16083,23 +15145,12 @@ fn pinned_firings(fired: Vec<crate::drive::warrants::Gate>, request: u64) -> Vec
                     ));
                 }
             }
-            Gate::Trouble | Gate::TroubleOf(_) => {
-                let classes = match &gate {
-                    Gate::TroubleOf(classes) => classes.clone(),
-                    _ => vec![
-                        crate::drive::warrant_gate::GateClass::Gotcha,
-                        crate::drive::warrant_gate::GateClass::Decision,
-                        crate::drive::warrant_gate::GateClass::Constraint,
-                    ],
-                };
-                for template in classes.into_iter().filter_map(|class| match class {
-                    crate::drive::warrant_gate::GateClass::Gotcha => Some(Template::Gotchas),
-                    crate::drive::warrant_gate::GateClass::Decision => Some(Template::Decisions),
-                    crate::drive::warrant_gate::GateClass::Constraint => {
-                        Some(Template::Constraints)
-                    }
-                    crate::drive::warrant_gate::GateClass::Open => None,
-                }) {
+            Gate::Trouble => {
+                for template in [
+                    Template::Gotchas,
+                    Template::Decisions,
+                    Template::Constraints,
+                ] {
                     if let Ok(question) = template.fill(&[]) {
                         out.push(pinned(
                             log::Warrant::Trouble,
@@ -16470,15 +15521,14 @@ fn trunk_resident(state: &State) -> (u64, u64) {
     }
 }
 
-/// What a cut fork is asked and sized under (#782, #797): the interview's
-/// role, the view the regimen declared, the fork's tail, and whether the
-/// trunk's server shares a prefix's pages.
-fn cut_terms(state: &State, template: &RequestShape) -> (Role, Option<ForkView>, u32, bool) {
+/// What a cut fork is asked and sized under (#782, #797): the view the
+/// regimen declared, the fork's tail, and whether the trunk's server shares
+/// a prefix's pages.
+fn cut_terms(state: &State, template: &RequestShape) -> (Option<ForkView>, u32, bool) {
     state.interview.as_ref().map_or(
-        (Role::User, None, template.limits.max_output_tokens, false),
+        (None, template.limits.max_output_tokens, false),
         |interview| {
             (
-                interview.role,
                 interview.view,
                 fork_ceiling(interview.fork_tail, template.limits.max_output_tokens),
                 interview.prefix_pages == PrefixPages::Shared,
@@ -16522,29 +15572,6 @@ fn fit_beside(
     }
 }
 
-/// A cut fork's `shape` put on its server (#782): an offboard seat's model
-/// and window, when there is one; its prompt -- on the trunk's server its
-/// prefix is the trunk's, sized as the trunk's is; offboard, its estimate is
-/// all there is -- and what the trunk holds of that server's pool.
-fn seated<S>(
-    shared: &Shared<S>,
-    state: &State,
-    shape: &mut RequestShape,
-) -> (Option<log::ForkSeat>, u64, (u64, u64)) {
-    match shared.seat.get() {
-        Some(seat) => {
-            shape.model.clone_from(&seat.model);
-            shape.limits.context_window = seat.context_window;
-            let at = log::ForkSeat {
-                substrate: seat.substrate.clone(),
-                model: seat.model.clone(),
-            };
-            (Some(at), estimate_of(shape), (0, 0))
-        }
-        None => (None, state.prompt_of(shape), trunk_resident(state)),
-    }
-}
-
 /// One cut fork, fired (#782): the trunk as it stood after its step's
 /// results, then the question, whatever `fork_view` says -- its warm
 /// prefix -- the view it overrode named on its line. Refused unsent when the
@@ -16552,7 +15579,7 @@ fn seated<S>(
 /// the pool less than the clamp's floor, the numbers on its `fork.settled`.
 #[allow(clippy::too_many_lines)]
 fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
-    let (role, declared, ceiling, sharing) = cut_terms(state, &shared.template);
+    let (declared, ceiling, sharing) = cut_terms(state, &shared.template);
     // Cut before a refill, its prefix is no longer the trunk's.
     let sharing = sharing && cut.epoch == state.refills;
     let mut shape = shared.template.clone();
@@ -16562,8 +15589,11 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
     let prefix = state.prompt_of(&shape);
     shape
         .messages
-        .push(Message::new(role, cut.firing.question.clone()));
-    let (seat, prompt, (trunk, trunk_cap)) = seated(shared, state, &mut shape);
+        .push(Message::new(Role::User, cut.firing.question.clone()));
+    // Its prompt: its prefix is the trunk's, sized as the trunk's is; and
+    // what the trunk holds of the server's pool.
+    let prompt = state.prompt_of(&shape);
+    let (trunk, trunk_cap) = trunk_resident(state);
     let (reserved, counted_shared) = reservation(prompt, (prefix, trunk), ForkView::Trunk, sharing);
     let Fit {
         room,
@@ -16606,8 +15636,6 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         trigger,
         ask,
         pinned,
-        role,
-        seat,
         displaces: false,
         cut: Some(line),
         timing: Timing::DuringTurn,
@@ -16624,8 +15652,6 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
             trailer: None,
             fork,
             outcome: log::ForkOutcome::Refused,
-            prompt_tokens: None,
-            wall_ms: None,
             refused: Some(REFUSED_POOL.to_owned()),
             pool: room,
             not_run: Vec::new(),
@@ -16679,7 +15705,7 @@ fn pool_fork<S: Streaming + 'static>(shared: &Arc<Shared<S>>, forked: &Fired) {
     let run = stream_fork(shared, forked);
     let mut state = shared.lock();
     state.pool.retain(|pool| pool.fork != forked.fork);
-    state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    state.aside_sizing(|state| settle_fork(state, forked, run));
     if state.ending {
         state.pool_queue.clear();
     }
@@ -16769,7 +15795,7 @@ fn one_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> Option<Fired> {
     state.flight = None;
     state.forking = None;
     // Its answer measured aside too (#889).
-    let outcome = state.aside_sizing(|state| settle_fork(shared, state, forked, run));
+    let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     // The gap's next fork (#564), unless a stop or an `end` came meanwhile.
     if outcome == log::ForkOutcome::Cancelled || state.ending {
         state.queued.clear();
@@ -16792,7 +15818,6 @@ struct ForkRun {
     calls: Calls,
     tools: bool,
     hosted: Hosted,
-    began: Instant,
 }
 
 /// A fork's one call, streamed into the log on the interview lane and never
@@ -16815,11 +15840,7 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
         .map(|interview| interview.capture)
         == Some(crate::dogma::asks::Modality::Tools);
     let mut calls = Calls::default();
-    let transport = shared.seat.get().map_or_else(
-        || shared.forks.get().unwrap_or(&shared.transport),
-        |seat| &seat.transport,
-    );
-    let began = Instant::now();
+    let transport = shared.forks.get().unwrap_or(&shared.transport);
     let mut hosted = Hosted::default();
     let result = transport.stream(shape, deadline, cancel, &mut |piece: Piece<'_>| {
         if hosted.took(&piece) {
@@ -16883,19 +15904,13 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
         calls,
         tools,
         hosted,
-        began,
     }
 }
 
 /// A fork's call, ended: how, and on `value` its patches, applied to the
 /// session's working object; its `fork.settled` line, then its patches'.
 #[allow(clippy::too_many_lines)]
-fn settle_fork<S>(
-    shared: &Shared<S>,
-    state: &mut State,
-    forked: &Fired,
-    run: ForkRun,
-) -> log::ForkOutcome {
+fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutcome {
     let (turn, fork, request) = (forked.turn, forked.fork, forked.request);
     let ForkRun {
         result,
@@ -16904,7 +15919,6 @@ fn settle_fork<S>(
         calls,
         tools,
         hosted,
-        began,
     } = run;
     let calls = calls.into_calls();
     // A refutation fork is answered through its tool alone (#878), whatever
@@ -16925,13 +15939,11 @@ fn settle_fork<S>(
     let mut patches = Vec::new();
     let mut trailer = None;
     let mut passed_over = Vec::new();
-    let mut prompt_tokens = None;
     let outcome = match result {
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
         }) => {
-            prompt_tokens = timings.as_ref().and_then(|timings| timings.prompt_n);
             let text = partial.clone();
             let cut = capped(finish_reason.as_deref());
             state.push(if cut {
@@ -17038,21 +16050,10 @@ fn settle_fork<S>(
             log::ForkOutcome::Failed
         }
     };
-    // An offboard fork's cost, for the seat's prefill rate (#570).
-    let (prompt_tokens, wall_ms) = if shared.seat.get().is_some() {
-        (
-            prompt_tokens,
-            Some(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        )
-    } else {
-        (None, None)
-    };
     state.push(Event::ForkSettled {
         trailer,
         fork,
         outcome,
-        prompt_tokens,
-        wall_ms,
         refused: None,
         pool: None,
         not_run,
@@ -17322,7 +16323,7 @@ fn folded(state: &mut State, text: &str, turn: u32, fork: u64) -> Folded {
     // close finds them by provenance and never by recency.
     let patches: Vec<Patch> = match state.tangent.as_ref() {
         None => patches,
-        Some((tangent, _)) => patches
+        Some((tangent, ..)) => patches
             .into_iter()
             .map(|mut patch| {
                 let at = match &mut patch {
@@ -17486,7 +16487,7 @@ fn refute_patches(
         tangent: state
             .tangent
             .as_ref()
-            .map(|(tangent, _)| tangent.id().to_owned()),
+            .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
     let mut patches = Vec::new();
@@ -17562,7 +16563,7 @@ fn refuted_item(
             }
             let kind = object
                 .entry(&voids)
-                .and_then(|entry| crate::dedupe::kind_of(&entry.content))
+                .and_then(|entry| crate::tfidf::kind_of(&entry.content))
                 .map(|(kind, _)| kind);
             Ok(vec![Patch::Supersede {
                 id,
@@ -17968,15 +16969,6 @@ fn patched(fork: Option<u64>, patch: &Patch, object: &WorkingObject) -> Event {
         supersedes,
         tangent: patch.provenance().tangent.clone(),
         reason: None,
-        // An `add` the object merged into a live entry for its likeness:
-        // what absorbed it, so a reviewer can see it.
-        merged: match patch {
-            Patch::Add { id, .. } => object.merged(id).map(|(into, cosine)| log::Merged {
-                into: into.as_str().to_owned(),
-                cosine: cosine.to_owned(),
-            }),
-            _ => None,
-        },
         // What showed the voided entry wrong (#878), as the line carries it.
         refuted: match patch {
             Patch::Supersede {
@@ -19885,95 +18877,20 @@ pub(in crate::drive) mod tests {
         assert_eq!(word(""), "off");
         assert_eq!(
             word("refutation_interview = \"on\"\n"),
-            "on:failed-cooldown-3-steps:default:operator-cooldown-3-steps:default:candidates-8:default"
+            "on:failed-cooldown-3-steps:operator-cooldown-3-steps:default:candidates-8"
         );
         assert_eq!(
-            word(
-                "refutation_interview = \"on\"\nrefutation_failed_cooldown_steps = 5\nrefutation_candidates = 2\n"
-            ),
-            "on:failed-cooldown-5-steps:operator-cooldown-3-steps:default:candidates-2"
+            word("refutation_interview = \"on\"\nrefutation_operator_cooldown_steps = 5\n"),
+            "on:failed-cooldown-3-steps:operator-cooldown-5-steps:candidates-8"
         );
         for bad in [
             "refutation_interview = 1\n",
-            "refutation_interview = true\nrefutation_failed_cooldown_steps = 0\n",
+            "refutation_interview = true\nrefutation_operator_cooldown_steps = 0\n",
             "refutation_interview = true\nrefutation_operator_cooldown_steps = \"3\"\n",
             "refutation_operator_cooldown_steps = 2\n",
-            "refutation_interview = true\nrefutation_candidates = 0\n",
-            "refutation_candidates = 8\n",
         ] {
             assert!(read(bad).is_err(), "{bad}");
         }
-    }
-
-    /// The note dedupe lever: a fork's gotcha restating a live one is merged
-    /// into it, and its `patch` line names the entry that absorbed it and
-    /// their cosine.
-    #[test]
-    fn a_note_merged_for_its_likeness_is_logged_with_what_absorbed_it() {
-        let mut interview = interviewing(&[log::Warrant::Scoping]);
-        interview.object = WorkingObject::open(regime()).merging_similar("0.40");
-        let session = Session::open_with(
-            Canned::new(Vec::<Vec<Step>>::new()),
-            template(),
-            None,
-            None,
-            None,
-            Some(interview),
-        );
-        let mut state = session.shared.lock();
-        let logged = |lines: Vec<Event>| -> Vec<log::Event> {
-            lines
-                .into_iter()
-                .map(|event| {
-                    line_of(&Logged {
-                        seq: 0,
-                        t: 0,
-                        event,
-                    })
-                    .event
-                })
-                .collect()
-        };
-        let (_, first, _) = folded(
-            &mut state,
-            "GOTCHA: the pnpm lockfile is stale: run pnpm install before tests in packages/core\n",
-            1,
-            7,
-        );
-        let [
-            log::Event::Patch {
-                entry: held,
-                merged: None,
-                ..
-            },
-        ] = &logged(first)[..]
-        else {
-            panic!("the first gotcha is its own entry");
-        };
-        let (outcome, second, _) = folded(
-            &mut state,
-            "GOTCHA: stale pnpm lockfile in packages/core -- run pnpm install first\n",
-            2,
-            18,
-        );
-        assert_eq!(outcome, log::ForkOutcome::Value);
-        let second = logged(second);
-        assert!(
-            matches!(
-                &second[..],
-                [log::Event::Patch {
-                    op: log::PatchOp::Add,
-                    merged: Some(log::Merged { into, cosine }),
-                    entry,
-                    ..
-                }] if *into == held.id
-                    && cosine == "0.6576"
-                    && entry.text.starts_with("gotcha: stale pnpm lockfile")
-            ),
-            "{second:#?}"
-        );
-        let object = &state.interview.as_ref().expect("an interview").object;
-        assert_eq!(object.live().count(), 1, "one note, not two");
     }
 
     /// #812: under v4, a fork's `<id> — <reason>` reaches the log as the
@@ -21326,11 +20243,6 @@ pub(in crate::drive) mod tests {
                 question: "what did you decide?".to_owned(),
                 view: ForkView::Last(2),
                 trigger: "turn_end".to_owned(),
-                role: Role::Developer,
-                seat: Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: AskKind::Judgment,
                 pinned: None,
                 displaces: false,
@@ -21355,8 +20267,6 @@ pub(in crate::drive) mod tests {
                 trailer: None,
                 fork: 20,
                 outcome: log::ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: Vec::new(),
@@ -21377,7 +20287,6 @@ pub(in crate::drive) mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             Event::Meditated {
@@ -21405,7 +20314,6 @@ pub(in crate::drive) mod tests {
                 background: None,
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
@@ -21424,13 +20332,6 @@ pub(in crate::drive) mod tests {
                     sha256: "f".repeat(64),
                     score: 2,
                 }],
-            },
-            Event::Pruned {
-                turn: 2,
-                call: "call-1".to_owned(),
-                sha256: "e".repeat(64),
-                bytes: 300_000,
-                text: "- turn 1: bash args={} : 300000 bytes".to_owned(),
             },
             Event::Delivered {
                 turn: 2,
@@ -21587,21 +20488,6 @@ pub(in crate::drive) mod tests {
                 window_cap: 4_540,
                 cap: 4_540,
             },
-            Event::WarrantGated {
-                request: 3,
-                outcome: WarrantOutcome::Decided {
-                    probe: "gotcha-prose".to_owned(),
-                    class: crate::drive::warrant_gate::GateClass::Gotcha,
-                    score: "0.912345".to_owned(),
-                    threshold: "0.8".to_owned(),
-                    fired: true,
-                },
-                model: "nli-test@abc1234".to_owned(),
-                revision: "abc1234".to_owned(),
-                compute_units: "cpu_and_gpu".to_owned(),
-                latency_ms: 48,
-                replayed: false,
-            },
             Event::Retried {
                 request: 3,
                 status: 529,
@@ -21708,7 +20594,6 @@ pub(in crate::drive) mod tests {
                 Event::Recalled { .. } => 25,
                 Event::TangentOpened { .. } => 26,
                 Event::TangentClosed { .. } => 27,
-                Event::Pruned { .. } => 28,
                 Event::Captured { .. } => 29,
                 Event::Reminded { .. } => 30,
                 Event::BackgroundEnded { .. } => 31,
@@ -21727,7 +20612,6 @@ pub(in crate::drive) mod tests {
                 Event::Backlogged { .. } => 44,
                 Event::TrunkClamped { .. } => 45,
                 Event::TrunkWaited { .. } => 46,
-                Event::WarrantGated { .. } => 47,
                 Event::Retried { .. } => 48,
                 Event::Graded { .. } => 49,
                 Event::MeditationSkipped { .. } => 50,
@@ -21740,7 +20624,7 @@ pub(in crate::drive) mod tests {
                 Event::ForkQueued { .. } => 57,
             });
         }
-        assert_eq!(kinds.len(), 58, "a variant has no sample");
+        assert_eq!(kinds.len(), 56, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -22012,11 +20896,6 @@ pub(in crate::drive) mod tests {
                 question: "what did you decide?".to_owned(),
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
-                role: Some("developer".to_owned()),
-                seat: Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -22042,8 +20921,6 @@ pub(in crate::drive) mod tests {
                 trailer: None,
                 fork: 20,
                 outcome: log::ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
                 not_run: None,
@@ -22065,7 +20942,6 @@ pub(in crate::drive) mod tests {
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
-                merged: None,
                 refuted: None,
             },
             log::Event::Meditation {
@@ -22097,7 +20973,6 @@ pub(in crate::drive) mod tests {
                 placement: Some(log::RenderPlacement::Message),
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
@@ -22116,13 +20991,6 @@ pub(in crate::drive) mod tests {
                     sha256: "f".repeat(64),
                     score: 2,
                 }],
-            },
-            log::Event::Pruned {
-                turn: 2,
-                call: "call-1".to_owned(),
-                sha256: "e".repeat(64),
-                bytes: 300_000,
-                text: "- turn 1: bash args={} : 300000 bytes".to_owned(),
             },
             log::Event::Delivered {
                 turn: 2,
@@ -22196,8 +21064,6 @@ pub(in crate::drive) mod tests {
                 question: "audit the notes".to_owned(),
                 view: None,
                 trigger: None,
-                role: None,
-                seat: None,
                 ask: Some("audit_q_human".to_owned()),
                 hazard: None,
                 cut: None,
@@ -22286,21 +21152,6 @@ pub(in crate::drive) mod tests {
                 window_cap: 4_540,
                 cap: 4_540,
             },
-            log::Event::WarrantGated {
-                request: 3,
-                outcome: "decided".to_owned(),
-                probe: Some("gotcha-prose".to_owned()),
-                class: Some("gotcha".to_owned()),
-                score: Some("0.912345".to_owned()),
-                threshold: Some("0.8".to_owned()),
-                fired: Some(true),
-                reason: None,
-                model: "nli-test@abc1234".to_owned(),
-                revision: "abc1234".to_owned(),
-                compute_units: "cpu_and_gpu".to_owned(),
-                latency_ms: 48,
-                replayed: None,
-            },
             log::Event::RequestRetried {
                 request: 3,
                 status: 529,
@@ -22331,7 +21182,7 @@ pub(in crate::drive) mod tests {
                 question: Some("What went wrong?".to_owned()),
             },
             log::Event::Suggestion {
-                shadow: 53,
+                shadow: 51,
                 outcome: log::SuggestionOutcome::Rejected,
                 fork: None,
             },
@@ -22922,8 +21773,7 @@ pub(in crate::drive) mod tests {
             background: false,
             timeout_ms: None,
             shown_roots: crate::drive::shown::ShownRoots::none(),
-            call_changes: None,
-            edit_requires_shown: false,
+            call_hooks: Vec::new(),
         }
     }
 
@@ -23582,9 +22432,6 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// T6: a listed command runs through the confinement, its line says what
-    /// ran it, and the call and its result go back to the model and onto the
-    /// trunk.
     /// A session that runs commands, projected (#472): its requests carry
     /// the bash tool and a tool turn's whole exchange stays on the trunk, and
     /// the projection rebuilds both -- every trunk head of a two-step tool
@@ -23646,6 +22493,9 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&tree);
     }
 
+    /// T6: a listed command runs through the confinement, its line says what
+    /// ran it, and the call and its result go back to the model and onto the
+    /// trunk.
     #[test]
     fn a_listed_call_runs_confined_goes_back_as_openais_shape_and_settles_final() {
         for confined in [true, false] {
@@ -24523,7 +23373,13 @@ pub(in crate::drive) mod tests {
         tools.approvals_off = true;
         tools.surface = surface;
         tools.read_tool = surface.read_tool();
-        tools.call_changes = on.then(|| Mutex::new(crate::drive::call_changes::Tree::new(tree)));
+        tools.call_hooks = on
+            .then(|| {
+                Box::new(crate::drive::call_changes::Counting::new(tree))
+                    as Box<dyn crate::drive::call_hook::CallHook>
+            })
+            .into_iter()
+            .collect();
         let mut shape = looping();
         shape.tools = surface.tools();
         (shape, tools)
@@ -24823,14 +23679,12 @@ pub(in crate::drive) mod tests {
 
     /// How a refill test's session refills after every turn: what it carries
     /// of the outputs it compacts, how many tokens of whole turns it keeps,
-    /// the excerpt a read fork quotes (a read warrant on), and the file whose
-    /// read turn 1 prunes (`prune_output` offered).
+    /// and the excerpt a read fork quotes (a read warrant on).
     #[derive(Clone, Copy)]
     struct Refilling {
         outputs: log::MeditationToolOutputs,
         tail_tokens: u64,
         excerpt: Option<&'static str>,
-        prune: Option<&'static str>,
     }
 
     impl Refilling {
@@ -24839,7 +23693,6 @@ pub(in crate::drive) mod tests {
                 outputs,
                 tail_tokens: 0,
                 excerpt: None,
-                prune: None,
             }
         }
     }
@@ -24852,13 +23705,13 @@ pub(in crate::drive) mod tests {
         refilling: Refilling,
         acts: Vec<Vec<Step>>,
     ) -> Session<Canned> {
-        let (mut shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, true);
+        let (shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, true);
         let rules: &[log::Warrant] = if refilling.excerpt.is_some() {
             &[log::Warrant::Read]
         } else {
             &[]
         };
-        let mut interview = Interview {
+        let interview = Interview {
             meditations: crate::meditation::policy::Served {
                 every_turns: Some(1),
                 tail_tokens: refilling.tail_tokens,
@@ -24868,10 +23721,6 @@ pub(in crate::drive) mod tests {
             },
             ..interviewing(rules)
         };
-        if refilling.prune.is_some() {
-            interview.prune = Some(crate::drive::prune::PruneMeditation::Next);
-            shape.tools.push(crate::drive::prune::definition());
-        }
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -24882,8 +23731,8 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// Turn 1 reads `a.py` and `b.py` (and prunes one, or draws a read fork,
-    /// as `refilling` says); the refill after it compacts the turn under
+    /// Turn 1 reads `a.py` and `b.py` (and draws a read fork, when
+    /// `refilling` says); the refill after it compacts the turn under
     /// `refilling`; turn 2 reads `b.py` again, then one `bash` call patches
     /// both. The log once turn 2 settled, and the patch's block.
     fn patched_after_a_refill(tree: &Path, refilling: Refilling) -> (Vec<Logged>, String) {
@@ -24893,14 +23742,6 @@ pub(in crate::drive) mod tests {
             vec![read_step("call-1", "a.py")],
             vec![read_step("call-2", "b.py")],
         ];
-        if let Some(file) = refilling.prune {
-            acts.push(vec![Step::call(
-                0,
-                "call-p",
-                crate::drive::prune::PRUNE_OUTPUT,
-                &serde_json::json!({"call": file}).to_string(),
-            )]);
-        }
         acts.push(deltas(&["read both"]));
         if let Some(excerpt) = refilling.excerpt {
             acts.push(deltas(&[&format!("EXCERPT: {excerpt}\n")]));
@@ -25006,22 +23847,6 @@ pub(in crate::drive) mod tests {
             "the refill quoted a.py"
         );
         assert_eq!(block, NONE_MARKED);
-        tidy(&[&tree]);
-    }
-
-    /// #1149: a read the model pruned is its reference line in the refill,
-    /// so it no longer shows its file, even under `keep`.
-    #[test]
-    fn a_read_the_model_pruned_no_longer_counts_after_the_refill() {
-        let tree = scratch("call-changes-refill-prune");
-        let (_, block) = patched_after_a_refill(
-            &tree,
-            Refilling {
-                prune: Some("a.py"),
-                ..Refilling::under(log::MeditationToolOutputs::Keep)
-            },
-        );
-        assert_eq!(block, A_MARKED);
         tidy(&[&tree]);
     }
 
@@ -25559,7 +24384,13 @@ pub(in crate::drive) mod tests {
         acts: Vec<Vec<Step>>,
     ) -> Session<Canned> {
         let (shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-        tools.edit_requires_shown = on;
+        if on {
+            tools
+                .call_hooks
+                .push(Box::new(crate::drive::edit_requires_shown::Shown::new(
+                    tree,
+                )));
+        }
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -26639,23 +25470,18 @@ pub(in crate::drive) mod tests {
             delivery: log::ForkDelivery::Meditation,
             phases: crate::meditation::phase::PhaseGraph::none(),
             recall: super::super::archive::Recall::Off,
-            role: Role::User,
             view: None,
             cadence: Cadence::Gap,
-            threshold_bytes: None,
             skip_self_recorded: false,
             mechanical_capture: false,
-            prune: None,
             self_capture: None,
             capture_contract: crate::dogma::capture::DEFAULT,
             asks: &crate::dogma::asks::V3,
-            audits: crate::dogma::audits::DEFAULT,
             capture: crate::dogma::asks::Modality::Fields,
             fork_tail: None,
             fork_slots: 0,
             fork_backlog: FORK_BACKLOG_DEFAULT,
             prefix_pages: PrefixPages::Counted,
-            warrant_gate: crate::drive::warrant_gate::WarrantGate::Regex,
             pool_chunk: POOL_CHUNK_DEFAULT,
             timing: Timing::Gap,
             step: crate::drive::warrants::StepWarrants::DEFAULTS,
@@ -26880,7 +25706,7 @@ pub(in crate::drive) mod tests {
         (crate::meditation::policy::NATIVE_RESERVE_MIN + 1..=u64::from(u32::MAX))
             .find(|window| {
                 shape.limits.context_window = Some(*window);
-                window_line(&shape, (interview, false)) == Some(line)
+                window_line(&shape, interview) == Some(line)
             })
             .expect("a window with that line")
     }
@@ -27970,7 +26796,7 @@ pub(in crate::drive) mod tests {
             .map(|(id, content)| format!("{id}\t{content}"))
             .collect::<Vec<_>>()
             .join("\n");
-        // t2, the default: t1 is asked only where a regimen names it.
+        // t2: the only set a session asks in.
         assert_eq!(
             question,
             crate::dogma::audits::T2
@@ -28644,7 +27470,6 @@ pub(in crate::drive) mod tests {
             supersedes: None,
             tangent: None,
             reason: None,
-            merged: None,
             refuted: None,
         };
         for op in [
@@ -29763,11 +28588,11 @@ pub(in crate::drive) mod tests {
     }
 
     /// A session whose regimen runs background commands is held by its
-    /// reaper from the start (#614), and still takes a fork transport and a
-    /// seat: each is set once, whatever else holds the session. Taking one
-    /// panicked while the reaper held the session (#927).
+    /// reaper from the start (#614), and still takes a fork transport: it is
+    /// set once, whatever else holds the session. Taking one panicked while
+    /// the reaper held the session (#927).
     #[test]
-    fn a_session_with_background_commands_takes_its_forks_and_its_seat() {
+    fn a_session_with_background_commands_takes_its_forks() {
         let tree = scratch("background-setters");
         let mut tools = tools(
             Confinement::Unconfined,
@@ -29794,14 +28619,7 @@ pub(in crate::drive) mod tests {
                 .is_some(),
             "the reaper started"
         );
-        let _session = session
-            .forking_through(Canned::new(Vec::<Vec<Step>>::new()))
-            .seated(Offboard {
-                transport: Canned::new(Vec::<Vec<Step>>::new()),
-                substrate: "cpu-seat".to_owned(),
-                model: "small".to_owned(),
-                context_window: None,
-            });
+        let _session = session.forking_through(Canned::new(Vec::<Vec<Step>>::new()));
     }
 
     /// Each fork's line: its seq, its `cut` and its `timing`.
@@ -29934,72 +28752,6 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A session whose `trouble` warrant is gated by a classifier at
-    /// `endpoint` (the fake's), its probes: `gotcha` fires on the step's
-    /// output saying "a note", `decision` never. Its trunk reads `file`, then
-    /// answers; four slots hold every fork the step warrants.
-    fn classifier_gated(tree: &Path, endpoint: &str, file: &str) -> Session<Canned> {
-        use crate::drive::warrant_gate::{GateClass, Input, WarrantGate, tests};
-        let session = during_turn(
-            tree,
-            vec![
-                vec![bash("call-1", &format!("cat {file}"))],
-                deltas(&["Done."]),
-            ],
-            (0..8).map(|_| deltas(&["LEARNED: a fact\n"])).collect(),
-            4,
-        );
-        {
-            let mut state = session.shared.lock();
-            let interview = state.interview.as_mut().expect("an interview");
-            interview.step.trouble = true;
-            interview.warrant_gate = WarrantGate::Classifier(Box::new(tests::classifier_at(
-                endpoint,
-                vec![
-                    tests::probe(GateClass::Gotcha, Input::Output, &["G"], "0.5"),
-                    tests::probe(GateClass::Decision, Input::Output, &["D"], "0.5"),
-                ],
-            )));
-        }
-        session
-    }
-
-    /// Scores "G" 0.9 on a window saying "a note", every other pair 0.1.
-    fn notes_gotcha(label: &str, text: &str) -> f64 {
-        if label == "G" && text.contains("a note") {
-            0.9
-        } else {
-            0.1
-        }
-    }
-
-    /// A stale step drops the classifier's decision but not `open`'s
-    /// cadence when no probe gates `open`: the tenth step still fires it.
-    #[test]
-    fn a_stale_step_keeps_opens_cadence_when_no_probe_gates_it() {
-        use crate::drive::warrants::{Counters, Gate, Step, StepWarrants};
-        let warrants = StepWarrants {
-            trouble: true,
-            open: true,
-            ..StepWarrants::DEFAULTS
-        };
-        let mut counters = Counters::default();
-        let step = Step::default();
-        let opens: Vec<usize> = (1..=10)
-            .filter(|_| {
-                verdict_gates(&warrants, &mut counters, &step, &Verdict::Dropped(false))
-                    .contains(&Gate::Open)
-            })
-            .collect();
-        assert_eq!(opens, [10]);
-        // A probe that gates `open`: no cadence, stale or not.
-        let mut counters = Counters::default();
-        assert!((1..=10).all(|_| {
-            !verdict_gates(&warrants, &mut counters, &step, &Verdict::Dropped(true))
-                .contains(&Gate::Open)
-        }));
-    }
-
     /// #1052: on the tools route, an automatic fork that fired a pinned,
     /// text-shaped ask -- the trouble warrant's after a failed command -- has
     /// its text answer read by the fields grammar, as the fields route reads
@@ -30069,136 +28821,6 @@ pub(in crate::drive) mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The `warrant.gated` lines: each outcome's word, and whether replayed.
-    fn gate_lines(log: &[Logged]) -> Vec<(String, bool)> {
-        log.iter()
-            .filter_map(|logged| match &logged.event {
-                Event::WarrantGated {
-                    outcome, replayed, ..
-                } => Some((
-                    match outcome {
-                        WarrantOutcome::Decided { class, fired, .. } => {
-                            format!("{}:{fired}", class.word())
-                        }
-                        WarrantOutcome::Fallback(reason) => format!("fallback:{reason}"),
-                        WarrantOutcome::Stale(reason) => format!("stale:{reason}"),
-                    },
-                    *replayed,
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Under a classifier, a step's trouble fork fires on the classes whose
-    /// probes reached their thresholds, and asks only those: `gotcha` fired
-    /// on the read's output, `decision` did not. Every decision is logged,
-    /// the final answer's too.
-    #[test]
-    fn a_classifier_gate_fires_the_classes_over_their_thresholds_and_asks_only_those() {
-        let tree = scratch("warrant-gate-classified");
-        let sidekick = crate::drive::warrant_gate::tests::FakeSidekick::serving(
-            crate::drive::warrant_gate::tests::MODEL_AT,
-            "cpu_and_gpu",
-            notes_gotcha,
-        );
-        let session = classifier_gated(&tree, &sidekick.endpoint, "notes.md");
-        session.ask("look around", None).expect("accepted");
-        let log = wait_until(&session, "the turn and its forks", |log| {
-            settled(log) && fork_outcomes(log).len() >= 2
-        });
-        assert_eq!(trouble_asks(&log), ["gotchas"]);
-        let lines = gate_lines(&log);
-        assert_eq!(
-            lines,
-            [
-                ("gotcha:true".to_owned(), false),
-                ("decision:false".to_owned(), false),
-                ("gotcha:false".to_owned(), false),
-                ("decision:false".to_owned(), false),
-            ]
-        );
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
-    /// A classifier that cannot be reached: the step falls back to the
-    /// patterns, logged with its reason, and the turn goes on -- the read of
-    /// a missing file fires the whole trio, as the patterns do.
-    #[test]
-    fn an_unreachable_classifier_falls_back_to_the_patterns_and_says_why() {
-        let tree = scratch("warrant-gate-fallback");
-        // Nothing can listen on port 0: a freed port could be taken by a
-        // test running beside this one, and answer.
-        let session = classifier_gated(&tree, "http://127.0.0.1:0", "missing.md");
-        session.ask("look around", None).expect("accepted");
-        let log = wait_until(&session, "the turn and its forks", |log| {
-            settled(log) && fork_outcomes(log).len() >= 3
-        });
-        assert_eq!(trouble_asks(&log), ["gotchas", "decisions", "constraints"]);
-        let lines = gate_lines(&log);
-        // The read's step falls back; the final answer gives the output
-        // probes nothing to read, so it calls nothing and scores 0.
-        assert!(lines[0].0.starts_with("fallback:unreachable"), "{lines:?}");
-        assert_eq!(
-            lines[1..],
-            [
-                ("gotcha:false".to_owned(), false),
-                ("decision:false".to_owned(), false)
-            ]
-        );
-        assert!(
-            log.iter().any(|logged| matches!(
-                logged.event,
-                Event::TurnSettled {
-                    reason: SettleReason::Final,
-                    ..
-                }
-            )),
-            "the turn was not failed"
-        );
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
-    /// A recorded run's gate decisions replay from its log, keyed by each
-    /// step's trunk request: the same forks fire, every line says it was
-    /// replayed, and the classifier -- here nothing listening -- is never
-    /// called.
-    #[test]
-    fn a_recorded_runs_gate_decisions_replay_without_a_classifier() {
-        let tree = scratch("warrant-gate-recorded");
-        let sidekick = crate::drive::warrant_gate::tests::FakeSidekick::serving(
-            crate::drive::warrant_gate::tests::MODEL_AT,
-            "cpu_and_gpu",
-            notes_gotcha,
-        );
-        let live = classifier_gated(&tree, &sidekick.endpoint, "notes.md");
-        live.ask("look around", None).expect("accepted");
-        let recorded = wait_until(&live, "the live run", |log| {
-            settled(log) && fork_outcomes(log).len() >= 2
-        });
-        let lines: Vec<log::Line> = recorded.iter().map(line_of).collect();
-        let tree_again = scratch("warrant-gate-replayed");
-        // Nothing can listen on port 0, as above.
-        let replay = classifier_gated(&tree_again, "http://127.0.0.1:0", "notes.md");
-        replay.replaying_gates(recorded_gates(&lines));
-        replay.ask("look around", None).expect("accepted");
-        let log = wait_until(&replay, "the replay", |log| {
-            settled(log) && fork_outcomes(log).len() >= 2
-        });
-        assert_eq!(trouble_asks(&log), trouble_asks(&recorded));
-        let replayed = gate_lines(&log);
-        let live_lines = gate_lines(&recorded);
-        assert_eq!(replayed.len(), live_lines.len());
-        for ((line, was), (live_line, _)) in replayed.iter().zip(&live_lines) {
-            assert_eq!(line, live_line);
-            assert!(*was, "replayed: {line}");
-        }
-        reads_whole(&replay);
-        tidy(&[&tree, &tree_again]);
     }
 
     /// [`during_turn`] with one slot, per call, and a queue of at most
@@ -30365,17 +28987,6 @@ pub(in crate::drive) mod tests {
         assert!(fork_settled < meditation, "after the fork in flight");
         reads_whole(&session);
         tidy(&[&tree]);
-    }
-
-    /// #822: the bound is a whole number, 3 unless the regimen says.
-    #[test]
-    fn the_fork_backlog_is_three_unless_the_regimen_says() {
-        let read = |text: &str| fork_backlog(&regimen::parse(text).expect("a regimen"));
-        assert_eq!(read(""), Ok(FORK_BACKLOG_DEFAULT));
-        assert_eq!(read("fork_backlog = 0\n"), Ok(0));
-        assert_eq!(read("fork_backlog = 8\n"), Ok(8));
-        assert!(read("fork_backlog = -1\n").is_err());
-        assert!(read("fork_backlog = \"many\"\n").is_err());
     }
 
     /// #782: the session's end cancels a fork in flight, logged
@@ -31156,24 +29767,16 @@ pub(in crate::drive) mod tests {
     }
 
     /// #782: the forks in flight at once -- `slots − 1` on the trunk's
-    /// server, the seat's own count offboard -- and every start refused.
+    /// server -- and every start refused.
     #[test]
     fn the_fork_slots_are_the_servers_less_the_trunks_and_too_few_are_refused() {
-        assert_eq!(fork_slots(Timing::Gap, None, None), Ok(0));
-        assert_eq!(fork_slots(Timing::DuringTurn, Some(2), None), Ok(1));
-        assert_eq!(fork_slots(Timing::DuringTurn, Some(4), None), Ok(3));
-        assert!(fork_slots(Timing::DuringTurn, Some(1), None).is_err_and(|why| why.contains('1')));
+        assert_eq!(fork_slots(Timing::Gap, None), Ok(0));
+        assert_eq!(fork_slots(Timing::DuringTurn, Some(2)), Ok(1));
+        assert_eq!(fork_slots(Timing::DuringTurn, Some(4)), Ok(3));
+        assert!(fork_slots(Timing::DuringTurn, Some(1)).is_err_and(|why| why.contains('1')));
         assert!(
-            fork_slots(Timing::DuringTurn, None, None)
-                .is_err_and(|why| why.contains("serving_slots"))
+            fork_slots(Timing::DuringTurn, None).is_err_and(|why| why.contains("serving_slots"))
         );
-        // Offboard (#570): the seat's slots, and one is enough.
-        assert_eq!(
-            fork_slots(Timing::DuringTurn, Some(1), Some(Some(1))),
-            Ok(1)
-        );
-        assert_eq!(fork_slots(Timing::DuringTurn, None, Some(Some(4))), Ok(4));
-        assert!(fork_slots(Timing::DuringTurn, Some(2), Some(None)).is_err());
     }
 
     /// Each fork's warrant and trigger, in order (#564).
@@ -31187,14 +29790,9 @@ pub(in crate::drive) mod tests {
     }
 
     /// A session whose one turn runs `commands` in order, then answers, and
-    /// whose gap forks under `cadence` and `threshold` with both warrants:
+    /// whose gap forks under `cadence` with both warrants:
     /// each fork answers with a learned line (#564).
-    fn cadenced(
-        tree: &Path,
-        commands: &[&str],
-        (cadence, threshold_bytes): (Cadence, Option<u64>),
-        forks: usize,
-    ) -> Session<Canned> {
+    fn cadenced(tree: &Path, commands: &[&str], cadence: Cadence, forks: usize) -> Session<Canned> {
         std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
         std::fs::write(tree.join("lib.rs"), "pub fn f() {}\n").expect("a source");
         let mut replies: Vec<Vec<Step>> = commands
@@ -31218,7 +29816,6 @@ pub(in crate::drive) mod tests {
             None,
             Some(Interview {
                 cadence,
-                threshold_bytes,
                 ..interviewing(&[log::Warrant::Scoping, log::Warrant::Read])
             }),
         )
@@ -31244,7 +29841,7 @@ pub(in crate::drive) mod tests {
         let session = cadenced(
             &tree,
             &["cat notes.md", "echo hi", "cat lib.rs"],
-            (Cadence::PerClass, None),
+            Cadence::PerClass,
             2,
         );
         let log = through_the_gap(&session, 2);
@@ -31275,12 +29872,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn per_call_forks_on_every_call_with_the_generic_ask_as_its_default() {
         let tree = scratch("cadence-per-call");
-        let session = cadenced(
-            &tree,
-            &["cat notes.md", "echo hi"],
-            (Cadence::PerCall, None),
-            2,
-        );
+        let session = cadenced(&tree, &["cat notes.md", "echo hi"], Cadence::PerCall, 2);
         let log = through_the_gap(&session, 2);
         let found = triggers(&log);
         assert_eq!(found[0].1, "call:document-read:call-1");
@@ -31303,65 +29895,34 @@ pub(in crate::drive) mod tests {
     #[test]
     fn turn_boundary_asks_judgment_at_every_turns_end() {
         let tree = scratch("cadence-turn-boundary");
-        let session = cadenced(&tree, &["echo hi"], (Cadence::TurnBoundary, None), 1);
+        let session = cadenced(&tree, &["echo hi"], Cadence::TurnBoundary, 1);
         let log = through_the_gap(&session, 1);
         assert_eq!(
             triggers(&log),
             [(log::Warrant::Scoping, "turn_end".to_owned())]
         );
-        let session = cadenced(&tree, &["echo hi"], (Cadence::Gap, None), 0);
+        let session = cadenced(&tree, &["echo hi"], Cadence::Gap, 0);
         session.ask("look around", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert!(triggers(&log).is_empty());
         tidy(&[&tree]);
     }
 
-    /// The threshold (#564) gates a read: under it, the read forks nothing;
-    /// at it, the read forks as before, its trigger naming the call.
+    /// The cadence reads leniently (#564).
     #[test]
-    fn a_read_under_the_threshold_forks_nothing() {
-        let tree = scratch("cadence-threshold");
-        // `notes.md` is seven bytes.
-        let session = cadenced(&tree, &["cat notes.md"], (Cadence::Gap, Some(8)), 0);
-        session.ask("look around", None).expect("accepted");
-        let log = wait_until(&session, "the turn", settled);
-        assert!(triggers(&log).is_empty(), "{:?}", triggers(&log));
-        let session = cadenced(&tree, &["cat notes.md"], (Cadence::Gap, Some(7)), 1);
-        let log = through_the_gap(&session, 1);
+    fn the_cadence_reads_leniently() {
+        let read = |text: &str| interview_cadence(&regimen::parse(text).expect("a regimen"));
+        assert_eq!(read(""), Cadence::Gap);
         assert_eq!(
-            triggers(&log),
-            [(log::Warrant::Read, "call:document-read:call-1".to_owned())]
+            read("interview_cadence = \"per_class\"\n"),
+            Cadence::PerClass
         );
-        tidy(&[&tree]);
-    }
-
-    /// The cadence and the threshold read leniently (#564).
-    #[test]
-    fn the_cadence_and_threshold_read_leniently() {
-        let read = |text: &str| {
-            let regimen = regimen::parse(text).expect("a regimen");
-            (
-                interview_cadence(&regimen),
-                interview_threshold_bytes(&regimen),
-            )
-        };
-        assert_eq!(read(""), (Cadence::Gap, None));
+        assert_eq!(read("interview_cadence = \"often\"\n"), Cadence::Gap);
         assert_eq!(
-            read("interview_cadence = \"per_class\"\ninterview_threshold_bytes = 3000\n"),
-            (Cadence::PerClass, Some(3000))
-        );
-        assert_eq!(
-            read("interview_cadence = \"often\"\ninterview_threshold_bytes = 0\n"),
-            (Cadence::Gap, None)
-        );
-        assert_eq!(
-            read("interview_cadence = \"turn_boundary\"\n").0,
+            read("interview_cadence = \"turn_boundary\"\n"),
             Cadence::TurnBoundary
         );
-        assert_eq!(
-            read("interview_cadence = \"per_call\"\n").0,
-            Cadence::PerCall
-        );
+        assert_eq!(read("interview_cadence = \"per_call\"\n"), Cadence::PerCall);
     }
 
     /// #782: the interview timing reads strictly: `gap`, the default, or
@@ -31899,21 +30460,9 @@ pub(in crate::drive) mod tests {
                 named.expect("a fork line"),
                 (view != ForkView::Trunk).then(|| view.word())
             );
-            // A warm fork's settling line is as before #570.
-            assert!(lines.iter().any(|line| matches!(
-                line.event,
-                log::Event::ForkSettled {
-                    prompt_tokens: None,
-                    wall_ms: None,
-                    ..
-                }
-            )));
         }
     }
 
-    /// #570: a seated session's fork is made to the seat, naming its model,
-    /// shown the last turn when the regimen does not say, and its line names
-    /// the seat; the trunk's server sees only the trunk.
     /// A scoping session over a `window`-token context, its interview
     /// shaped by `shape_it`, playing an earlier turn, the scoped turn and
     /// its fork's answer; the log once the fork settled (#406).
@@ -31984,9 +30533,9 @@ pub(in crate::drive) mod tests {
         assert_eq!(fork_cap(&log), Some(template().limits.max_output_tokens));
     }
 
-    /// #406: `fork_tail_tokens` is the cap a fork is clamped from.
+    /// #406: a declared tail is the cap a fork is clamped from.
     #[test]
-    fn a_forks_tail_is_the_regimens_when_it_declares_one() {
+    fn a_forks_tail_is_the_declared_one() {
         let (_, log) = forked_over(1_000_000, |interview| interview.fork_tail = Some(48));
         assert_eq!(fork_cap(&log), Some(48));
     }
@@ -32013,96 +30562,6 @@ pub(in crate::drive) mod tests {
         )));
         let (_, log) = forked_over(1_000_000, |_| {});
         assert_eq!(hazard(&log), Some(false));
-    }
-
-    #[test]
-    fn a_seated_fork_runs_on_its_seat_and_says_so() {
-        let session = Session::open_with(
-            Canned::new([deltas(&["first answer"]), deltas(&[SCOPED])]),
-            template(),
-            None,
-            None,
-            None,
-            Some(interviewing(&[log::Warrant::Scoping])),
-        )
-        .seated(Offboard {
-            transport: Canned::new([deltas(&[DECIDED])]),
-            substrate: "cpu-seat".to_owned(),
-            model: "small".to_owned(),
-            context_window: Some(8192),
-        });
-        assert_eq!(
-            session.shared.lock().fork_seat,
-            ForkSeat::Offboard,
-            "the reserve keeps no fork's room"
-        );
-        session.ask("an earlier turn", None).expect("accepted");
-        wait_until(&session, "turn one", settled);
-        let trunk_before = session.trunk();
-        session
-            .ask_marked("what are we building?", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the fork to settle", |log| {
-            settled(log) && !fork_outcomes(log).is_empty()
-        });
-        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
-
-        let trunk_sent = session.shared.transport.sent();
-        assert_eq!(
-            trunk_sent.len(),
-            2,
-            "the trunk's server saw the two turns only"
-        );
-        assert!(trunk_sent.iter().all(|shape| shape.model == "a-model"));
-        let seat = &session.shared.seat.get().expect("seated").transport;
-        let [fork] = seat
-            .sent()
-            .try_into()
-            .expect("one fork request, to the seat");
-        assert_eq!(fork.model, "small");
-        assert_eq!(fork.limits.context_window, Some(8192));
-        // #406: sized from its own estimate, not the trunk's padded one, so
-        // an 8,192-token seat leaves it the session's whole output cap.
-        assert_eq!(
-            fork.limits.max_output_tokens,
-            template().limits.max_output_tokens
-        );
-        // Undeclared, offboard: the head and the last turn, then the ask.
-        let trunk = session.trunk();
-        let head = template().messages.len();
-        let seen = &fork.messages[..fork.messages.len() - 1];
-        assert_eq!(seen[..head], trunk[..head]);
-        assert_eq!(seen[head..], trunk[trunk_before.len()..]);
-
-        let lines = whole_log(&session);
-        let named = lines.iter().find_map(|line| match &line.event {
-            log::Event::Fork { view, seat, .. } => Some((view.clone(), seat.clone())),
-            _ => None,
-        });
-        assert_eq!(
-            named.expect("a fork line"),
-            (
-                Some("last_turn".to_owned()),
-                Some(log::ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                })
-            )
-        );
-        // Its cost: the wall time always, the prompt as its server reports
-        // it, which this one does not.
-        let cost = lines.iter().find_map(|line| match &line.event {
-            log::Event::ForkSettled {
-                prompt_tokens,
-                wall_ms,
-                ..
-            } => Some((*prompt_tokens, *wall_ms)),
-            _ => None,
-        });
-        assert!(
-            matches!(cost, Some((None, Some(_)))),
-            "an offboard fork's cost: {cost:?}"
-        );
     }
 
     /// #595: under ask set v4 the scoping fork's judgment ask shows the
@@ -32278,55 +30737,6 @@ pub(in crate::drive) mod tests {
         assert_eq!(read("fork_asks = \"v4\"\n"), "v4");
         assert_eq!(read("fork_asks = \"no-such-set\"\n"), "v3");
         assert_eq!(read("fork_asks = 3\n"), "v3");
-    }
-
-    /// #599: a fork's ask goes in the interview's role, and its `fork` line
-    /// names a role but `user`; under `user` the line is as before.
-    #[test]
-    fn a_forks_ask_goes_in_the_interview_role_and_its_line_names_it() {
-        for role in [Role::User, Role::Developer] {
-            let mut interview = interviewing(&[log::Warrant::Scoping]);
-            interview.role = role;
-            let session = Session::open_with(
-                Canned::new([deltas(&[SCOPED]), deltas(&[DECIDED])]),
-                template(),
-                None,
-                None,
-                None,
-                Some(interview),
-            );
-            session
-                .ask_marked("what are we building?", None, true)
-                .expect("accepted");
-            wait_until(&session, "the fork to settle", |log| {
-                settled(log) && !fork_outcomes(log).is_empty()
-            });
-            let sent = session.shared.transport.sent();
-            let ask = sent
-                .last()
-                .and_then(|fork| fork.messages.last())
-                .expect("the fork's ask");
-            assert_eq!(ask.role, role);
-            let lines = whole_log(&session);
-            let named = lines.iter().find_map(|line| match &line.event {
-                log::Event::Fork { role, .. } => Some(role.clone()),
-                _ => None,
-            });
-            assert_eq!(
-                named.expect("a fork line"),
-                (role != Role::User).then(|| role.tag().to_owned())
-            );
-        }
-    }
-
-    /// #599: the role is read leniently, `user` by default.
-    #[test]
-    fn the_interview_role_is_read_leniently() {
-        let read = |text: &str| interview_role(&regimen::parse(text).expect("a regimen"));
-        assert_eq!(read(""), Role::User);
-        assert_eq!(read("interview_role = \"system\"\n"), Role::System);
-        assert_eq!(read("interview_role = \"developer\"\n"), Role::Developer);
-        assert_eq!(read("interview_role = \"assistant\"\n"), Role::User);
     }
 
     /// A session whose first scoping turn records three trunk decisions,
@@ -35559,14 +33969,14 @@ pub(in crate::drive) mod tests {
     fn the_reserve_adds_a_forks_room_with_interview_forks_on() {
         let mut shape = template();
         shape.limits.context_window = Some(128_000);
-        assert_eq!(window_line(&shape, (None, false)), Some(95_000));
+        assert_eq!(window_line(&shape, None), Some(95_000));
         assert_eq!(
-            window_line(&shape, (Some(&interviewing(&[])), false)),
+            window_line(&shape, Some(&interviewing(&[]))),
             Some(95_000),
             "no forks: exactly native"
         );
         let interview = interviewing(&[log::Warrant::Scoping]);
-        let (native, room) = reserve_of(128_000, &shape, (Some(&interview), false));
+        let (native, room) = reserve_of(128_000, &shape, Some(&interview));
         assert_eq!(native, 33_000);
         let longest = interview
             .asks
@@ -35577,15 +33987,9 @@ pub(in crate::drive) mod tests {
             .expect("an ask");
         assert_eq!(room, Some(longest + 64), "the longest ask and the cap");
         assert_eq!(
-            window_line(&shape, (Some(&interview), false)),
+            window_line(&shape, Some(&interview)),
             Some(95_000 - longest - 64)
         );
-        // On an offboard seat a fork runs in the seat's window: no room.
-        assert_eq!(
-            reserve_of(128_000, &shape, (Some(&interview), true)),
-            (33_000, Some(0))
-        );
-        assert_eq!(window_line(&shape, (Some(&interview), true)), Some(95_000));
     }
 
     /// #617: before a step's request whose prompt would leave less than the
@@ -36148,6 +34552,47 @@ pub(in crate::drive) mod tests {
         assert_eq!(run(empty), 0);
     }
 
+    /// After a tangent closes, the trunk is the one measured before it
+    /// opened, and the next request is sized from that measurement. Sized
+    /// from the estimate and its pad, this trunk would pass the window's
+    /// line and a window meditation would drop a turn that fits.
+    #[test]
+    fn the_request_after_a_tangent_closes_is_sized_from_the_fork_points_measurement() {
+        let mut acts = two_turns_measuring(1_400);
+        acts.truncate(2);
+        acts.push(vec![
+            Step::Delta("An aside.".to_owned()),
+            Step::Timings(Timings {
+                prompt_n: Some(1_400),
+                cache_n: Some(0),
+                ..Timings::default()
+            }),
+        ]);
+        acts.push(deltas(&["Back on the trunk."]));
+        let session = windowed(acts, 22_000, crate::meditation::policy::Served::default());
+        let turns = |n: usize| {
+            move |log: &[Logged]| {
+                log.iter()
+                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
+                    .count()
+                    == n
+            }
+        };
+        session
+            .ask("how are blank lines treated?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", turns(1));
+        session.open_tangent("t/1").expect("opened");
+        session
+            .ask(&"what if it kept them? ".repeat(40), None)
+            .expect("accepted");
+        wait_until(&session, "the tangent's turn", turns(2));
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the turn after the close", turns(3));
+        assert_eq!(window_meditations(&log), [], "{log:#?}");
+    }
+
     /// REVIEW: the request an overflow retries (#617) is the turn's call in
     /// flight, and a cancel reaches it as it reaches any other.
     #[test]
@@ -36317,80 +34762,6 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
         assert!(m2, "the retried step's call was refused: {reason:?}");
         assert_eq!(reason, Some(SettleReason::Final));
-    }
-
-    /// REVIEW: under `prune_meditation = "turn_end"` (#612), a prune made in a
-    /// turn whose next step a window meditation ran under (#617) is still
-    /// replaced when the turn ends.
-    #[test]
-    fn review_a_turn_end_prune_survives_a_window_meditation_under_its_turn() {
-        const SAID: &str = "The parser drops blank lines before it tokenizes.";
-        let tree = scratch("review-prune-window");
-        let notes: String = (0..80)
-            .map(|n| format!("note line {n}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        std::fs::write(tree.join("notes.md"), &notes).expect("the notes");
-        let mut interview = interviewing(&[]);
-        interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
-        interview.prune = Some(super::super::prune::PruneMeditation::TurnEnd);
-        let mut shape = looping();
-        shape.tools.push(super::super::prune::definition());
-        shape.limits.context_window = Some(100_000);
-        declare_self_capture(&mut shape, Some(&interview));
-        let acts = vec![
-            vec![Step::Delta(SAID.to_owned()), record("call-r", "fact", SAID)],
-            deltas(&["done"]),
-            vec![bash("call-1", "cat notes.md")],
-            vec![
-                prune_step("call-2", "cat notes.md"),
-                Step::Timings(Timings {
-                    prompt_n: Some(90_000),
-                    cache_n: Some(0),
-                    ..Timings::default()
-                }),
-            ],
-            deltas(&["after"]),
-        ];
-        let session = Session::open_with(
-            Canned::new(acts),
-            shape,
-            None,
-            Some(tools(
-                Confinement::Unconfined,
-                &tree,
-                &["cat"],
-                None,
-                Decider::Decline,
-            )),
-            None,
-            Some(interview),
-        );
-        session.ask("first", None).expect("accepted");
-        wait_until(&session, "turn one", settled);
-        session.ask("read the notes", None).expect("accepted");
-        // Turn two settled -- and, the prune now due at its end, the
-        // meditation that applies it logged after the settle.
-        let log = wait_until(&session, "turn two", |log| {
-            (settled(log)
-                || log
-                    .last()
-                    .is_some_and(|logged| matches!(logged.event, Event::Meditated { .. })))
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        tidy(&[&tree]);
-        assert_eq!(prunes_in(&log).len(), 1, "{log:#?}");
-        let meditations = meditations_in(&log);
-        assert!(
-            !session.trunk().iter().any(|m| m.content == notes),
-            "the pruned result is still on the trunk whole after its turn ended; \
-             meditations {meditations:?}, their prunes {:?}",
-            meditation_prunes(&log)
-        );
     }
 
     /// Each fork screened out (#611): its trigger, ask, the capture call
@@ -37843,12 +36214,7 @@ pub(in crate::drive) mod tests {
             Some(crate::capture::tools::Cadence::DEFAULT)
         );
         assert_eq!(
-            read("self_capture = \"on\"\nself_capture_cadence = 5\n")
-                .map(crate::capture::tools::Cadence::interval),
-            Some(5)
-        );
-        assert_eq!(
-            read("self_capture = true\nself_capture_cadence = 0\n"),
+            read("self_capture = \"on\"\n"),
             Some(crate::capture::tools::Cadence::DEFAULT)
         );
     }
@@ -39723,7 +38089,13 @@ pub(in crate::drive) mod tests {
         let dir = scratch("edit-carried-recording");
         let open = |acts: Vec<Vec<Step>>, on: bool| {
             let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
-            tools.edit_requires_shown = on;
+            if on {
+                tools
+                    .call_hooks
+                    .push(Box::new(crate::drive::edit_requires_shown::Shown::new(
+                        &tree,
+                    )));
+            }
             shape.limits.context_window = Some(100_000);
             let mut interview = interviewing(&[]);
             interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
@@ -40984,256 +39356,6 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// A `prune_output` call naming `call`.
-    fn prune_step(id: &str, call: &str) -> Step {
-        Step::call(
-            0,
-            id,
-            super::super::prune::PRUNE_OUTPUT,
-            &serde_json::json!({ "call": call }).to_string(),
-        )
-    }
-
-    /// A session that runs `cat` and `echo`, offers `prune_output` applied
-    /// under `prune`, keeps a tail of `tail_tokens`, and plays `acts`; its
-    /// tree holds a sizeable `notes.md`.
-    fn pruning(
-        tree: &Path,
-        prune: super::super::prune::PruneMeditation,
-        tail_tokens: u64,
-        acts: Vec<Vec<Step>>,
-    ) -> Session<Canned> {
-        let notes: String = (0..80)
-            .map(|n| format!("note line {n}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        std::fs::write(tree.join("notes.md"), notes).expect("the notes");
-        let mut shape = looping();
-        shape.tools.push(super::super::prune::definition());
-        Session::open_with(
-            Canned::new(acts),
-            shape,
-            None,
-            Some(tools(
-                Confinement::Unconfined,
-                tree,
-                &["cat", "echo"],
-                None,
-                Decider::Decline,
-            )),
-            None,
-            Some(Interview {
-                meditations: crate::meditation::policy::Served {
-                    tail_tokens,
-                    ..crate::meditation::policy::Served::default()
-                },
-                prune: Some(prune),
-                ..interviewing(&[log::Warrant::Scoping])
-            }),
-        )
-    }
-
-    /// What each call was shown, by its id, in call order.
-    fn shown_by_id(log: &[Logged]) -> Vec<(String, String)> {
-        lines(log)
-            .into_iter()
-            .map(|line| (line.id, line.shown.unwrap_or_default()))
-            .collect()
-    }
-
-    /// The `pruned` lines: each call and its text.
-    fn prunes_in(log: &[Logged]) -> Vec<(String, u64, String)> {
-        log.iter()
-            .filter_map(|logged| match &logged.event {
-                Event::Pruned {
-                    call, bytes, text, ..
-                } => Some((call.clone(), *bytes, text.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The meditation lines' `pruned`.
-    fn meditation_prunes(log: &[Logged]) -> Vec<Option<Vec<String>>> {
-        log.iter()
-            .filter_map(|logged| match line_of(logged).event {
-                log::Event::Meditation { pruned, .. } => Some(pruned),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// #612, `turn_end`: the tool answers at once and the trunk keeps the
-    /// result through the turn -- the prefix rule -- then a meditation derived as
-    /// the turn settles replaces it, in the kept tail, by its reference
-    /// line; the next request carries the line, and the projection rebuilds
-    /// every head.
-    #[test]
-    fn a_pruned_result_is_replaced_by_its_line_at_the_meditation_its_turn_end_derives() {
-        let tree = scratch("t612-turn-end");
-        let session = pruning(
-            &tree,
-            super::super::prune::PruneMeditation::TurnEnd,
-            100_000,
-            vec![
-                vec![bash("call-1", "cat notes.md")],
-                vec![prune_step("call-2", "cat notes.md")],
-                deltas(&[SCOPED]),
-                deltas(&[DECIDED]),
-                deltas(&["after"]),
-            ],
-        );
-        session
-            .ask_marked("read the notes", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the prune's meditation", |log| {
-            !meditations_in(log).is_empty()
-        });
-        let notes = std::fs::read_to_string(tree.join("notes.md")).expect("the notes");
-        let shown = shown_by_id(&log);
-        assert_eq!(shown[0], ("call-1".to_owned(), notes.clone()));
-        assert_eq!(
-            shown[1],
-            (
-                "call-2".to_owned(),
-                "pruned; replaced when this turn ends".to_owned()
-            )
-        );
-        let prunes = prunes_in(&log);
-        let [(call, bytes, text)] = prunes.as_slice() else {
-            panic!("one prune: {prunes:?}");
-        };
-        assert_eq!((call.as_str(), *bytes), ("call-1", notes.len() as u64));
-        assert!(
-            text.starts_with("- turn 1: bash args={\"command\":\"cat notes.md\"}: ")
-                && text.contains(&crate::digest::sha256_hex(notes.as_bytes())),
-            "{text}"
-        );
-        // The prefix rule: the step after the prune still carried it whole.
-        let sent = session.shared.transport.sent();
-        assert!(
-            sent[2].messages.iter().any(|m| m.content == notes),
-            "the trunk was rewritten mid-turn"
-        );
-        assert_eq!(meditations_in(&log), [(1, log::MeditationReason::Prune)]);
-        assert_eq!(meditation_prunes(&log), [Some(vec!["call-1".to_owned()])]);
-        // In the kept tail, in place: the tool message answers its call.
-        let trunk = session.trunk();
-        let result = trunk
-            .iter()
-            .find(|m| m.tool_call_id.as_deref() == Some("call-1"))
-            .expect("call-1's result stays, replaced");
-        assert_eq!(&result.content, text);
-        assert!(!trunk.iter().any(|m| m.content == notes));
-
-        session.ask("and now?", None).expect("accepted");
-        let log = wait_until(&session, "turn two", |log| {
-            settled(log)
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        let sent = session.shared.transport.sent();
-        let last = &sent.last().expect("turn two's request").messages;
-        assert!(last.iter().any(|m| &m.content == text));
-        assert!(!last.iter().any(|m| m.content == notes));
-        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
-        let projected =
-            crate::drive::projection::project(&lines, &regime(), None).expect("projected");
-        let named: Vec<String> = projected
-            .unspellable
-            .iter()
-            .filter(|u| u.kind == "request")
-            .map(|u| u.why.clone())
-            .collect();
-        assert_eq!(named, Vec::<String>::new());
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
-    /// #612, `next` (the default): no meditation is derived for a prune; the
-    /// operator's meditation applies it, a total refill carrying its line in the
-    /// section under `evict`, as reference. The tool answers a name no call
-    /// matches, a result already pruned, and one a meditation compacted away with
-    /// what is wrong.
-    #[test]
-    fn a_pruned_result_waits_for_the_next_meditation_and_the_tool_says_what_it_cannot_prune() {
-        let tree = scratch("t612-next");
-        let session = pruning(
-            &tree,
-            super::super::prune::PruneMeditation::Next,
-            0,
-            vec![
-                vec![bash("call-1", "cat notes.md")],
-                vec![bash("call-5", "echo hi")],
-                vec![prune_step("call-2", "cat notes.md")],
-                vec![prune_step("call-3", "nope")],
-                vec![prune_step("call-6", "cat notes.md")],
-                deltas(&[SCOPED]),
-                deltas(&[DECIDED]),
-                vec![prune_step("call-4", "echo hi")],
-                deltas(&["ok"]),
-            ],
-        );
-        session
-            .ask_marked("read the notes", None, true)
-            .expect("accepted");
-        let log = wait_until(&session, "the fork to settle", |log| {
-            settled(log) && !fork_outcomes(log).is_empty()
-        });
-        assert!(
-            meditations_in(&log).is_empty(),
-            "no meditation is derived under `next`"
-        );
-        session.declare_meditation(None).expect("a meditation");
-        let log = wait_until(&session, "the meditation", |log| {
-            !meditations_in(log).is_empty()
-        });
-        assert_eq!(meditation_prunes(&log), [Some(vec!["call-1".to_owned()])]);
-        let (state, section, ..) = meditation_outputs_of(&log);
-        assert_eq!(state, Some(log::MeditationToolOutputs::Evict));
-        let section = section.expect("a section carrying the pruned result");
-        let [(_, _, text)] = prunes_in(&log).try_into().expect("one prune");
-        assert!(
-            section.contains("listed as reference only") && section.ends_with(&text),
-            "{section}"
-        );
-        assert_eq!(
-            section.matches("- turn").count(),
-            1,
-            "only the pruned one: {section}"
-        );
-
-        session.ask("tidy", None).expect("accepted");
-        let log = wait_until(&session, "turn two", |log| {
-            settled(log)
-                && log
-                    .iter()
-                    .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
-                    .count()
-                    == 2
-        });
-        let shown: Vec<String> = shown_by_id(&log)
-            .into_iter()
-            .filter(|(id, _)| ["call-2", "call-3", "call-6", "call-4"].contains(&id.as_str()))
-            .map(|(_, shown)| shown)
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                "pruned; replaced at the next context compaction",
-                "prune_output: no earlier call matches `nope`",
-                super::super::prune::ALREADY_PRUNED,
-                super::super::prune::ALREADY_COMPACTED,
-            ]
-        );
-        assert_eq!(prunes_in(&log).len(), 1, "a refused prune logs none");
-        reads_whole(&session);
-        tidy(&[&tree]);
-    }
-
     /// A session whose first turn reads `notes.md` and draws a read fork
     /// quoting `line two`, whose second runs `echo tail`, and which meditations
     /// every `every` turns at `tail_tokens` under `state` (#553).
@@ -42200,7 +40322,6 @@ pub(in crate::drive) mod tests {
                 placement: Some(log::RenderPlacement::Message),
                 render_budget: None,
                 fired: None,
-                pruned: None,
                 warm: None,
                 turn_steps: None,
                 audit_notes: None,
@@ -42382,6 +40503,48 @@ pub(in crate::drive) mod tests {
                     .any(|logged| matches!(logged.event, Event::TurnSettled { turn: 2, .. }))
         });
         assert_eq!(forks(&log).len(), 1, "a plain turn 2 forks nothing");
+    }
+
+    /// A stop admitted after the answer's stream has ended reaches no call,
+    /// and the turn settles `final`. Its gap fires no fork, as it fires none
+    /// after an `end`: a fork would run on past the stop.
+    #[test]
+    fn a_stop_admitted_after_the_answers_stream_ends_fires_no_fork() {
+        let gate = Gate::new();
+        let session = Session::open_with(
+            Canned::new([
+                vec![Step::Delta(SCOPED.to_owned()), Step::Hold(gate.clone())],
+                deltas(&[DECIDED]),
+            ]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[log::Warrant::Scoping])),
+        );
+        session
+            .ask_marked("what are we building?", None, true)
+            .expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        // The session is held while the stream ends, so the stop is admitted
+        // before the turn can settle.
+        let mut state = session.shared.lock();
+        gate.open();
+        state.admit().expect("admitted");
+        state.push(Event::StopAsked { turn: 1 });
+        drop(state);
+        let log = wait_until(&session, "the turn to settle", settled);
+        assert!(
+            log.iter().any(|logged| matches!(
+                logged.event,
+                Event::TurnSettled {
+                    turn: 1,
+                    reason: SettleReason::Final
+                }
+            )),
+            "{log:#?}"
+        );
+        assert_eq!(forks(&log), [], "{log:#?}");
     }
 
     /// An ask while the fork is in flight is refused `in-flight` and waits
@@ -43183,7 +41346,6 @@ pub(in crate::drive) mod tests {
             None,
             Some(Interview {
                 cadence: Cadence::PerClass,
-                threshold_bytes: None,
                 ..interviewing(&[log::Warrant::Scoping, log::Warrant::Read])
             }),
         );

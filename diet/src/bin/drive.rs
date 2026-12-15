@@ -86,6 +86,9 @@ const CHECK: &str = "check";
 /// The scenario runner's subcommand (#760).
 const SCENARIO: &str = "scenario";
 
+/// The subcommand that lists the levers a regimen may bind.
+const LEVERS: &str = "levers";
+
 /// The registry serve reads its substrate's entries from (#926): the
 /// built-in one, or, under `--rehearse-as`, the built-in one with the canned
 /// hosted substrate's table declaring the rung's. Set once, at start.
@@ -175,7 +178,6 @@ fn serve_usage() -> String {
          \x20                       [--carry-trunk FILE] [--carried-root FROM=TO]...] [--stop-after N] [--phase-tool-description FILE]\n\
          \x20                       [--answer-tool FILE]...\n\
          \x20                       [--run JSON] [--rehearse-as RUNG]\n\
-         \x20                       [--seat-endpoint URL --seat-model NAME [--seat-key-file FILE]]\n\
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
@@ -201,8 +203,6 @@ fn serve_usage() -> String {
     out.push_str("--run JSON names which repeat of which script the session is, as\n");
     out.push_str("`scenario --repeat` passes it: {script_sha256, repeat, of}, and a batch's\n");
     out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
-    out.push_str("--classifier-endpoint URL (a canned substrate's only, as `scenario` passes\n");
-    out.push_str("it) scores the warrant gate's steps on the scenario's canned classifier.\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
@@ -258,11 +258,6 @@ fn serve_usage() -> String {
     out.push_str("runs commands, its count on the start line's `sandbox_secrets` lever; one\n");
     out.push_str("that does not parse refuses the start (#1014).\n");
     carry_usage(&mut out);
-    out.push_str("A regimen declaring `extraction_seat = \"offboard:<registry id>\"` runs its\n");
-    out.push_str("interview forks on a second server: --seat-endpoint and --seat-model are\n");
-    out.push_str("then required (--seat-key-file as --key-file), the seat's engine is checked\n");
-    out.push_str("against that entry as the trunk's is, and its endpoint may not be the\n");
-    out.push_str("trunk's. A fork there sees the last turn unless `fork_view` says otherwise.\n");
     out
 }
 
@@ -285,15 +280,11 @@ struct ServeArgs {
     /// `--max-output-tokens`, when given: it beats the regimen's (#569).
     max_output_tokens: Option<u32>,
     worktree: Option<String>,
-    /// `--seat-endpoint`, `--seat-model` and `--seat-key-file` (#570).
-    seat: SeatArgs,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
     /// `--shown-root REAL=SHOWN`, each: what a scenario on a canned
     /// substrate shows its model in place of where it ran.
     shown_roots: Vec<String>,
-    /// `--classifier-endpoint`: a scenario's canned classifier (#862).
-    classifier_endpoint: Option<String>,
     /// `--run`: which repeat of which script the session is (#910), as JSON.
     run: Option<String>,
     /// `--sandbox-unix-socket PATH`, each: a socket of the run's own its
@@ -367,44 +358,6 @@ fn shown_roots_for(
     Ok(roots)
 }
 
-/// `--classifier-endpoint` taken by the warrant gate (#862): refused unless
-/// the substrate is canned -- a real model's steps are scored where its
-/// regimen says -- and unless the regimen gates by a classifier.
-fn classifier_endpoint_for(
-    given: Option<&str>,
-    regime: Option<&diet::formats::record::Regime>,
-    interview: Option<&mut Interview>,
-) -> Result<(), String> {
-    let Some(endpoint) = given else {
-        return Ok(());
-    };
-    if !canned_substrate(regime) {
-        return Err(
-            "--classifier-endpoint is a scenario's, and only a canned substrate takes it: a real \
-             model's steps are scored where its regimen says"
-                .to_owned(),
-        );
-    }
-    match interview.map(|interview| &mut interview.warrant_gate) {
-        Some(diet::drive::warrant_gate::WarrantGate::Classifier(classifier)) => {
-            classifier.served_at(endpoint)
-        }
-        _ => Err(
-            "--classifier-endpoint names a classifier, and the regimen gates no step by a \
-             classifier"
-                .to_owned(),
-        ),
-    }
-}
-
-/// Where an offboard extraction seat is reached, as `serve`'s flags say.
-#[derive(Default)]
-struct SeatArgs {
-    endpoint: Option<String>,
-    model: Option<String>,
-    key_file: Option<String>,
-}
-
 /// Whether `args` asks for the usage: `--help` or `-h` where a flag goes.
 ///
 /// Asked for, the usage is an answer, printed to stdout with exit 0; only a
@@ -451,10 +404,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
     let mut worktree = None;
-    let mut seat = SeatArgs::default();
     let mut ui = None;
     let mut shown_roots = Vec::new();
-    let mut classifier_endpoint = None;
     let mut run = None;
     let mut rehearse_as = None;
     let mut sandbox_unix_sockets = Vec::new();
@@ -488,15 +439,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         } else if flag == "--key-file" {
             key_file = Some(value.clone());
             true
-        } else if flag == "--seat-endpoint" {
-            seat.endpoint = Some(value.clone());
-            true
-        } else if flag == "--seat-model" {
-            seat.model = Some(value.clone());
-            true
-        } else if flag == "--seat-key-file" {
-            seat.key_file = Some(value.clone());
-            true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
             true
@@ -516,9 +458,6 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--shown-root" {
             shown_roots.push(value.clone());
-            true
-        } else if flag == "--classifier-endpoint" {
-            classifier_endpoint = Some(value.clone());
             true
         } else if flag == "--run" {
             run = Some(value.clone());
@@ -612,10 +551,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         allowed_origins,
         max_output_tokens,
         worktree,
-        seat,
         ui,
         shown_roots,
-        classifier_endpoint,
         run,
         rehearse_as,
         sandbox_unix_sockets,
@@ -693,10 +630,8 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         max_output_tokens,
         worktree,
-        seat,
         ui,
         shown_roots,
-        classifier_endpoint,
         run,
         rehearse_as,
         sandbox_unix_sockets,
@@ -1038,13 +973,6 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(interview) => interview,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    if let Err(why) = classifier_endpoint_for(
-        classifier_endpoint.as_deref(),
-        regime.as_ref(),
-        interview.as_mut(),
-    ) {
-        return fail(EXIT_USAGE, &why);
-    }
     // What the model's calls run under, opened now: a confinement that
     // cannot open refuses before any request is made or anything binds
     // (#298 point 8).
@@ -1060,15 +988,6 @@ fn serve(args: &[String]) -> ExitCode {
         Err((code, why)) => return fail(code, &why),
     };
     let runs_commands = tools.is_some();
-    // A prune has nothing to prune in a session that runs no tools (#612).
-    if tools.is_none() && interview.as_ref().is_some_and(|i| i.prune.is_some()) {
-        return fail(
-            EXIT_INPUT,
-            "`model_pruning = \"on\"` needs a session that runs commands: it prunes tool \
-             results, and this one makes no tool calls (give it `--worktree` and \
-             `allowed_commands`)",
-        );
-    }
     // What an ask's named PNGs are checked against and copied to (#372):
     // the policy the commands run under, or the regimen's when it runs
     // none, and the recording's directory.
@@ -1249,20 +1168,6 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(dialect) => dialect.unwrap_or_else(Dialect::llama_cpp),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    // The offboard seat, checked as the trunk's server is (#570), before
-    // anything binds.
-    // With it, the chat template it reports: where a fork's ask is rendered.
-    let (seat, seat_template) = match offboard_seat(
-        regime.as_ref(),
-        seat,
-        &trunk_endpoint,
-        (&dialect, &shape),
-        regimen_file.as_deref(),
-    ) {
-        Ok(Some((seat, template))) => (Some(seat), template),
-        Ok(None) => (None, None),
-        Err(why) => return fail(EXIT_INPUT, &why),
-    };
     // What the announcement prints and the log's `session.start` claims,
     // built once from the same values (#292): the substrate, the registry's
     // digest, and the engine the check passed.
@@ -1299,45 +1204,6 @@ fn serve(args: &[String]) -> ExitCode {
         }) {
             Ok(meditations) => interview.meditations = meditations,
             Err(why) => return fail(EXIT_INPUT, &why),
-        }
-    }
-    // The interview's role (#599): a role but `user` runs only where the
-    // served template renders it, refused before anything binds -- the
-    // offboard seat's template when forks go there, else the trunk's.
-    if let Some(role) = interview
-        .as_ref()
-        .map(|interview| interview.role)
-        .filter(|role| *role != diet::client::shape::Role::User)
-    {
-        let (template, whose) = if seat.is_some() {
-            (seat_template.as_deref(), "the extraction seat")
-        } else {
-            (
-                confirmed
-                    .as_ref()
-                    .and_then(|confirmed| confirmed.template.as_deref()),
-                "the server",
-            )
-        };
-        let refused = template.map_or_else(
-            || {
-                Err(format!(
-                    "{whose} reports no chat template, so a `{}` interview ask cannot be confirmed to render",
-                    role.tag()
-                ))
-            },
-            |template| diet::drive::template_roles::renders(template, role.tag()),
-        );
-        if let Err(why) = refused {
-            let why = if seat.is_some() {
-                format!("the extraction seat: {why}")
-            } else {
-                why
-            };
-            return fail(
-                EXIT_INPUT,
-                &format!("`interview_role = \"{}\"`: {why}", role.tag()),
-            );
         }
     }
     shape.limits.context_window = window.map(|(tokens, _)| tokens);
@@ -1405,7 +1271,7 @@ fn serve(args: &[String]) -> ExitCode {
         })
         .map(str::to_owned);
     let session = served_session(
-        (transport, seat),
+        transport,
         (shape, dialect, blind),
         (
             tools,
@@ -1664,26 +1530,18 @@ type ServedStart = (
 /// (#292): its transport speaks llama-server's dialect, and nobody declared
 /// how many streams the server serves.
 fn served_session(
-    (transport, seat): (HttpStream, Option<session::Offboard<HttpStream>>),
+    transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
     (tools, run, rehearse_as, head_nonce, carry, phase_tool_description, answer_tools): ServedStart,
     declared: session::Declared,
 ) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
     // A session that runs commands declares its surface's tools (#557):
-    // `bash` alone, or `bash` and the standard set; then `prune_output`
-    // when the regimen offers it (#612).
+    // `bash` alone, or `bash` and the standard set.
     if let Some(tools) = tools.as_ref() {
         shape.tools = tools
             .surface
             .tools_timed(tools.background, tools.timeout_ms);
-        if declared
-            .1
-            .as_ref()
-            .is_some_and(|interview| interview.prune.is_some())
-        {
-            shape.tools.push(diet::drive::prune::definition());
-        }
     }
     // Self-capture's tools after them (#609), from the first request and
     // never changed; with self-capture off the tools are as they were.
@@ -1748,108 +1606,7 @@ fn served_session(
         Some(carry) => session.with_carry(carry)?,
         None => session,
     };
-    Ok(std::sync::Arc::new(match seat {
-        Some(seat) => session.seated(seat),
-        None => session,
-    }))
-}
-
-/// An offboard seat, and the chat template its server reports.
-type Seated = (session::Offboard<HttpStream>, Option<String>);
-
-/// The offboard extraction seat the regime declares (#570), reached by
-/// `serve`'s seat flags: its server, checked against the registry's entry
-/// as the trunk's is -- its engine, then [`confirmations`]' model, settings
-/// and warming, asked as a fork asks it -- and the model a fork names,
-/// beside the chat template the seat reports, which a fork's ask renders
-/// through (#599). `None` for a warm seat.
-///
-/// # Errors
-///
-/// An offboard seat without its endpoint or model; seat flags for a warm
-/// one; a seat at the trunk's own endpoint, which is the warm seat under
-/// another name; a seat whose dialect is not the trunk's, since one session
-/// reads its servers one way; an unreadable key; a failed engine check.
-fn offboard_seat(
-    regime: Option<&Regime>,
-    given: SeatArgs,
-    trunk: &Endpoint,
-    (dialect, shape): (&Dialect, &RequestShape),
-    regimen: Option<&str>,
-) -> Result<Option<Seated>, String> {
-    let seat = regime.and_then(|regime| regime.substrates.get(1));
-    let Some(seat) = seat else {
-        return match (&given.endpoint, &given.model, &given.key_file) {
-            (None, None, None) => Ok(None),
-            _ => Err(
-                "--seat-endpoint, --seat-model and --seat-key-file reach an offboard seat, and \
-                 the regimen declares none: `extraction_seat = \"offboard:<registry id>\"`"
-                    .to_owned(),
-            ),
-        };
-    };
-    let id = seat.id.as_str();
-    let (Some(endpoint), Some(model)) = (given.endpoint, given.model) else {
-        return Err(format!(
-            "the regimen seats its forks offboard on `{id}`: --seat-endpoint and --seat-model \
-             say where and as what"
-        ));
-    };
-    let seat_speaks = diet::drive::registry::identity(registry(), id)
-        .ok()
-        .and_then(|identity| identity.dialect);
-    let endpoint = match Endpoint::parse(&endpoint) {
-        Ok(endpoint) => completed(endpoint, seat_speaks.as_deref()),
-        Err(why) => return Err(format!("{endpoint} is not an endpoint: {why}")),
-    };
-    tls_only_for_an_api(&endpoint, Some(id))?;
-    if endpoint == *trunk {
-        return Err(format!(
-            "--seat-endpoint is the trunk's own endpoint: a seat on the executor's server is \
-             `warm`, not `offboard:{id}`"
-        ));
-    }
-    let entry = diet::drive::registry::identity(registry(), id)?;
-    if entry.server_kind.as_deref() == Some("api") {
-        return Err(format!(
-            "`{id}` is a hosted API, and an offboard seat on one is not built: a seat speaks the \
-             trunk's local wire"
-        ));
-    }
-    let seat_dialect = served_dialect(id)?;
-    if seat_dialect.name != dialect.name {
-        return Err(format!(
-            "`{id}` speaks `{}` and the trunk's server `{}`: one session reads its servers \
-             one way",
-            seat_dialect.name, dialect.name
-        ));
-    }
-    let mut transport = HttpStream::new(endpoint);
-    if let Some(key_file) = given.key_file {
-        let bearer = key_file_in_declared_path(regimen, &key_file)
-            .map_or_else(|| bearer_from(&key_file), Err)?;
-        transport = transport.with_bearer(bearer);
-    }
-    let passed = diet::drive::engine::check_served(&transport, id)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    let mut asked = shape.clone();
-    asked.model.clone_from(&model);
-    let Confirmed {
-        window, template, ..
-    } = confirmations(&transport, id, &passed, &asked)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    Ok(Some((
-        session::Offboard {
-            transport,
-            substrate: id.to_owned(),
-            model,
-            // The window the seat reports, else the one its entry declares.
-            context_window: window
-                .map(|(tokens, _)| tokens)
-                .or_else(|| diet::drive::registry::serving_context(registry(), id)),
-        },
-        template,
-    )))
+    Ok(std::sync::Arc::new(session))
 }
 
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
@@ -1981,8 +1738,6 @@ fn serving_interview(
         diet::drive::registry::served_prefix_shared(registry(), &regime.substrates[0].id)
             .map_err(|why| format!("{path}: {why}"))?,
     );
-    // #822: the forks cut during the turn that may wait for a slot.
-    let fork_backlog = session::fork_backlog(&read).map_err(|why| format!("{path}: {why}"))?;
     // The chunk the trunk's server allocates its pool in, each job counted
     // in whole chunks and two more.
     let pool_chunk = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
@@ -1993,17 +1748,12 @@ fn serving_interview(
     // The requests it batches at once, which an audit's chunks overlap no
     // further than.
     let served_batch = served_batch(&regime.substrates[0].id);
-    // The step warrants' gate: the patterns, or a classifier the regimen
-    // names in full.
-    let warrant_gate =
-        diet::drive::warrant_gate::read(&read).map_err(|why| format!("{path}: {why}"))?;
     // #783: the warrants that look at what a step produced.
-    let step = session::step_warrants(&read, &rules).map_err(|why| format!("{path}: {why}"))?;
+    let step = session::step_warrants(&rules);
     // #1021: the warrants evaluated and never fired, and theirs among the
     // step's.
     let shadow = session::interview_shadow(&read).map_err(|why| format!("{path}: {why}"))?;
-    let shadow_step =
-        session::step_warrants(&read, &shadow).map_err(|why| format!("{path}: {why}"))?;
+    let shadow_step = session::step_warrants(&shadow);
     // #1031: whether each is offered to the operator as a suggestion.
     let shadow_offer =
         session::interview_shadow_offer(&read).map_err(|why| format!("{path}: {why}"))?;
@@ -2034,17 +1784,6 @@ fn serving_interview(
     // to, in a set written for them, and where self-capture declares them.
     let capture = session::capture_modality(&read).map_err(|why| format!("{path}: {why}"))?;
     let asks = session::fork_asks(&read);
-    if rules.is_empty()
-        && self_capture.is_none()
-        && !mechanical
-        && diet::drive::prune::of(&read).is_some()
-    {
-        return Err(format!(
-            "{path} declares `model_pruning = \"on\"` and neither an `interview_warrant` nor \
-             self-capture: nothing fills working memory, so no meditation could ever replace a \
-             pruned result"
-        ));
-    }
     // #150's gate: a tools-route audit marks nothing (its pinned words
     // carry no markers), so under `refuse` every meditation with a change would
     // hold.
@@ -2064,18 +1803,11 @@ fn serving_interview(
         asks,
         capture,
     )?;
-    // Write-time dedupe of similar notes: off unless declared, and refused
-    // at start when malformed.
-    let dedupe = diet::dedupe::declared(&read).map_err(|why| format!("{path}: {why}"))?;
     // The refutation interview (#878): off unless declared, refused at start
     // when malformed.
     let refutation =
         session::refutation_interview(&read).map_err(|why| format!("{path}: {why}"))?;
     let object = diet::object::WorkingObject::open(regime.clone());
-    let object = match &dedupe {
-        Some(threshold) => object.merging_similar(threshold),
-        None => object,
-    };
     Ok((!rules.is_empty()
         // #1021: a shadow is scored against the operator's forks and keeps,
         // which need a working object.
@@ -2095,8 +1827,7 @@ fn serving_interview(
             phases,
             // #566: how archived items are recalled; off unless declared.
             recall: diet::drive::archive::Recall::of(&read),
-            // Undeclared is left to the seat (#570): the whole trunk warm,
-            // the last turn offboard.
+            // Undeclared is the whole trunk.
             view: read
                 .get(session::FORK_VIEW)
                 .is_some()
@@ -2105,27 +1836,19 @@ fn serving_interview(
             // #609: c1 unless the regimen names another set.
             capture_contract: session::self_capture_contract(&read),
             asks,
-            // The tools-route audit set: t2 unless the regimen names t1.
-            audits: session::audit_asks(&read),
             capture,
             // #564: when a fork fires, and on what; one per gap unless declared.
             cadence: session::interview_cadence(&read),
-            threshold_bytes: session::interview_threshold_bytes(&read),
             // #611: off unless declared.
             skip_self_recorded: session::interview_skip_self_recorded(&read),
             mechanical_capture: mechanical,
-            role: session::interview_role(&read),
-            // #612: whether the model may prune its tool results; off unless
-            // declared.
-            prune: diet::drive::prune::of(&read),
-            // #406: a fork's tail; 8,192 or the output cap if less, unless
-            // declared (#826).
-            fork_tail: session::fork_tail(&read),
+            // #406: a fork's tail is 8,192, or the output cap if less (#826).
+            fork_tail: None,
             timing,
             fork_slots,
-            fork_backlog,
+            // #822: the forks cut during the turn that may wait for a slot.
+            fork_backlog: session::FORK_BACKLOG_DEFAULT,
             prefix_pages,
-            warrant_gate,
             pool_chunk,
             served_batch,
             step,
@@ -2358,10 +2081,9 @@ fn serving_tools(
         .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     allowed.extend(stored);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    // #1149: off unless the regimen turns it on; counted at the first call.
-    let call_changes = declared
-        .call_changes
-        .then(|| std::sync::Mutex::new(diet::drive::call_changes::Tree::new(&worktree)));
+    // The call hooks the regimen turns on, over this worktree.
+    let call_hooks = diet::drive::call_hook::hooks(&read, &worktree)
+        .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     Ok(Some(Tools {
         confinement,
         // What the writable directories hold as the session opens (#830).
@@ -2390,9 +2112,7 @@ fn serving_tools(
         timeout_ms: declared.timeout_ms,
         // Set once the substrate is known to be canned (`--shown-root`).
         shown_roots: diet::drive::shown::ShownRoots::none(),
-        call_changes,
-        // #1150: off unless the regimen turns it on.
-        edit_requires_shown: declared.edit_requires_shown,
+        call_hooks,
     }))
 }
 
@@ -2887,9 +2607,6 @@ struct Confirmed {
     warmed: Warmed,
     /// Its context window, and where that was read (#588).
     window: Option<(u64, &'static str)>,
-    /// The chat template it reports rendering with (#599), when it reports
-    /// one.
-    template: Option<String>,
 }
 
 /// What the start confirms of substrate `id`'s server beyond its engine
@@ -2921,7 +2638,6 @@ fn confirmations(
             fields: Vec::new(),
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
         });
     }
     // The window each request's output cap is clamped to (#588).
@@ -2934,7 +2650,6 @@ fn confirmations(
             fields,
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
         });
     }
     let engine = Engine::of(&identity);
@@ -2965,9 +2680,6 @@ fn confirmations(
             Warmed::ByServe
         },
         window,
-        template: report
-            .as_ref()
-            .and_then(|report| served::template_of(engine, report)),
     })
 }
 
@@ -3299,6 +3011,9 @@ fn usage() -> String {
     );
     out.push_str("       (a scenario under k regimens, each one lever from the baseline, N\n");
     out.push_str("       times each, in a Williams order; #932, diet/scenarios/README.md)\n");
+    out.push_str("       diet-drive levers [--in REGIMEN.toml ...]\n");
+    out.push_str("       (every lever a regimen may bind; with --in, which of those regimens\n");
+    out.push_str("       bind each one)\n");
     out.push_str("       diet-drive table DIR [--seed S]\n");
     out.push_str("       (a batch's receipts per arm and each arm's deltas against the\n");
     out.push_str("       baseline, as DIR/table.md\n");
@@ -3934,7 +3649,7 @@ fn script_usage() -> String {
          (head.md), the regimen (regimen.toml: --regimen, the one the run ran\n\
          under) and each attached file (files/). `diet-drive scenario` plays it;\n\
          the script fixes the inputs, not what comes back. --canned takes\n\
-         another scenario's `reply` and `classify` lines and its worktree `seed`\n\
+         another scenario's `reply` lines and its worktree `seed`\n\
          (copied under seed/), for a replay on the canned substrate.\n\
          --recording is where the run's attached files were kept, the log's\n\
          directory unless given. A move the format cannot express is refused,\n\
@@ -4457,6 +4172,40 @@ fn with_profile_flags(args: &mut Vec<String>) -> Result<(), ExitCode> {
     }
 }
 
+/// `diet-drive levers`: every lever a regimen may bind, from the doc comment
+/// beside each key (`diet::levers`). With `--in FILE...`, which of those
+/// regimens bind each lever, which levers none of them binds, and which of
+/// their keys no module declares. Exits 1 when a key is declared by no
+/// module.
+fn levers(args: &[String]) -> ExitCode {
+    let Some((flag, files)) = args.split_first() else {
+        print!("{}", diet::levers::listing());
+        return ExitCode::SUCCESS;
+    };
+    if flag != "--in" || files.is_empty() {
+        eprintln!("usage: diet-drive levers [--in REGIMEN.toml ...]");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let mut read = Vec::new();
+    for file in files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        };
+        match diet::formats::regimen::parse(&text) {
+            Ok(regimen) => read.push((file.as_str(), regimen)),
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        }
+    }
+    let sorted = diet::levers::bound(read.iter().map(|(name, regimen)| (*name, regimen)));
+    print!("{}", sorted.report());
+    if sorted.undeclared.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_INPUT)
+    }
+}
+
 /// `serve`, `replay` or `check`, run, when `args` names one.
 fn subcommand(args: &[String]) -> Option<ExitCode> {
     if args.first().map(String::as_str) == Some(SERVE) {
@@ -4506,6 +4255,7 @@ fn main() -> ExitCode {
     // and the assembler it hands to runs with the environment it was given.
     match args.first().map(String::as_str) {
         Some(SCENARIO) => return scenario(&args[1..]),
+        Some(LEVERS) => return levers(&args[1..]),
         Some(PAIR) => return pair(&args[1..]),
         Some(ARMS) => return arms(&args[1..]),
         Some(TABLE) => return table(&args[1..]),

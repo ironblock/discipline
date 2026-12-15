@@ -67,9 +67,6 @@ const KEYS: &[(&str, Shape)] = &[
     ("allow_origin", Shape::List),
     ("max_output_tokens", Shape::Count),
     ("worktree", Shape::Path),
-    ("seat_endpoint", Shape::Text),
-    ("seat_model", Shape::Text),
-    ("seat_key_file", Shape::Path),
     ("ui", Shape::Path),
 ];
 

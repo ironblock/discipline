@@ -13,8 +13,8 @@
 //! counts where it sits on its own, where the user's wrap left a kept span of
 //! it (a partial read, as the ruling has it), and where a refill's outputs
 //! section prints it or an excerpt of it. A wrap with no span clears it from
-//! the request after the wrap is accepted; a prune, a refill that drops it,
-//! or a reference line carries none of it. `bash` output never counts, so no
+//! the request after the wrap is accepted; a refill that drops it or a
+//! reference line carries none of it. `bash` output never counts, so no
 //! command is parsed.
 
 use std::collections::BTreeMap;

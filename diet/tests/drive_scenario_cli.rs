@@ -2151,9 +2151,9 @@ fn a_declared_contrast_runs_when_exact_and_is_refused_naming_a_missing_or_extra_
             serde_json::json!([]),
         ),
         (
-            "max_output_tokens,meditation_window,note_dedupe",
+            "max_output_tokens,meditation_window,mechanical_capture",
             serde_json::json!([]),
-            serde_json::json!(["note_dedupe"]),
+            serde_json::json!(["mechanical_capture"]),
         ),
     ] {
         let out = dir.join(format!("refused-{}", contrast.len()));

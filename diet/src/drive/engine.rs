@@ -296,15 +296,14 @@ pub fn check(
     props: impl FnOnce() -> Result<HttpReply, TransportFailure>,
 ) -> Result<Passed, String> {
     // A canned substrate refused says where it IS served, since no model
-    // server ever passes its check (#219 item 11, ruled 5982113705).
+    // server ever passes its check (#219 item 11, ruled 5982113705). Any
+    // other registered substrate says what another server is driven under.
     let canned = registry::identity(document, id)
-        .is_ok_and(|identity| matches!(identity.weights, Weights::Canned { .. }));
-    checked(document, id, props).map_err(|why| {
-        if canned {
-            format!("{why}. {CANNED_SERVER_ONLY}")
-        } else {
-            why
-        }
+        .map(|identity| matches!(identity.weights, Weights::Canned { .. }));
+    checked(document, id, props).map_err(|why| match canned {
+        Ok(true) => format!("{why}. {CANNED_SERVER_ONLY}"),
+        Ok(false) => format!("{why}. {REGISTERED_SERVER_ONLY}"),
+        Err(_) => why,
     })
 }
 
@@ -315,7 +314,14 @@ pub const CANNED_SERVER_ONLY: &str = "A canned substrate is served only by this 
      rehearsal), or under a substrate registered for it (substrates/README.md, \
      its section Registering your own box)";
 
-/// [`check`], before a canned substrate's refusal is told where one is served.
+/// What a refused registered substrate adds: what a server other than its
+/// own is driven under instead.
+pub const REGISTERED_SERVER_ONLY: &str = "A registered substrate is served only by the server \
+     and engine its entry names: drive another server with no `--regimen` (a rehearsal), or \
+     under a substrate registered for it (substrates/README.md, its section Registering your \
+     own box)";
+
+/// [`check`], before a refusal is told what to drive the server under.
 fn checked(
     document: &str,
     id: &str,
@@ -678,7 +684,7 @@ mod tests {
         })
         .expect_err("a 500");
         assert!(
-            refused.len() < 1_000 && refused.ends_with('…'),
+            refused.len() < 1_000 && refused.ends_with(&format!("…. {REGISTERED_SERVER_ONLY}")),
             "{} bytes",
             refused.len()
         );

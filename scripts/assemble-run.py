@@ -2,12 +2,12 @@
 """Assemble a driven session's run directory from what `serve` wrote (#757).
 
     python3 scripts/assemble-run.py --log FILE --record FILE --regimen FILE \\
-        --out runs/YYYY-MM-DD-<name> [--home DIR] [--driven-by TEXT]
+        --out DIR [--home DIR] [--driven-by TEXT]
 
 `serve --log L --record R` leaves the log, the record and, beside the record,
 its sidecar (R.unspellable.json), the working memory at the end
 (R.product.txt) and the receipt (R.receipt.json, else L.receipt.json). This
-copies them into OUT under the names `runs/README.md` lists:
+copies them into OUT under these names:
 
     session.log       the session's log, scrubbed
     record.jsonl      the record, scrubbed
@@ -27,8 +27,8 @@ rewritten. The regimen is not scrubbed: its sha256 is the record's claim, so
 one carrying anything to scrub is refused.
 
 CHECKED at this build: `diet check-log` and `diet check-record` over the
-scrubbed copies. A refusal is the run's finding, quoted in the README, per
-`runs/README.md`; it does not stop the assembly. The tree-wide hygiene scan
+scrubbed copies. A refusal is the run's finding, quoted in the README; it
+does not stop the assembly. The tree-wide hygiene scan
 (scripts/hygiene.sh) then runs over the whole directory, and a hit refuses.
 
 COUNTED through `diet`: the README's counts and turn table come from `diet

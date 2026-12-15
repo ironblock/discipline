@@ -72,8 +72,8 @@ substrate_hardware = "486ad478be67ee9ae6a22a0940d8106ee8df88c3eef9a33ece7fd6ea44
 # real session declares `isolation = "sandbox"` and gets it.
 isolation = "none"
 
-# Nothing but the operator's own declaration fires a meditation: no cadence, no byte
-# budget, no phases. The script declares a boundary on turn two, so the meditation
+# Nothing but the operator's own declaration fires a meditation: no cadence,
+# no phases. The script declares a boundary on turn two, so the meditation
 # lands where the script chose rather than where a cadence happened to put it.
 
 # NO `[reasoning]`, and that is a declaration rather than an omission. The

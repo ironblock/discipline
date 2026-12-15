@@ -22,72 +22,61 @@ use crate::formats::regimen::{self, Regimen};
 /// beside a quantization label is neither. Reading them and calling the result
 /// an identity is the one thing the ruling excludes, so this program stopped
 /// reading them rather than keep two keys whose only use was to be misread.
-pub const SUBSTRATE_KEYS: &[&str] = &["substrate_reasoning", "substrate_hardware"];
+pub const SUBSTRATE_KEYS: &[&str] = &[SUBSTRATE_REASONING, SUBSTRATE_HARDWARE];
 
-/// The key a regimen declares a provider path's cache lifetime under.
-///
-/// OPTIONAL, unlike [`SUBSTRATE_KEYS`], and the difference is the point.
-/// Those four are facts the record REQUIRES, so a regimen missing one is
-/// refused rather than defaulted. A cache lifetime is not required: a
-/// substrate nobody has documented a lifetime for has none to declare, and
-/// inventing thirty minutes for it would make every miss under it read as a
-/// provider expiry -- which is the estimate #79 replaces, restated as a
-/// default. Undeclared reaches the census as `ttl_undeclared`, naming the
-/// substrate.
-///
-/// Two spellings, and no others: a whole number of SECONDS, or the word
-/// `"none"` for a path that caches nothing. The word is the regimen's own
-/// spelling for a declared absence, matching `budget_tokens = "none"` one
-/// table over.
-pub const CACHE_TTL_KEY: &str = "substrate_cache_ttl";
+levers! {
+    /// The name of the arm a session runs: what this regimen is trying. The
+    /// record's start row carries it. Required.
+    pub ARM = "arm";
 
-/// The regimen key for where the interview fork runs (#570).
-pub const EXTRACTION_SEAT: &str = "extraction_seat";
+    /// The version of the dogma the session is held to: the pinned set of
+    /// templates and fork asks (`crate::dogma`). Required.
+    pub DOGMA_VERSION = "dogma_version";
 
-/// Where the interview fork runs: `warm`, on the trunk's own server, the
-/// default and the only arrangement before #570; or `offboard:<registry id>`,
-/// on a second server the registry resolves, never the executor's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Seat {
-    /// The trunk's server, its model, its cache.
-    #[default]
-    Warm,
-    /// The substrate the registry resolves for this id.
-    Offboard(String),
-}
+    /// The served model, by its id in the registry of substrates. Required.
+    pub SUBSTRATE = "substrate";
 
-impl Seat {
-    /// The seat `regimen` declares, read leniently: `offboard:<id>` with an
-    /// id, and anything else, or nothing, `warm`.
-    #[must_use]
-    pub fn of(regimen: &Regimen) -> Self {
-        match regimen.get(EXTRACTION_SEAT) {
-            Some(regimen::Value::String(seat)) => match seat.strip_prefix("offboard:") {
-                Some(id) if !id.is_empty() => Self::Offboard(id.to_owned()),
-                _ => Self::Warm,
-            },
-            _ => Self::Warm,
-        }
-    }
+    /// Whether the served model reasons: one of `Reasoning::ALL`'s words.
+    /// Required, and held against the `[reasoning]` table.
+    pub SUBSTRATE_REASONING = "substrate_reasoning";
 
-    /// The start row's word for the seat `regimen` declares: `warm-model`
-    /// (the lever's word for it before #570) or `offboard:<id>`, and for a
-    /// value read as warm that is not `warm`, the value it fell back from
-    /// (`warm-model:unknown:cold`).
-    #[must_use]
-    pub fn lever(regimen: &Regimen) -> String {
-        match (Self::of(regimen), regimen.get(EXTRACTION_SEAT)) {
-            (Self::Offboard(id), _) => format!("offboard:{id}"),
-            (Self::Warm, None) => "warm-model".to_owned(),
-            (Self::Warm, Some(regimen::Value::String(seat))) if seat == "warm" => {
-                "warm-model".to_owned()
-            }
-            (Self::Warm, Some(regimen::Value::String(seat))) => {
-                format!("warm-model:unknown:{seat}")
-            }
-            (Self::Warm, Some(_)) => "warm-model:unknown".to_owned(),
-        }
-    }
+    /// The fingerprint of the hardware that serves the model. Required, and
+    /// held against the registry's fingerprint for the substrate.
+    pub SUBSTRATE_HARDWARE = "substrate_hardware";
+
+    /// The table of sampler settings every request carries: temperature,
+    /// `top_p` and the like. Required, and never empty.
+    pub SAMPLER = "sampler";
+
+    /// The key a regimen declares a provider path's cache lifetime under.
+    ///
+    /// OPTIONAL, unlike [`SUBSTRATE_KEYS`], and the difference is the point.
+    /// Those four are facts the record REQUIRES, so a regimen missing one is
+    /// refused rather than defaulted. A cache lifetime is not required: a
+    /// substrate nobody has documented a lifetime for has none to declare, and
+    /// inventing thirty minutes for it would make every miss under it read as a
+    /// provider expiry -- which is the estimate #79 replaces, restated as a
+    /// default. Undeclared reaches the census as `ttl_undeclared`, naming the
+    /// substrate.
+    ///
+    /// Two spellings, and no others: a whole number of SECONDS, or the word
+    /// `"none"` for a path that caches nothing. The word is the regimen's own
+    /// spelling for a declared absence, matching `budget_tokens = "none"` one
+    /// table over.
+    pub CACHE_TTL_KEY = "substrate_cache_ttl";
+
+    /// The regimen's key for the output cap (#569): the `max_tokens` every
+    /// request carries, at the top level beside `tool_surface`.
+    pub MAX_OUTPUT_TOKENS = "max_output_tokens";
+
+    /// The longest silence a streamed call sits through, in milliseconds (#569).
+    /// `0` turns it off.
+    pub STREAM_IDLE_TIMEOUT_MS = "stream_idle_timeout_ms";
+
+    /// Whether the head's first line carries a nonce (#932): `per_run`, or
+    /// `off`, the default. With it, no run reads the server's cache of the run
+    /// before.
+    pub HEAD_NONCE = "head_nonce";
 }
 
 /// The regime `regimen` declares, or the list of what it is missing.
@@ -125,13 +114,13 @@ pub fn regime_of(regimen: &Regimen, endpoint_given: bool) -> Result<Regime, Stri
         }
     };
 
-    let arm = text("arm");
-    let id = text("substrate");
+    let arm = text(ARM);
+    let id = text(SUBSTRATE);
     let reasoning_written = text(SUBSTRATE_KEYS[0]);
     let hardware_fingerprint = text(SUBSTRATE_KEYS[1]);
 
-    let Some(regimen::Value::Integer(dogma_version)) = regimen.get("dogma_version") else {
-        missing.push("dogma_version");
+    let Some(regimen::Value::Integer(dogma_version)) = regimen.get(DOGMA_VERSION) else {
+        missing.push(DOGMA_VERSION);
         return Err(complaint(&missing));
     };
     if !missing.is_empty() {
@@ -153,7 +142,7 @@ pub fn regime_of(regimen: &Regimen, endpoint_given: bool) -> Result<Regime, Stri
         ));
     };
 
-    let sampler = match regimen.get("sampler") {
+    let sampler = match regimen.get(SAMPLER) {
         Some(regimen::Value::Table(table)) if !table.is_empty() => table
             .iter()
             .map(|(key, value)| (key.clone(), sampled(value)))
@@ -254,28 +243,6 @@ pub fn regime_registered(regimen: &Regimen, registry: &str) -> Result<Regime, St
         substrate.engine = identity.engine;
         substrate.weights = identity.weights;
         substrate.chat_template_sha256 = identity.chat_template_sha256;
-    }
-    // An offboard seat is a second substrate (#570): the registry says what
-    // it is, and the fork's requests -- a clone of the trunk's, its sampler
-    // and reasoning state with it -- say how it was asked.
-    if let Seat::Offboard(id) = Seat::of(regimen) {
-        let trunk = regime.substrates[0].clone();
-        if id == trunk.id {
-            return Err(format!(
-                "`extraction_seat = \"offboard:{id}\"` names the trunk's own substrate: \
-                 a seat on the executor's server is `warm`"
-            ));
-        }
-        let identity = crate::drive::registry::identity(registry, &id)
-            .map_err(|why| format!("`extraction_seat`: {why}"))?;
-        regime.substrates.push(Substrate {
-            id,
-            engine: identity.engine,
-            weights: identity.weights,
-            hardware_fingerprint: identity.hardware_fingerprint,
-            chat_template_sha256: identity.chat_template_sha256,
-            ..trunk
-        });
     }
     dogma_in_force(regime)
 }
@@ -565,10 +532,6 @@ fn sampled(value: &regimen::Value) -> Value {
     }
 }
 
-/// The regimen's key for the output cap (#569): the `max_tokens` every
-/// request carries, at the top level beside `tool_surface`.
-pub const MAX_OUTPUT_TOKENS: &str = "max_output_tokens";
-
 /// The output cap when neither `--max-output-tokens` nor the regimen names
 /// one (#569), by the harness vote (#931): Pi sends a local model's
 /// `maxTokens`, 16,384 unless its definition says otherwise
@@ -606,10 +569,6 @@ pub fn output_cap(flag: Option<u32>, regimen: Option<&Regimen>) -> (u32, &'stati
             (cap, "regimen")
         })
 }
-
-/// The longest silence a streamed call sits through, in milliseconds (#569).
-/// `0` turns it off.
-pub const STREAM_IDLE_TIMEOUT_MS: &str = "stream_idle_timeout_ms";
 
 /// [`STREAM_IDLE_TIMEOUT_MS`] undeclared: 300 s, by the vote. Pi bounds a
 /// stream by `httpIdleTimeoutMs`, 300 000 (undici's `headersTimeout` and
@@ -695,8 +654,7 @@ fn warrant_lever(regimen: &Regimen) -> String {
         Ok(rules) if rules.is_empty() => "none".to_owned(),
         Ok(rules) => {
             // #783: each step warrant with the numbers it fires by.
-            let step = crate::drive::session::step_warrants(regimen, &rules)
-                .unwrap_or(crate::drive::warrants::StepWarrants::DEFAULTS);
+            let step = crate::drive::session::step_warrants(&rules);
             format!(
                 "one-per-gap-gated:{}",
                 rules
@@ -782,8 +740,7 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
     let delivery = crate::drive::session::fork_delivery(regimen)
         .map_or_else(|_| undeclared(), |delivery| delivery.tag().to_owned());
     let text_fallback = text_fallback_lever(regimen);
-    let pruning = crate::drive::prune::lever(regimen);
-    BTreeMap::from([
+    let mut levers = BTreeMap::from([
         ("compaction_depth".to_owned(), depth),
         ("meditation_trigger".to_owned(), triggers),
         (
@@ -886,11 +843,8 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
             "interview_shadow_offer".to_owned(),
             shadow_offer_lever(regimen),
         ),
-        ("warrant_gate".to_owned(), warrant_gate_lever(regimen)),
         // #784: each settled tool call's touches into working memory.
         ("mechanical_capture".to_owned(), mechanical_lever(regimen)),
-        // Write-time dedupe of similar notes: `off`, or `tfidf:<threshold>`.
-        ("note_dedupe".to_owned(), crate::dedupe::lever(regimen)),
         // The refutation interview (#878): `off`, or its cooldown.
         (
             "refutation_interview".to_owned(),
@@ -911,13 +865,6 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         ("substrate_rung".to_owned(), word("substrate")),
         ("tool_surface".to_owned(), surface),
         ("background_commands".to_owned(), background_lever(regimen)),
-        // #1149: each `bash`, `edit` and `write` result says what it changed.
-        ("call_changes".to_owned(), call_changes_lever(regimen)),
-        // #1150: `edit` refuses a file whose text the context does not show.
-        (
-            "edit_requires_shown".to_owned(),
-            edit_requires_shown_lever(regimen),
-        ),
         ("bash_timeout".to_owned(), timeout_lever(regimen)),
         ("stream_deadline".to_owned(), stream_deadline_lever(regimen)),
         ("tool_call_text_fallback".to_owned(), text_fallback),
@@ -938,28 +885,24 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
             cadence_lever(regimen),
         ),
         // #822: the forks cut during the turn that may wait for a slot.
-        ("fork_backlog".to_owned(), fork_backlog_lever(regimen)),
+        ("fork_backlog".to_owned(), fork_backlog_lever()),
         // #932: a per-run nonce on the head's first line.
         ("head_nonce".to_owned(), head_nonce_lever(regimen)),
         ("render_budget".to_owned(), render_budget_lever(regimen)),
-        (
-            "fork_memory_share".to_owned(),
-            fork_memory_share_lever(regimen),
-        ),
+        ("fork_memory_share".to_owned(), fork_memory_share_lever()),
         ("fork_input_view".to_owned(), fork_input_view_lever(regimen)),
         ("fork_asks".to_owned(), fork_asks_lever(regimen)),
         ("fork_delivery_site".to_owned(), "tail".to_owned()),
-        ("interview_role".to_owned(), interview_role_lever(regimen)),
         ("step_and_output_limits".to_owned(), limits),
-        ("extraction_seat".to_owned(), Seat::lever(regimen)),
         ("failed_turns_on_the_trunk".to_owned(), "kept".to_owned()),
         ("subagent".to_owned(), "harness".to_owned()),
-        ("model_pruning".to_owned(), pruning),
-    ])
+    ]);
+    // Each call hook's lever, by its own word ([`crate::drive::call_hook`]).
+    for lever in crate::drive::call_hook::HOOKS {
+        levers.insert(lever.key.to_owned(), call_hook_lever(regimen, lever));
+    }
+    levers
 }
-
-/// The regimen key of the head nonce lever (#932).
-pub const HEAD_NONCE: &str = "head_nonce";
 
 /// Whether a session's head carries a nonce on its first line (#932):
 /// `per_run`, or `off`, the default.
@@ -1011,50 +954,15 @@ pub fn nonce_of(seed: &str) -> String {
     crate::digest::sha256_hex(seed.as_bytes())[..16].to_owned()
 }
 
-/// The fork backlog lever's word (#822): `queued:<bound>`, with `:default`
-/// when the regimen declares none; undeclared for a value serve refuses.
-fn fork_backlog_lever(regimen: &Regimen) -> String {
-    crate::drive::session::fork_backlog(regimen).map_or_else(
-        |_| UNDECLARED.to_owned(),
-        |bound| {
-            if regimen.get(crate::drive::session::FORK_BACKLOG).is_some() {
-                format!("queued:{bound}")
-            } else {
-                format!("queued:{bound}:default")
-            }
-        },
-    )
-}
-
-/// The step warrants' gate lever's word: `regex`, or `classifier:` and the
-/// model and its revision, then the windowing its thresholds were fit on
-/// (`:windowing-<issue>`, #902); [`UNDECLARED`] for a gate serve refuses.
-fn warrant_gate_lever(regimen: &Regimen) -> String {
-    use crate::drive::warrant_gate::{WarrantGate, read};
-    match read(regimen) {
-        Ok(WarrantGate::Regex) => "regex".to_owned(),
-        Ok(WarrantGate::Classifier(classifier)) => {
-            format!(
-                "classifier:{}@{}:windowing-{}",
-                classifier.model, classifier.revision, classifier.windowing
-            )
-        }
-        Err(_) => UNDECLARED.to_owned(),
-    }
+/// The fork backlog lever's word (#822): `queued:<bound>`.
+fn fork_backlog_lever() -> String {
+    format!("queued:{}", crate::drive::session::FORK_BACKLOG_DEFAULT)
 }
 
 /// The fork input view lever's word (#567): the regimen's `fork_view`, and
-/// undeclared, the seat's default -- the whole trunk warm, the last turn
-/// offboard, which the word says was defaulted (`last_turn:defaulted`, #570).
+/// undeclared, the whole trunk.
 fn fork_input_view_lever(regimen: &Regimen) -> String {
-    let declared = regimen.get(crate::drive::session::FORK_VIEW).is_some();
-    match Seat::of(regimen) {
-        Seat::Offboard(_) if !declared => format!(
-            "{}:defaulted",
-            crate::drive::session::ForkView::Last(1).word()
-        ),
-        _ => crate::drive::session::fork_view(regimen).word(),
-    }
+    crate::drive::session::fork_view(regimen).word()
 }
 
 /// The cache lifetime lever's word: the regimen's `cache_ttl` -- what a
@@ -1101,14 +1009,10 @@ fn mechanical_lever(regimen: &Regimen) -> String {
     .to_owned()
 }
 
-/// The interview routing and cadence lever (#564): the cadence's word, the
-/// read fork's output threshold when one is declared, and `during-turn`
-/// when the forks are cut during the turn (#782).
+/// The interview routing and cadence lever (#564): the cadence's word, and
+/// `during-turn` when the forks are cut during the turn (#782).
 fn cadence_lever(regimen: &Regimen) -> String {
     let cadence = crate::drive::session::interview_cadence(regimen).word();
-    let threshold = crate::drive::session::interview_threshold_bytes(regimen)
-        .map(|bytes| format!(":threshold:{bytes}-bytes"))
-        .unwrap_or_default();
     // #611: forks the turn's self-capture already recorded, skipped.
     let skip = if crate::drive::session::interview_skip_self_recorded(regimen) {
         ":skip-self-recorded"
@@ -1123,7 +1027,7 @@ fn cadence_lever(regimen: &Regimen) -> String {
     } else {
         ""
     };
-    format!("{cadence}{threshold}{skip}{timing}")
+    format!("{cadence}{skip}{timing}")
 }
 
 /// The fork ask set lever's word (#595): the set's name and digest.
@@ -1158,8 +1062,8 @@ fn timeout_lever(regimen: &Regimen) -> String {
         )
 }
 
-/// The background commands lever (#614): on unless the regimen turns them
-/// off; undeclared where it runs no commands.
+/// The background commands lever (#614): on; undeclared where it runs no
+/// commands.
 fn background_lever(regimen: &Regimen) -> String {
     crate::drive::tool_loop::declared(regimen)
         .ok()
@@ -1170,34 +1074,14 @@ fn background_lever(regimen: &Regimen) -> String {
         )
 }
 
-/// The per-call changes lever's word (#1149): `on` or `off`; undeclared
-/// where the regimen runs no commands, or for a value serve refuses.
-fn call_changes_lever(regimen: &Regimen) -> String {
+/// A call hook's lever's word ([`crate::drive::call_hook`]): the lever's
+/// own; undeclared where the regimen runs no commands, or for a value serve
+/// refuses.
+fn call_hook_lever(regimen: &Regimen, lever: &crate::drive::call_hook::HookLever) -> String {
     match crate::drive::tool_loop::declared(regimen) {
-        Ok(Some(declared)) => if declared.call_changes { "on" } else { "off" }.to_owned(),
+        Ok(Some(_)) => (lever.word)(regimen).map_or_else(|_| UNDECLARED.to_owned(), str::to_owned),
         _ => UNDECLARED.to_owned(),
     }
-}
-
-/// The edit lever's word (#1150): `on` or `off`; undeclared where the
-/// regimen runs no commands, or for a value serve refuses.
-fn edit_requires_shown_lever(regimen: &Regimen) -> String {
-    match crate::drive::tool_loop::declared(regimen) {
-        Ok(Some(declared)) => if declared.edit_requires_shown {
-            "on"
-        } else {
-            "off"
-        }
-        .to_owned(),
-        _ => UNDECLARED.to_owned(),
-    }
-}
-
-/// The interview role lever's word (#599): the role the regimen asks in.
-fn interview_role_lever(regimen: &Regimen) -> String {
-    crate::drive::session::interview_role(regimen)
-        .tag()
-        .to_owned()
 }
 
 /// The self-capture lever's word (#609): `off`, or
@@ -1232,18 +1116,12 @@ fn instruction_files_lever(regimen: &Regimen) -> String {
 /// the operator's always, then the cadence and budget it declares, and the
 /// automatic meditation unless it turns it off (#617).
 fn meditation_triggers(regimen: &Regimen) -> String {
-    use crate::meditation::policy::{MEDITATION_AT_WORKING_SET_BYTES, MEDITATION_EVERY_TURNS};
+    use crate::meditation::policy::MEDITATION_EVERY_TURNS;
     let mut triggers = vec!["operator-declared"];
     if regimen.get(MEDITATION_EVERY_TURNS).is_some() {
         triggers.push("cadence");
     }
-    if [
-        MEDITATION_AT_WORKING_SET_BYTES,
-        "meditation_at_context_fraction",
-    ]
-    .iter()
-    .any(|key| regimen.get(key).is_some())
-    {
+    if regimen.get("meditation_at_context_fraction").is_some() {
         triggers.push("budget");
     }
     // The automatic meditation (#617): on unless the regimen turns it off; it
@@ -1266,7 +1144,7 @@ fn meditation_triggers(regimen: &Regimen) -> String {
 /// The reasoning state lever's word: the substrate's reasoning state, with
 /// the effort its `reasoning` table names when it names one.
 fn reasoning_lever(regimen: &Regimen) -> String {
-    match (regimen.get("substrate_reasoning"), regimen.get("reasoning")) {
+    match (regimen.get(SUBSTRATE_REASONING), regimen.get("reasoning")) {
         (Some(regimen::Value::String(state)), Some(regimen::Value::Table(table))) => {
             match table.get("effort") {
                 Some(regimen::Value::String(effort)) => format!("{state}:effort:{effort}"),
@@ -1287,7 +1165,7 @@ fn meditation_audit_lever(regimen: &Regimen) -> String {
         && crate::drive::session::capture_modality(regimen)
             == Ok(crate::dogma::asks::Modality::Tools)
     {
-        let set = crate::drive::session::audit_asks(regimen);
+        let set = crate::dogma::audits::DEFAULT;
         format!("on:{}:{}", set.name, set.digest())
     } else {
         on
@@ -1400,13 +1278,10 @@ fn reconcile_gate_lever(regimen: &Regimen) -> String {
 }
 
 /// The fork memory share lever's word (#406): the tail a fork's call is
-/// clamped from, `tail:output-cap` or the regimen's `tail:<tokens>`; a fork
-/// that would not fit its window is refused unsent either way.
-fn fork_memory_share_lever(regimen: &Regimen) -> String {
-    crate::drive::session::fork_tail(regimen).map_or_else(
-        || format!("tail:{}:default", crate::drive::session::FORK_TAIL_DEFAULT),
-        |tokens| format!("tail:{tokens}"),
-    )
+/// clamped from, `tail:<tokens>`; a fork that would not fit its window is
+/// refused unsent.
+fn fork_memory_share_lever() -> String {
+    format!("tail:{}", crate::drive::session::FORK_TAIL_DEFAULT)
 }
 
 /// The capture modality lever's word (#610): how a fork answers, `fields`
@@ -1644,14 +1519,9 @@ mod tests {
         };
         assert_eq!(lever(""), "off");
         assert_eq!(lever("meditation_audit = \"on\"\n"), "on");
-        // t2 by default; t1 where the regimen names it.
         assert_eq!(
             lever("meditation_audit = \"on\"\ncapture_modality = \"tools\"\n"),
             format!("on:t2:{}", crate::dogma::audits::T2.digest())
-        );
-        assert_eq!(
-            lever("meditation_audit = \"on\"\ncapture_modality = \"tools\"\naudit_asks = \"t1\"\n"),
-            format!("on:t1:{}", crate::dogma::audits::T1.digest())
         );
         assert_eq!(lever("capture_modality = \"tools\"\n"), "off");
     }
@@ -1669,7 +1539,7 @@ mod tests {
              transitions:test>build,build>plan,build>test,orient>plan,plan>build,plan>orient"
         );
         assert_eq!(lever(""), "none");
-        assert_eq!(lever("phases = [\"plan\"]\n"), super::UNDECLARED);
+        assert_eq!(lever("phase_library = \"starter\"\n"), super::UNDECLARED);
     }
 
     /// #124: a regimen that declares phases and turns self-capture on arms
@@ -1725,7 +1595,7 @@ mod tests {
     /// The interview routing and cadence lever names the cadence (#564)
     /// and, when declared, the read fork's threshold: no longer the warrant.
     #[test]
-    fn the_interview_lever_names_the_cadence_and_its_threshold() {
+    fn the_interview_lever_names_the_cadence() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("interview_routing_and_cadence")
@@ -1733,10 +1603,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(lever("interview_warrant = [\"scoping\"]\n"), "gap");
-        assert_eq!(
-            lever("interview_cadence = \"per_class\"\ninterview_threshold_bytes = 3000\n"),
-            "per_class:threshold:3000-bytes"
-        );
+        assert_eq!(lever("interview_cadence = \"per_class\"\n"), "per_class");
         // #611, off unless declared.
         assert_eq!(
             lever("interview_skip_self_recorded = true\n"),
@@ -1753,12 +1620,6 @@ mod tests {
         assert_eq!(
             warrant("interview_warrant = [\"read\", \"evidence\", \"trouble\", \"open\"]\n"),
             "one-per-gap-gated:read+evidence:3000-chars:2-per-step+trouble:cooldown-3-steps+open:every-10-steps"
-        );
-        assert_eq!(
-            warrant(
-                "interview_warrant = [\"evidence\"]\nevidence_min_chars = 5000\nevidence_per_step = 1\n"
-            ),
-            "one-per-gap-gated:evidence:5000-chars:1-per-step"
         );
         // #782: forks cut during the turn, named; the gap, the default, not.
         assert_eq!(
@@ -1820,10 +1681,10 @@ mod tests {
         assert_eq!(lever(""), "render");
     }
 
-    /// Background commands (#614) are on unless the regimen turns them
-    /// off, and undeclared where it runs no commands.
+    /// Background commands (#614) are on, and undeclared where the regimen
+    /// runs no commands.
     #[test]
-    fn the_background_commands_lever_is_on_unless_turned_off() {
+    fn the_background_commands_lever_is_on_where_commands_run() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("background_commands")
@@ -1831,14 +1692,6 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(lever("approval = \"none\"\n"), "on");
-        assert_eq!(
-            lever("approval = \"none\"\nbackground_commands = false\n"),
-            "off"
-        );
-        assert_eq!(
-            lever("approval = \"none\"\nbackground_commands = \"off\"\n"),
-            "off"
-        );
         assert_eq!(lever(""), UNDECLARED);
     }
 
@@ -1871,19 +1724,16 @@ mod tests {
         assert_eq!(lever("operator_unilateral = \"yes\"\n"), UNDECLARED);
     }
 
-    /// The fork backlog (#822): the default bound, a declared one, or
-    /// undeclared for a value serve refuses.
+    /// The fork backlog (#822): the bound.
     #[test]
-    fn the_fork_backlog_lever_names_the_bound_and_its_source() {
+    fn the_fork_backlog_lever_names_the_bound() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
                 .get("fork_backlog")
                 .cloned()
                 .unwrap_or_default()
         };
-        assert_eq!(lever(""), "queued:3:default");
-        assert_eq!(lever("fork_backlog = 6\n"), "queued:6");
-        assert_eq!(lever("fork_backlog = \"lots\"\n"), UNDECLARED);
+        assert_eq!(lever(""), "queued:3");
     }
 
     /// The audit chunk lever: off with the audit; the default chunk, or
@@ -1922,20 +1772,6 @@ mod tests {
             lever(&format!("{four}capture_modality = \"tools\"\n"), Some(4)),
             "4:effective:1:tools_route"
         );
-    }
-
-    /// The step warrants' gate: `regex` unless the regimen names the
-    /// classifier, then its model and revision; undeclared when refused.
-    #[test]
-    fn the_warrant_gate_lever_names_the_gate() {
-        let lever = |text: &str| {
-            serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
-                .get("warrant_gate")
-                .cloned()
-                .unwrap_or_default()
-        };
-        assert_eq!(lever(""), "regex");
-        assert_eq!(lever("warrant_gate = \"classifier\"\n"), UNDECLARED);
     }
 
     /// The default timeout (#613): 120000 ms unless the regimen says, 0
@@ -2005,8 +1841,6 @@ mod tests {
         assert_eq!(at(&manual, "interview_shadow_offer"), "hidden");
         assert!(at(&manual, "fork_asks").starts_with("v6:"));
         assert!(at(&manual, "self_capture").contains(":c4:"));
-        // Dedupe off for the manual drive (the maintainer, 2026-11-03).
-        assert_eq!(at(&manual, "note_dedupe"), "off");
         let offer =
             |text: &str| serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"));
         assert_eq!(
@@ -2101,60 +1935,6 @@ mod tests {
                 acts_sha256: crate::drive::canned::acts_digest()
             }
         );
-    }
-
-    /// #570: the seat reads leniently, and an offboard one is a second
-    /// substrate the registry says what it is, asked as the trunk is.
-    #[test]
-    fn an_offboard_seat_is_a_second_substrate_the_registry_resolves() {
-        use crate::drive::registry::{REGISTRY, identity};
-        let read = |line: &str| {
-            let text = format!("{line}\narm = \"a\"\n");
-            let parsed = regimen::parse(&text).expect("a regimen");
-            (super::Seat::of(&parsed), super::Seat::lever(&parsed))
-        };
-        assert_eq!(read(""), (super::Seat::Warm, "warm-model".to_owned()));
-        assert_eq!(
-            read("extraction_seat = \"warm\""),
-            (super::Seat::Warm, "warm-model".to_owned())
-        );
-        assert_eq!(
-            read("extraction_seat = \"offboard:cpu\""),
-            (
-                super::Seat::Offboard("cpu".to_owned()),
-                "offboard:cpu".to_owned()
-            )
-        );
-        for unread in ["offboard:", "cold"] {
-            assert_eq!(
-                read(&format!("extraction_seat = \"{unread}\"")),
-                (super::Seat::Warm, format!("warm-model:unknown:{unread}"))
-            );
-        }
-
-        let dev_loop = crate::drive::canned::DEV_LOOP;
-        let seated = |seat: &str| {
-            let text = format!("extraction_seat = \"offboard:{seat}\"\n{dev_loop}");
-            super::regime_registered(&regimen::parse(&text).expect("a regimen"), REGISTRY)
-        };
-        let regime = seated("canned-replay").expect("a registered seat");
-        let [trunk, seat] = regime.substrates.as_slice() else {
-            panic!("two substrates: {:#?}", regime.substrates);
-        };
-        let registered = identity(REGISTRY, "canned-replay").expect("registered");
-        assert_eq!(seat.id, "canned-replay");
-        assert_eq!(seat.engine, registered.engine);
-        assert_eq!(seat.weights, registered.weights);
-        assert_eq!(seat.hardware_fingerprint, registered.hardware_fingerprint);
-        // Asked as the trunk is: a fork's request is a clone of the trunk's.
-        assert_eq!(seat.sampler_card, trunk.sampler_card);
-        assert_eq!(seat.reasoning, trunk.reasoning);
-        assert_ne!(seat.weights, trunk.weights);
-
-        let own = seated(&trunk.id).expect_err("the trunk's own substrate");
-        assert!(own.contains("is `warm`"), "{own}");
-        let unknown = seated("no-such-seat").expect_err("unregistered");
-        assert!(unknown.starts_with("`extraction_seat`: "), "{unknown}");
     }
 
     #[test]

@@ -358,7 +358,9 @@ while IFS=$'\t' read -r label flags regex || [ -n "${label:-}" ]; do
           esac
           echo "hygiene: ${label}: ${line:0:MAX_REPORT}" >&2
           hits=$((hits + 1))
-        done < <(tr -d '\0' < "$matchfile")
+        # In the C locale, so that tr reads bytes. Under a UTF-8 locale a BSD tr
+        # stops at a binary file's first invalid byte and no line is read.
+        done < <(LC_ALL=C tr -d '\0' < "$matchfile")
         ;;
       1) : ;;  # no match, which is the point
       *)

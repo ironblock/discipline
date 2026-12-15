@@ -48,13 +48,6 @@ enum Operation {
     Format(&'static str),
     /// Route an archived drive and answer with the router's census.
     Route,
-    /// Run the sense bakeoff described by a results directory's run record.
-    ///
-    /// The only verb that reads more than the file it is given: the record
-    /// names the inputs it consumed and this reads them from beside it, each
-    /// checked against the digest the record declares. That is not a second
-    /// format -- it is this format's `consumes`, followed.
-    Bakeoff,
     /// Read a foreign harness's session log (#28) and answer with a census
     /// and the record it becomes.
     ///
@@ -84,10 +77,8 @@ const COMMANDS: &[(&str, Operation)] = &[
     ("check-regimen", Operation::Format("regimen")),
     ("check-phase", Operation::Format("phase")),
     ("parse-shell", Operation::Format("shell")),
-    ("parse-verdict", Operation::Format("verdict")),
     ("parse-audit", Operation::Format("audit")),
     ("route", Operation::Route),
-    ("bakeoff", Operation::Bakeoff),
     ("replay", Operation::Replay),
 ];
 
@@ -101,15 +92,6 @@ fn usage() -> String {
             Operation::Route => writeln!(
                 out,
                 "  {command:<18} route an archived drive and report its census"
-            ),
-            Operation::Bakeoff => writeln!(
-                out,
-                "  {command:<18} run the sense bakeoff a run record describes\n\
-                 {:<20} ...and with `--into DIR`, assemble the results directory; then\n\
-                 {:<20}    --claim-issue N | --absent claim_issue=REASON,\n\
-                 {:<20}    --supersedes HEX | --absent supersedes=REASON, and\n\
-                 {:<20}    --rule-ratified COMMENT,AT,DIGEST[,OF] | --absent rule_ratified=REASON",
-                "", "", "", ""
             ),
             Operation::Replay => writeln!(
                 out,
@@ -155,46 +137,15 @@ fn main() -> ExitCode {
         return code;
     }
 
-    // `bakeoff` takes a second argument and nothing else does, so the shape is
-    // read here rather than by a flag parser: two forms, both exact, and
-    // anything else is the usage text. After `--into DIR` come the claim's
-    // provenance declarations (#32, ruled on #271), read by the assembler.
-    let (command, path, into, declarations) = match args.as_slice() {
-        [command, path] => (command, path, None, &[][..]),
-        [command, path, flag, into, declarations @ ..] if flag == "--into" => {
-            (command, path, Some(into), declarations)
-        }
-        _ => {
-            eprint!("{}", usage());
-            return ExitCode::from(EXIT_USAGE);
-        }
+    let [command, path] = args.as_slice() else {
+        eprint!("{}", usage());
+        return ExitCode::from(EXIT_USAGE);
     };
 
     let Some((_, operation)) = COMMANDS.iter().find(|(verb, _)| verb == command) else {
         eprintln!("diet: `{command}` is not a command\n");
         eprint!("{}", usage());
         return ExitCode::from(EXIT_USAGE);
-    };
-
-    // The declarations are `bakeoff --into`'s, and a malformed one is a usage
-    // error like a misspelled `--into` (#271 review): read here, before the
-    // input, so no other command carries a tail it silently ignores.
-    let provenance = match (operation, into) {
-        (Operation::Bakeoff, Some(_)) => {
-            match diet::capture::bakeoff::Provenance::from_flags(declarations) {
-                Ok(provenance) => Some(provenance),
-                Err(err) => {
-                    eprintln!("diet: {err}\n");
-                    eprint!("{}", usage());
-                    return ExitCode::from(EXIT_USAGE);
-                }
-            }
-        }
-        _ if declarations.is_empty() => None,
-        _ => {
-            eprint!("{}", usage());
-            return ExitCode::from(EXIT_USAGE);
-        }
     };
 
     // Bytes, not text: a format returns a verdict on whatever is on disk, and
@@ -223,27 +174,6 @@ fn main() -> ExitCode {
             std::str::from_utf8(&source)
                 .map_err(not_utf8)
                 .and_then(route),
-        ),
-        Operation::Bakeoff => (
-            "bakeoff",
-            match into {
-                // ASSEMBLE, DON'T PRINT. Ruled 2026-09-10 on #69: the numbers
-                // are a results directory, and printing them leaves the
-                // assembly of one to a person.
-                Some(into) => provenance.as_ref().map_or_else(
-                    || Err("the declarations were not read".to_owned()),
-                    |provenance| {
-                        diet::capture::bakeoff::assemble(
-                            std::path::Path::new(path),
-                            std::path::Path::new(into),
-                            provenance,
-                        )
-                        .map_err(|err| err.to_string())
-                    },
-                ),
-                None => diet::capture::bakeoff::run(std::path::Path::new(path))
-                    .map_err(|err| err.to_string()),
-            },
         ),
         // `main` returns through the early `replay` branch above before this
         // shape is ever read, for every `args` whose first token is
@@ -283,7 +213,7 @@ fn format_for(command: &str) -> Option<&'static Format> {
     let (_, operation) = COMMANDS.iter().find(|(verb, _)| *verb == command)?;
     match operation {
         Operation::Format(name) => diet::formats::format(name),
-        Operation::Route | Operation::Bakeoff | Operation::Replay => None,
+        Operation::Route | Operation::Replay => None,
     }
 }
 
@@ -313,7 +243,7 @@ mod tests {
             .iter()
             .filter_map(|(_, operation)| match operation {
                 Operation::Format(name) => Some(*name),
-                Operation::Route | Operation::Bakeoff | Operation::Replay => None,
+                Operation::Route | Operation::Replay => None,
             })
             .collect();
         let declared: std::collections::BTreeSet<&str> =
@@ -331,8 +261,8 @@ mod tests {
                 ),
                 // A lane's verb has no format, and must not borrow one: a
                 // census answered under a format's name would read as that
-                // format's value, and a bakeoff's numbers are not a document.
-                Operation::Route | Operation::Bakeoff | Operation::Replay => assert!(
+                // format's value.
+                Operation::Route | Operation::Replay => assert!(
                     format_for(command).is_none(),
                     "`{command}` is a lane, and it resolved to a format"
                 ),

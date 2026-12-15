@@ -2,7 +2,7 @@
 // The kitchen sink (#798): the published example is the log `diet-drive scenario` writes for
 // diet/scenarios/kitchen-sink.jsonl, scrubbed of the run's own paths and placed on the compose clock.
 //
-// `write` composes it with src/drive/kitchen-sink.ts: each gate's `latency_ms` -- wall time on the machine that ran,
+// `write` composes it with src/drive/kitchen-sink.ts: each trunk wait's `wait_ms` -- wall time on the machine that ran,
 // which `check` never compares (scenario-log.ts's CLOCK) -- is carried from the example it replaces, matched by lane
 // and place as `check` compares lines, so a rewrite changes only what the session changed and writing the same log
 // twice gives the same bytes. The migration says so, with how many were carried and how many are this run's own.

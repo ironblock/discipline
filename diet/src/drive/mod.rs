@@ -99,8 +99,10 @@ pub mod archive;
 pub mod attach;
 pub mod background;
 pub mod call_changes;
+pub mod call_hook;
 pub mod canned;
 pub mod carry;
+pub mod edit_requires_shown;
 pub mod engine;
 pub mod grade;
 pub mod hosted;
@@ -112,7 +114,6 @@ pub mod pair;
 pub mod probe;
 pub mod profile;
 pub mod projection;
-pub mod prune;
 pub mod regimen;
 pub mod registry;
 pub mod scenario;
@@ -126,9 +127,7 @@ pub mod shown;
 pub mod shown_files;
 pub mod standard;
 pub mod table;
-pub mod template_roles;
 pub mod tool_loop;
-pub mod warrant_gate;
 pub mod warrants;
 
 use std::cell::Cell;
@@ -1256,7 +1255,6 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
                 // Never the window's: the scripted drive has none.
                 prompt_tokens: None,
                 window: None,
-                pruned: None,
                 operator_changes: None,
                 unaddressed: None,
             });
@@ -1631,12 +1629,11 @@ mod tests {
                 isolation: &isolation,
                 worktree: &ground.tree,
                 // Nothing but the operator's own declaration fires a meditation
-                // here: no cadence, no byte budget, no phases. A drive whose
+                // here: no cadence, no phases. A drive whose
                 // meditation landed somewhere the script did not choose would prove
                 // less than it looks like it does.
                 meditation: MeditationPolicy {
                     every_turns: None,
-                    at_working_set_bytes: None,
                     phases: crate::meditation::phase::PhaseGraph::none(),
                 },
             },
@@ -2934,7 +2931,7 @@ mod tests {
     /// manual T1 regimen declares, or an argument of one.
     #[test]
     fn t1s_head_names_only_what_its_regimens_tool_surface_offers() {
-        use crate::drive::tool_loop::{background_commands, tool_surface};
+        use crate::drive::tool_loop::tool_surface;
         let head = include_str!("../../drive/heads/t1.md");
         let text = std::fs::read_to_string(format!(
             "{}/../drafts/t1-session-one-flashnext-manual.regimen.toml",
@@ -2942,9 +2939,7 @@ mod tests {
         ))
         .expect("the manual T1 regimen");
         let regimen = crate::formats::regimen::parse(&text).expect("a regimen");
-        let tools = tool_surface(&regimen)
-            .expect("a surface")
-            .tools_with(background_commands(&regimen));
+        let tools = tool_surface(&regimen).expect("a surface").tools_with(true);
         let mut offered: std::collections::BTreeSet<String> =
             tools.iter().map(|tool| tool.name.clone()).collect();
         for tool in &tools {

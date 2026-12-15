@@ -75,17 +75,28 @@ pub fn options(substrate: &Substrate, identity: &Identity, ttl: Ttls) -> Result<
     Ok(Options { thinking, ttl })
 }
 
-/// The regimen key for the cache-lifetime lever (#556).
-pub const CACHE_TTL: &str = "cache_ttl";
+levers! {
+    /// The cache lifetime a hosted session asks of each breakpoint (#556): `5m`
+    /// (the default), `1h` or `per-breakpoint`. Any other value is refused.
+    pub CACHE_TTL = "cache_ttl";
+
+    /// The most requests a hosted session may send (#555). It has no
+    /// default, since each request spends money.
+    pub MAX_API_REQUESTS = "max_api_requests";
+
+    /// The retries a hosted request gets after its first attempt (#555). It
+    /// has no default.
+    pub API_RETRIES = "api_retries";
+
+    /// The longest `retry-after` a hosted session waits, in seconds (#555).
+    /// It has no default.
+    pub API_RETRY_AFTER_MAX_SECONDS = "api_retry_after_max_seconds";
+}
 
 /// The regimen keys a hosted session's requests are limited by (#555), in
 /// the order a refusal names them missing: the cap, the retries after a
 /// first attempt, and the longest `retry-after` waited, in seconds.
-pub const REQUEST_LIMITS: [&str; 3] = [
-    "max_api_requests",
-    "api_retries",
-    "api_retry_after_max_seconds",
-];
+pub const REQUEST_LIMITS: [&str; 3] = [MAX_API_REQUESTS, API_RETRIES, API_RETRY_AFTER_MAX_SECONDS];
 
 /// What a hosted session's regimen limits its requests to (#555). Every one
 /// is declared: none has a default, since each spends money.

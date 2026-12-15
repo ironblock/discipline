@@ -90,39 +90,50 @@ pub const DEFAULT_READABLE: &[&str] = &["/usr", "/etc"];
 /// 5981606817).
 pub const DEFAULT_ENVIRONMENT: &[&str] = &["PATH", "HOME", "LANG", "TERM", "TMPDIR"];
 
-/// The keys a regimen carries for this module.
-pub const ISOLATION: &str = "isolation";
-/// Whether a confined command may reach the network.
-pub const NETWORK: &str = "network";
-/// The read-only paths the sandbox binds.
-pub const SANDBOX_READABLE: &str = "sandbox_readable";
-/// The symlinks the sandbox's root carries, as `name = "target"`. A Linux
-/// layout key: Seatbelt ignores it, because under it the command sees the
-/// host's own filesystem, symlinks and all.
-pub const SANDBOX_SYMLINKS: &str = "sandbox_symlinks";
-/// The loopback ports a command may use under `network = "none"`.
-///
-/// **On macOS a declared port is open on every address of this host, not only
-/// 127.0.0.1**: Seatbelt's grammar admits only `*` or `localhost` as a host,
-/// and its `localhost` is all of the host's addresses, so a bind of
-/// `0.0.0.0:<port>` is admitted and reachable from the LAN. Connects to other
-/// hosts on the port are refused. Recorded as `loopback_scope = "host"` on the
-/// equipment (#299, ruling 5977176035); a regimen that runs a server should
-/// bind it to `127.0.0.1` itself. On Linux the key refuses to start.
-pub const NETWORK_LOOPBACK: &str = "network_loopback";
-/// Whether a sandboxed command reads the listed paths or everything but the
-/// secrets: `"listed"` (the default) or `"all"`.
-pub const SANDBOX_READS: &str = "sandbox_reads";
-/// Paths ADDED to [`DEFAULT_SECRETS`]: absolute, or `~/`-relative.
-pub const SANDBOX_SECRETS: &str = "sandbox_secrets";
-/// Directories a sandboxed command may write besides the tree: absolute.
-pub const SANDBOX_WRITABLE: &str = "sandbox_writable";
-/// Environment variable names ADDED to [`DEFAULT_ENVIRONMENT`].
-pub const ENV_PASSTHROUGH: &str = "env_passthrough";
-/// The Unix sockets a sandboxed command may connect to: absolute paths, or
-/// `~/`-relative, each a literal -- never a pattern, which matching every
-/// daemon's socket would also admit other runs' daemons.
-pub const SANDBOX_UNIX_SOCKETS: &str = "sandbox_unix_sockets";
+levers! {
+    /// How a command is confined: `none`, `sandbox` or `vm`.
+    pub ISOLATION = "isolation";
+
+    /// Whether a confined command may reach the network.
+    pub NETWORK = "network";
+
+    /// The read-only paths the sandbox binds.
+    pub SANDBOX_READABLE = "sandbox_readable";
+
+    /// The symlinks the sandbox's root carries, as `name = "target"`. A Linux
+    /// layout key: Seatbelt ignores it, because under it the command sees the
+    /// host's own filesystem, symlinks and all.
+    pub SANDBOX_SYMLINKS = "sandbox_symlinks";
+
+    /// The loopback ports a command may use under `network = "none"`.
+    ///
+    /// **On macOS a declared port is open on every address of this host, not only
+    /// 127.0.0.1**: Seatbelt's grammar admits only `*` or `localhost` as a host,
+    /// and its `localhost` is all of the host's addresses, so a bind of
+    /// `0.0.0.0:<port>` is admitted and reachable from the LAN. Connects to other
+    /// hosts on the port are refused. Recorded as `loopback_scope = "host"` on the
+    /// equipment (#299, ruling 5977176035); a regimen that runs a server should
+    /// bind it to `127.0.0.1` itself. On Linux the key refuses to start.
+    pub NETWORK_LOOPBACK = "network_loopback";
+
+    /// Whether a sandboxed command reads the listed paths or everything but the
+    /// secrets: `"listed"` (the default) or `"all"`.
+    pub SANDBOX_READS = "sandbox_reads";
+
+    /// Paths ADDED to [`DEFAULT_SECRETS`]: absolute, or `~/`-relative.
+    pub SANDBOX_SECRETS = "sandbox_secrets";
+
+    /// Directories a sandboxed command may write besides the tree: absolute.
+    pub SANDBOX_WRITABLE = "sandbox_writable";
+
+    /// Environment variable names ADDED to [`DEFAULT_ENVIRONMENT`].
+    pub ENV_PASSTHROUGH = "env_passthrough";
+
+    /// The Unix sockets a sandboxed command may connect to: absolute paths, or
+    /// `~/`-relative, each a literal -- never a pattern, which matching every
+    /// daemon's socket would also admit other runs' daemons.
+    pub SANDBOX_UNIX_SOCKETS = "sandbox_unix_sockets";
+}
 
 /// The longest path a Unix socket's address holds, in bytes: macOS's
 /// `sun_path` is 104, its terminator included. A longer one fails to

@@ -30,7 +30,6 @@ pub mod record;
 pub mod regimen;
 pub mod shell;
 pub mod spelling;
-pub mod verdict;
 
 /// A format with a grammar and a conformance-fixture directory.
 #[derive(Debug, Clone, Copy)]
@@ -117,12 +116,6 @@ pub const FORMATS: &[Format] = &[
         name: "shell",
         case_extension: "sh",
         project: shell::project,
-        decode: std::str::from_utf8,
-    },
-    Format {
-        name: "verdict",
-        case_extension: "txt",
-        project: verdict::project,
         decode: std::str::from_utf8,
     },
 ];

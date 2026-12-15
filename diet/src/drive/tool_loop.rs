@@ -36,32 +36,49 @@ use super::shell_gate::{self, Approval, Denylist, Judgement, Scope, Segment, Sha
 /// The one tool the loop runs.
 pub const BASH: &str = "bash";
 
-/// The regimen key whose presence says the session runs commands: the
-/// pre-seeded session allow set, a list of command lines, empty for a
-/// session whose approval trace is the measurement (#29 5981447912; Q2's
-/// key).
-pub const ALLOWED_COMMANDS: &str = "allowed_commands";
+levers! {
+    /// The regimen key whose presence says the session runs commands: the
+    /// pre-seeded session allow set, a list of command lines, empty for a
+    /// session whose approval trace is the measurement (#29 5981447912; Q2's
+    /// key).
+    pub ALLOWED_COMMANDS = "allowed_commands";
 
-/// The regimen key for the approval lever's state: `"none"` turns
-/// approvals off -- every command runs with no gate decision and no prompt,
-/// under the regimen's isolation -- and needs no `allowed_commands`. Absent,
-/// the gate decides as it always has.
-pub const APPROVAL: &str = "approval";
+    /// The regimen key for the approval lever's state: `"none"` turns
+    /// approvals off -- every command runs with no gate decision and no prompt,
+    /// under the regimen's isolation -- and needs no `allowed_commands`. Absent,
+    /// the gate decides as it always has.
+    pub APPROVAL = "approval";
 
-/// The regimen key for reading a tool call the model writes as text (#560):
-/// `"on"` recovers one, Qwen Code's way, when a turn makes no native call;
-/// `"off"`, the default, reads such a turn as an answer, as Pi and
-/// `OpenCode` 2 do (`docs/harness-baseline.md`).
-pub const TOOL_CALL_TEXT_FALLBACK: &str = "tool_call_text_fallback";
+    /// The regimen key for reading a tool call the model writes as text (#560):
+    /// `"on"` recovers one, Qwen Code's way, when a turn makes no native call;
+    /// `"off"`, the default, reads such a turn as an answer, as Pi and
+    /// `OpenCode` 2 do (`docs/harness-baseline.md`).
+    pub TOOL_CALL_TEXT_FALLBACK = "tool_call_text_fallback";
 
-/// The regimen's stance, a sentence carried into the receipt (#29
-/// 5981606817).
-pub const APPROVAL_POLICY: &str = "approval_policy";
+    /// The regimen's stance, a sentence carried into the receipt (#29
+    /// 5981606817).
+    pub APPROVAL_POLICY = "approval_policy";
 
-/// The table and key bounding the loop's steps.
-pub const LIMITS: &str = "limits";
-/// See [`LIMITS`].
-pub const MAX_STEPS: &str = "max_steps";
+    /// The table of limits on the tool loop. Its `max_steps` is the most steps
+    /// one turn may take.
+    pub LIMITS = "limits";
+
+    /// The most steps one turn may take: at the top level, or inside
+    /// [`LIMITS`].
+    pub MAX_STEPS = "max_steps";
+
+    /// The regimen key for the default timeout, in milliseconds (#613): a
+    /// positive whole number, 0 for none, read leniently.
+    pub BASH_TIMEOUT_MS = "bash_timeout_ms";
+
+    /// The tools a session offers (#557): `bash` (the default), or `standard`,
+    /// which adds read, write, edit, grep and glob.
+    pub TOOL_SURFACE = "tool_surface";
+
+    /// The table for the cap on tool output (#554): `cap = false` keeps each
+    /// output whole, and `max_lines` and `max_bytes` set the limits.
+    pub TOOL_OUTPUT = "tool_output";
+}
 
 /// What the receipt says of dependencies' lifecycle scripts: not gated
 /// (#298 5981578399 point 6).
@@ -186,10 +203,6 @@ pub const BASH_DESCRIPTION_BACKGROUND: &str = "Executes a bash command (as `bash
 /// The default timeout when the regimen names none (#613): `OpenCode` 2's
 /// and Qwen Code's 120000 ms, where Pi has none and so breaks no tie.
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-
-/// The regimen key for the default timeout, in milliseconds (#613): a
-/// positive whole number, 0 for none, read leniently.
-pub const BASH_TIMEOUT_MS: &str = "bash_timeout_ms";
 
 /// The default timeout the regimen declares (#613): `None` for 0, else its
 /// whole number of milliseconds, else [`DEFAULT_TIMEOUT_MS`].
@@ -528,20 +541,6 @@ pub fn background_of(arguments: &str) -> bool {
         .ok()
         .and_then(|value| value.get(super::background::IS_BACKGROUND)?.as_bool())
         .unwrap_or(false)
-}
-
-/// The regimen key for background commands (#614): on (the default) unless
-/// it says `false` or `"off"`, read leniently.
-pub const BACKGROUND_COMMANDS: &str = "background_commands";
-
-/// Whether the regimen leaves background commands on.
-#[must_use]
-pub fn background_commands(regimen: &Regimen) -> bool {
-    match regimen.get(BACKGROUND_COMMANDS) {
-        Some(regimen::Value::Boolean(false)) => false,
-        Some(regimen::Value::String(word)) => word != "off",
-        _ => true,
-    }
 }
 
 /// The argv the drive runs a `bash` call's command as, and what its
@@ -1668,17 +1667,12 @@ pub struct Declared {
     pub output_cap: OutputCap,
     /// `tool_surface`: the tools the model is offered (#557).
     pub surface: ToolSurface,
-    /// Whether background commands are on (#614).
+    /// Whether background commands are on (#614): always, in a served
+    /// session.
     pub background: bool,
     /// The default timeout of a call, in milliseconds (#613); `None`,
     /// none.
     pub timeout_ms: Option<u64>,
-    /// `call_changes = "on"`: each `bash`, `edit` and `write` result says
-    /// what the call changed in the worktree (#1149).
-    pub call_changes: bool,
-    /// `edit_requires_shown = "on"`: `edit` refuses a file whose text the
-    /// context does not show (#1150).
-    pub edit_requires_shown: bool,
 }
 
 /// The tool surface lever (#557): the tools the model is offered.
@@ -1733,9 +1727,6 @@ impl ToolSurface {
     }
 }
 
-/// The regimen's key for the tool surface (#557).
-pub const TOOL_SURFACE: &str = "tool_surface";
-
 /// `tool_surface` read: `bash` (the default) or `standard`.
 ///
 /// # Errors
@@ -1751,9 +1742,6 @@ pub fn tool_surface(regimen: &Regimen) -> Result<ToolSurface, String> {
         )),
     }
 }
-
-/// The regimen's table for the cap on tool output (#554).
-pub const TOOL_OUTPUT: &str = "tool_output";
 
 /// `[tool_output]` read: the default cap when absent; `cap = false` turns it
 /// off (the output kept whole); `max_lines` and `max_bytes` set the limits.
@@ -1845,16 +1833,8 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             ));
         }
     };
-    let call_changes = super::call_changes::call_changes(regimen)?;
-    let edit_requires_shown = super::standard::edit_requires_shown(regimen)?;
-    // Only a surface with `edit` has an edit to refuse (#1150).
-    if edit_requires_shown && surface != ToolSurface::Standard {
-        return Err(format!(
-            "`{} = \"on\"` refuses `edit` calls, and this surface offers no `edit` tool: give \
-             it `{TOOL_SURFACE} = \"standard\"`, or leave the lever off",
-            super::standard::EDIT_REQUIRES_SHOWN
-        ));
-    }
+    // A call hook's lever with a value it does not take is refused at start.
+    super::call_hook::check(regimen)?;
     let Some(value) = regimen.get(ALLOWED_COMMANDS) else {
         // Approvals off runs commands with no allow set to seed.
         return Ok(approvals_off.then(|| Declared {
@@ -1865,10 +1845,8 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             text_fallback,
             output_cap,
             surface,
-            background: background_commands(regimen),
+            background: true,
             timeout_ms: bash_timeout_ms(regimen),
-            call_changes,
-            edit_requires_shown,
         }));
     };
     let regimen::Value::Array(items) = value else {
@@ -1893,10 +1871,8 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
         text_fallback,
         output_cap,
         surface,
-        background: background_commands(regimen),
+        background: true,
         timeout_ms: bash_timeout_ms(regimen),
-        call_changes,
-        edit_requires_shown,
     }))
 }
 
@@ -2454,12 +2430,9 @@ pub struct Tools {
     /// The roots the model is shown in place of where it ran: a scenario's
     /// on a canned substrate (`--shown-root`); none, otherwise.
     pub shown_roots: super::shown::ShownRoots,
-    /// The worktree as last counted, when each `bash`, `edit` and `write`
-    /// result says what the call changed (#1149); `None`, the default, off.
-    pub call_changes: Option<std::sync::Mutex<super::call_changes::Tree>>,
-    /// Whether `edit` refuses a file whose text the context does not show
-    /// (#1150); off, the default.
-    pub edit_requires_shown: bool,
+    /// The call hooks the regimen turned on ([`super::call_hook`]): each
+    /// acts just before a `bash`, `edit` or `write` call and on its result.
+    pub call_hooks: Vec<Box<dyn super::call_hook::CallHook>>,
 }
 
 vocabulary! {
@@ -3673,8 +3646,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                call_changes: false,
-                edit_requires_shown: false,
             }))
         );
         // The approval lever's `none`: commands run with no allow set.
@@ -3690,8 +3661,6 @@ pub(in crate::drive) mod tests {
                 surface: ToolSurface::Bash,
                 background: true,
                 timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-                call_changes: false,
-                edit_requires_shown: false,
             }))
         );
         assert!(read("approval = \"ask\"\n").is_err());
@@ -3703,20 +3672,22 @@ pub(in crate::drive) mod tests {
         assert!(read("approval = \"none\"\ntool_call_text_fallback = \"yes\"\n").is_err());
         // #1149: the per-call changes, `off` unless declared `on`, and
         // refused at start for any other word, commands or none.
-        let on = read("approval = \"none\"\ncall_changes = \"on\"\n")
-            .expect("declared")
-            .expect("runs commands");
-        assert!(on.call_changes);
+        assert!(
+            read("approval = \"none\"\ncall_changes = \"on\"\n")
+                .expect("declared")
+                .is_some()
+        );
         assert!(read("approval = \"none\"\ncall_changes = \"yes\"\n").is_err());
         assert!(read("call_changes = \"yes\"\n").is_err());
         // #1150: the edit lever likewise, and only where the surface offers
         // `edit`: `bash` alone has none to refuse.
-        let on = read(
-            "approval = \"none\"\ntool_surface = \"standard\"\nedit_requires_shown = \"on\"\n",
-        )
-        .expect("declared")
-        .expect("runs commands");
-        assert!(on.edit_requires_shown);
+        assert!(
+            read(
+                "approval = \"none\"\ntool_surface = \"standard\"\nedit_requires_shown = \"on\"\n",
+            )
+            .expect("declared")
+            .is_some()
+        );
         assert!(read("approval = \"none\"\nedit_requires_shown = \"on\"\n").is_err());
         assert!(
             read("approval = \"none\"\nedit_requires_shown = \"off\"\n").is_ok(),

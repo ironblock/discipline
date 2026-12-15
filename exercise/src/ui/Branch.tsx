@@ -8,8 +8,8 @@ import { barHeight, rowsOf } from './condensed.ts';
 import { edgeOf, readingOf, warmOf, writingOf } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { useNow } from './surface.tsx';
-import { took, tokens } from './format.ts';
-import { alarmOf, failOf, hazardOf, outcomeOf, patchOpOf } from './sets.ts';
+import { tokens } from './format.ts';
+import { alarmOf, failOf, hazardOf, opOf, outcomeOf } from './sets.ts';
 import './branch.css';
 
 /**
@@ -43,7 +43,6 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
         {...(writing ? { output: <Flowing flow={writing} title="tokens written" /> } : {})}
         alarm={outcome ? alarmOf(outcome.level) : undefined}
         stats={[
-          // An offboard seat (#615): where it ran, and what reading the trunk cold cost there. A warm fork names none.
           // What triggered it (#620): the turn's end, or a call that warranted it mid-turn.
           // A meditation's audit (#646): what it did to working memory -- kept, updated, removed.
           node.audit && {
@@ -58,14 +57,6 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
           },
           // A hazard it was sent knowing (#637).
           node.hazard !== undefined && { value: <span className="ex-branch__hazard" data-level={hazardOf(node.hazard).level}>{hazardOf(node.hazard).label}</span>, title: `a hazard this fork was sent knowing: ${node.hazard}` },
-          node.seat && {
-            value: (
-              <span className="ex-branch__seat">
-                {[node.seat.substrate, ...(node.seat.promptTokens !== undefined ? [`${tokens(node.seat.promptTokens)} tok`] : []), ...(node.seat.wallMs !== undefined ? [took(node.seat.wallMs)] : [])].join(' · ')}
-              </span>
-            ),
-            title: `ran offboard on ${node.seat.substrate} (${node.seat.model}), reading the trunk cold`,
-          },
           node.patches.length > 0 && { value: <PatchSummary patches={node.patches} />, title: 'patches it landed in working memory, by op' },
           pending && {
             value: (
@@ -177,7 +168,7 @@ export function BranchBar({ node, onOpen }: { readonly node: Folded<BranchNode>;
       onClick={onOpen}
     >
       {node.patches.map((p) => (
-        <span key={p.id} className="ex-bar__tick" data-level={patchOpOf(p).level} />
+        <span key={p.id} className="ex-bar__tick" data-level={opOf(p.op).level} />
       ))}
     </button>
   );
@@ -216,9 +207,9 @@ function TaggedAnswer({ text }: { readonly text: string }) {
 
 /** How many patches of each op, in the op's glyph and colour: `+3 ↻1 −1`. */
 function PatchSummary({ patches }: { readonly patches: readonly Folded<PatchNode>[] }) {
-  const counts = new Map<string, { readonly drawn: ReturnType<typeof patchOpOf>; n: number }>();
+  const counts = new Map<string, { readonly drawn: ReturnType<typeof opOf>; n: number }>();
   for (const p of patches) {
-    const drawn = patchOpOf(p);
+    const drawn = opOf(p.op);
     const count = counts.get(drawn.label) ?? { drawn, n: 0 };
     count.n += 1;
     counts.set(drawn.label, count);
@@ -238,12 +229,11 @@ function PatchSummary({ patches }: { readonly patches: readonly Folded<PatchNode
 }
 
 function PatchLine({ patch }: { readonly patch: Folded<PatchNode> }) {
-  const op = patchOpOf(patch);
+  const op = opOf(patch.op);
   return (
     <li
       className="ex-patch"
       data-op={patch.op}
-      data-merged={patch.merged?.into}
       data-level={op.level}
       data-known={op.known ? '' : undefined}
       data-from={patch.from.join(' ')}
@@ -259,7 +249,6 @@ function PatchLine({ patch }: { readonly patch: Folded<PatchNode> }) {
       </span>
       {!op.known ? <span className="ex-patch__note">{op.label}</span> : null}
       {patch.supersedes ? <span className="ex-patch__note">replaces #{patch.supersedes}</span> : null}
-      {patch.merged ? <span className="ex-patch__note">{`into #${patch.merged.into} · cosine ${patch.merged.cosine}`}</span> : null}
     </li>
   );
 }

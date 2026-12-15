@@ -1,6 +1,8 @@
 # Releases
 
-*The program's initiatives, the milestones (epics) inside each, what each open milestone means as an observable, and the evidence that it happened. A definition or row changes only with the maintainer's approval ([`AGENTS.md`](AGENTS.md)). How milestones and tags work is in `CONTRIBUTING.md`, Milestones.*
+*The `runs/` and `results/` directories this page names are no longer in the tree. They are at the tag `before-cleanup-2026-12-07` (`removed.md`), and each link goes to that commit.*
+
+*The program's initiatives, the milestones (epics) inside each, what each open milestone means as an observable, and the evidence that it happened. How milestones and tags work is in `CONTRIBUTING.md`, Milestones.*
 
 ## Initiatives
 
@@ -17,17 +19,17 @@ The prototype's first milestone. Each piece of the harness shown working **once,
 
 **Floor:** the 3.8 EXL3 line, config r2, on linux-pc (`accel24-tabbyapi-exl3-qwen38-27b-3p00`, #497), driven through TabbyAPI (#496). The 3.6 is retired.
 
-**Evidence:** four agent-driven runs under `runs/`, each row's approved by the maintainer (2026-10-10). Finishing T1 ([`trajectories/t1.md`](trajectories/t1.md)) moved to v0.6.0: at `xhigh` its script does not fit the floor's window without a seam ([`2026-10-10-t1-run-3-agent-driven`](../runs/2026-10-10-t1-run-3-agent-driven)).
+**Evidence:** four agent-driven runs under `runs/`, each row's approved by the maintainer (2026-10-10). Finishing T1 ([`trajectories/t1.md`](trajectories/t1.md)) moved to v0.6.0: at `xhigh` its script does not fit the floor's window without a seam ([`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven)).
 
 | piece | shown when | evidence |
 | --- | --- | --- |
-| Ask | an ask streams (reasoning, then the answer) and settles; the log has the response row | [`2026-10-10-t1-run-3-agent-driven`](../runs/2026-10-10-t1-run-3-agent-driven), turns 1–2 |
-| Tools, unprompted | the model runs a shell command under Seatbelt without being told to, reads a file outside the worktree (the Babylon Lite source), and writes or edits a file inside it | [`2026-10-10-t1-run-3-agent-driven`](../runs/2026-10-10-t1-run-3-agent-driven): 117 shell commands under Seatbelt in serve's `--worktree`; the reference source read outside it; 10 writes and 25 edits inside it |
-| Image | an attached screenshot PNG, and a reply that shows the model saw it | [`2026-10-10-image-smoke-agent-driven`](../runs/2026-10-10-image-smoke-agent-driven): the model read a random number and colour, drawn on a page it never opened, off the screenshot alone |
-| Interview fork | a fork in the idle gap lands a patch that shows in the working-memory panel | [`2026-10-10-seam-smoke-run-1-agent-driven`](../runs/2026-10-10-seam-smoke-run-1-agent-driven): the v4 fork's patches after both scoping asks |
-| Seam | a declared seam renders, refills from working memory, and one ask after it settles | [`2026-10-10-seam-smoke-run-1-agent-driven`](../runs/2026-10-10-seam-smoke-run-1-agent-driven) |
-| Cancel and end | an in-flight call is cancelled; the session ends with confirm and serve exits | [`2026-10-10-t1-run-3-agent-driven`](../runs/2026-10-10-t1-run-3-agent-driven), turn 3: a hung command cancelled, the turn settled `cancelled` |
-| Record | the log parses, the record is projected from it and names the engine that ran, the receipt renders, and the run directory is committed, digest-pinned and hygiene-scanned | [`2026-10-10-seam-smoke-run-3-agent-driven`](../runs/2026-10-10-seam-smoke-run-3-agent-driven): 261 rows, 10 of 10 turn rows, `diet check-record` accepts it |
+| Ask | an ask streams (reasoning, then the answer) and settles; the log has the response row | [`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven), turns 1–2 |
+| Tools, unprompted | the model runs a shell command under Seatbelt without being told to, reads a file outside the worktree (the Babylon Lite source), and writes or edits a file inside it | [`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven): 117 shell commands under Seatbelt in serve's `--worktree`; the reference source read outside it; 10 writes and 25 edits inside it |
+| Image | an attached screenshot PNG, and a reply that shows the model saw it | [`2026-10-10-image-smoke-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-image-smoke-agent-driven): the model read a random number and colour, drawn on a page it never opened, off the screenshot alone |
+| Interview fork | a fork in the idle gap lands a patch that shows in the working-memory panel | [`2026-10-10-seam-smoke-run-1-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven): the v4 fork's patches after both scoping asks |
+| Seam | a declared seam renders, refills from working memory, and one ask after it settles | [`2026-10-10-seam-smoke-run-1-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven) |
+| Cancel and end | an in-flight call is cancelled; the session ends with confirm and serve exits | [`2026-10-10-t1-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-t1-run-3-agent-driven), turn 3: a hung command cancelled, the turn settled `cancelled` |
+| Record | the log parses, the record is projected from it and names the engine that ran, the receipt renders, and the run directory is committed, digest-pinned and hygiene-scanned | [`2026-10-10-seam-smoke-run-3-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven): 261 rows, 10 of 10 turn rows, `diet check-record` accepts it |
 
 A row's evidence is a run directory under `runs/`, or a line in one, filled from the recording: a driven session kept as evidence that a piece works, not a claim about the program, which belongs in `results/` (the maintainer, 2026-10-10). Its README says truthfully who drove the run, the maintainer or an agent. A row counts once the maintainer approves its evidence. The milestone is done when every row counts.
 
@@ -41,37 +43,37 @@ One working state per lever, a non-default one where the default is off, none or
 
 | lever | state shown | evidence |
 | --- | --- | --- |
-| compaction depth | a tail, `seam_tail_tokens` 2000 | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): seam 4039 carried 1 turn. At seam 2804 it carried none, the newest turn being larger than *N*; the zero-turns warning drawn at two meditations of [`gate-and-tail`](../runs/2026-10-10-gate-and-tail-agent-driven) |
-| seam trigger | budget | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): seam 2804, `reason: budget` |
-| fork warrant | one per gap, gated on scoping | [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven): forks 860 and 2141 |
-| fork asks | v4 | [`levers-run-c`](../runs/2026-10-11-levers-run-c-agent-driven): fork 4988 answered SUPERSEDE, and patch 5550 superseded `interview-t1-f3970-0` with the new decision. Earlier, [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven)'s one SUPERSEDE was misread (3188, #648) |
-| self-capture | on, a reminder after 3 silent turns | [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven): captures and the reminder |
-| capture modality | tools, with ask set t1 | [`levers-run-b`](../runs/2026-10-10-levers-run-b-agent-driven): fork 608 answered through `update_record` |
+| compaction depth | a tail, `seam_tail_tokens` 2000 | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): seam 4039 carried 1 turn. At seam 2804 it carried none, the newest turn being larger than *N*; the zero-turns warning drawn at two meditations of [`gate-and-tail`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-gate-and-tail-agent-driven) |
+| seam trigger | budget | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): seam 2804, `reason: budget` |
+| fork warrant | one per gap, gated on scoping | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven): forks 860 and 2141 |
+| fork asks | v4 | [`levers-run-c`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-11-levers-run-c-agent-driven): fork 4988 answered SUPERSEDE, and patch 5550 superseded `interview-t1-f3970-0` with the new decision. Earlier, [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven)'s one SUPERSEDE was misread (3188, #648) |
+| self-capture | on, a reminder after 3 silent turns | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven): captures and the reminder |
+| capture modality | tools, with ask set t1 | [`levers-run-b`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-b-agent-driven): fork 608 answered through `update_record` |
 | model-elected pruning | — | moved to Later — lever candidates (#710; the maintainer, 2026-10-10) |
-| fork delivery of results | advisory | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): `delivered` 4042 and 5818 |
-| tool-output disposition | cap on arrival; `reference` at the seam | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): call 2592 capped; both seams listed outputs by path |
-| isolation | `sandbox` | [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven): a Seatbelt refusal at 12815 |
-| approval | none | [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven) |
-| reasoning state | on, `xhigh` | [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven) |
+| fork delivery of results | advisory | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): `delivered` 4042 and 5818 |
+| tool-output disposition | cap on arrival; `reference` at the seam | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): call 2592 capped; both seams listed outputs by path |
+| isolation | `sandbox` | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven): a Seatbelt refusal at 12815 |
+| approval | none | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
+| reasoning state | on, `xhigh` | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
 | cache lifetime (hosted) | — | v0.5.0's: every paid call needs the maintainer's approval |
-| substrate rung | the floor | [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven) |
-| tool surface | standard | [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven), [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven) and [`image-smoke`](../runs/2026-10-10-image-smoke-agent-driven) |
-| instruction files | on, an AGENTS.md in the worktree | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): all 8 trunk answers followed it |
-| tangent closure | closed, its entry parked | [`levers-run-b`](../runs/2026-10-10-levers-run-b-agent-driven): 4 messages rolled back, the prefix intact (1399) |
-| interview routing and cadence | per class, skipping self-recorded turns | [`levers-run-c`](../runs/2026-10-11-levers-run-c-agent-driven): seven forks triggered by the model's edits (`call:edit:…`, 1346 to 4705) beside the turn-end scoping forks; the skip in [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven), `fork.skipped` at 14819 |
-| render budget | tier | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): `render_reduced` 1 and 2. The render stayed over its budget after reducing (v0.2.0's own fix) |
-| fork memory share | displacement logged | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): forks 2439 and 4952, `may-displace-trunk-cache`. No clamp or refusal was provoked |
-| archive recall | literal | [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven): `recalled` at 10396 and three more |
-| fork input view | last turn | [`levers-run-a`](../runs/2026-10-10-levers-run-a-agent-driven): forks 2439 and 4952 |
-| interview role | user | the start rows of [`seam-smoke-run-1`](../runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](../runs/2026-10-10-seam-smoke-run-3-agent-driven). System and developer do not render in the floor's chat template |
-| step and output limits | `max_steps` 6 | [`levers-run-b`](../runs/2026-10-10-levers-run-b-agent-driven): turn 3 stopped at `max_steps` (814) |
-| failed turns on the trunk | kept | [`levers-run-b`](../runs/2026-10-10-levers-run-b-agent-driven): turn 4 cancelled after 3 steps, and the next request only appended |
-| reconcile gate | `refuse` | [`levers-run-c`](../runs/2026-10-11-levers-run-c-agent-driven): a flag on a still-true decision (5552) kept by the audit (5555) and its re-ask (9776), held (`meditation.held` 10034, an ask refused `meditation-held` at 10035), then refilled anyway (10038). Holding needs #748's rule: an audit that keeps a flagged note leaves it unaddressed |
+| substrate rung | the floor | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
+| tool surface | standard | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven), [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) and [`image-smoke`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-image-smoke-agent-driven) |
+| instruction files | on, an AGENTS.md in the worktree | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): all 8 trunk answers followed it |
+| tangent closure | closed, its entry parked | [`levers-run-b`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-b-agent-driven): 4 messages rolled back, the prefix intact (1399) |
+| interview routing and cadence | per class, skipping self-recorded turns | [`levers-run-c`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-11-levers-run-c-agent-driven): seven forks triggered by the model's edits (`call:edit:…`, 1346 to 4705) beside the turn-end scoping forks; the skip in [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven), `fork.skipped` at 14819 |
+| render budget | tier | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): `render_reduced` 1 and 2. The render stayed over its budget after reducing (v0.2.0's own fix) |
+| fork memory share | displacement logged | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): forks 2439 and 4952, `may-displace-trunk-cache`. No clamp or refusal was provoked |
+| archive recall | literal | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven): `recalled` at 10396 and three more |
+| fork input view | last turn | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): forks 2439 and 4952 |
+| interview role | user | the start rows of [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven). System and developer do not render in the floor's chat template |
+| step and output limits | `max_steps` 6 | [`levers-run-b`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-b-agent-driven): turn 3 stopped at `max_steps` (814) |
+| failed turns on the trunk | kept | [`levers-run-b`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-b-agent-driven): turn 4 cancelled after 3 steps, and the next request only appended |
+| reconcile gate | `refuse` | [`levers-run-c`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-11-levers-run-c-agent-driven): a flag on a still-true decision (5552) kept by the audit (5555) and its re-ask (9776), held (`meditation.held` 10034, an ask refused `meditation-held` at 10035), then refilled anyway (10038). Holding needs #748's rule: an audit that keeps a flagged note leaves it unaddressed |
 | subagent | — | later |
 
 Every row's evidence is approved (the maintainer, 2026-10-10: "approve all, proceed"). The reconcile gate's row and the zero-turns warning are approved too, as written (the maintainer, 2026-10-10). The extraction seat is struck (#570). The milestone closes with its open issues and the v0.2.0 tag.
 
-**Corrected 2026-10-11.** An adversarial review of the evidence found three rows that did not show what they said: fork asks, interview routing and cadence, and the reconcile gate. Each was reworded to what its log shows (the maintainer approved the rewording, 2026-10-11), and all three were then shown by [`levers-run-c`](../runs/2026-10-11-levers-run-c-agent-driven), driven after the tag on #744's and #748's fixes (the maintainer approved the evidence, 2026-10-11). Pruning, cache lifetime and subagent remain not shown, as deferred.
+**Corrected 2026-10-11.** An adversarial review of the evidence found three rows that did not show what they said: fork asks, interview routing and cadence, and the reconcile gate. Each was reworded to what its log shows (the maintainer approved the rewording, 2026-10-11), and all three were then shown by [`levers-run-c`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-11-levers-run-c-agent-driven), driven after the tag on #744's and #748's fixes (the maintainer approved the evidence, 2026-10-11). Pruning, cache lifetime and subagent remain not shown, as deferred.
 
 **v0.2.1** (2026-10-11): the fixes from an adversarial review of the work merged since 2026-10-08:
 - the review's ten issues, #728 to #737;
@@ -97,7 +99,7 @@ An agent drives a served session end to end, and a drive can be run again. The m
 
 **Done when** levers run C's three levers, written as a scenario, pass on the stand-in in CI; and the same scenario, re-fired on the floor through the runner, lands as an assembled run under `runs/`.
 
-**Done:** the scenario passes on the stand-in in CI (`diet/scenarios/levers-run-c.jsonl`, #777), and its re-fire on the floor is [`2026-10-12-levers-run-c-refire-agent-driven`](../runs/2026-10-12-levers-run-c-refire-agent-driven) (#811): every expectation met, assembled and checked. The maintainer approved it on 2026-10-12.
+**Done:** the scenario passes on the stand-in in CI (`diet/scenarios/levers-run-c.jsonl`, #777), and its re-fire on the floor is [`2026-10-12-levers-run-c-refire-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-12-levers-run-c-refire-agent-driven) (#811): every expectation met, assembled and checked. The maintainer approved it on 2026-10-12.
 
 **v0.3.0** (2026-10-12): the milestone's issues, #756–#760, #717, #766, #772, and #780's fix to MCP `events`. It also carries the v0.4.0 work merged so far:
 - phases as documents, two keys, the page and MCP (#787–#790);
@@ -171,5 +173,5 @@ Work that serves no open release waits in a `Later —` milestone named for the 
 | Later — claims publication | proofs of the log and record formats; the results linter | when claims are prepared for publication |
 | Later — substrate ladder | admission instruments and substrate work the loop does not need | with the ladder program |
 | Later — gate redesign | defects in the gate and its kept checks | with the gate redesign, after feature complete |
-| Later — lever candidates | levers proposed but not built: a find tool for working memory (#664), how far back a prune may reach (#665), model-elected pruning shown live (#710) | when a run shows the need, or the feature a candidate extends is turned on |
+| Later — lever candidates | levers proposed but not built: a find tool for working memory (#664) | when a run shows the need, or the feature a candidate extends is turned on |
 | Later — rigor | detector and instrument studies that ran ahead of the third initiative: small-model triggers, the tense rule, the stance codebook, closure verification (#907) | with the third initiative, on initiative 2's lever pairs (the maintainer, 2026-10-19) |
