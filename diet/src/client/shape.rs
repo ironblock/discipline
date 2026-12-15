@@ -608,13 +608,36 @@ impl Dialect {
         }
     }
 
-    /// The dialect a registry entry names by `dialect`: `llama.cpp` or
-    /// `tabbyapi`. `None` for any other name.
+    /// vLLM's OpenAI-compatible chat endpoint.
+    ///
+    /// **Read from a live server's replies:** vLLM `0.35.0rc1.dev278+ga43558787`
+    /// on 2026-12-10, streamed and not. It puts the reasoning in `reasoning`,
+    /// where the llama.cpp family says `reasoning_content`, and sends no
+    /// `timings`. Its `usage` carries `prompt_tokens_details.cached_tokens`
+    /// only when the server was started with `--enable-prompt-tokens-details`;
+    /// that server was not, so the path is vLLM's own name for the field and
+    /// no reply read here carried it.
+    #[must_use]
+    pub fn vllm() -> Self {
+        Self {
+            name: "vllm".to_owned(),
+            sampler_echo: None,
+            prompt_tokens: Some("usage.prompt_tokens".to_owned()),
+            cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
+            finish_reason: Some("choices.0.finish_reason".to_owned()),
+            reasoning: Some("choices.0.message.reasoning".to_owned()),
+            timings: None,
+        }
+    }
+
+    /// The dialect a registry entry names by `dialect`: `llama.cpp`,
+    /// `tabbyapi`, `vllm` or `anthropic-messages`. `None` for any other name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::llama_cpp(),
             Self::tabbyapi(),
+            Self::vllm(),
             Self::anthropic_messages(),
         ]
         .into_iter()
