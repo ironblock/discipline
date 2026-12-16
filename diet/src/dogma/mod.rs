@@ -54,6 +54,7 @@ pub mod asks;
 pub mod audits;
 pub mod capture;
 pub mod compaction;
+pub mod record;
 pub mod refutation;
 pub mod vocabulary;
 
@@ -204,7 +205,21 @@ pub mod vocabulary;
 ///   before another harness's compactions, kept word for word so that what
 ///   was measured of it there still describes it here. No template and no
 ///   set already pinned changed.
-pub const VERSION: u32 = 22;
+/// * 23, 2026-12-15: the record step a meditation asks before it rebuilds
+///   the context, under `meditation_interview`, answered through two tools
+///   in place of prose a grammar reads. `MEDITATION_RECORD` shows the model
+///   the record that will replace the conversation (`{source}`) and asks it
+///   to add what the record lacks with `revise_record`, then to call
+///   `confirm_record`. `record/revise_record` changes the record in one
+///   call: at most five new lines of `found`, `see` and `then`, the numbers
+///   of kept lines that no longer hold, and the plan in at most twelve
+///   lines, each part optional. `record/confirm_record` takes nothing
+///   ([`record`]). `MEDITATION_RECORD_UNASKED` is what a call to either is
+///   shown on the conversation, where no step asked for it. The ask and the
+///   tools' descriptions are the words of a trial of the step on
+///   recordings of the same model, its tools' names changed; the sentence
+///   is drafted. No template and no set already pinned changed.
+pub const VERSION: u32 = 23;
 
 /// The digest of `diet/dogma/MANIFEST.tsv` that [`VERSION`] was declared
 /// against.
@@ -214,7 +229,7 @@ pub const VERSION: u32 = 22;
 /// that recomputes it fails until both lines are edited together. Without it
 /// the manifest could be regenerated after an edit and the version left at
 /// what it was, which is a bump that never happened.
-pub const MANIFEST_DIGEST: &str = "c1424e6dcea50c81";
+pub const MANIFEST_DIGEST: &str = "6bddb392845232ab";
 
 /// The per-model operating points, as TOML text, exactly as pinned.
 ///
@@ -326,7 +341,8 @@ pub enum Hole {
     /// meditation's interview.
     Items,
     /// The material the ask is about: its name in one template, its full
-    /// text in another. Which is which is the template's business.
+    /// text in another, the record a meditation's step shows in a third.
+    /// Which is which is the template's business.
     Source,
     /// The material's size, in characters, as a number.
     Size,
@@ -475,6 +491,13 @@ pub enum Template {
     /// [`Self::MeditationInterview`] over the rows already kept: what is new
     /// since them, and which of them to drop.
     MeditationInterviewKept,
+    /// Before a meditation rebuilds the context: the record that will
+    /// replace the conversation, and the two tools that change it and
+    /// confirm it ([`record`]).
+    MeditationRecord,
+    /// What a call to the record tools is shown on the conversation, where
+    /// no step asked for it: it changed nothing.
+    MeditationRecordUnasked,
 }
 
 impl Template {
@@ -515,6 +538,8 @@ impl Template {
         Self::PhaseDeclined,
         Self::MeditationInterview,
         Self::MeditationInterviewKept,
+        Self::MeditationRecord,
+        Self::MeditationRecordUnasked,
     ];
 
     /// The name the manifest pins this template under, and the stem of its
@@ -557,6 +582,8 @@ impl Template {
             Self::PhaseDeclined => "PHASE_DECLINED",
             Self::MeditationInterview => "MEDITATION_INTERVIEW",
             Self::MeditationInterviewKept => "MEDITATION_INTERVIEW_KEPT",
+            Self::MeditationRecord => "MEDITATION_RECORD",
+            Self::MeditationRecordUnasked => "MEDITATION_RECORD_UNASKED",
         }
     }
 
@@ -622,6 +649,10 @@ impl Template {
             Self::MeditationInterviewKept => {
                 include_str!("../../dogma/templates/MEDITATION_INTERVIEW_KEPT.txt")
             }
+            Self::MeditationRecord => include_str!("../../dogma/templates/MEDITATION_RECORD.txt"),
+            Self::MeditationRecordUnasked => {
+                include_str!("../../dogma/templates/MEDITATION_RECORD_UNASKED.txt")
+            }
         }
     }
 
@@ -638,7 +669,8 @@ impl Template {
             | Self::PhaseProposed
             | Self::PhaseOperatorProposal
             | Self::StartCwd
-            | Self::PhaseDeclined => Site::Trunk,
+            | Self::PhaseDeclined
+            | Self::MeditationRecordUnasked => Site::Trunk,
             Self::ApiSurface
             | Self::Doctrine
             | Self::DocRead
@@ -663,7 +695,8 @@ impl Template {
             | Self::AuditOpenNote
             | Self::AddQ
             | Self::MeditationInterview
-            | Self::MeditationInterviewKept => Site::Fork,
+            | Self::MeditationInterviewKept
+            | Self::MeditationRecord => Site::Fork,
         }
     }
 
@@ -680,7 +713,7 @@ impl Template {
             Self::Doctrine | Self::DocRead => &[Hole::Path],
             Self::Evidence => &[Hole::Source, Hole::Size],
             Self::RefuteQ => &[Hole::Source, Hole::Items],
-            Self::ExtractMinimal => &[Hole::Source],
+            Self::ExtractMinimal | Self::MeditationRecord => &[Hole::Source],
             Self::Supersede => &[Hole::OldEntry, Hole::NewQuote],
             Self::ForkNoteAdvisory | Self::ForkNoteImperative => &[Hole::Entry],
             Self::PhaseProposed => &[Hole::To],
@@ -707,7 +740,8 @@ impl Template {
             | Self::PhaseTool
             | Self::PhaseToolTo
             | Self::PhaseToolReason
-            | Self::MeditationInterview => &[],
+            | Self::MeditationInterview
+            | Self::MeditationRecordUnasked => &[],
         }
     }
 
@@ -984,6 +1018,8 @@ mod tests {
             .filter(|line| !line.starts_with("audit-tools/"))
             // The refutation tool's line, held by `refutation`'s own test.
             .filter(|line| !line.starts_with("refutation/"))
+            // The record tools' lines, held by `record`'s own test.
+            .filter(|line| !line.starts_with("record/"))
             // The compaction prompt's line, held by `compaction`'s own test.
             .filter(|line| !line.starts_with("compaction/"))
             .map(|line| {
@@ -1185,6 +1221,36 @@ mod tests {
                  lines is no longer true or no longer needed, write: drop N\n{PLAN}"
             )
         );
+    }
+
+    // The record step a meditation asks before it rebuilds the context, word
+    // for word, the record in its place; and what a call to the record tools
+    // is shown where no step asked for it.
+    #[test]
+    fn the_meditation_record_asks_in_these_words() {
+        assert_eq!(
+            Template::MeditationRecord
+                .fill(&[(Hole::Source, "THE RECORD")])
+                .expect("its record given"),
+            "Pause before your next step. The conversation above is about to be replaced by \
+             the record below, and you will go on from that record alone. No tool can run in \
+             this pause except revise_record and confirm_record.\n\n\
+             <record>\nTHE RECORD\n</record>\n\n\
+             If you have found out or decided anything that your later work depends on and that \
+             the record does not hold, add it with revise_record, which also drops lines that no \
+             longer hold and writes your plan. Then call confirm_record. If nothing is missing, \
+             call confirm_record at once."
+        );
+        assert_eq!(
+            Template::MeditationRecordUnasked
+                .fill(&[])
+                .expect("nothing to fill"),
+            "revise_record and confirm_record work only in a pause that asks for them. Nothing \
+             was changed."
+        );
+        // Neither is an ask the operator's `fork` may name.
+        assert!(!Template::MeditationRecord.operator_may_ask());
+        assert!(!Template::MeditationRecordUnasked.operator_may_ask());
     }
 
     #[test]

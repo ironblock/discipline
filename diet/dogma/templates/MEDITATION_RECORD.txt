@@ -1,0 +1,7 @@
+Pause before your next step. The conversation above is about to be replaced by the record below, and you will go on from that record alone. No tool can run in this pause except revise_record and confirm_record.
+
+<record>
+{source}
+</record>
+
+If you have found out or decided anything that your later work depends on and that the record does not hold, add it with revise_record, which also drops lines that no longer hold and writes your plan. Then call confirm_record. If nothing is missing, call confirm_record at once.
