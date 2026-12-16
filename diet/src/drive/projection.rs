@@ -1269,7 +1269,8 @@ fn tools_of(
 /// check to try in turn: `bash` before its description (#558), the timed
 /// background line before it named `task_stop` as a tool (#1133), and the
 /// phase tool before it said "the user" (dogma 21), and both of the last
-/// two, as a log written before either sent them.
+/// two, as a log written before either sent them; and `revise_record` as
+/// dogmas 23 and 24 declared it, before dogma 25, after both.
 fn earlier_tools(tools: &[ToolDefinition]) -> Vec<Vec<ToolDefinition>> {
     use super::session::with_the_phase_tool_before_the_user;
     let bash_before_task_stop = super::tool_loop::with_bash_before_the_task_stop_tool(tools);
@@ -1281,7 +1282,20 @@ fn earlier_tools(tools: &[ToolDefinition]) -> Vec<Vec<ToolDefinition>> {
         .chain(bash_before_task_stop)
         .chain(with_the_phase_tool_before_the_user(tools))
         .chain(before_both)
+        .chain(with_the_record_tool_before_dogma_25(tools))
         .collect()
+}
+
+/// `tools` with `revise_record` as dogmas 23 and 24 declared it
+/// ([`crate::dogma::record::REVISE_BEFORE_DOGMA_25`]), when `tools`
+/// declares it.
+fn with_the_record_tool_before_dogma_25(tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
+    let at = tools
+        .iter()
+        .position(|tool| tool.name == crate::dogma::record::REVISE_NAME)?;
+    let mut earlier = tools.to_vec();
+    earlier[at] = crate::dogma::record::revise_before_dogma_25();
+    Some(earlier)
 }
 
 /// `tools` with `bash` as it was declared before its description (#558),
@@ -2768,6 +2782,21 @@ mod tests {
         assert!(
             earlier_tools(&tools).contains(&sent),
             "the tools a log sent before both changes are not among the earlier forms"
+        );
+    }
+
+    /// A log recorded under dogma 23 or 24 with the record step on sent
+    /// `revise_record` as those dogmas pinned it: its heads rebuild with
+    /// that earlier form.
+    #[test]
+    fn a_log_before_dogma_25_has_its_record_tools_among_the_earlier_forms() {
+        let tools = crate::dogma::record::definitions();
+        let mut sent = tools.clone();
+        sent[0] = crate::dogma::record::revise_before_dogma_25();
+        assert_ne!(sent[0], tools[0], "revise_record changed");
+        assert!(
+            earlier_tools(&tools).contains(&sent),
+            "the tools a log sent before dogma 25 are not among the earlier forms"
         );
     }
 

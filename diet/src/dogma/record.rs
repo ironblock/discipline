@@ -28,6 +28,15 @@ pub const CONFIRM_NAME: &str = "confirm_record";
 /// Each tool's name and definition, in the order a request declares them.
 const TOOLS: [(&str, &str); 2] = [(REVISE_NAME, REVISE), (CONFIRM_NAME, CONFIRM)];
 
+/// `revise_record`'s definition as dogmas 23 and 24 pinned it, before dogma
+/// 25 said the record holds twelve lines and took `keep`'s `maxItems` of 5
+/// away: what a log recorded under them sent, for the projection's head
+/// check to try ([`revise_before_dogma_25`]).
+pub const REVISE_BEFORE_DOGMA_25: &str = concat!(
+    r#"{"name":"revise_record","description":"Change the record shown, in one call: keep new lines, drop lines that no longer hold, and write your plan in place of the plan shown. Each part may be left out.","parameters":{"type":"object","properties":{"keep":{"type":"array","maxItems":5,"description":"new lines to keep: things you found out or decided that the record does not hold","items":{"type":"object","properties":{"found":{"type":"string","description":"what you found or decided, in one sentence, with the exact names and values"},"see":{"type":"string","description":"the command that shows it again, or \"none\" if no command shows it"},"then":{"type":"string","description":"what you mean to do about it, in a few words"}},"required":["found","see","then"]}},"drop":{"type":"array","items":{"type":"integer"},"description":"the numbers of kept lines that are no longer true or no longer needed"},"plan":{"type":"array","maxItems":12,"items":{"type":"string"},"description":"your plan as it stands now: the decisions you made, with their values, then the next steps in order; one a line"}}}}"#,
+    "\n"
+);
+
 /// Whether `name` is one of the two tools.
 #[must_use]
 pub fn is_one(name: &str) -> bool {
@@ -55,31 +64,81 @@ pub fn manifest_lines() -> String {
 /// they always do.
 #[must_use]
 pub fn definitions() -> Vec<crate::client::shape::ToolDefinition> {
-    use crate::formats::record::json::Value;
     TOOLS
         .iter()
-        .map(|(_, pinned)| {
-            let mut members = crate::formats::record::json::line(pinned.trim_end())
-                .expect("the pinned definition reads");
-            let text = |value: Option<Value>| match value {
-                Some(Value::String(text)) => text,
-                other => panic!("the pinned definition's text is a string: {other:?}"),
-            };
-            crate::client::shape::ToolDefinition {
-                name: text(members.remove("name")),
-                description: Some(text(members.remove("description"))),
-                schema: members
-                    .remove("parameters")
-                    .expect("the pinned definition has parameters"),
-            }
-        })
+        .map(|(_, pinned)| definition_of(pinned))
         .collect()
+}
+
+/// `revise_record` as dogmas 23 and 24 declared it
+/// ([`REVISE_BEFORE_DOGMA_25`]).
+///
+/// # Panics
+///
+/// If the definition does not read, which this module's tests hold it
+/// always does.
+#[must_use]
+pub fn revise_before_dogma_25() -> crate::client::shape::ToolDefinition {
+    definition_of(REVISE_BEFORE_DOGMA_25)
+}
+
+/// `pinned`, a definition's text, read into the client's own shape.
+fn definition_of(pinned: &str) -> crate::client::shape::ToolDefinition {
+    use crate::formats::record::json::Value;
+    let mut members =
+        crate::formats::record::json::line(pinned.trim_end()).expect("the pinned definition reads");
+    let text = |value: Option<Value>| match value {
+        Some(Value::String(text)) => text,
+        other => panic!("the pinned definition's text is a string: {other:?}"),
+    };
+    crate::client::shape::ToolDefinition {
+        name: text(members.remove("name")),
+        description: Some(text(members.remove("description"))),
+        schema: members
+            .remove("parameters")
+            .expect("the pinned definition has parameters"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CONFIRM_NAME, REVISE_NAME, definitions, is_one, manifest_lines};
-    use crate::dogma::MANIFEST;
+    use super::{
+        CONFIRM_NAME, REVISE_BEFORE_DOGMA_25, REVISE_NAME, definitions, is_one, manifest_lines,
+        revise_before_dogma_25,
+    };
+    use crate::dogma::{MANIFEST, digest};
+
+    /// `revise_record` before dogma 25 is the text dogmas 23 and 24 pinned,
+    /// by their manifest line, and differs from today's in its description
+    /// and in `keep`'s `maxItems` alone.
+    #[test]
+    fn revise_record_before_dogma_25_is_what_dogma_24_pinned() {
+        use crate::formats::record::json::Value;
+        assert_eq!(
+            format!(
+                "record/revise_record\t{}\t{}",
+                digest(REVISE_BEFORE_DOGMA_25),
+                REVISE_BEFORE_DOGMA_25.len()
+            ),
+            "record/revise_record\t48502ea0b38d95ec\t1098"
+        );
+        let earlier = revise_before_dogma_25();
+        let mut now = definitions().remove(0);
+        assert_eq!(earlier.name, now.name);
+        assert_ne!(earlier.description, now.description);
+        now.description.clone_from(&earlier.description);
+        let Value::Object(schema) = &mut now.schema else {
+            panic!("an object");
+        };
+        let Some(Value::Object(properties)) = schema.get_mut("properties") else {
+            panic!("its properties");
+        };
+        let Some(Value::Object(keep)) = properties.get_mut("keep") else {
+            panic!("its keep");
+        };
+        keep.insert("maxItems".to_owned(), Value::Integer(5));
+        assert_eq!(earlier, now);
+    }
 
     /// The definitions match their manifest lines, and the manifest pins no
     /// other `record/` file.
