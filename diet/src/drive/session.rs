@@ -17541,6 +17541,7 @@ pub(in crate::drive) mod tests {
             grammar: None,
             template_kwargs: std::collections::BTreeMap::new(),
             tools: Vec::new(),
+            tool_choice: None,
         }
     }
 
@@ -25859,6 +25860,7 @@ pub(in crate::drive) mod tests {
                 "enable_thinking".to_owned(),
                 Value::Boolean(false),
             )]),
+            tool_choice: None,
         };
         let session = Session::open_looping(
             transport,

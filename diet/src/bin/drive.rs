@@ -2513,6 +2513,7 @@ fn trunk(
         grammar: None,
         template_kwargs: BTreeMap::new(),
         tools: Vec::new(),
+        tool_choice: None,
     }
 }
 
@@ -4625,5 +4626,6 @@ fn shape(regime: &Regime) -> RequestShape {
         // attribution is proved at the unit and not end to end. Disclosed
         // rather than left looking like an omission.
         tools: Vec::new(),
+        tool_choice: None,
     }
 }

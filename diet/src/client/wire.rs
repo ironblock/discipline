@@ -161,6 +161,13 @@ pub fn body(shape: &RequestShape) -> String {
     out.push_str(",\"max_tokens\":");
     out.push_str(&shape.limits.max_output_tokens.to_string());
 
+    if let Some(choice) = shape.tool_choice {
+        out.push_str(",\"tool_choice\":");
+        match choice {
+            super::shape::ToolChoice::Required => string("required", &mut out),
+        }
+    }
+
     if let Some(grammar) = &shape.grammar {
         out.push_str(",\"grammar\":");
         string(grammar, &mut out);
@@ -222,9 +229,9 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 /// * **every message but the last**, which is the prefix the meditation controller
 ///   claims stays byte-identical.
 ///
-/// **What is out:** the sampler pins, the output cap, the grammar, and the
-/// last message. A temperature change is a regime change and not a prefix
-/// mutation; a server prefills the same bytes either way.
+/// **What is out:** the sampler pins, the output cap, the tool choice, the
+/// grammar, and the last message. A temperature change is a regime change
+/// and not a prefix mutation; a server prefills the same bytes either way.
 #[must_use]
 pub fn head(shape: &RequestShape) -> String {
     let mut out = String::from("{\"model\":");
@@ -537,7 +544,33 @@ mod tests {
             grammar: None,
             template_kwargs: std::collections::BTreeMap::new(),
             tools: Vec::new(),
+            tool_choice: None,
         }
+    }
+
+    /// A tool choice goes on the wire after the output cap, and with none
+    /// there is no key. It is outside the head: the head, and so its digest
+    /// and the prefix a server caches, are the same with it and without.
+    #[test]
+    fn a_tool_choice_goes_after_the_output_cap_and_outside_the_head() {
+        use super::super::shape::ToolChoice;
+        let plain = shape(SamplerCard::empty());
+        let choosing = RequestShape {
+            tool_choice: Some(ToolChoice::Required),
+            ..plain.clone()
+        };
+        assert!(!body(&plain).contains("tool_choice"), "{}", body(&plain));
+        let rendered = body(&choosing);
+        assert!(
+            rendered.contains("\"max_tokens\":64,\"tool_choice\":\"required\""),
+            "{rendered}"
+        );
+        assert_eq!(super::head(&choosing), super::head(&plain));
+        assert!(rendered.starts_with(&super::head(&choosing)));
+        assert_eq!(
+            crate::client::head::Head::of(&choosing).digest(),
+            crate::client::head::Head::of(&plain).digest()
+        );
     }
 
     /// The pin that goes out is the digits that were pinned.

@@ -2172,6 +2172,7 @@ impl<'a> Walk<'a> {
                 template_kwargs: self.template_kwargs.clone(),
                 // The session's declared tools, from `session.start` (#472).
                 tools,
+                tool_choice: None,
             })
         };
         // A log written before a model-facing tool text changed sent the
@@ -2350,6 +2351,7 @@ impl<'a> Walk<'a> {
                     grammar: None,
                     template_kwargs: self.template_kwargs.clone(),
                     tools,
+                    tool_choice: None,
                 })
             })
             .find(|rebuilt| rebuilt.digest() == logged)
@@ -3451,6 +3453,7 @@ mod tests {
             grammar: None,
             template_kwargs,
             tools: Vec::new(),
+            tool_choice: None,
         };
         let session = Session::open(
             Canned::new([
