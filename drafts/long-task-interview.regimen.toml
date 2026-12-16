@@ -9,14 +9,14 @@
 #
 # Where it is rebuilt: once the next request's prompt would pass the declared window, less 13,000 (the native reserve
 # of a window between 33,000 and 220,000 tokens, 33,000, less the 20,000 of a native summary's output, which this
-# regimen never writes), less the step's room: its ask with the record in it, and two rounds of 8,192 tokens of
+# regimen never writes), less the step's room: its ask with the record in it, and one round of 8,192 tokens of
 # output. With no row kept and the record holding this task's first two messages, the ask is 337 tokens, so the line
-# is the window less 29,721:
-#   --window 65536   35,815
-#   --window 131072  101,351
-#   --window 77721   48,000
+# is the window less 21,529:
+#   --window 65536   44,007
+#   --window 131072  109,543
+#   --window 69529   48,000
 # Each row kept is shown in the record, so the line falls as rows are kept: by about 4,600 tokens under twelve rows of
-# full length (--window 82345 for 48,000), and by about 600 more under a plan of full length. It falls as the record
+# full length (--window 74153 for 48,000), and by about 600 more under a plan of full length. It falls as the record
 # carries more of the user's messages too.
 #
 # From the plain regimen, unchanged: the substrate and its sampler, the sandbox, host network, reads everywhere, no
