@@ -87,7 +87,8 @@ levers! {
     /// The step is one fork on the conversation as it stands, waited for:
     /// the dogma's pinned `MEDITATION_RECORD`, the record in it, answered
     /// through `revise_record` and `confirm_record` in at most four rounds,
-    /// each requiring a call. It is sent before a meditation made under a
+    /// none of which requires a call: a round with none ends the step. It is
+    /// sent before a meditation made under a
     /// turn, at a step's boundary (the window's, or a phase move the model
     /// accepted); before the window's meditation due at a turn's first
     /// request, as the user's message arrives; and before any meditation

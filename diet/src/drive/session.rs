@@ -16608,12 +16608,12 @@ const ONLY_THE_RECORD_TOOLS: &str =
 /// A meditation's record step ([`crate::meditation::policy::MEDITATION_INTERVIEW`]):
 /// round 1 is `fired`, sized and logged by [`fire_on`], its ask showing the
 /// record the rebuilt context will carry, its rows numbered as `shown`.
-/// Each round requires a call (`tool_choice`), and each round's calls are
-/// read as it ends: a `revise_record` call folded into a staged copy of
-/// working memory ([`revised`]), kept across rounds and applied when the
-/// step settles ([`settle_step`]), the rows it keeps numbered after those
-/// shown; a `confirm_record` call read; a call to any other tool run by
-/// nothing and named. The next round sends the conversation, the ask, then
+/// Each round asks for the two tools and requires none. Its calls are read
+/// as it ends: a `revise_record` call folded into a staged copy of working
+/// memory ([`revised`]), kept across rounds and applied when the step
+/// settles ([`settle_step`]), the rows it keeps numbered after those shown;
+/// a `confirm_record` call read; a call to any other tool run by nothing
+/// and named. The next round sends the conversation, the ask, then
 /// each round's calls, the round's reasoning with them by the model's own
 /// convention, as on the conversation, and what each did.
 ///
@@ -16633,7 +16633,6 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
         shape: fired.shape.clone(),
         cancel: fired.cancel.clone(),
     };
-    round.shape.tool_choice = Some(crate::client::shape::ToolChoice::Required);
     let mut staged = shared
         .lock()
         .interview
@@ -18108,7 +18107,6 @@ pub(in crate::drive) mod tests {
             grammar: None,
             template_kwargs: std::collections::BTreeMap::new(),
             tools: Vec::new(),
-            tool_choice: None,
         }
     }
 
@@ -26427,7 +26425,6 @@ pub(in crate::drive) mod tests {
                 "enable_thinking".to_owned(),
                 Value::Boolean(false),
             )]),
-            tool_choice: None,
         };
         let session = Session::open_looping(
             transport,
@@ -35692,7 +35689,7 @@ pub(in crate::drive) mod tests {
     /// the record its rebuilt context will carry and asks it to revise it:
     /// one fork, cut at the step's last `tool_call`, on the conversation as
     /// it stands -- the turn's ask, its steps and their results -- then the
-    /// ask with the record, the record tools declared and a call required,
+    /// ask with the record, `revise_record` and `confirm_record` declared,
     /// and waited for. One round revises and confirms, so one request. Its
     /// line and its plan are working memory's before the context is
     /// rebuilt, and the rebuilt context opens with the sentence saying whose
@@ -35754,9 +35751,8 @@ pub(in crate::drive) mod tests {
             ]
         );
         // The step's request: the conversation as it stood, both steps and
-        // their results, then the ask with the record it will carry; the
-        // record tools among its tools, and a call required, as on no
-        // other request.
+        // their results, then the ask with the record it will carry; its
+        // tools the conversation's own, the step's two among them.
         let sent = session.shared.transport.sent();
         let asked = &sent[2];
         let ask = asked.messages.last().expect("its ask").content.as_str();
@@ -35780,11 +35776,7 @@ pub(in crate::drive) mod tests {
         );
         let names: Vec<&str> = asked.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["bash", "revise_record", "confirm_record"]);
-        let required: Vec<bool> = sent
-            .iter()
-            .map(|shape| shape.tool_choice == Some(crate::client::shape::ToolChoice::Required))
-            .collect();
-        assert_eq!(required, [false, false, true, false]);
+        assert_eq!(asked.tools, sent[1].tools);
         // Working memory holds the line and the plan, the first of each.
         assert_eq!(
             live_entries(&session),
@@ -35933,11 +35925,7 @@ pub(in crate::drive) mod tests {
         assert!(step_forks(&log).is_empty());
         assert!(rebuilds(&log).is_empty());
         let sent = session.shared.transport.sent();
-        assert!(
-            sent.iter()
-                .all(|shape| shape.tool_choice.is_none() && shape.tools.len() == 1),
-            "{sent:#?}"
-        );
+        assert!(sent.iter().all(|shape| shape.tools.len() == 1), "{sent:#?}");
         tidy(&[&tree]);
     }
 
@@ -36674,8 +36662,9 @@ pub(in crate::drive) mod tests {
 
     /// `confirm_record` ends the step after its round: here the first round
     /// revises and the second confirms, so two requests, the second carrying
-    /// the first round's call and what it did, and a call required of both.
-    /// The staged line and plan are applied, the fork settles `value`, and
+    /// the first round's call and what it did, after the first's messages,
+    /// so the conversation the trunk cached is a prefix of both. The staged
+    /// line and plan are applied, the fork settles `value`, and
     /// the rebuild follows. A step confirmed at once changed nothing: one
     /// round, `decline`, and the rebuild follows all the same.
     #[test]
@@ -36710,10 +36699,8 @@ pub(in crate::drive) mod tests {
         assert!(rebuilds(&log)[0].2.contains(ROWS_KEPT), "{log:#?}");
         let sent = session.shared.transport.sent();
         let second = &sent[2];
-        assert_eq!(
-            second.tool_choice,
-            Some(crate::client::shape::ToolChoice::Required)
-        );
+        assert!(sent[1].cache_prefix.is_some_and(|held| held > 0));
+        assert_eq!(second.cache_prefix, sent[1].cache_prefix);
         let tail: Vec<(Role, &str)> = second.messages[sent[1].messages.len()..]
             .iter()
             .map(|message| (message.role, message.content.as_str()))
@@ -38252,7 +38239,6 @@ pub(in crate::drive) mod tests {
                 .map(|message| message.content.as_str()),
             Some(sentence)
         );
-        assert!(sent.iter().all(|shape| shape.tool_choice.is_none()));
         reads_whole(&session);
         let lines: Vec<log::Line> = log.iter().map(line_of).collect();
         let projected =

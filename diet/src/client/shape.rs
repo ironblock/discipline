@@ -758,15 +758,6 @@ pub struct ToolDefinition {
     pub schema: crate::formats::record::json::Value,
 }
 
-/// What a request asks of the model's use of its tools (`tool_choice`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolChoice {
-    /// A call to one of the declared tools: the answer is no answer in prose
-    /// alone. `"required"` on the OpenAI-compatible wire, `{"type":"any"}` on
-    /// Anthropic's.
-    Required,
-}
-
 /// One request to an inference server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestShape {
@@ -822,11 +813,6 @@ pub struct RequestShape {
     /// to say to the template is a request this program changed for no
     /// reason, and every drive in this crate makes one.
     pub template_kwargs: BTreeMap<String, crate::formats::record::json::Value>,
-    /// What the request asks of the model's use of its tools. `None` is the
-    /// ordinary case and renders no key at all, as every request sent before
-    /// it. On the wire after the output cap, outside the head, so neither
-    /// `request.head_sha256` nor the prefix a server caches moves with it.
-    pub tool_choice: Option<ToolChoice>,
 }
 
 // `RequestShape::prefix()` USED TO BE HERE, and #79 removed it. It rendered
@@ -1256,7 +1242,6 @@ mod tests {
             },
             grammar: None,
             template_kwargs: std::collections::BTreeMap::new(),
-            tool_choice: None,
         };
         let next_turn = RequestShape {
             messages: vec![

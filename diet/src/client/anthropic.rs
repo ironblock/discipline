@@ -225,13 +225,6 @@ pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
     if !tools.is_empty() {
         out.insert("tools".to_owned(), Value::Array(tools));
     }
-    // A call to one of the tools: `any`. Anthropic refuses it beside
-    // extended thinking, so a request that thinks sends none.
-    if let (Some(crate::client::shape::ToolChoice::Required), Thinking::Off) =
-        (shape.tool_choice, &options.thinking)
-    {
-        out.insert("tool_choice".to_owned(), json!({"type": "any"}));
-    }
     for (setting, pin) in shape.sampler.iter() {
         let name = setting.tag();
         if !SAMPLER.contains(&name) {
@@ -634,43 +627,11 @@ pub(crate) mod tests {
             grammar: None,
             template_kwargs: BTreeMap::new(),
             tools: Vec::new(),
-            tool_choice: None,
         }
     }
 
     fn parsed(body: &str) -> Value {
         serde_json::from_str(body).expect("the body is JSON")
-    }
-
-    /// A request that requires a call asks `any` of Anthropic, unless it
-    /// thinks: Anthropic refuses `any` beside extended thinking, so that
-    /// request sends no choice. One that requires nothing sends none.
-    #[test]
-    fn a_required_call_is_any_unless_the_request_thinks() {
-        let plain = shape(vec![Message::new(Role::User, "go")]);
-        let requiring = RequestShape {
-            tool_choice: Some(crate::client::shape::ToolChoice::Required),
-            ..plain.clone()
-        };
-        let off = Options {
-            ttl: Ttls::default(),
-            thinking: Thinking::Off,
-        };
-        let thinking = Options {
-            ttl: Ttls::default(),
-            thinking: Thinking::Budget { tokens: 2_048 },
-        };
-        let choice = |shape: &RequestShape, options: &Options| {
-            parsed(&body(shape, options).expect("a body"))
-                .get("tool_choice")
-                .cloned()
-        };
-        assert_eq!(choice(&plain, &off), None);
-        assert_eq!(
-            choice(&requiring, &off),
-            Some(serde_json::json!({"type": "any"}))
-        );
-        assert_eq!(choice(&requiring, &thinking), None);
     }
 
     /// The session's messages as Anthropic's (#555, the vote): the head is

@@ -406,7 +406,6 @@ mod native {
                 grammar: None,
                 template_kwargs: std::collections::BTreeMap::new(),
                 tools: Vec::new(),
-                tool_choice: None,
             }
         }
 

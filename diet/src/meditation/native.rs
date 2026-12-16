@@ -252,7 +252,6 @@ mod tests {
             grammar: None,
             template_kwargs: std::collections::BTreeMap::new(),
             tools: Vec::new(),
-            tool_choice: None,
         };
         template.tools = crate::drive::tool_loop::ToolSurface::Bash.tools_timed(false, None);
         template

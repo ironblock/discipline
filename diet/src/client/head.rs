@@ -608,7 +608,6 @@ mod tests {
             },
             grammar: None,
             template_kwargs: BTreeMap::new(),
-            tool_choice: None,
         }
     }
 
