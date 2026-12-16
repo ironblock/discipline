@@ -5,9 +5,11 @@
 //! needs and ends the step.
 //!
 //! Each definition is one JSON object under `diet/dogma/record/`: its name,
-//! its description and its parameters' schema, sent as written. The files
-//! are pinned in `MANIFEST.tsv` as `record/<name>`, as the refutation tool is
-//! pinned (`super::refutation`).
+//! its description and its parameters' schema. A request sends the words as
+//! pinned, read into the client's own shape ([`definitions`]), so the
+//! schema's objects go out with their keys in sorted order, not in the
+//! file's. The files are pinned in `MANIFEST.tsv` as `record/<name>`, as the
+//! refutation tool is pinned (`super::refutation`).
 
 use super::digest;
 

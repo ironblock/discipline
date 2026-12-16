@@ -2,8 +2,10 @@
 //! refutation fork answers, and the trunk's way to say a belief was wrong.
 //!
 //! Its definition is one JSON object under `diet/dogma/refutation/`: its
-//! name, its description and its parameters' schema, sent as written. The
-//! file is pinned in `MANIFEST.tsv` as `refutation/tool`, as the
+//! name, its description and its parameters' schema. A request sends the
+//! words as pinned, read into the client's own shape ([`definition`]), so the
+//! schema's objects go out with their keys in sorted order, not in the
+//! file's. The file is pinned in `MANIFEST.tsv` as `refutation/tool`, as the
 //! self-capture contracts are pinned (`super::capture`).
 
 use super::digest;

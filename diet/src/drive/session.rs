@@ -329,8 +329,8 @@ vocabulary! {
     Lane {
         /// The canonical session.
         Trunk => "trunk",
-        /// A fork's single call off the trunk's warm tail, never appended to
-        /// it (#374).
+        /// A fork's call off the trunk's warm tail, never appended to it
+        /// (#374), or each round of a meditation's record step.
         Interview => "interview",
         /// A meditation's audit (#504): a fork's call, before the refill.
         Audit => "audit",
@@ -1931,9 +1931,10 @@ pub fn interview_skip_self_recorded(regimen: &Regimen) -> bool {
 }
 
 /// `shape`'s tools with self-capture's after them, when `interview` has it
-/// on (#609): declared from the first request and never changed. With it off
-/// `shape` is left exactly as it was. So are the phase tool, the refutation
-/// tool and the record tools, each where its lever is on.
+/// on (#609), then the phase tool, the refutation tool, and `revise_record`
+/// and `confirm_record`, each where its lever is on: declared from the first
+/// request and never changed. A tool `--answer-tool` supplies comes after
+/// them all. With none of them on, `shape` is left exactly as it was.
 ///
 /// # Panics
 ///
@@ -1957,9 +1958,10 @@ pub fn declare_self_capture(shape: &mut RequestShape, interview: Option<&Intervi
         shape.tools.retain(|declared| declared.name != tool.name);
         shape.tools.push(tool);
     }
-    // The record tools, wherever a meditation asks its record step first
-    // (`meditation_interview`): declared from the first request too, so
-    // each request of the step carries the conversation's own tools.
+    // `revise_record` and `confirm_record`, wherever a meditation asks its
+    // record step first (`meditation_interview`): declared from the first
+    // request too, so each request of the step carries the conversation's
+    // own tools.
     if interview.is_some_and(|interview| interview.meditations.asks_first()) {
         for tool in crate::dogma::record::definitions() {
             shape.tools.retain(|declared| declared.name != tool.name);
@@ -6155,7 +6157,7 @@ impl<S: Streaming + 'static> Session<S> {
         let changed = (!carries_native(&state))
             .then(|| changed_files(&state))
             .flatten();
-        let Record {
+        let Rebuilt {
             rendered,
             render,
             outputs,
@@ -10316,11 +10318,11 @@ fn refill_sent(render: &str, outputs: Option<&(String, u64)>, asks: Option<&str>
 }
 
 /// What a meditation's rebuilt summary carries ([`record_of`]).
-struct Record {
+struct Rebuilt {
     /// Working memory's render, under the regimen's budget, the operator's
     /// pending marks on it.
     rendered: crate::meditation::render::Rendered,
-    /// The render as the refill sends it and its line logs it
+    /// The render as the message sends it and its line logs it
     /// ([`render_as_sent`]).
     render: String,
     /// The tool outputs it carries of the turns the tail drops, and how
@@ -10334,19 +10336,19 @@ struct Record {
     refill: Message,
 }
 
-/// What the next refill would carry over `object` -- the session's working
-/// memory, or a copy of it -- read by the refill's own code (the audit of
-/// 2026-11-11): what [`Session::refill_preview`] shows, and the record a
-/// meditation's record step shows the model. `head` is how many messages
-/// the session's head holds; `changed` the changed-files line, when the
-/// caller read the worktree for it ([`changed_files`]). `None` for a
-/// session with no working memory.
+/// What the context rebuilt next would open with, over `object` -- the
+/// session's working memory, or a copy of it -- read by the code that
+/// rebuilds it (the audit of 2026-11-11): what [`Session::refill_preview`]
+/// shows, and the record a meditation's record step shows the model.
+/// `head` is how many messages the session's head holds; `changed` the
+/// changed-files line, when the caller read the worktree for it
+/// ([`changed_files`]). `None` for a session with no working memory.
 fn record_of(
     state: &State,
     head: usize,
     object: &WorkingObject,
     changed: Option<&str>,
-) -> Option<Record> {
+) -> Option<Rebuilt> {
     let interview = state.interview.as_ref()?;
     let rendered = crate::meditation::render::rendered_marked(
         object,
@@ -10401,7 +10403,7 @@ fn record_of(
     let refill = crate::meditation::render::refill_with(&[], &sent, background.as_deref())
         .pop()
         .unwrap_or_else(|| Message::new(Role::User, String::new()));
-    Some(Record {
+    Some(Rebuilt {
         rendered,
         render,
         outputs,
@@ -10424,7 +10426,7 @@ fn changed_files(state: &State) -> Option<String> {
 
 /// The ask a meditation's record step puts over working memory as it
 /// stands ([`crate::dogma::Template::MeditationRecord`]): the record the
-/// next refill would carry ([`record_of`]), its changed-files line
+/// context rebuilt next would open with ([`record_of`]), its changed-files line
 /// `changed`; and the rows it numbers, by entry id in that order, which is
 /// what a drop names. `None` where the regimen asks for no step.
 fn record_ask(
@@ -10635,8 +10637,8 @@ fn audit_line(template: &RequestShape, state: &State) -> Option<u64> {
 /// reserve less the 20,000 that hold a native summary's output
 /// ([`crate::meditation::native::OUTPUT_CAP`]): on a window between 33,000
 /// and 220,000 tokens, 13,000, the clamp's margin of 10,000 ([`margin`]) and
-/// 3,000 for the trunk's step that ends past the line before the record step
-/// is cut from it. With both levers on, the larger room is held; with
+/// 3,000 for the step of the conversation that ends past the line before the
+/// record step is cut from it. With both levers on, the larger room is held; with
 /// neither, none, and a session reserves exactly the native room.
 fn reserve_of(window: u64, template: &RequestShape, state: &State) -> (u64, Option<u64>) {
     let interview = state.interview.as_ref();
@@ -14771,8 +14773,9 @@ struct Fired {
     request: u64,
     shape: RequestShape,
     cancel: Cancel,
-    /// How its call was sized, aside from the trunk's ([`fork_call`]): what
-    /// a refusal's or a failure's overflow is read against.
+    /// How its call was sized, aside from the conversation's
+    /// ([`fork_call`]): what a refusal's or a failure's overflow is read
+    /// against.
     sized: Sizing,
 }
 
@@ -15427,7 +15430,7 @@ fn refutation_arrival(state: &mut State, seq: u64, text: &str) -> Option<Firing>
 
 /// The record step a meditation `reason` fired asks before it rebuilds
 /// the context ([`crate::meditation::policy::MEDITATION_INTERVIEW`]): the
-/// pinned ask, the record the next refill would carry in it
+/// pinned ask, the record the context rebuilt next would open with in it
 /// ([`record_ask`]), its line naming the rows the record numbers, in that
 /// order, which is what a drop names. Its `why` is the meditation's, on the
 /// interview lane. `None` where the regimen asks for none.
@@ -16576,7 +16579,7 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
 /// How a fork the turn or a meditation waits for was run: one call, as
 /// every fork's is ([`stream_fork`]); or a meditation's record step, round
 /// by round ([`record_step`]).
-enum Run {
+enum ForkWork {
     /// One call.
     One(Box<ForkRun>),
     /// A meditation's record step.
@@ -16585,19 +16588,19 @@ enum Run {
 
 /// The fork `fired`, run: a meditation's record step when it is one -- its
 /// line names the rows its record numbered -- and its one call otherwise.
-fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> Run {
+fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> ForkWork {
     let shown = interview_shown(&shared.lock().log, fired.fork);
     match shown {
-        Some(shown) => Run::Step(record_step(shared, fired, &shown)),
-        None => Run::One(Box::new(stream_fork(shared, fired))),
+        Some(shown) => ForkWork::Step(record_step(shared, fired, &shown)),
+        None => ForkWork::One(Box::new(stream_fork(shared, fired))),
     }
 }
 
 /// [`run_fork`]'s run, settled ([`settle_step`], [`settle_fork`]).
-fn settle_run(state: &mut State, fired: &Fired, run: Run) -> log::ForkOutcome {
+fn settle_run(state: &mut State, fired: &Fired, run: ForkWork) -> log::ForkOutcome {
     match run {
-        Run::One(run) => settle_fork(state, fired, *run),
-        Run::Step(run) => settle_step(state, fired, run),
+        ForkWork::One(run) => settle_fork(state, fired, *run),
+        ForkWork::Step(run) => settle_step(state, fired, run),
     }
 }
 
@@ -17122,8 +17125,9 @@ enum CallEnd {
 /// `Capped` when its output cap ended it, else `Answered`; `Cancelled`;
 /// `Rejected`; `Failed` -- and how it ended. Logged against `sized`, the
 /// call's own sizing, as an audit's call is ([`audit_ended`]): a refusal's
-/// or a failure's overflow names the fork's prompt, not the trunk's. Its
-/// callers hold the trunk's sizing aside ([`State::aside_sizing`]).
+/// or a failure's overflow names the fork's prompt, not the conversation's.
+/// Its callers hold the conversation's sizing aside
+/// ([`State::aside_sizing`]).
 fn fork_call_ended(
     state: &mut State,
     (request, sized): (u64, Sizing),
@@ -35672,7 +35676,8 @@ pub(in crate::drive) mod tests {
 
     /// A session that runs `bash` in `tree` over a 100,000-token context,
     /// its working memory empty and its meditations asking their record
-    /// step first, when `asking`, the record tools declared; playing `acts`.
+    /// step first, when `asking`, `revise_record` and `confirm_record`
+    /// declared; playing `acts`.
     fn rebuilding(tree: &Path, asking: bool, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = asking;
@@ -36066,7 +36071,7 @@ pub(in crate::drive) mod tests {
 
     /// With the key off, the same turn asks nothing: an empty working memory
     /// leaves nothing to rebuild the context from, and the request goes as it
-    /// is. The record tools are not declared.
+    /// is. Neither `revise_record` nor `confirm_record` is declared.
     #[test]
     fn with_the_key_off_a_window_meditation_asks_nothing() {
         let tree = scratch("record-off");
@@ -36331,8 +36336,8 @@ pub(in crate::drive) mod tests {
     }
 
     /// Working memory of twelve long rows, its meditations asking their
-    /// record step first over a 100,000-token window, the record tools
-    /// declared; and a prompt between the window's line as it stands and
+    /// record step first over a 100,000-token window, `revise_record` and
+    /// `confirm_record` declared; and a prompt between the window's line as it stands and
     /// the line with no row kept. Shown in the step's record, the rows hold
     /// the line lower by about 4,950 tokens.
     fn over_rows() -> (Interview, RequestShape, u64) {
@@ -36749,9 +36754,9 @@ pub(in crate::drive) mod tests {
     }
 
     /// A fork's call the server refuses as an overflow names its own prompt
-    /// as it was sized, not the trunk's, whose sizing is held aside: a
-    /// one-call fork's, and a record step's later round's. Neither moves the
-    /// trunk's sizing.
+    /// as it was sized, not the conversation's, whose sizing is held aside:
+    /// a one-call fork's, and a record step's later round's. Neither moves
+    /// the conversation's sizing.
     #[test]
     fn a_refused_fork_call_names_its_own_prompt_as_its_overflow() {
         const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
@@ -36897,7 +36902,7 @@ pub(in crate::drive) mod tests {
     /// `confirm_record` ends the step after its round: here the first round
     /// revises and the second confirms, so two requests, the second carrying
     /// the first round's call and what it did, after the first's messages,
-    /// so the conversation the trunk cached is a prefix of both. The staged
+    /// so the conversation the server cached is a prefix of both. The staged
     /// line and plan are applied, the fork settles `value`, and
     /// the rebuild follows. A step confirmed at once changed nothing: one
     /// round, `decline`, and the rebuild follows all the same.
@@ -37618,9 +37623,8 @@ pub(in crate::drive) mod tests {
 
     /// At the declared windows of 65,536 and 131,072, with a fork's output
     /// cap of 8,192, the line is the window less 13,000 of native reserve,
-    /// 16,384 of two rounds' output and the step's ask: at 65,536 above the
-    /// 24,124 the prose interview held it at with no row kept. Twelve rows
-    /// of full length, shown in the ask, lower it by about 4,600 tokens.
+    /// 16,384 of two rounds' output and the step's ask. Twelve rows of full
+    /// length, shown in the ask, lower it by about 4,600 tokens.
     #[test]
     fn the_line_under_the_key_at_the_declared_windows() {
         let mut shape = template();
@@ -37666,8 +37670,6 @@ pub(in crate::drive) mod tests {
             assert_eq!(window_line(&shape, &empty), Some(window - 29_384 - none));
             assert_eq!(window_line(&shape, &full), Some(window - 29_384 - twelve));
         }
-        shape.limits.context_window = Some(65_536);
-        assert!(window_line(&shape, &full) > Some(24_124));
     }
 
     /// #617: with room in the window no meditation fires; turned off by the
@@ -38680,8 +38682,10 @@ pub(in crate::drive) mod tests {
         assert_eq!(on.tools[0], before.tools[0]);
     }
 
-    /// The record tools are declared from the first request wherever a
-    /// meditation asks its record step first, after every other tool, and
+    /// `revise_record` and `confirm_record` are declared from the first
+    /// request wherever a meditation asks its record step first, after the
+    /// session's own tools (a tool `--answer-tool` supplies comes after them),
+    /// and
     /// not with the key off nor under a native summary, which asks no step.
     /// A call to one on the conversation, where no step asked for it, is
     /// answered as run with the dogma's sentence, and writes nothing; the

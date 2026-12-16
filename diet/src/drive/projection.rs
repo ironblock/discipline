@@ -1218,8 +1218,9 @@ fn tools_of(
                 .into_iter()
                 .find(|tool| tool.name == *name)
             {
-                // The record tools, offered wherever a meditation asks its
-                // record step first: their pinned definitions.
+                // `revise_record` and `confirm_record`, offered wherever a
+                // meditation asks its record step first: their pinned
+                // definitions.
                 Ok(tool)
             } else if let Some(tool) = super::standard::definitions()
                 .into_iter()

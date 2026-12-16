@@ -497,8 +497,8 @@ pub enum Template {
     /// replace the conversation, and the two tools that change it and
     /// confirm it ([`record`]).
     MeditationRecord,
-    /// What a call to the record tools is shown on the conversation, where
-    /// no step asked for it: it changed nothing.
+    /// What a call to `revise_record` or `confirm_record` is shown on the
+    /// conversation, where no step asked for it: it changed nothing.
     MeditationRecordUnasked,
 }
 
@@ -1000,7 +1000,7 @@ mod tests {
             .filter(|line| !line.starts_with("audit-tools/"))
             // The refutation tool's line, held by `refutation`'s own test.
             .filter(|line| !line.starts_with("refutation/"))
-            // The record tools' lines, held by `record`'s own test.
+            // The record step's tools' lines, held by `record`'s own test.
             .filter(|line| !line.starts_with("record/"))
             // The compaction prompt's line, held by `compaction`'s own test.
             .filter(|line| !line.starts_with("compaction/"))
@@ -1163,8 +1163,8 @@ mod tests {
     }
 
     // The record step a meditation asks before it rebuilds the context, word
-    // for word, the record in its place; and what a call to the record tools
-    // is shown where no step asked for it.
+    // for word, the record in its place; and what a call to `revise_record`
+    // or `confirm_record` is shown where no step asked for it.
     #[test]
     fn the_meditation_record_asks_in_these_words() {
         assert_eq!(
