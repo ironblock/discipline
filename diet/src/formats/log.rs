@@ -2147,7 +2147,9 @@ pub enum Event {
         /// The tangent it was made under (v7, #22), when one was open.
         tangent: Option<String>,
         /// Why the entry it voided or retired went (v8, #812): a fork's
-        /// `SUPERSEDE: <id> — <reason>`. Only on a `supersede` or a
+        /// `SUPERSEDE: <id> — <reason>`; for a row a meditation's record
+        /// step retired as it settled, past twelve rows, that it left the
+        /// record, which holds twelve lines. Only on a `supersede` or a
         /// `retire`.
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (v9, #878).

@@ -983,7 +983,9 @@ pub enum Event {
         /// The tangent it was made under (#22), when one was open.
         tangent: Option<String>,
         /// Why the entry it voided or retired went (#812), when the fork
-        /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason.
+        /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason; for a row
+        /// a meditation's record step retired as it settled, past twelve
+        /// rows, that it left the record, which holds twelve lines.
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
@@ -16606,8 +16608,9 @@ fn settle_run(state: &mut State, fired: &Fired, run: ForkWork) -> log::ForkOutco
 
 /// A meditation's record step, run ([`record_step`]).
 struct StepRun {
-    /// What its `revise_record` calls asked of working memory, net of one
-    /// another: applied as working memory stands when it settles.
+    /// The parts of its `revise_record` calls their rounds took, net of
+    /// one another, and those they did not: applied as working memory
+    /// stands when it settles.
     net: crate::meditation::rows::NetChange,
     /// Each call to `revise_record` or `confirm_record` that was read, in
     /// call order: one `capture` line each.
@@ -16657,10 +16660,10 @@ const ONLY_THE_RECORD_TOOLS: &str =
 /// Each round asks for the two tools and requires none. Its calls are read
 /// as it ends: a `revise_record` call folded into the step's change
 /// ([`revised`]), kept across rounds and applied to working memory as it
-/// stands when the step settles ([`settle_step`]), the lines it keeps
-/// numbered after those shown; a `confirm_record` call read; a call to any
-/// other tool run by nothing and named, `update_record` under self-capture
-/// too. The next round sends the conversation, the ask, then each round's
+/// stands when the step settles ([`settle_step`]), the lines its round
+/// takes numbered after those shown; a `confirm_record` call read; a call
+/// to any other tool run by nothing and named, `update_record` under
+/// self-capture too. The next round sends the conversation, the ask, then each round's
 /// calls, the round's reasoning with them by the model's own convention, as
 /// on the conversation, and what each did.
 ///
@@ -16849,8 +16852,9 @@ fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> 
 }
 
 /// One `revise_record` call of a meditation's record step, made at
-/// `request`, read and folded into the step's change against `object`,
-/// working memory as it stands ([`crate::meditation::rows::NetChange::fold`]),
+/// `request`, read and folded into the step's change, each of its parts
+/// taken or not against `object`, working memory as it stands, the parts
+/// the step took before applied ([`crate::meditation::rows::NetChange::fold`]),
 /// and named in `run`. Returns what the model is shown of it
 /// ([`revised_shown`]), and whether it was taken: not when its arguments
 /// are not what the tool takes, or the session keeps no working memory,
@@ -16879,7 +16883,7 @@ fn revised(
         }
     };
     let told = run.net.fold(object, &revision, index);
-    let not_taken = run.net.not_taken(object, index);
+    let not_taken = run.net.not_taken(index);
     run.calls.push(ReadCall {
         request,
         call: call.clone(),
@@ -16892,45 +16896,30 @@ fn revised(
 }
 
 /// What a `revise_record` call of a meditation's record step is shown it
-/// did, its lines named by the numbers the step gives them: the lines it
-/// dropped, those it kept, that it wrote the plan -- and that the plan came
-/// as one string, `as_text` -- then the lines the bound took off the record
-/// after it; or that it changed nothing. Where a part of it will not
-/// be taken, as working memory stands ([`crate::meditation::rows::NotTaken`]),
-/// what it did is said without `Done:`, and each part not taken is said with
-/// why.
+/// did, its lines named by the numbers the step gives them: the lines its
+/// round dropped, those it kept, that it wrote the plan -- and that the
+/// plan came as one string, `as_text` -- then the lines the bound took off
+/// the record after it; or that it changed nothing. Where its round did
+/// not take a part of it ([`crate::meditation::rows::NotTaken`]), what it
+/// did is said without `Done:`, and each part not taken is said with why.
 fn revised_shown(
     told: &crate::meditation::rows::Told,
     not_taken: &[crate::meditation::rows::NotTaken],
     as_text: bool,
 ) -> String {
-    use crate::meditation::rows::Clause;
-    let taken = |clause: Clause| !not_taken.iter().any(|part| part.clause == clause);
-    let dropped: Vec<i64> = told
-        .dropped
-        .iter()
-        .copied()
-        .filter(|number| taken(Clause::Drop(*number)))
-        .collect();
-    let kept: Vec<i64> = told
-        .kept
-        .iter()
-        .copied()
-        .filter(|number| taken(Clause::Keep(*number)))
-        .collect();
     let mut did = Vec::new();
-    if !dropped.is_empty() {
-        did.push(format!("dropped {}", lines_named(&dropped)));
+    if !told.dropped.is_empty() {
+        did.push(format!("dropped {}", lines_named(&told.dropped)));
     }
-    if !kept.is_empty() {
-        did.push(format!("kept {}", lines_named(&kept)));
+    if !told.kept.is_empty() {
+        did.push(format!("kept {}", lines_named(&told.kept)));
     }
-    if told.planned && taken(Clause::Plan) {
-        did.push(if as_text {
-            "wrote the plan, which came as one string".to_owned()
-        } else {
-            "wrote the plan".to_owned()
-        });
+    if told.planned {
+        let mut wrote = "wrote the plan".to_owned();
+        if as_text {
+            wrote.push_str(", which came as one string");
+        }
+        did.push(wrote);
     }
     let capital = |text: &str| {
         let mut chars = text.chars();
@@ -17005,24 +16994,27 @@ fn step_capture(
 }
 
 /// A meditation's record step, settled. Where a call to `revise_record` or
-/// `confirm_record` was taken, the step's change is applied to working
-/// memory as it stands now, part by part
-/// ([`crate::meditation::rows::NetChange::settled`]): a part on an entry the
-/// operator wrote refused (#150) and offered to the operator, a part
-/// working memory would not take named, and the rest written as one turn --
-/// `value`, or `decline` when nothing was written. Then its `fork.settled`
-/// line, naming each other tool it called and each part not taken, as
-/// written; one `capture` line for each call read: `recorded` naming only
-/// the entries its parts wrote or retired, `deduped` naming the rows that
-/// hold the words of the lines it kept where it wrote nothing, `refused`
-/// where none of its parts was taken, else `judged`, each with why for each
-/// part not taken -- in plain words, and in working memory's own where it
-/// refused the part -- and what the log says of each other part: a row the
-/// bound took off the record, a line folded into a row that holds its
-/// words, a drop whose line was off the record already; and its
-/// `patch.refused` and `patch` lines. A stop writes nothing and logs no
-/// call: `cancelled`. A round that failed before any call was taken:
-/// `failed`; every round cut off by its cap: `truncated`; no call to
+/// `confirm_record` was taken, the parts its rounds took are applied to
+/// working memory as it stands now, part by part
+/// ([`crate::meditation::rows::NetChange::settled`]): a part another hand
+/// changed working memory under since its round refused -- one on an entry
+/// the operator wrote (#150) offered to the operator -- each part a round
+/// did not take for an entry the operator wrote offered to the operator,
+/// and the rest written as one turn -- `value`, or `decline` when nothing
+/// was written. Then its `fork.settled` line, naming each other tool it
+/// called and each part not taken, as written; one `capture` line for each
+/// call read: a `revise_record` call `recorded` when the step wrote a part
+/// of it, naming only the entries its parts wrote or retired, `refused`
+/// when it asked for something and its round took none of it, else
+/// `judged`, each with why for each part not taken -- in plain words, and
+/// in working memory's own where it would not take the part -- and what
+/// the log says of each other part: a row the bound took off the record
+/// after it, a line folded into a row that holds its words, a drop whose
+/// line was off the record already; and its `patch.refused` and `patch`
+/// lines, the `patch` line of a row the bound took off as the step settled,
+/// which no round was told of, saying why it went. A stop writes nothing
+/// and logs no call: `cancelled`. A round that failed before any call was
+/// taken: `failed`; every round cut off by its cap: `truncated`; no call to
 /// `revise_record` or `confirm_record` taken -- none made, or each one a
 /// `revise_record` call refused whole -- `unparseable`.
 fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutcome {
@@ -17047,7 +17039,7 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
                 .filter_map(|part| part.guarded.clone()),
         )
         .collect();
-    let (outcome, lines) = match run.ended {
+    let (outcome, mut lines) = match run.ended {
         StepEnd::Answered if patches.is_empty() => (log::ForkOutcome::Decline, Vec::new()),
         StepEnd::Answered => applied(state, &patches, fork),
         StepEnd::Stopped => (log::ForkOutcome::Cancelled, Vec::new()),
@@ -17055,6 +17047,7 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
         StepEnd::Truncated => (log::ForkOutcome::Truncated, Vec::new()),
         StepEnd::Unanswered => (log::ForkOutcome::Unparseable, Vec::new()),
     };
+    said_why_it_went(&mut lines, &settled);
     let written = outcome == log::ForkOutcome::Value;
     let passed_over = settled
         .not_taken
@@ -17084,7 +17077,7 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
             let made: Vec<&crate::meditation::rows::Made> = settled
                 .patches
                 .iter()
-                .filter(|made| written && made.call == index)
+                .filter(|made| written && made.call == Some(index))
                 .collect();
             let noted: Vec<&crate::meditation::rows::Noted> = settled
                 .noted
@@ -17109,16 +17102,11 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
             let why = (!why.is_empty()).then(|| why.join("; "));
             let patches: Vec<Patch> = made.iter().map(|made| made.patch.clone()).collect();
             let entries = entries_of(&patches);
-            let into: Vec<String> = noted
-                .iter()
-                .filter_map(|noted| noted.into.as_ref().map(|id| id.as_str().to_owned()))
-                .collect();
             let came_to = match (&read.refused, why) {
                 (Some(refused), _) => ("refused", Vec::new(), Some(refused.clone())),
                 (None, _) if read.call.name == CONFIRM_NAME => ("judged", Vec::new(), None),
                 (None, why) if !entries.is_empty() => ("recorded", entries, why),
-                (None, why) if !into.is_empty() => ("deduped", into, why),
-                (None, why) if !not_taken.is_empty() => ("refused", Vec::new(), why),
+                (None, why) if run.net.took_none(index) => ("refused", Vec::new(), why),
                 (None, why) => ("judged", Vec::new(), why),
             };
             state.push(step_capture((read.request, fork), &read.call, came_to));
@@ -17128,6 +17116,30 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
         state.push(line);
     }
     outcome
+}
+
+/// `lines`, a meditation's record step's `patch.refused` and `patch` lines
+/// ([`applied`]), each `patch` line of a row the bound took off as the step
+/// settled -- the step's own, which no round was told of -- saying why it
+/// went, as a fork's reasoned retire's does (#812).
+fn said_why_it_went(lines: &mut [Event], settled: &crate::meditation::rows::Settled) {
+    for line in lines {
+        if let Event::Patched {
+            op: log::PatchOp::Retire,
+            entry,
+            reason,
+            ..
+        } = line
+        {
+            let own = settled.patches.iter().find(|made| {
+                made.call.is_none()
+                    && matches!(&made.patch, Patch::Retire { target, .. } if target.as_str() == entry.id)
+            });
+            if let Some(made) = own {
+                reason.clone_from(&made.said);
+            }
+        }
+    }
 }
 
 /// How a fork's call ended, its line logged ([`fork_call_ended`]).
@@ -37250,14 +37262,15 @@ pub(in crate::drive) mod tests {
 
     /// The step's change is written to working memory as it stands when the
     /// step settles, part by part. Here the operator edited the plan before
-    /// the step, and edits line 1 while its second round is out: the step's
-    /// drop of that line and its plan, written twice, change entries only
-    /// the operator changes (#150), so neither is taken -- each is offered
-    /// to the operator on a `patch.refused` line and named on the step's
-    /// `fork.settled` -- and the line it kept is written, `value`. Each
-    /// round is told what will not be taken, as working memory stands then;
-    /// each call's `capture` line names only what it wrote, and why for
-    /// what it did not.
+    /// the step, and edits line 1 while its second round is out: each plan
+    /// the step wrote would change an entry only the operator changes
+    /// (#150), so its round does not take it, and the drop of that line its
+    /// first round took now would too, so the step refuses it as it
+    /// settles. Each is offered to the operator on a `patch.refused` line
+    /// and named on the step's `fork.settled`, and the line it kept is
+    /// written, `value`. Each round is told what it did not take; each
+    /// call's `capture` line names only what it wrote, and why for what was
+    /// not taken.
     #[test]
     #[allow(clippy::too_many_lines)] // one step, then each thing it left
     fn a_step_writes_its_change_as_working_memory_stands_when_it_settles() {
@@ -37322,7 +37335,7 @@ pub(in crate::drive) mod tests {
                     "revise_record".to_owned(),
                     "recorded".to_owned(),
                     vec!["row-00000002".to_owned()],
-                    Some(USERS_LINE.to_owned())
+                    Some(format!("{USERS_PLAN}; {USERS_LINE}"))
                 ),
                 (
                     "revise_record".to_owned(),
@@ -37341,8 +37354,9 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             step_passed_over(&log, fork),
             [
-                ("guarded".to_owned(), "drop 1".to_owned()),
+                ("guarded".to_owned(), "plan A".to_owned()),
                 ("guarded".to_owned(), "plan B".to_owned()),
+                ("guarded".to_owned(), "drop 1".to_owned()),
             ]
         );
         let live = live_entries(&session);
@@ -37378,8 +37392,9 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             refused,
             [
-                (log::PatchOp::Retire, (*row).to_owned()),
                 (log::PatchOp::Supersede, (*plan).to_owned()),
+                (log::PatchOp::Supersede, (*plan).to_owned()),
+                (log::PatchOp::Retire, (*row).to_owned()),
             ]
         );
         let written: Vec<(log::PatchOp, String)> = log
@@ -37560,10 +37575,10 @@ pub(in crate::drive) mod tests {
 
     /// A line kept in the words of a live row -- here one the operator
     /// wrote while the step's second round was out -- is that row: nothing
-    /// is written for it, and its call's `capture` line says `deduped`,
-    /// naming the row.
+    /// is written for it, and its call's `capture` line says `judged`, its
+    /// why naming the row.
     #[test]
-    fn a_line_in_the_words_of_a_live_row_is_logged_deduped() {
+    fn a_line_in_the_words_of_a_live_row_is_logged_with_the_row() {
         let tree = scratch("record-line-deduped");
         let gate = Gate::new();
         let session = rebuilding_over(
@@ -37604,8 +37619,8 @@ pub(in crate::drive) mod tests {
             [
                 (
                     "revise_record".to_owned(),
-                    "deduped".to_owned(),
-                    vec![row.clone()],
+                    "judged".to_owned(),
+                    Vec::new(),
                     Some(format!("line 2 folded into `{row}`, which holds its words"))
                 ),
                 (
@@ -37679,6 +37694,309 @@ pub(in crate::drive) mod tests {
             )
         );
         assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A meditation over `entries`, its step playing `rounds` after a first
+    /// turn: the session, once the meditation is logged, its log and the
+    /// step's fork.
+    fn stepped(
+        tree: &Path,
+        entries: &[(String, String)],
+        rounds: Vec<Vec<Step>>,
+    ) -> (Session<Canned>, Vec<Logged>, u64) {
+        let mut acts = vec![deltas(&["the cache is in src/cache.rs"])];
+        acts.extend(rounds);
+        let session = rebuilding_over(tree, entries, acts);
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        (session, log, fork)
+    }
+
+    /// The live entries of `session` whose ids start `prefix`: id and
+    /// content.
+    fn live_under<S: Streaming>(session: &Session<S>, prefix: &str) -> Vec<(String, String)> {
+        live_entries(session)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with(prefix))
+            .collect()
+    }
+
+    /// Twelve rows, `fact 1` to `fact 12`, as working memory holds them.
+    fn twelve_rows() -> Vec<(String, String)> {
+        (1..=12)
+            .map(|n| {
+                (
+                    format!("row-{n:08}"),
+                    format!("found = fact {n}\nsee = none\nthen = none"),
+                )
+            })
+            .collect()
+    }
+
+    /// A plan a later round does not take leaves the plan an earlier round
+    /// was told it wrote: it is written, and the later call is refused.
+    #[test]
+    fn a_plan_not_taken_leaves_the_plan_an_earlier_round_wrote() {
+        const WHY: &str = "the plan says what another part of the record already says";
+        let tree = scratch("record-plan-stands");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[("a-note".to_owned(), "run the tests".to_owned())],
+            vec![
+                vec![revising("rev-1", r#"{"plan":["plan A"]}"#)],
+                vec![revising("rev-2", r#"{"plan":["run the tests"]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Done: wrote the plan.".to_owned(),
+                format!("Not taken: {WHY}.")
+            ]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000001".to_owned(), "plan A".to_owned())]
+        );
+        let came_to: Vec<(String, Vec<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, entries, _)| (outcome, entries))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("recorded".to_owned(), vec!["plan-00000001".to_owned()]),
+                ("refused".to_owned(), Vec::new()),
+                ("judged".to_owned(), Vec::new()),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan its round did not take is never written, though a later call
+    /// drops the line whose words it said: the later drop is written alone.
+    #[test]
+    fn a_plan_its_round_did_not_take_stays_untaken_after_a_later_drop() {
+        let tree = scratch("record-plan-untaken");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = x\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"plan":["found = x","see = none","then = none"]}"#,
+                )],
+                vec![revising("rev-2", r#"{"drop":[1]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Not taken: the plan says what line 1 says.",
+                "Done: dropped line 1."
+            ]
+        );
+        assert_eq!(live_under(&session, "plan-"), []);
+        assert_eq!(live_under(&session, "row-"), []);
+        let came_to: Vec<(String, Vec<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, entries, _)| (outcome, entries))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("refused".to_owned(), Vec::new()),
+                ("recorded".to_owned(), vec!["row-00000001".to_owned()]),
+                ("judged".to_owned(), Vec::new()),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line its round did not take -- in the words of a note -- takes no
+    /// room on the record: no line leaves it for the twelve-line bound. The
+    /// round names the line by its words, since it gave it no number.
+    #[test]
+    fn a_line_its_round_did_not_take_takes_no_room_on_the_record() {
+        const WHY: &str = "the line “fact 13” says what another part of the record already says";
+        let tree = scratch("record-line-untaken");
+        let mut entries = twelve_rows();
+        entries.push((
+            "a-note".to_owned(),
+            "found = fact 13\nsee = none\nthen = none".to_owned(),
+        ));
+        let (session, log, fork) = stepped(
+            &tree,
+            &entries,
+            vec![
+                vec![revising("rev-1", r#"{"keep":[{"found":"fact 13"}]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), [format!("Not taken: {WHY}.")]);
+        assert_eq!(live_under(&session, "row-").len(), 12);
+        let captured = captured_of(&log, fork);
+        assert_eq!(captured[0].1, "refused");
+        assert!(
+            captured[0]
+                .3
+                .as_deref()
+                .is_some_and(|why| why.starts_with(&format!(
+                    "{WHY} (working memory would fold it into `a-note`"
+                ))),
+            "{captured:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call's `capture` line says `recorded` when the step wrote a part of
+    /// it as it settled, `refused` when its round took none of it, and
+    /// `judged` otherwise: here a call whose one taken line a later call
+    /// dropped, though another of its parts was not taken.
+    #[test]
+    fn a_calls_capture_line_follows_one_rule() {
+        let tree = scratch("record-capture-rule");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"drop":[9],"keep":[{"found":"two"}]}"#,
+                )],
+                vec![revising("rev-2", r#"{"drop":[2,1]}"#)],
+                vec![revising("rev-3", r#"{"drop":[7]}"#), confirming(1, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Kept line 2. Not taken: there is no line 9.",
+                "Done: dropped lines 2 and 1.",
+            ]
+        );
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    Some("there is no line 9".to_owned())
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "recorded".to_owned(),
+                    vec!["row-00000001".to_owned()],
+                    None
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "refused".to_owned(),
+                    Vec::new(),
+                    Some("there is no line 7".to_owned())
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A row the bound takes off the record as the step settles -- here
+    /// since the operator edited, while the step's second round was out,
+    /// the line its first round was told left the record -- is the step's
+    /// own: no call's `capture` line names it, and its `patch` line says
+    /// why it went.
+    #[test]
+    fn a_row_the_bound_retires_as_the_step_settles_is_the_steps_own() {
+        let tree = scratch("record-bound-own");
+        let gate = Gate::new();
+        let mut acts = vec![deltas(&["the cache is in src/cache.rs"])];
+        acts.extend([
+            vec![revising(
+                "rev-1",
+                r#"{"keep":[{"found":"fact 2","see":"none","then":"none"},{"found":"fact 13"}]}"#,
+            )],
+            vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
+        ]);
+        let session = rebuilding_over(&tree, &twelve_rows(), acts);
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry(
+                "row-00000001",
+                "found = fact 1, as the user has it\nsee = none\nthen = none",
+            )
+            .expect("the operator's edit of the line");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(
+            told(&session),
+            ["Done: kept line 13. Line 1 left the record, which holds twelve lines."]
+        );
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "recorded".to_owned(),
+                vec!["row-00000013".to_owned()],
+                None
+            )
+        );
+        let patched: Vec<(log::PatchOp, String, Option<String>)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Patched {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    reason,
+                    ..
+                } if *of == fork => Some((*op, entry.id.clone(), reason.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            patched,
+            [
+                (log::PatchOp::Add, "row-00000013".to_owned(), None),
+                (
+                    log::PatchOp::Retire,
+                    "row-00000003".to_owned(),
+                    Some("left the record, which holds twelve lines".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(live_under(&session, "row-").len(), 11);
         reads_whole(&session);
         tidy(&[&tree]);
     }
