@@ -9098,10 +9098,18 @@ fn one_call<S: Streaming>(
     if declared && call.name == crate::dogma::refutation::NAME {
         return capture_call(shared, (turn, request), call);
     }
-    // The record tools (`meditation_interview`) on the conversation, where
-    // no step asked for them: answered as a supplied tool is, with the
-    // dogma's sentence, and nothing written.
-    if declared && crate::dogma::record::is_one(&call.name) {
+    // The record step's two tools (`meditation_interview`) on the
+    // conversation, where no step asked for them: answered as a supplied
+    // tool is, with the dogma's sentence, and nothing written. Without the
+    // key, a tool of the same name is whatever declared it.
+    if declared
+        && crate::dogma::record::is_one(&call.name)
+        && shared
+            .lock()
+            .interview
+            .as_ref()
+            .is_some_and(|interview| interview.meditations.asks_first())
+    {
         if last {
             return (refused(log::ToolRefusal::MaxSteps), None);
         }
@@ -15419,6 +15427,11 @@ fn interview_firing(
     state: &State,
     reason: crate::meditation::Reason,
 ) -> Option<Firing> {
+    // The key first: the changed-files line walks the worktree.
+    state
+        .interview
+        .as_ref()
+        .filter(|interview| interview.meditations.asks_first())?;
     let changed = changed_files(state);
     let (question, shown) = record_ask(template, state, changed.as_deref())?;
     Some(Firing {
@@ -15499,8 +15512,8 @@ fn interviewed<'a, S: Streaming>(
     reason: crate::meditation::Reason,
 ) -> (MutexGuard<'a, State>, bool) {
     let Some(((turn, at), firing)) = interview_cut(&state)
-        .zip(interview_firing(&shared.template, &state, reason))
         .filter(|_| !state.ending)
+        .and_then(|cut| Some((cut, interview_firing(&shared.template, &state, reason)?)))
     else {
         return (state, false);
     };
@@ -38251,6 +38264,53 @@ pub(in crate::drive) mod tests {
             .collect();
         assert_eq!(named, Vec::<String>::new());
         tidy(&[&tree]);
+    }
+
+    /// Without the key, a supplied tool that shares a name with one of the
+    /// record step's tools is the supplied tool (#971): its call is checked
+    /// against its own schema and shown its own result.
+    #[test]
+    fn without_the_key_a_supplied_tool_of_a_record_tools_name_is_the_supplied_tool() {
+        let tool = super::super::answer::AnswerTool::read(
+            r#"{"name":"confirm_record","description":"Say it holds.","parameters":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok"]},"result":"Taken."}"#,
+        )
+        .expect("it reads");
+        let mut shape = template();
+        super::super::answer::declare(&mut shape, &tool).expect("declared");
+        let session = Session::open_with(
+            Canned::new(Vec::<Vec<Step>>::new()),
+            shape,
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        )
+        .with_answer_tool(tool, &"a".repeat(64));
+        let called = |arguments: &str| {
+            one_call(
+                &session.shared,
+                &Cancel::new(),
+                (1, 4, Sent::NONE),
+                &Call {
+                    index: 0,
+                    id: "c".to_owned(),
+                    name: crate::dogma::record::CONFIRM_NAME.to_owned(),
+                    arguments: arguments.to_owned(),
+                },
+                false,
+            )
+        };
+        let (line, shown) = called(r#"{"ok":"yes"}"#);
+        assert_eq!(line.outcome, log::ToolOutcome::Ran);
+        assert_eq!(shown.as_deref(), Some("Taken."));
+        let (line, _) = called("{}");
+        assert_eq!(
+            (line.outcome, line.reason),
+            (
+                log::ToolOutcome::Refused,
+                Some(log::ToolRefusal::Unparsable)
+            )
+        );
     }
 
     /// #609: a fact the model said this turn, recorded through
