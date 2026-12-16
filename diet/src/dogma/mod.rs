@@ -223,7 +223,11 @@ pub mod vocabulary;
 ///   leave: the prose interview of dogma 22, which the record step of dogma
 ///   23 replaced, and which nothing asks now. No template and no set still
 ///   pinned changed.
-pub const VERSION: u32 = 24;
+/// * 25, 2026-12-15: `record/revise_record` says what the step does with
+///   the lines it keeps: "The record holds twelve lines, and past that the
+///   oldest leave it." Its `keep` no longer says at most five lines, which
+///   nothing held a call to. No template and no other definition changed.
+pub const VERSION: u32 = 25;
 
 /// The digest of `diet/dogma/MANIFEST.tsv` that [`VERSION`] was declared
 /// against.
@@ -233,7 +237,7 @@ pub const VERSION: u32 = 24;
 /// that recomputes it fails until both lines are edited together. Without it
 /// the manifest could be regenerated after an edit and the version left at
 /// what it was, which is a bump that never happened.
-pub const MANIFEST_DIGEST: &str = "d5b7b970228f3edb";
+pub const MANIFEST_DIGEST: &str = "481ef688f84fa7ee";
 
 /// The per-model operating points, as TOML text, exactly as pinned.
 ///

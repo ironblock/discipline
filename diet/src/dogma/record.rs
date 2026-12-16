@@ -110,9 +110,9 @@ mod tests {
     }
 
     /// They read: `revise_record` first, its three parts each optional --
-    /// at most five lines kept, each a `found`, a `see` and a `then`; the
-    /// numbers dropped; at most twelve lines of plan -- and `confirm_record`
-    /// with no parameter.
+    /// lines kept, each a `found`, a `see` and a `then`, as many as the call
+    /// writes; the numbers dropped; at most twelve lines of plan -- and
+    /// `confirm_record` with no parameter.
     #[test]
     fn the_definitions_read() {
         use crate::formats::record::json::Value;
@@ -136,7 +136,7 @@ mod tests {
         let keys: Vec<&str> = properties.keys().map(String::as_str).collect();
         assert_eq!(keys, ["drop", "keep", "plan"]);
         let keep = object(&properties["keep"]);
-        assert_eq!(keep.get("maxItems"), Some(&Value::Integer(5)));
+        assert_eq!(keep.get("maxItems"), None);
         let line = object(keep.get("items").expect("a kept line's shape"));
         let fields = object(line.get("properties").expect("its fields"));
         let fields: Vec<&str> = fields.keys().map(String::as_str).collect();
