@@ -17,8 +17,9 @@ approval_policy = "approvals are off: every command runs without a gate decision
 
 meditation_interview = "on"
 # A fork's output cap is the session's where that is under 8,192, so the
-# window's line is 37,615 less the 33,000 native reserve, the step's ask with
-# its record, and 512.
+# window's line is 37,615 less 13,000 (the 33,000 native reserve less the
+# 20,000 of a native summary's output, which nothing here writes), the
+# step's ask with its record, and two rounds' caps of 512.
 max_output_tokens = 512
 
 [limits]

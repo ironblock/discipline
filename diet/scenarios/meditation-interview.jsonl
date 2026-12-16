@@ -1,11 +1,11 @@
 {"scenario":"meditation-interview","regimen":"meditation-interview.toml","head":"../drive/heads/floor.md"}
 {"reply":{"when":"Build the parser","text":"The lexer first.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo the lexer splits on whitespace\"}"}],"prompt_tokens":1200}}
-{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":4200}}
+{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":24000}}
 {"reply":{"when":"If nothing is missing, call confirm_record at once.","text":"","calls":[{"id":"rev-1","name":"revise_record","arguments":"{\"keep\":[{\"found\":\"the lexer splits on whitespace, and nothing else\",\"see\":\"echo the lexer splits on whitespace\",\"then\":\"keep the token type a plain string\"},{\"found\":\"the parser reads one token ahead\",\"see\":\"none\",\"then\":\"write the printer against one token of lookahead\"}],\"plan\":[\"- tokens are plain strings\",\"1. write the printer\",\"2. print a sample\"]}"}]}}
 {"reply":{"when":"Done: kept lines 1 and 2; wrote the plan.","text":"","calls":[{"id":"con-1","name":"confirm_record","arguments":"{}"}]}}
 {"reply":{"when":"the parser reads one token ahead","text":"The parser is built.","prompt_tokens":1500}}
 {"reply":{"when":"1. found = the lexer splits on whitespace, and nothing else","text":"","calls":[{"id":"rev-2","name":"revise_record","arguments":"{\"drop\":[1],\"keep\":[{\"found\":\"the printer writes one node a line\",\"see\":\"none\",\"then\":\"print a sample with it\"}],\"plan\":[\"- tokens are plain strings\",\"- one node a line\",\"1. print a sample\"]}"},{"id":"con-2","name":"confirm_record","arguments":"{}"}]}}
-{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":4300}}
+{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":24300}}
 {"reply":{"when":"1. found = the parser reads one token ahead","text":"","calls":[{"id":"con-3","name":"confirm_record","arguments":"{}"}]}}
 {"reply":{"when":"And the docs","text":"Documented."}}
 {"step":"ask","text":"Build the parser, one piece per step."}
