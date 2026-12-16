@@ -1932,7 +1932,8 @@ pub fn interview_skip_self_recorded(regimen: &Regimen) -> bool {
 
 /// `shape`'s tools with self-capture's after them, when `interview` has it
 /// on (#609): declared from the first request and never changed. With it off
-/// `shape` is left exactly as it was.
+/// `shape` is left exactly as it was. So are the phase tool, the refutation
+/// tool and the record tools, each where its lever is on.
 ///
 /// # Panics
 ///
@@ -1955,6 +1956,15 @@ pub fn declare_self_capture(shape: &mut RequestShape, interview: Option<&Intervi
         let tool = crate::dogma::refutation::definition();
         shape.tools.retain(|declared| declared.name != tool.name);
         shape.tools.push(tool);
+    }
+    // The record tools, wherever a meditation asks its record step first
+    // (`meditation_interview`): declared from the first request too, so
+    // each request of the step carries the conversation's own tools.
+    if interview.is_some_and(|interview| interview.meditations.asks_first()) {
+        for tool in crate::dogma::record::definitions() {
+            shape.tools.retain(|declared| declared.name != tool.name);
+            shape.tools.push(tool);
+        }
     }
 }
 
@@ -9118,6 +9128,22 @@ fn one_call<S: Streaming>(
     // refutations are written as a fork's are, pointing at this step.
     if declared && call.name == crate::dogma::refutation::NAME {
         return capture_call(shared, (turn, request), call);
+    }
+    // The record tools (`meditation_interview`) on the conversation, where
+    // no step asked for them: answered as a supplied tool is, with the
+    // dogma's sentence, and nothing written.
+    if declared && crate::dogma::record::is_one(&call.name) {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        return (
+            ToolLine::of(request, turn, call, log::ToolOutcome::Ran),
+            Some(
+                crate::dogma::Template::MeditationRecordUnasked
+                    .text()
+                    .to_owned(),
+            ),
+        );
     }
     // Self-capture (#609): the contract's tools write working memory and
     // nothing else, so no gate, no confinement and no approval decide them.
@@ -37151,6 +37177,104 @@ pub(in crate::drive) mod tests {
         let names: Vec<&str> = on.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["bash", "update_record", "resolve_entry",]);
         assert_eq!(on.tools[0], before.tools[0]);
+    }
+
+    /// The record tools are declared from the first request wherever a
+    /// meditation asks its record step first, after every other tool, and
+    /// not with the key off nor under a native summary, which asks no step.
+    /// A call to one on the conversation, where no step asked for it, is
+    /// answered as run with the dogma's sentence, and writes nothing; the
+    /// log's heads, those tools in them, are rebuilt and verified.
+    #[test]
+    fn the_record_tools_are_declared_under_the_key_and_do_nothing_on_the_conversation() {
+        let mut interview = interviewing(&[]);
+        let mut off = looping();
+        declare_self_capture(&mut off, Some(&interview));
+        assert_eq!(off.tools, looping().tools);
+        interview.meditations.interview = true;
+        interview.meditations.carry = log::MeditationCarry::NativeSummary;
+        let mut native = looping();
+        declare_self_capture(&mut native, Some(&interview));
+        assert_eq!(native.tools, looping().tools);
+        interview.meditations.carry = log::MeditationCarry::Render;
+        let mut shape = looping();
+        declare_self_capture(&mut shape, Some(&interview));
+        let declared: Vec<&str> = shape.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(declared, ["bash", "revise_record", "confirm_record"]);
+        assert_eq!(shape.tools[1..], crate::dogma::record::definitions()[..]);
+        let tree = scratch("record-tools-unasked");
+        let session = Session::open_with(
+            Canned::new([
+                vec![Step::call(
+                    0,
+                    "call-1",
+                    crate::dogma::record::REVISE_NAME,
+                    r#"{"keep":[{"found":"the port is 8080","see":"none","then":"use it"}]}"#,
+                )],
+                deltas(&["done"]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &[],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        );
+        session.ask("which port?", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let sentence = crate::dogma::Template::MeditationRecordUnasked.text();
+        let called: Vec<(String, log::ToolOutcome, Option<String>)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ToolCalled(line) => {
+                    Some((line.name.clone(), line.outcome, line.shown.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            called,
+            [(
+                "revise_record".to_owned(),
+                log::ToolOutcome::Ran,
+                Some(sentence.to_owned())
+            )]
+        );
+        assert!(
+            !log.iter().any(|logged| matches!(
+                logged.event,
+                Event::Captured { .. } | Event::Patched { .. }
+            )),
+            "{log:#?}"
+        );
+        assert!(live_entries(&session).is_empty());
+        let sent = session.shared.transport.sent();
+        assert_eq!(
+            sent[1]
+                .messages
+                .last()
+                .map(|message| message.content.as_str()),
+            Some(sentence)
+        );
+        assert!(sent.iter().all(|shape| shape.tool_choice.is_none()));
+        reads_whole(&session);
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let projected =
+            crate::drive::projection::project(&lines, &regime(), None).expect("projected");
+        let named: Vec<String> = projected
+            .unspellable
+            .iter()
+            .filter(|unspelled| unspelled.kind == "request")
+            .map(|unspelled| unspelled.why.clone())
+            .collect();
+        assert_eq!(named, Vec::<String>::new());
+        tidy(&[&tree]);
     }
 
     /// #609: a fact the model said this turn, recorded through

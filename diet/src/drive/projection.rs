@@ -1214,6 +1214,13 @@ fn tools_of(
                 // The refutation tool (#878), offered whenever the interview
                 // is on: its pinned definition.
                 Ok(crate::dogma::refutation::definition())
+            } else if let Some(tool) = crate::dogma::record::definitions()
+                .into_iter()
+                .find(|tool| tool.name == *name)
+            {
+                // The record tools, offered wherever a meditation asks its
+                // record step first: their pinned definitions.
+                Ok(tool)
             } else if let Some(tool) = super::standard::definitions()
                 .into_iter()
                 .find(|tool| tool.name == *name)
