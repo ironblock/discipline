@@ -1,27 +1,30 @@
 {"scenario":"meditation-interview","regimen":"meditation-interview.toml","head":"../drive/heads/floor.md"}
 {"reply":{"when":"Build the parser","text":"The lexer first.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo the lexer splits on whitespace\"}"}],"prompt_tokens":1200}}
-{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":4200}}
-{"reply":{"when":"If there is nothing new, write NONE.\nThen write PLAN","text":"found = the lexer splits on whitespace, and nothing else\nsee = echo the lexer splits on whitespace\nthen = keep the token type a plain string\n\nfound = the parser reads one token ahead\nsee = none\nthen = write the printer against one token of lookahead\n\nPLAN\n- tokens are plain strings\n1. write the printer\n2. print a sample\n"}}
+{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":24000}}
+{"reply":{"when":"If nothing is missing, call confirm_record at once.","text":"","calls":[{"id":"rev-1","name":"revise_record","arguments":"{\"keep\":[{\"found\":\"the lexer splits on whitespace, and nothing else\",\"see\":\"echo the lexer splits on whitespace\",\"then\":\"keep the token type a plain string\"},{\"found\":\"the parser reads one token ahead\",\"see\":\"none\",\"then\":\"write the printer against one token of lookahead\"}],\"plan\":[\"- tokens are plain strings\",\"1. write the printer\",\"2. print a sample\"]}"}]}}
+{"reply":{"when":"Done: kept lines 1 and 2; wrote the plan.","text":"","calls":[{"id":"con-1","name":"confirm_record","arguments":"{}"}]}}
 {"reply":{"when":"the parser reads one token ahead","text":"The parser is built.","prompt_tokens":1500}}
-{"reply":{"when":"1. found = the lexer splits on whitespace, and nothing else","text":"Since those lines:\n\ndrop 1\n\nfound = the printer writes one node a line\nsee = none\nthen = print a sample with it\n\nPLAN\n- tokens are plain strings\n- one node a line\n1. print a sample\n"}}
-{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":4300}}
-{"reply":{"when":"1. found = the parser reads one token ahead","text":"NONE\n\nPLAN\n- tokens are plain strings\n- one node a line\n1. print a sample\n"}}
+{"reply":{"when":"1. found = the lexer splits on whitespace, and nothing else","text":"","calls":[{"id":"rev-2","name":"revise_record","arguments":"{\"drop\":[1],\"keep\":[{\"found\":\"the printer writes one node a line\",\"see\":\"none\",\"then\":\"print a sample with it\"}],\"plan\":[\"- tokens are plain strings\",\"- one node a line\",\"1. print a sample\"]}"},{"id":"con-2","name":"confirm_record","arguments":"{}"}]}}
+{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":24300}}
+{"reply":{"when":"1. found = the parser reads one token ahead","text":"","calls":[{"id":"con-3","name":"confirm_record","arguments":"{}"}]}}
 {"reply":{"when":"And the docs","text":"Documented."}}
 {"step":"ask","text":"Build the parser, one piece per step."}
 {"step":"declare-meditation"}
 {"step":"ask","text":"Now print a sample."}
 {"step":"ask","text":"And the docs?"}
 {"step":"end"}
-{"expect":"fork","name":"under-the-turn","where":{"lane":"interview","why":"meditation","ask":"meditation_interview","trigger":"meditation:window","timing":"during_turn"}}
+{"expect":"fork","name":"under-the-turn","where":{"lane":"interview","why":"meditation","ask":"meditation_record","trigger":"meditation:window","timing":"during_turn"}}
+{"expect":"capture","where":{"tool":"revise_record","outcome":"recorded"},"after":"under-the-turn"}
+{"expect":"capture","where":{"tool":"confirm_record","outcome":"judged"},"after":"under-the-turn"}
 {"expect":"fork.settled","where":{"outcome":"value"},"after":"under-the-turn"}
 {"expect":"patch","where":{"op":"add","entry~":"found = the parser reads one token ahead\\nsee = none\\nthen = write the printer"},"after":"under-the-turn"}
 {"expect":"meditation","name":"rebuilt-under-the-turn","where":{"reason":"window","turn_steps_kept":"1","turn_steps_compacted":"1","render~":"The lines under <summary> are your own record from a moment ago: the lines and the plan you wrote for yourself at pauses. Nothing has changed since"},"after":"under-the-turn"}
 {"expect":"turn.settled","where":{"turn":"1","reason":"final"},"after":"rebuilt-under-the-turn"}
-{"expect":"fork","name":"declared","where":{"why":"meditation","ask":"meditation_interview_kept","trigger":"meditation:operator"},"after":"rebuilt-under-the-turn"}
+{"expect":"fork","name":"declared","where":{"why":"meditation","ask":"meditation_record","trigger":"meditation:operator"},"after":"rebuilt-under-the-turn"}
 {"expect":"patch","where":{"op":"retire","entry~":"found = the lexer splits on whitespace"},"after":"declared"}
 {"expect":"patch","where":{"op":"supersede","entry~":"one node a line"},"after":"declared"}
 {"expect":"meditation","name":"rebuilt-declared","where":{"reason":"operator","render~":"2. found = the printer writes one node a line"},"after":"declared"}
-{"expect":"fork","name":"on-arrival","where":{"why":"meditation","ask":"meditation_interview_kept","trigger":"meditation:window","timing":"arrival"},"after":"rebuilt-declared"}
+{"expect":"fork","name":"on-arrival","where":{"why":"meditation","ask":"meditation_record","trigger":"meditation:window","timing":"arrival"},"after":"rebuilt-declared"}
 {"expect":"fork.settled","where":{"outcome":"decline"},"after":"on-arrival"}
 {"expect":"meditation","name":"rebuilt-on-arrival","where":{"reason":"window","render~":"what the user said to you, word for word"},"after":"on-arrival"}
 {"expect":"turn.settled","where":{"turn":"3","reason":"final"},"after":"rebuilt-on-arrival"}

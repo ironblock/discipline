@@ -1,0 +1,1 @@
+revise_record and confirm_record work only in a pause that asks for them. Nothing was changed.

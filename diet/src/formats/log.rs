@@ -1040,8 +1040,8 @@ vocabulary! {
     Lane {
         /// The canonical session.
         Trunk => "trunk",
-        /// A fork's single call off the trunk's warm tail, never appended
-        /// to it (v5, #374).
+        /// A fork's call off the trunk's warm tail, never appended to it
+        /// (v5, #374): one, or each round of a meditation's record step.
         Interview => "interview",
         /// A meditation's audit (v7, #504): a fork's call, put the dogma's audit
         /// ask over working memory before the refill.
@@ -1064,7 +1064,7 @@ vocabulary! {
         /// The settled turn's ask was marked a scoping question.
         Scoping => "scoping",
         /// A meditation (v7, #504): its audit, on the `audit` lane; or, on
-        /// the `interview` lane, the interview it asks before it rebuilds
+        /// the `interview` lane, the record step it asks before it rebuilds
         /// the context (`meditation_interview`). Never a regimen's interview
         /// warrant.
         Meditation => "meditation",
@@ -2036,8 +2036,8 @@ pub enum Event {
         /// or `call:<class>:<id>` -- the router's class of the call and its
         /// id. A gap may hold several forks that carry one, each after the
         /// last settled; absent (a log before #564), the gap's only fork.
-        /// A meditation's interview says `meditation:<reason>`, the reason
-        /// of the meditation it is asked before.
+        /// A meditation's record step says `meditation:<reason>`, the
+        /// reason of the meditation it is asked before.
         trigger: Option<String>,
         /// Which ask of its set it sent (v7, #595): the router kind's tag;
         /// a pinned template's name, lower case (#783); or, from v37,
@@ -2083,9 +2083,9 @@ pub enum Event {
         /// The live notes a refutation interview offered, by id (v9, #878):
         /// those most like its trigger's text, in that order; on every
         /// refutation fork, empty when no note was live. Or the rows a
-        /// meditation's interview showed, by id, in the order its ask
-        /// numbered them, which is what a `drop N` in its answer names; on
-        /// every such fork, empty when no row was kept.
+        /// meditation's record step numbered in its record, by id, in that
+        /// order, which is what a drop names; on every such fork, empty when
+        /// no row was kept.
         offered: Option<Vec<String>>,
         /// When the operator posted it, on the line's own clock, never after
         /// its `t` (v46, N4): an operator's fork posted while a turn ran,
@@ -2147,7 +2147,9 @@ pub enum Event {
         /// The tangent it was made under (v7, #22), when one was open.
         tangent: Option<String>,
         /// Why the entry it voided or retired went (v8, #812): a fork's
-        /// `SUPERSEDE: <id> — <reason>`. Only on a `supersede` or a
+        /// `SUPERSEDE: <id> — <reason>`; for a row a meditation's record
+        /// step retired as it settled, past twelve rows, that it left the
+        /// record, which holds twelve lines. Only on a `supersede` or a
         /// `retire`.
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (v9, #878).
@@ -2497,7 +2499,14 @@ pub enum Event {
         outcome: String,
         /// The entries it wrote or ruled on, by id.
         entries: Vec<String>,
-        /// Why, when it was dropped or refused.
+        /// Why, when it was dropped or refused. A meditation's record
+        /// step's `recorded` or `judged` call carries one too where a part
+        /// of it was not taken, saying why, or where the log says more of a
+        /// part: a row the bound took off the record after it, that it
+        /// left the record, or, where another hand took it off before the
+        /// step settled, that it left before then; a line folded into a row
+        /// that holds its words; a drop whose line was off the record
+        /// already.
         why: Option<String>,
         /// The interview fork that made the call (#610), when a fork
         /// answered through the capture tools; absent for the trunk's own.

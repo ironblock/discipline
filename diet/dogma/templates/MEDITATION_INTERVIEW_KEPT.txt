@@ -1,9 +1,0 @@
-Pause before your next step. No tool can run in this reply: answer in text, from what you have already read.
-These are the lines you have kept so far:
-{items}
-First: is there anything you have found out or decided since those lines that so far stands only in your own thinking: not in a file, not in a reply to me, and not in those lines? Write at most five new rows, the ones your later work depends on most first. A row is three lines:
-found = what you found or decided, in one sentence, with the exact names and values
-see = the command that shows it again, or none if no command shows it
-then = what you mean to do about it, in a few words
-If there is nothing new, write NONE. If one of the kept lines is no longer true or no longer needed, write: drop N
-Then write PLAN on a line of its own and, under it, your plan for the work as it stands now where it is not yet in a file: the decisions you have made, with the values you chose where there are values, and then the next steps in order. At most twelve lines, one decision or one step a line.

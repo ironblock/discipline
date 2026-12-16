@@ -54,7 +54,9 @@ levers! {
     /// every trunk request a served session that keeps working memory and knows
     /// its window refills the trunk when the prompt would leave less than the
     /// [`native_reserve`] of the window -- plus, with interview forks on, a
-    /// fork's room (#931), or with [`MEDITATION_INTERVIEW`] on its fork's.
+    /// fork's room (#931), or with [`MEDITATION_INTERVIEW`] on its record
+    /// step's, which writes no native summary and so releases the 20,000 of
+    /// the native reserve that hold one's output.
     pub MEDITATION_WINDOW = "meditation_window";
 
     /// A meditation's audit (#504): `"on"` (or `true`) puts the dogma's pinned audit
@@ -77,23 +79,27 @@ levers! {
     /// ([`Served::audit_concurrency`]).
     pub MEDITATION_AUDIT_CONCURRENCY = "meditation_audit_concurrency";
 
-    /// A meditation's interview: `"on"` (or `true`) has a meditation ask the
-    /// model, before it rebuilds the context, for what so far stands only in
-    /// its own thinking, and keep the answer. Off by default.
+    /// A meditation's record step: `"on"` (or `true`) has a meditation,
+    /// before it rebuilds the context, show the model the record the rebuilt
+    /// context will carry and let it change that record, and keep what it
+    /// wrote. Off by default.
     ///
-    /// The ask is one fork on the conversation as it stands, waited for: the
-    /// dogma's pinned `MEDITATION_INTERVIEW`, or over rows already kept
-    /// `MEDITATION_INTERVIEW_KEPT`. It is sent before a meditation made
-    /// under a turn, at a step's boundary (the window's, or a phase move the
-    /// model accepted); before the window's meditation due at a turn's first
+    /// The step is one fork on the conversation as it stands, waited for:
+    /// the dogma's pinned `MEDITATION_RECORD`, the record in it, answered
+    /// through `revise_record` and `confirm_record` in at most four rounds,
+    /// none of which requires a call: a round with none ends the step. It is
+    /// sent before a meditation made under a
+    /// turn, at a step's boundary (the window's, or a phase move the model
+    /// accepted); before the window's meditation due at a turn's first
     /// request, as the user's message arrives; and before any meditation
     /// made between turns, when the latest turn settled `final` and no
     /// meditation has rebuilt the context since. Not before the meditation
     /// of the retry after an overflow. Once it is asked, the meditation is
-    /// made, whatever the answer did to the window's line. Its answer is
-    /// read by the `rows` format and folded into working memory
-    /// ([`super::rows`]), and the rebuilt context opens with one sentence
-    /// saying whose record it is. With it on, an empty working memory stops
+    /// made, whatever the step did to the window's line. Its calls are read
+    /// with `serde_json` and folded into one change, applied to working
+    /// memory as it stands when the step settles ([`super::rows`]), and the
+    /// rebuilt context opens with one sentence saying whose record it is.
+    /// With it on, an empty working memory stops
     /// no meditation that asks first; one that asks nothing keeps the rule.
     /// It asks nothing under [`MEDITATION_CARRY`] `native_summary`, which
     /// carries no working memory.
@@ -447,8 +453,8 @@ pub struct Served {
     /// Whether a meditation puts the dogma's audit ask to the model before its
     /// refill ([`MEDITATION_AUDIT`], #504).
     pub audit: bool,
-    /// Whether a meditation asks the model, before it rebuilds the context,
-    /// for what stands only in its thinking ([`MEDITATION_INTERVIEW`]).
+    /// Whether a meditation shows the model its record and lets it change
+    /// it, before it rebuilds the context ([`MEDITATION_INTERVIEW`]).
     pub interview: bool,
     /// Whether a meditation sends its refilled trunk once to warm the cache
     /// ([`MEDITATION_WARM`], #504).
@@ -468,9 +474,9 @@ pub struct Served {
 }
 
 impl Served {
-    /// Whether a meditation asks its interview before it rebuilds the
+    /// Whether a meditation asks its record step before it rebuilds the
     /// context ([`MEDITATION_INTERVIEW`]): the key on, and the rebuilt
-    /// context carrying working memory's render, where the answer is kept.
+    /// context carrying working memory's render, where what it writes is kept.
     /// A native summary (#936) carries none of it, so nothing is asked.
     #[must_use]
     pub fn asks_first(&self) -> bool {
