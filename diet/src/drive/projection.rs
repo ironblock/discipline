@@ -661,6 +661,7 @@ fn walk_of<'a>(
         *bash_timeout_ms,
         capture_contract_of(levers.as_ref()),
         library.as_deref(),
+        asks_first_of(levers.as_ref()),
     );
     walk.template_kwargs = kwargs_of(template_kwargs.as_ref());
     walk.model.clone_from(model);
@@ -1172,15 +1173,33 @@ fn capture_contract_of(
         .unwrap_or(crate::dogma::capture::DEFAULT)
 }
 
+/// Whether a session's meditations asked their record step first
+/// (`meditation_interview`), as its `levers` name it: the key on, and the
+/// rebuilt context carrying working memory's render, where the step's two
+/// tools were declared.
+fn asks_first_of(levers: Option<&BTreeMap<String, String>>) -> bool {
+    use crate::meditation::policy::{MEDITATION_CARRY, MEDITATION_INTERVIEW};
+    let lever = |name: &str| {
+        levers
+            .and_then(|levers| levers.get(name))
+            .map(String::as_str)
+    };
+    let render = crate::formats::log::MeditationCarry::Render.tag();
+    lever(MEDITATION_INTERVIEW) == Some("on")
+        && lever(MEDITATION_CARRY).is_none_or(|carry| carry == render)
+}
+
 /// The tools `session.start` names, as the session declared them (#472):
-/// each name to the definition its requests carried. The head's digest is
-/// the check: a definition that differs from what was sent leaves the head
-/// unverified, never wrongly verified.
+/// each name to the definition its requests carried, the record step's two
+/// only where its meditations asked that step first, `record_step`. The
+/// head's digest is the check: a definition that differs from what was sent
+/// leaves the head unverified, never wrongly verified.
 fn tools_of(
     names: &[String],
     bash_timeout_ms: Option<u64>,
     capture_contract: &crate::dogma::capture::CaptureSet,
     phases: Option<&[String]>,
+    record_step: bool,
 ) -> Result<Vec<ToolDefinition>, String> {
     // Background commands (#614) were on exactly when `task_stop` was
     // declared: `bash` then took `is_background`.
@@ -1216,11 +1235,13 @@ fn tools_of(
                 Ok(crate::dogma::refutation::definition())
             } else if let Some(tool) = crate::dogma::record::definitions()
                 .into_iter()
+                .filter(|_| record_step)
                 .find(|tool| tool.name == *name)
             {
                 // `revise_record` and `confirm_record`, offered wherever a
                 // meditation asks its record step first: their pinned
-                // definitions.
+                // definitions. Elsewhere a tool of either name is one the
+                // session was given (`--answer-tool`).
                 Ok(tool)
             } else if let Some(tool) = super::standard::definitions()
                 .into_iter()
@@ -2750,6 +2771,55 @@ mod tests {
         );
     }
 
+    /// The record step's two tools are rebuilt as pinned only where the
+    /// session's meditations asked that step first: `meditation_interview`
+    /// on, the rebuilt context carrying the render. Without the key, a tool
+    /// of either name is one the session was given -- here `confirm_record`,
+    /// as `--answer-tool` supplied it (#971) -- which has no definition here,
+    /// as any supplied tool has none, and is never the pinned one.
+    #[test]
+    fn the_record_tools_are_rebuilt_as_pinned_only_under_the_key() {
+        use crate::dogma::capture::C1;
+        let supplied = super::super::answer::AnswerTool::read(
+            r#"{"name":"confirm_record","description":"Say it holds.","parameters":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok"]},"result":"Taken."}"#,
+        )
+        .expect("it reads");
+        let names = [supplied.definition.name.clone()];
+        let levers = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(lever, word)| ((*lever).to_owned(), (*word).to_owned()))
+                .collect()
+        };
+        let on = levers(&[
+            ("meditation_interview", "on"),
+            ("meditation_carry", "render"),
+        ]);
+        assert!(asks_first_of(Some(&on)));
+        assert_eq!(
+            tools_of(&names, None, &C1, None, asks_first_of(Some(&on))),
+            Ok(crate::dogma::record::definitions().split_off(1))
+        );
+        let off = levers(&[
+            ("meditation_interview", "off"),
+            ("meditation_carry", "render"),
+        ]);
+        let native = levers(&[
+            ("meditation_interview", "on"),
+            ("meditation_carry", "native_summary:summary+paths"),
+        ]);
+        for absent in [None, Some(&off), Some(&native)] {
+            assert!(!asks_first_of(absent), "{absent:?}");
+            assert_eq!(
+                tools_of(&names, None, &C1, None, asks_first_of(absent)),
+                Err(
+                    "the session declared `confirm_record`, a tool with no definition here"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
     /// #609's c2: a session's self-capture tools are rebuilt from the set its
     /// lever names, c1 where it names none, so a c2 session's described
     /// parameters are the ones its requests carried.
@@ -2763,13 +2833,13 @@ mod tests {
         assert_eq!(capture_contract_of(Some(&c2)), &C2);
         let names = ["update_record".to_owned()];
         let rebuilt =
-            tools_of(&names, None, capture_contract_of(Some(&c2)), None).expect("declared");
+            tools_of(&names, None, capture_contract_of(Some(&c2)), None, false).expect("declared");
         let sent = crate::capture::tools::definitions(
             &crate::capture::tools::contract_of(&C2).expect("c2"),
         );
         assert_eq!(rebuilt[0], sent[0]);
         assert_ne!(
-            tools_of(&names, None, &C1, None).expect("declared")[0],
+            tools_of(&names, None, &C1, None, false).expect("declared")[0],
             sent[0],
             "c1's and c2's update_record differ"
         );

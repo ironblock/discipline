@@ -38909,7 +38909,9 @@ pub(in crate::drive) mod tests {
     /// not with the key off nor under a native summary, which asks no step.
     /// A call to one on the conversation, where no step asked for it, is
     /// answered as run with the dogma's sentence, and writes nothing; the
-    /// log's heads, those tools in them, are rebuilt and verified.
+    /// log's heads, those tools in them, are rebuilt and verified, by the
+    /// levers its start names, as serve's does: the key on, carrying the
+    /// render.
     #[test]
     fn the_record_tools_are_declared_under_the_key_and_do_nothing_on_the_conversation() {
         let mut interview = interviewing(&[]);
@@ -38928,7 +38930,11 @@ pub(in crate::drive) mod tests {
         assert_eq!(declared, ["bash", "revise_record", "confirm_record"]);
         assert_eq!(shape.tools[1..], crate::dogma::record::definitions()[..]);
         let tree = scratch("record-tools-unasked");
-        let session = Session::open_with(
+        let levers = BTreeMap::from([
+            ("meditation_interview".to_owned(), "on".to_owned()),
+            ("meditation_carry".to_owned(), "render".to_owned()),
+        ]);
+        let session = Session::open_declaring(
             Canned::new([
                 vec![Step::call(
                     0,
@@ -38947,8 +38953,11 @@ pub(in crate::drive) mod tests {
                 None,
                 Decider::Decline,
             )),
-            None,
-            Some(interview),
+            (
+                None,
+                Some(interview),
+                (None, None, Vec::new(), Some(levers), None, None),
+            ),
         );
         session.ask("which port?", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
