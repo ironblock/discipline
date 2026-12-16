@@ -71,6 +71,10 @@ pub const FIELD_CHARS: usize = 300;
 /// The most characters the plan keeps.
 pub const PLAN_CHARS: usize = 2400;
 
+/// What a round is told of a plan longer than [`PLAN_CHARS`]: that its
+/// entry holds it cut.
+pub const PLAN_CUT: &str = "cut to its first 2,400 characters";
+
 /// The most characters of a kept line's `found` a round is shown where it
 /// names the line by its words ([`the_line`]).
 const QUOTED_CHARS: usize = 60;
@@ -215,9 +219,10 @@ impl Revision {
     /// under `see` and `then` when it says them), whose `drop` is a list of
     /// whole numbers and whose `plan` is a list of text, each part
     /// optional. A plan given as one string is kept whole, as written. A
-    /// plan's lines are counted as the render shows them, at each newline,
-    /// whether it came as a list or as one string: at most
-    /// [`MAX_PLAN_LINES`]. A key it does not name is passed over.
+    /// plan's lines are counted as the render shows them: its text cut to
+    /// [`PLAN_CHARS`], at each newline, whether it came as a list or as one
+    /// string: at most [`MAX_PLAN_LINES`]. A key it does not name is passed
+    /// over.
     ///
     /// # Errors
     ///
@@ -272,8 +277,9 @@ impl Revision {
             ),
         };
         // Counted as the render shows the plan ([`section`]): its text, as
-        // the step writes it, at each newline. The text is kept as written.
-        let lines = plan.join("\n").trim().lines().count();
+        // the step keeps it, cut to [`PLAN_CHARS`], at each newline. The
+        // text is kept as written.
+        let lines = cut(plan.join("\n").trim(), PLAN_CHARS).lines().count();
         if lines > MAX_PLAN_LINES {
             return Err(format!(
                 "its `plan` holds {lines} lines, and a plan holds at most {MAX_PLAN_LINES}"
@@ -390,6 +396,8 @@ pub struct Told {
     pub kept: Vec<i64>,
     /// Whether the plan stands as it wrote it.
     pub planned: bool,
+    /// Whether that plan is cut to [`PLAN_CHARS`], as its entry holds it.
+    pub plan_cut: bool,
     /// The lines the bound took off the record after it, by number,
     /// oldest first.
     pub left: Vec<i64>,
@@ -791,6 +799,7 @@ impl NetChange {
         }
         // Back in the words working memory holds: nothing to write.
         let back = plan(object).is_some_and(|held| same_words(&held.content, &content));
+        folded.plan_cut = said.chars().count() > PLAN_CHARS;
         self.plan = (!back).then(|| Planned {
             content,
             written: said.to_owned(),
@@ -1432,8 +1441,8 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clause, FIELD_CHARS, FOUND_CHARS, MAX_ROWS, NetChange, NotTaken, PLAN_CHARS, Revision,
-        Settled, Told, numbered_marked, rows, standing,
+        Clause, FIELD_CHARS, FOUND_CHARS, MAX_ROWS, NetChange, NotTaken, PLAN_CHARS, PLAN_CUT,
+        Revision, Settled, Told, numbered_marked, rows, standing,
     };
     use crate::meditation::render::{Budget, Marks, OverBudget, render, rendered};
     use crate::object::{EntryId, EntryState, Patch, Provenance, WorkingObject};
@@ -2157,12 +2166,13 @@ mod tests {
         );
     }
 
-    /// A row and a plan are kept to the recorder's lengths.
+    /// A row and a plan are kept to the recorder's lengths, and the round
+    /// is told the plan is cut, in words that name its bound.
     #[test]
     fn a_long_call_is_cut_to_its_bounds() {
         let mut object = object();
         let long = |n: usize| "x".repeat(n);
-        revised(
+        let (told, _) = revised(
             &mut object,
             10,
             &json!({
@@ -2187,6 +2197,11 @@ mod tests {
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.len()),
             Some(PLAN_CHARS)
+        );
+        assert!(told.planned && told.plan_cut, "{told:?}");
+        assert_eq!(
+            PLAN_CUT.replace(',', ""),
+            format!("cut to its first {PLAN_CHARS} characters")
         );
     }
 

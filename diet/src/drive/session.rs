@@ -16897,11 +16897,13 @@ fn revised(
 
 /// What a `revise_record` call of a meditation's record step is shown it
 /// did, its lines named by the numbers the step gives them: the lines its
-/// round dropped, those it kept, that it wrote the plan -- and that the
-/// plan came as one string, `as_text` -- then the lines the bound took off
-/// the record after it; or that it changed nothing. Where its round did
-/// not take a part of it ([`crate::meditation::rows::NotTaken`]), what it
-/// did is said without `Done:`, and each part not taken is said with why.
+/// round dropped, those it kept, that it wrote the plan -- that the plan
+/// came as one string, `as_text`, and that its entry holds it cut to its
+/// first [`crate::meditation::rows::PLAN_CHARS`] characters -- then the
+/// lines the bound took off the record after it; or that it changed
+/// nothing. Where its round did not take a part of it
+/// ([`crate::meditation::rows::NotTaken`]), what it did is said without
+/// `Done:`, and each part not taken is said with why.
 fn revised_shown(
     told: &crate::meditation::rows::Told,
     not_taken: &[crate::meditation::rows::NotTaken],
@@ -16918,6 +16920,9 @@ fn revised_shown(
         let mut wrote = "wrote the plan".to_owned();
         if as_text {
             wrote.push_str(", which came as one string");
+        }
+        if told.plan_cut {
+            wrote = format!("{wrote}, {}", crate::meditation::rows::PLAN_CUT);
         }
         did.push(wrote);
     }
@@ -37858,6 +37863,58 @@ pub(in crate::drive) mod tests {
                     "{WHY} (working memory would fold it into `a-note`"
                 ))),
             "{captured:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan past its bound is cut to it before its lines are counted: one
+    /// whose thirteenth line starts past its 2,400th character is written,
+    /// cut, and its round is told so, whether it came as a list or as one
+    /// string.
+    #[test]
+    fn a_plan_past_its_bound_is_cut_before_its_lines_are_counted() {
+        let tree = scratch("record-plan-cut");
+        let thirteen_lines = |fill: &str| -> Vec<String> {
+            let mut lines: Vec<String> = (1..=12)
+                .map(|n| format!("{n:02}. {}", fill.repeat(196)))
+                .collect();
+            lines.push("13. and then the rest".to_owned());
+            lines
+        };
+        assert!(
+            thirteen_lines("x").join("\n").chars().count() > crate::meditation::rows::PLAN_CHARS
+        );
+        let as_list = serde_json::json!({ "plan": thirteen_lines("x") }).to_string();
+        let as_text = serde_json::json!({ "plan": thirteen_lines("y").join("\n") }).to_string();
+        let (session, log, _) = stepped(
+            &tree,
+            &[],
+            vec![
+                vec![revising("rev-1", &as_list)],
+                vec![revising("rev-2", &as_text)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                "Done: wrote the plan, cut to its first 2,400 characters.",
+                "Done: wrote the plan, which came as one string, cut to its first 2,400 characters.",
+            ]
+        );
+        let plans = live_under(&session, "plan-");
+        assert_eq!(
+            plans
+                .iter()
+                .map(|(_, content)| (
+                    content.chars().count(),
+                    content.lines().count(),
+                    content.starts_with("01. y")
+                ))
+                .collect::<Vec<_>>(),
+            [(crate::meditation::rows::PLAN_CHARS, 12, true)]
         );
         reads_whole(&session);
         tidy(&[&tree]);
