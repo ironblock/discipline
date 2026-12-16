@@ -17012,7 +17012,8 @@ fn step_capture(
 /// working memory as it stands now, part by part
 /// ([`crate::meditation::rows::NetChange::settled`]): a part another hand
 /// changed working memory under since its round refused -- one on an entry
-/// the operator wrote (#150) offered to the operator -- each part a round
+/// the operator wrote (#150) offered to the operator, but for a line the
+/// bound took off, which stays and is not offered -- each part a round
 /// did not take for an entry the operator wrote offered to the operator,
 /// and the rest written as one turn -- `value`, or `decline` when nothing
 /// was written. Then its `fork.settled` line, naming each other tool it
@@ -17024,9 +17025,10 @@ fn step_capture(
 /// in working memory's own where it would not take the part; a line the
 /// bound took off after it that the operator edited since, which stays --
 /// and what the log says of each other part: a row the bound took off the
-/// record after it, a line folded into a row that holds its words, a drop
-/// whose line was off the record already; and its `patch.refused` and `patch`
-/// lines, the `patch` line of a row the bound took off as the step settled,
+/// record after it, or that another hand took off before the step settled;
+/// a line folded into a row that holds its words; a drop whose line was off
+/// the record already; and its `patch.refused` and `patch` lines, the
+/// `patch` line of a row the bound took off as the step settled,
 /// which no round was told of, saying why it went. A stop writes nothing
 /// and logs no call: `cancelled`. A round that failed before any call was
 /// taken: `failed`; every round cut off by its cap: `truncated`; no call to
@@ -38437,6 +38439,136 @@ pub(in crate::drive) mod tests {
                 format!("found = {}\nsee = ls\nthen = {}", filled(900), filled(300))
             )]
         );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line its round was told left the record, which the user edits and
+    /// then takes off the record before the step settles, is named on that
+    /// call's `capture` line: it left the record before the step settled.
+    #[test]
+    fn a_line_the_bound_took_off_that_another_hand_takes_off_is_named() {
+        let tree = scratch("record-bound-gone");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &twelve_rows(),
+            (
+                vec![
+                    vec![revising("rev-1", r#"{"keep":[{"found":"fact 13"}]}"#)],
+                    vec![confirming(0, "con-1")],
+                ],
+                1,
+            ),
+            |session| {
+                session
+                    .edit_entry(
+                        "row-00000001",
+                        "found = fact 1, as the user has it\nsee = none\nthen = none",
+                    )
+                    .expect("the operator's edit of the line");
+                let edit = live_entries(session)
+                    .into_iter()
+                    .find(|(id, _)| id.starts_with("user-"))
+                    .map(|(id, _)| id)
+                    .expect("the operator's line");
+                session.retire_entry(&edit).expect("the operator's retire");
+            },
+        );
+        assert_eq!(
+            told(&session),
+            ["Done: kept line 13. Line 1 left the record, which holds twelve lines."]
+        );
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "recorded".to_owned(),
+                vec!["row-00000013".to_owned()],
+                Some("line 1 left the record before the step settled".to_owned())
+            )
+        );
+        assert!(step_passed_over(&log, fork).is_empty());
+        assert_eq!(live_under(&session, "row-").len(), 12);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call decides its own parts in the order the step settles them,
+    /// its plan before its lines: a line in the words of the plan the same
+    /// call replaces is kept, and written.
+    #[test]
+    fn a_line_in_the_words_of_the_plan_its_own_call_replaces_is_kept() {
+        let tree = scratch("record-own-plan-line");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "plan-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"plan":["the new plan"],"keep":[{"found":"old"}]}"#,
+                )],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(told(&session), ["Done: kept line 1; wrote the plan."]);
+        assert_eq!(
+            live_under(&session, "row-"),
+            [(
+                "row-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned()
+            )]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000002".to_owned(), "the new plan".to_owned())]
+        );
+        assert_eq!(captured_of(&log, fork)[0].1, "recorded");
+        assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call decides its plan against the record after the lines its bound
+    /// takes off: a plan in the words of the line its own bound takes off
+    /// is the step's plan, and written.
+    #[test]
+    fn a_plan_in_the_words_of_a_line_its_own_bound_takes_off_is_written() {
+        let tree = scratch("record-own-bound-plan");
+        let (session, log, fork) = stepped(
+            &tree,
+            &twelve_rows(),
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"keep":[{"found":"fact 13"}],"plan":["found = fact 1\nsee = none\nthen = none"]}"#,
+                )],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Done: kept line 13; wrote the plan. Line 1 left the record, which holds twelve \
+                 lines."
+            ]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [(
+                "plan-00000001".to_owned(),
+                "found = fact 1\nsee = none\nthen = none".to_owned()
+            )]
+        );
+        let rows: Vec<String> = live_under(&session, "row-")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(rows.len(), 12);
+        assert!(!rows.contains(&"row-00000001".to_owned()), "{rows:?}");
+        assert!(step_passed_over(&log, fork).is_empty());
         reads_whole(&session);
         tidy(&[&tree]);
     }
