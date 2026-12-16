@@ -29,7 +29,9 @@
 use std::fmt::Write as _;
 
 use crate::meditation::render::Marks;
-use crate::object::{Entry, EntryId, EntryState, Patch, Provenance, WorkingObject};
+use crate::object::{
+    Applied, Entry, EntryId, EntryState, ObjectError, Patch, Provenance, WorkingObject,
+};
 
 // Rows and the plan are told from every other entry by the prefix of the id
 // they were first written under, and by nothing else: an entry has no kind
@@ -297,15 +299,22 @@ pub struct NetChange {
     /// The step's lines, in number order.
     lines: Vec<StepLine>,
     /// The drops it asks, each by the index of its line and its call, in
-    /// the order asked, a line at most once: the drops of lines the
-    /// operator wrote among them, which stay on the record and are offered
-    /// to the operator when the step settles (#150).
+    /// the order asked: a line once, but a line the operator wrote, which
+    /// stays on the record, once for each call that drops it, each drop
+    /// offered to the operator when the step settles (#150).
     drops: Vec<(usize, usize)>,
     /// The plan the step last wrote, where it is not the plan working
     /// memory holds.
     plan: Option<Planned>,
     /// What its calls asked that never reached the change, and why.
     dismissed: Vec<NotTaken>,
+    /// The last call folded into it, on which the bound names the rows it
+    /// takes off the record as the step settles.
+    last_call: Option<usize>,
+    /// The lines the last call kept or said again, by index, in the order
+    /// it wrote them: as the step settles, the bound counts their rows as
+    /// newer than every other, as that call's fold did.
+    newest: Vec<usize>,
 }
 
 /// One of a record step's lines.
@@ -379,7 +388,7 @@ pub enum Clause {
     Plan,
 }
 
-/// A part of a record step's call that writes nothing, and why.
+/// A part of a record step's call that is not taken, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotTaken {
     /// The call it is a part of.
@@ -391,22 +400,54 @@ pub struct NotTaken {
     pub written: String,
     /// Why, in the words the model is shown.
     pub why: String,
+    /// Why in working memory's own words, where it would not take the
+    /// part: for the log, beside `why`.
+    pub error: Option<String>,
     /// The change the operator-entry guard refused (#150), when it was
     /// that: what is offered to the operator.
     pub guarded: Option<Patch>,
+}
+
+/// A patch a record step's change makes as it settles
+/// ([`NetChange::settled`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// The patch.
+    pub patch: Patch,
+    /// The call whose part made it; for a row the bound took off the
+    /// record as the step settled, the last call.
+    pub call: usize,
+    /// What the log says of it beside its entry, where the bound made it:
+    /// that its line left the record, which holds twelve lines.
+    pub said: Option<String>,
+}
+
+/// A part of a record step's call that writes nothing and is not refused,
+/// and what the log says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Noted {
+    /// The call it is a part of.
+    pub call: usize,
+    /// What the log says of it.
+    pub said: String,
+    /// The live row that holds the words of a line the call kept, when it
+    /// is that: the line is that row, and nothing is written for it.
+    pub into: Option<EntryId>,
 }
 
 /// A record step's change, applied to working memory as it stood when the
 /// step settled ([`NetChange::settled`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settled {
-    /// The patches, in the order they apply, as one turn: each with the
-    /// call whose part made it, none for a row the bound retired as the
-    /// step settled.
-    pub patches: Vec<(Patch, Option<usize>)>,
-    /// Each part that writes nothing: those the step dismissed, in order,
-    /// then those working memory or the operator-entry guard refused.
+    /// The patches, in the order they apply, as one turn.
+    pub patches: Vec<Made>,
+    /// Each part not taken: those the step dismissed, in order, then those
+    /// working memory or the operator-entry guard refused.
     pub not_taken: Vec<NotTaken>,
+    /// Each part that writes nothing and is not refused, in order: a drop
+    /// whose line was off the record already, a line kept whose words a
+    /// live row holds.
+    pub noted: Vec<Noted>,
 }
 
 /// Why a drop names nothing: no line has its number.
@@ -426,6 +467,12 @@ fn users_line(number: i64) -> String {
 
 /// Why a plan is not taken: the plan is the operator's (#150).
 const USERS_PLAN: &str = "the plan is the user's, and only the user changes it";
+
+/// What the log says of `line`, a line or a row, when the bound took it
+/// off the record.
+fn left_the_record(line: &str) -> String {
+    format!("{line} left the record, which holds twelve lines")
+}
 
 /// Whether two texts say the same, whatever the spacing.
 fn same_words(one: &str, other: &str) -> bool {
@@ -449,6 +496,8 @@ impl NetChange {
             drops: Vec::new(),
             plan: None,
             dismissed: Vec::new(),
+            last_call: None,
+            newest: Vec::new(),
         }
     }
 
@@ -501,6 +550,7 @@ impl NetChange {
             clause,
             written,
             why,
+            error: None,
             guarded: None,
         });
     }
@@ -510,10 +560,10 @@ impl NetChange {
     /// tells the model.
     ///
     /// In order: each number dropped takes the line numbered so off the
-    /// record, but for a line the operator wrote, which stays and whose drop
-    /// is offered to the operator when the step settles; a number that
-    /// names no line, or one no longer on the record, is dismissed; a
-    /// number the call named already is that drop again. Each
+    /// record, but for a line the operator wrote, which stays, and whose
+    /// drop, each call's, is offered to the operator when the step settles;
+    /// a number that names no line, or one no longer on the record, is
+    /// dismissed; a number the call named already is that drop again. Each
     /// line kept that says what a line on the record says is that line
     /// said again; any other is the step's next line. The plan, where it
     /// is not the plan as it stands, is the step's plan. Then, with more
@@ -541,16 +591,11 @@ impl NetChange {
                 self.dismiss(call, part, line_gone(number));
                 continue;
             }
+            self.drops.push((at, call));
             if self.users(object, at) {
-                if self.drops.iter().any(|(line, _)| *line == at) {
-                    self.dismiss(call, part, users_line(number));
-                } else {
-                    self.drops.push((at, call));
-                }
                 continue;
             }
             self.lines[at].left = Some(Left::Dropped);
-            self.drops.push((at, call));
             folded.dropped.push(number);
         }
         // The lines this call kept or said again, newest last.
@@ -617,10 +662,12 @@ impl NetChange {
             folded.left.push(Self::number(at));
         }
         folded.left.sort_unstable();
+        self.last_call = Some(call);
+        self.newest = newest;
         folded
     }
 
-    /// What of call `call`'s parts the change would not write, were it
+    /// What of call `call`'s parts the change would not take, were it
     /// applied to `object` as it stands ([`NetChange::settled`]): each part
     /// the step dismissed, then each that working memory or the
     /// operator-entry guard would refuse.
@@ -638,78 +685,278 @@ impl NetChange {
     /// as fork `fork` in turn `turn`. No part depends on another the step
     /// staged: each is made against `object` and the parts made before it.
     ///
-    /// In order: each drop retires the entry that now stands for its line;
-    /// each line the bound took off retires its entry the same way, but
-    /// for one the operator wrote since, which the bound passes over; each
-    /// line kept is added under the next [`ROW_PREFIX`] id; the plan is
-    /// added under the next [`PLAN_PREFIX`] id, superseding the live plan
-    /// when there is one and left alone when it says the same; and, with
-    /// more than [`MAX_ROWS`] rows then live, the oldest retire, the
-    /// operator's passed over. A drop whose line is no longer live writes
-    /// nothing; a drop or a plan that would change an entry the operator
-    /// wrote is refused (#150) and named, with the change, for the
-    /// operator; a patch working memory would refuse is named. The rest
-    /// apply.
+    /// In order: each drop retires the entry that now stands for its line,
+    /// or, where that line is off the record already, writes nothing and is
+    /// noted; each line the bound took off retires its entry the same way,
+    /// but for one the operator wrote since, which the bound passes over;
+    /// each line kept is added under the next [`ROW_PREFIX`] id, but for one
+    /// whose words a live row holds, which is that row, noted, and writes
+    /// nothing; the plan is added under the next [`PLAN_PREFIX`] id,
+    /// superseding the live plan when there is one and left alone when it
+    /// says the same; and, with more than [`MAX_ROWS`] rows then live, the
+    /// oldest retire in the order the last call's fold took lines off in
+    /// ([`NetChange::fold`]): the rows of the lines that call kept or said
+    /// again count as newer than every other, and the operator's are passed
+    /// over. Each row the bound retires is named, with why, on the call
+    /// whose fold took its line off, or, as the step settles, on the last
+    /// call. A drop or a plan that would change an entry the operator wrote
+    /// is refused (#150) and named, with the change, for the operator. A
+    /// part working memory would not take is named, why in plain words and
+    /// in working memory's own: among them a line kept whose words a live
+    /// entry that is not a row holds, and a plan whose words a live entry
+    /// holds, which working memory would fold into that entry, writing no
+    /// row and no plan. The rest apply. A line one call kept and a later
+    /// call dropped is never written, but a line the bound took off the
+    /// record for it stays off, as the rounds were told.
     #[must_use]
-    #[allow(clippy::too_many_lines)] // the drops, the bound, the lines, the plan, then the bound again, in the order they apply
     pub fn settled(&self, object: &WorkingObject, (turn, fork): (u32, u64)) -> Settled {
-        let mut staged = object.clone();
-        let mut settled = Settled {
-            patches: Vec::new(),
-            not_taken: self.dismissed.clone(),
+        let mut settling = Settling {
+            change: self,
+            staged: object.clone(),
+            settled: Settled {
+                patches: Vec::new(),
+                not_taken: self.dismissed.clone(),
+                noted: Vec::new(),
+            },
+            kept_as: Vec::new(),
+            at: (turn, fork, 0),
         };
-        let mut index = 0u32;
-        let mut at = || {
-            let provenance = Provenance {
-                turn,
-                lane: crate::formats::log::Lane::Interview.tag().to_owned(),
-                fork: Some(format!("f/{fork}")),
-                tangent: None,
-                index,
-            };
-            index = index.saturating_add(1);
-            provenance
+        settling.drops();
+        settling.bounded();
+        settling.kept();
+        settling.the_plan();
+        settling.bound();
+        settling.settled
+    }
+}
+
+/// A record step's change as it settles ([`NetChange::settled`]): working
+/// memory as the parts made so far leave it, and what each part came to.
+struct Settling<'a> {
+    /// The change.
+    change: &'a NetChange,
+    /// Working memory, as the parts made so far leave it.
+    staged: WorkingObject,
+    /// What the parts came to so far.
+    settled: Settled,
+    /// The entry each line a call kept is, by the line's index: the row
+    /// written for it, or the live row that holds its words.
+    kept_as: Vec<(usize, EntryId)>,
+    /// The turn and the fork the patches are the interview lane's in, and
+    /// the next patch's index among them.
+    at: (u32, u64, u32),
+}
+
+impl Settling<'_> {
+    /// The next patch's provenance: the interview lane's, in the step's
+    /// turn and fork.
+    fn provenance(&mut self) -> Provenance {
+        let (turn, fork, index) = self.at;
+        self.at.2 = index.saturating_add(1);
+        Provenance {
+            turn,
+            lane: crate::formats::log::Lane::Interview.tag().to_owned(),
+            fork: Some(format!("f/{fork}")),
+            tangent: None,
+            index,
+        }
+    }
+
+    /// The live entry that stands for the line at `at`, as the parts made
+    /// so far leave working memory; for a line a call kept, the row it is.
+    fn entry_of(&self, at: usize) -> Option<&Entry> {
+        match &self.change.lines[at].is {
+            LineIs::Shown(_) => self.change.entry_of(&self.staged, at),
+            LineIs::Kept { .. } => self
+                .kept_as
+                .iter()
+                .find(|(line, _)| *line == at)
+                .and_then(|(_, id)| standing_entry(&self.staged, id)),
+        }
+    }
+
+    /// The number of the line on the record the entry `id` stands for,
+    /// when it stands for one.
+    fn line_of(&self, id: &EntryId) -> Option<i64> {
+        (0..self.change.lines.len())
+            .filter(|&at| self.change.lines[at].left.is_none())
+            .find(|&at| self.entry_of(at).is_some_and(|entry| entry.id == *id))
+            .map(NetChange::number)
+    }
+
+    /// That `part` says what the live entry `held` says, in the words the
+    /// model is shown: by the line's number, where `held` stands for a line
+    /// on the record.
+    fn says_what(&self, part: &str, held: &EntryId) -> String {
+        self.line_of(held).map_or_else(
+            || format!("{part} says what another part of the record already says"),
+            |number| format!("{part} says what line {number} says"),
+        )
+    }
+
+    /// Why working memory would not take part `clause`, `error`, in the
+    /// words the model is shown: plain, a line named by its number on the
+    /// record.
+    fn plainly(&self, clause: Clause, error: &ObjectError) -> String {
+        let part = match clause {
+            Clause::Drop(number) | Clause::Keep(number) => format!("line {number}"),
+            Clause::Plan => "the plan".to_owned(),
         };
-        for &(line, call) in &self.drops {
-            let number = Self::number(line);
-            let part = (Clause::Drop(number), format!("drop {number}"));
-            if let LineIs::Kept { .. } = self.lines[line].is {
+        match (error, clause) {
+            (ObjectError::SupersedeRestates { held, .. }, _) => self.says_what(&part, held),
+            (ObjectError::RestatesInactive { .. }, _) => {
+                format!("{part} says what was taken off the record before")
+            }
+            (ObjectError::EmptyContent(_), _) => format!("{part} says nothing"),
+            (
+                ObjectError::UnknownTarget(_)
+                | ObjectError::TargetNotLive { .. }
+                | ObjectError::AlreadyVoided { .. },
+                Clause::Drop(number),
+            ) => line_gone(number),
+            (
+                ObjectError::UnknownTarget(_)
+                | ObjectError::TargetNotLive { .. }
+                | ObjectError::AlreadyVoided { .. },
+                Clause::Plan,
+            ) => "the plan it would replace is no longer on the record".to_owned(),
+            (_, Clause::Drop(number)) => {
+                format!("line {number} could not be taken off the record")
+            }
+            (_, Clause::Keep(_) | Clause::Plan) => format!("{part} could not be written"),
+        }
+    }
+
+    /// Part `part` of call `call`, not taken, and why: `error`, why in
+    /// working memory's own words, for the log; `guarded`, the change the
+    /// operator-entry guard refused, when it was that.
+    fn refuse(
+        &mut self,
+        call: usize,
+        (clause, written): (Clause, String),
+        why: String,
+        (error, guarded): (Option<String>, Option<Patch>),
+    ) {
+        self.settled.not_taken.push(NotTaken {
+            call,
+            clause,
+            written,
+            why,
+            error,
+            guarded,
+        });
+    }
+
+    /// A part of call `call` that writes nothing and is not refused, and
+    /// what the log says of it: `into`, the live row that holds the words
+    /// of a line it kept, when it is that.
+    fn note(&mut self, call: usize, said: String, into: Option<EntryId>) {
+        self.settled.noted.push(Noted { call, said, into });
+    }
+
+    /// `patch`, part `part` of call `call`, made, and kept where it writes
+    /// working memory; where working memory would fold it into an entry
+    /// that holds its words, neither, since that would only mark the entry;
+    /// where working memory refuses it, not taken, why in plain words. What
+    /// working memory did, or would do, with it; none where it refused it.
+    fn make(&mut self, patch: Patch, (call, part): (usize, (Clause, String))) -> Option<Applied> {
+        let mut made = self.staged.clone();
+        match made.apply(&patch) {
+            Ok(applied @ (Applied::Deduped(_) | Applied::Unchanged(_))) => Some(applied),
+            Ok(applied) => {
+                self.staged = made;
+                self.settled.patches.push(Made {
+                    patch,
+                    call,
+                    said: None,
+                });
+                Some(applied)
+            }
+            Err(error) => {
+                let why = self.plainly(part.0, &error);
+                self.refuse(call, part, why, (Some(error.to_string()), None));
+                None
+            }
+        }
+    }
+
+    /// The entry `target` retired, as call `call`'s patch, and named: the
+    /// bound took `line` off the record. Nothing where working memory would
+    /// not retire it.
+    fn bound_off(&mut self, target: EntryId, call: usize, line: &str) {
+        let patch = Patch::Retire {
+            target,
+            provenance: self.provenance(),
+        };
+        if self.staged.apply(&patch).is_ok() {
+            self.settled.patches.push(Made {
+                patch,
+                call,
+                said: Some(left_the_record(line)),
+            });
+        }
+    }
+
+    /// Each drop: the entry that now stands for its line retired; where
+    /// that line is off the record already, nothing, noted; for a line the
+    /// operator wrote, refused and offered to the operator (#150).
+    fn drops(&mut self) {
+        let change = self.change;
+        for &(line, call) in &change.drops {
+            if let LineIs::Kept { .. } = change.lines[line].is {
                 // A line the step kept and dropped: never written.
                 continue;
             }
-            let Some(target) = self.entry_of(&staged, line).map(|entry| entry.id.clone()) else {
-                settled.refuse(call, part, line_gone(number), None);
+            let number = NetChange::number(line);
+            let Some(target) = self.entry_of(line).map(|entry| entry.id.clone()) else {
+                self.note(
+                    call,
+                    format!("line {number} was off the record already"),
+                    None,
+                );
                 continue;
             };
+            let part = (Clause::Drop(number), format!("drop {number}"));
             let patch = Patch::Retire {
-                target,
-                provenance: at(),
+                target: target.clone(),
+                provenance: self.provenance(),
             };
-            if self.users(&staged, line) {
-                settled.refuse(call, part, users_line(number), Some(patch));
+            if self.staged.by_operator(&target) {
+                self.refuse(call, part, users_line(number), (None, Some(patch)));
                 continue;
             }
-            settled.apply(&mut staged, patch, (call, part));
+            self.make(patch, (call, part));
         }
-        for (line, step_line) in self.lines.iter().enumerate() {
+    }
+
+    /// Each line the bound took off during the step: its entry retired,
+    /// and named; none for one the operator wrote since, which the bound
+    /// passes over, or for one off the record already.
+    fn bounded(&mut self) {
+        let change = self.change;
+        for (line, step_line) in change.lines.iter().enumerate() {
             let Some(Left::Bounded(call)) = step_line.left else {
                 continue;
             };
-            let Some(target) = self.entry_of(&staged, line).map(|entry| entry.id.clone()) else {
+            let Some(target) = self.entry_of(line).map(|entry| entry.id.clone()) else {
                 continue;
             };
-            if staged.by_operator(&target) {
+            if self.staged.by_operator(&target) {
                 continue;
             }
-            let patch = Patch::Retire {
-                target,
-                provenance: at(),
-            };
-            if staged.apply(&patch).is_ok() {
-                settled.patches.push((patch, Some(call)));
-            }
+            let number = NetChange::number(line);
+            self.bound_off(target, call, &format!("line {number}"));
         }
-        for (line, step_line) in self.lines.iter().enumerate() {
+    }
+
+    /// Each line kept, but for one the bound took off: added under the next
+    /// [`ROW_PREFIX`] id. Where a live row holds its words, that row, noted,
+    /// and nothing written; where a live entry that is not a row holds
+    /// them, not taken, since working memory would fold it into that entry
+    /// and write no row.
+    fn kept(&mut self) {
+        let change = self.change;
+        for (line, step_line) in change.lines.iter().enumerate() {
             let LineIs::Kept {
                 content,
                 written,
@@ -721,101 +968,146 @@ impl NetChange {
             if step_line.left.is_some() {
                 continue;
             }
-            let Some(id) = next_id(&staged, ROW_PREFIX) else {
+            let Some(id) = next_id(&self.staged, ROW_PREFIX) else {
                 continue;
             };
+            let number = NetChange::number(line);
+            let part = (Clause::Keep(number), written.clone());
             let patch = Patch::Add {
                 id,
                 content: content.clone(),
-                provenance: at(),
+                provenance: self.provenance(),
             };
-            let part = (Clause::Keep(Self::number(line)), written.clone());
-            settled.apply(&mut staged, patch, (*call, part));
-        }
-        if let Some(planned) = &self.plan {
-            let held = plan(&staged).map(|held| (held.id.clone(), held.content.clone()));
-            let stands = held
-                .as_ref()
-                .is_some_and(|(_, held)| same_words(held, &planned.content));
-            if let (false, Some(id)) = (stands, next_id(&staged, PLAN_PREFIX)) {
-                let part = (Clause::Plan, planned.written.clone());
-                let users = held
-                    .as_ref()
-                    .is_some_and(|(voids, _)| staged.by_operator(voids));
-                let patch = if let Some((voids, _)) = held {
-                    Patch::Supersede {
-                        id,
-                        content: planned.content.clone(),
-                        voids,
-                        provenance: at(),
-                        refuted: None,
+            match self.make(patch, (*call, part.clone())) {
+                Some(Applied::Created(id)) => self.kept_as.push((line, id)),
+                Some(Applied::Deduped(held) | Applied::Unchanged(held)) => {
+                    let row = self
+                        .staged
+                        .entry(&held)
+                        .is_some_and(|entry| is_row(&self.staged, entry));
+                    if row {
+                        self.note(
+                            *call,
+                            format!("line {number} folded into `{held}`, which holds its words"),
+                            Some(held.clone()),
+                        );
+                        self.kept_as.push((line, held));
+                    } else {
+                        let why = self.says_what(&format!("line {number}"), &held);
+                        let error = format!(
+                            "working memory would fold it into `{held}`, which holds its \
+                             words, and write no row"
+                        );
+                        self.refuse(*call, part, why, (Some(error), None));
                     }
-                } else {
-                    Patch::Add {
-                        id,
-                        content: planned.content.clone(),
-                        provenance: at(),
-                    }
-                };
-                if users {
-                    settled.refuse(planned.call, part, USERS_PLAN.to_owned(), Some(patch));
-                } else {
-                    settled.apply(&mut staged, patch, (planned.call, part));
                 }
-            }
-        }
-        for target in past_the_bound(&staged) {
-            let patch = Patch::Retire {
-                target,
-                provenance: at(),
-            };
-            if staged.apply(&patch).is_ok() {
-                settled.patches.push((patch, None));
-            }
-        }
-        settled
-    }
-}
-
-impl Settled {
-    /// `patch`, part `part` of call `call`, applied to `staged` and kept;
-    /// or, where working memory refuses it, named with why, the part named
-    /// in it.
-    fn apply(
-        &mut self,
-        staged: &mut WorkingObject,
-        patch: Patch,
-        (call, part): (usize, (Clause, String)),
-    ) {
-        match staged.apply(&patch) {
-            Ok(_) => self.patches.push((patch, Some(call))),
-            Err(error) => {
-                let why = match part.0 {
-                    Clause::Drop(number) => format!("drop {number} was refused: {error}"),
-                    Clause::Keep(number) => format!("line {number} was refused: {error}"),
-                    Clause::Plan => format!("the plan was refused: {error}"),
-                };
-                self.refuse(call, part, why, None);
+                _ => {}
             }
         }
     }
 
-    /// Part `part` of call `call`, written nothing, and why; `guarded`, the
-    /// change the operator-entry guard refused, when it was that.
-    fn refuse(
-        &mut self,
-        call: usize,
-        (clause, written): (Clause, String),
-        why: String,
-        guarded: Option<Patch>,
-    ) {
-        self.not_taken.push(NotTaken {
-            call,
-            clause,
-            written,
-            why,
-            guarded,
-        });
+    /// The plan the step last wrote, where it does not say what the plan
+    /// as it stands says: under the next [`PLAN_PREFIX`] id, superseding
+    /// the live plan when there is one. Refused, and offered to the
+    /// operator, where the live plan is the operator's (#150); not taken
+    /// where a live entry holds its words, since working memory would fold
+    /// it into that entry and write no plan.
+    fn the_plan(&mut self) {
+        let change = self.change;
+        let Some(planned) = &change.plan else {
+            return;
+        };
+        let held = plan(&self.staged).map(|held| (held.id.clone(), held.content.clone()));
+        if held
+            .as_ref()
+            .is_some_and(|(_, words)| same_words(words, &planned.content))
+        {
+            return;
+        }
+        let Some(id) = next_id(&self.staged, PLAN_PREFIX) else {
+            return;
+        };
+        let part = (Clause::Plan, planned.written.clone());
+        let users = held
+            .as_ref()
+            .is_some_and(|(voids, _)| self.staged.by_operator(voids));
+        let patch = if let Some((voids, _)) = held {
+            Patch::Supersede {
+                id,
+                content: planned.content.clone(),
+                voids,
+                provenance: self.provenance(),
+                refuted: None,
+            }
+        } else {
+            Patch::Add {
+                id,
+                content: planned.content.clone(),
+                provenance: self.provenance(),
+            }
+        };
+        if users {
+            self.refuse(
+                planned.call,
+                part,
+                USERS_PLAN.to_owned(),
+                (None, Some(patch)),
+            );
+            return;
+        }
+        if let Some(Applied::Deduped(held) | Applied::Unchanged(held)) =
+            self.make(patch, (planned.call, part.clone()))
+        {
+            let why = self.says_what("the plan", &held);
+            let error = format!(
+                "working memory would fold it into `{held}`, which holds its words, and write \
+                 no plan"
+            );
+            self.refuse(planned.call, part, why, (Some(error), None));
+        }
+    }
+
+    /// With more than [`MAX_ROWS`] rows live, the oldest retired, and
+    /// named, on the last call folded, in the order its fold took lines off
+    /// in: the rows of the lines it kept or said again newest, in the order
+    /// it wrote them, every other row before them, oldest first; the
+    /// operator's passed over. None where no call was folded.
+    fn bound(&mut self) {
+        let Some(call) = self.change.last_call else {
+            return;
+        };
+        let live: Vec<EntryId> = rows(&self.staged).map(|row| row.id.clone()).collect();
+        let past = live.len().saturating_sub(MAX_ROWS);
+        if past == 0 {
+            return;
+        }
+        let mut placed: Vec<(Option<usize>, usize, EntryId)> = live
+            .into_iter()
+            .enumerate()
+            .map(|(oldest, id)| {
+                let newest = self
+                    .change
+                    .newest
+                    .iter()
+                    .position(|&at| self.entry_of(at).is_some_and(|entry| entry.id == id));
+                (newest, oldest, id)
+            })
+            .collect();
+        // A row the call neither kept nor said again has no place among
+        // the newest, and sorts first.
+        placed.sort_by_key(|(newest, oldest, _)| (*newest, *oldest));
+        let oldest: Vec<EntryId> = placed
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .filter(|id| !self.staged.by_operator(id))
+            .take(past)
+            .collect();
+        for target in oldest {
+            let named = self
+                .line_of(&target)
+                .map_or_else(|| format!("`{target}`"), |number| format!("line {number}"));
+            self.bound_off(target, call, &named);
+        }
     }
 }
 
@@ -860,19 +1152,6 @@ fn lines_of(finding: &Finding) -> String {
         said(&finding.see),
         said(&finding.then)
     )
-}
-
-/// The live rows of `object` past [`MAX_ROWS`], the oldest first: what the
-/// bound retires. A row the operator wrote changes only by the operator
-/// (#150), so the bound passes over it.
-fn past_the_bound(object: &WorkingObject) -> Vec<EntryId> {
-    let live: Vec<&Entry> = rows(object).collect();
-    let past = live.len().saturating_sub(MAX_ROWS);
-    live.into_iter()
-        .filter(|row| !object.by_operator(&row.id))
-        .take(past)
-        .map(|row| row.id.clone())
-        .collect()
 }
 
 /// What the render writes after the working set: the live rows of `object`
@@ -964,7 +1243,7 @@ mod tests {
         let patches: Vec<Patch> = settled
             .patches
             .iter()
-            .map(|(patch, _)| patch.clone())
+            .map(|made| made.patch.clone())
             .collect();
         object
             .apply_turn(&patches)
@@ -1151,11 +1430,16 @@ mod tests {
                 ),
             ]
         );
-        for (patch, call) in &settled.patches {
-            let from = patch.provenance();
+        for made in &settled.patches {
+            let from = made.patch.provenance();
             assert_eq!(
-                (from.turn, from.lane.as_str(), from.fork.as_deref(), *call),
-                (1, "interview", Some("f/42"), Some(0))
+                (
+                    from.turn,
+                    from.lane.as_str(),
+                    from.fork.as_deref(),
+                    made.call
+                ),
+                (1, "interview", Some("f/42"), 0)
             );
         }
         assert_eq!(
@@ -1246,28 +1530,40 @@ mod tests {
         let second = change.fold(&object, &read(&json!({"drop": [3]})), 1);
         assert_eq!(second.dropped, [3]);
         let settled = settled(&mut object, &change, 20);
-        let made: Vec<(&str, Option<usize>)> = settled
+        let made: Vec<(&str, usize)> = settled
             .patches
             .iter()
-            .map(|(patch, call)| match patch {
-                Patch::Add { id, .. } => (id.as_str(), *call),
-                _ => ("", *call),
+            .map(|made| match &made.patch {
+                Patch::Add { id, .. } => (id.as_str(), made.call),
+                _ => ("", made.call),
             })
             .collect();
-        assert_eq!(made, [("row-00000002", Some(0))]);
+        assert_eq!(made, [("row-00000002", 0)]);
         assert_eq!(found(&object), ["found = one", "found = two"]);
     }
 
     /// At most twelve rows are live: past that the oldest leave the record,
-    /// and the call that took them past the bound is told which.
+    /// the call that took them past the bound is told which, and the log
+    /// names each.
     #[test]
     fn past_twelve_rows_the_oldest_retire() {
         let mut object = object();
         let mut told = Vec::new();
+        let mut named = Vec::new();
         for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
-            told.push(revised(&mut object, fork, &five_lines(about)).0.left);
+            let (folded, settled) = revised(&mut object, fork, &five_lines(about));
+            told.push(folded.left);
+            named = settled
+                .patches
+                .into_iter()
+                .filter_map(|made| made.said)
+                .collect();
         }
         assert_eq!(told, [vec![], vec![], vec![1, 2, 3]]);
+        assert_eq!(
+            named,
+            [1, 2, 3].map(|line| format!("line {line} left the record, which holds twelve lines"))
+        );
         let shown = shown(&object);
         assert_eq!(shown.len(), MAX_ROWS);
         assert_eq!(shown[0], "row-00000004");
@@ -1434,12 +1730,14 @@ mod tests {
             .map(|entry| entry.content.as_str())
             .collect();
         assert_eq!(plans, ["plan B"]);
-        let calls: Vec<Option<usize>> = settled.patches.iter().map(|(_, call)| *call).collect();
-        assert_eq!(calls, [Some(0), Some(1)]);
+        let calls: Vec<usize> = settled.patches.iter().map(|made| made.call).collect();
+        assert_eq!(calls, [0, 1]);
     }
 
     /// A drop of a line the operator wrote is not taken, while the step
     /// runs as when it settles: the call is told why, and the line stays.
+    /// Each call that drops it is told so, and each drop is offered to the
+    /// operator.
     #[test]
     fn a_drop_of_the_users_line_is_not_taken() {
         let mut object = object();
@@ -1462,7 +1760,24 @@ mod tests {
                 "line 1 is the user's, and only the user changes it"
             )]
         );
-        settled(&mut object, &change, 20);
+        change.fold(&object, &read(&json!({"drop": [1]})), 1);
+        let users = "line 1 is the user's, and only the user changes it";
+        assert_eq!(
+            why_not(&change.not_taken(&object, 1)),
+            [(1, Clause::Drop(1), users)]
+        );
+        let settled = settled(&mut object, &change, 20);
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(0, Clause::Drop(1), users), (1, Clause::Drop(1), users)]
+        );
+        assert!(
+            settled.not_taken.iter().all(|part| matches!(
+                part.guarded,
+                Some(Patch::Retire { ref target, .. }) if target.as_str() == "user-9"
+            )),
+            "{settled:?}"
+        );
         assert_eq!(found(&object), ["found = one, as the user has it"]);
     }
 
@@ -1656,7 +1971,8 @@ mod tests {
 
     /// A plan working memory would not take -- in the words of a live entry
     /// that is not the plan -- is named as the model wrote it, not as the
-    /// entry the fold made of it: whole, not cut to its bound. Why says so.
+    /// entry the fold made of it: whole, not cut to its bound. Why says so
+    /// in plain words, and working memory's own are kept beside them.
     #[test]
     fn a_refused_plan_is_named_as_written() {
         let mut object = object();
@@ -1680,16 +1996,206 @@ mod tests {
         assert_eq!(settled.not_taken.len(), 1, "{settled:?}");
         let part = &settled.not_taken[0];
         assert_eq!((part.clause, &part.written), (Clause::Plan, &written));
+        assert_eq!(
+            part.why,
+            "the plan says what another part of the record already says"
+        );
         assert!(
-            part.why
-                .starts_with("the plan was refused: entry `plan-00000002` would restate `a-note`"),
-            "{}",
-            part.why
+            part.error.as_deref().is_some_and(
+                |error| error.starts_with("entry `plan-00000002` would restate `a-note`")
+            ),
+            "{part:?}"
         );
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("the first plan")
         );
+    }
+
+    /// A note of `content`, written by self-capture in turn 2.
+    fn a_note(id: &str, content: &str) -> Patch {
+        Patch::Add {
+            id: EntryId::new(id).expect("an id"),
+            content: content.to_owned(),
+            provenance: Provenance {
+                turn: 2,
+                lane: "self-capture".to_owned(),
+                fork: None,
+                tangent: None,
+                index: 0,
+            },
+        }
+    }
+
+    /// A plan in the words of a live entry that is not a plan is not taken,
+    /// since working memory would fold it into that entry and write no
+    /// plan: the call is told why, by the line's number where the entry is
+    /// a line on the record, and nothing is written.
+    #[test]
+    fn a_plan_in_the_words_of_a_live_entry_is_not_taken() {
+        let mut object = object();
+        object
+            .apply(&a_note("a-note", "run the tests"))
+            .expect("a note");
+        let (told, settled) = revised(&mut object, 10, &json!({"plan": ["run the tests"]}));
+        assert!(told.planned);
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(
+                0,
+                Clause::Plan,
+                "the plan says what another part of the record already says"
+            )]
+        );
+        assert!(settled.patches.is_empty(), "{settled:?}");
+        assert_eq!(super::plan(&object), None);
+        assert_eq!(object.aliases().count(), 0);
+        revised(&mut object, 20, &keeping(&["x"]));
+        let (_, settled) = revised(
+            &mut object,
+            30,
+            &json!({"plan": ["found = x", "see = none", "then = none"]}),
+        );
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(0, Clause::Plan, "the plan says what line 1 says")]
+        );
+    }
+
+    /// A line kept in the words of a live row, one the operator wrote while
+    /// the step ran, is that row: nothing is written for it, and it is
+    /// noted, with the row. In the words of a live entry that is not a row,
+    /// it is not taken, since working memory would write no row.
+    #[test]
+    fn a_line_in_the_words_of_a_live_row_is_that_row() {
+        let mut object = object();
+        revised(&mut object, 10, &keeping(&["one", "two"]));
+        let mut change = NetChange::over(&shown(&object));
+        let told = change.fold(&object, &read(&keeping(&["three"])), 0);
+        assert_eq!(told.kept, [3]);
+        object
+            .apply(&edited(
+                "user-9",
+                "found = three\nsee = none\nthen = none",
+                "row-00000001",
+            ))
+            .expect("the operator's edit");
+        let settled = settled(&mut object, &change, 20);
+        assert!(
+            settled.not_taken.is_empty() && settled.patches.is_empty(),
+            "{settled:?}"
+        );
+        assert_eq!(
+            settled.noted,
+            [super::Noted {
+                call: 0,
+                said: "line 3 folded into `user-9`, which holds its words".to_owned(),
+                into: Some(EntryId::new("user-9").expect("an id")),
+            }]
+        );
+        assert_eq!(found(&object), ["found = three", "found = two"]);
+        object
+            .apply(&a_note("a-note", "found = four\nsee = none\nthen = none"))
+            .expect("a note");
+        let (_, settled) = revised(&mut object, 30, &keeping(&["four"]));
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(
+                0,
+                Clause::Keep(3),
+                "line 3 says what another part of the record already says"
+            )]
+        );
+        assert_eq!(found(&object), ["found = three", "found = two"]);
+    }
+
+    /// A drop of a line that left the record by another hand before the
+    /// step settled writes nothing, and is noted, not refused: the line is
+    /// off the record, as the drop asked.
+    #[test]
+    fn a_drop_of_a_line_already_off_the_record_is_noted() {
+        let mut object = object();
+        revised(&mut object, 10, &keeping(&["one", "two"]));
+        let mut change = NetChange::over(&shown(&object));
+        let told = change.fold(&object, &read(&json!({"drop": [2]})), 0);
+        assert_eq!(told.dropped, [2]);
+        object
+            .apply(&Patch::Retire {
+                target: EntryId::new("row-00000002").expect("an id"),
+                provenance: Provenance {
+                    turn: 2,
+                    lane: "audit".to_owned(),
+                    fork: None,
+                    tangent: None,
+                    index: 0,
+                },
+            })
+            .expect("another lane's retire");
+        let settled = settled(&mut object, &change, 20);
+        assert!(
+            settled.not_taken.is_empty() && settled.patches.is_empty(),
+            "{settled:?}"
+        );
+        assert_eq!(
+            settled.noted,
+            [super::Noted {
+                call: 0,
+                said: "line 2 was off the record already".to_owned(),
+                into: None,
+            }]
+        );
+    }
+
+    /// Past twelve rows as the step settles -- here since the operator
+    /// edited the line the call's bound took off, which the bound then
+    /// passes over -- the oldest retire in the order the last call's fold
+    /// took lines off in, a line it said again counting as newer than
+    /// every line it did not, and each is named on that call.
+    #[test]
+    fn the_bound_as_the_step_settles_keeps_the_folds_order_and_names_each_row() {
+        let mut object = object();
+        for (fork, about) in [(10, "a"), (20, "b")] {
+            revised(&mut object, fork, &five_lines(about));
+        }
+        revised(&mut object, 30, &keeping(&["c 1", "c 2"]));
+        let mut change = NetChange::over(&shown(&object));
+        let told = change.fold(
+            &object,
+            &read(&json!({"keep": [{"found": "a 2", "see": "none", "then": "go on"}, {"found": "d 1"}]})),
+            0,
+        );
+        assert_eq!((told.kept, told.left), (vec![13], vec![1]));
+        object
+            .apply(&edited(
+                "user-9",
+                "found = a 1, as the user has it",
+                "row-00000001",
+            ))
+            .expect("the operator's edit");
+        let settled = settled(&mut object, &change, 40);
+        let named: Vec<(usize, Option<&str>)> = settled
+            .patches
+            .iter()
+            .map(|made| (made.call, made.said.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (0, None),
+                (0, Some("line 3 left the record, which holds twelve lines"))
+            ]
+        );
+        let found = found(&object);
+        assert_eq!(found.len(), MAX_ROWS);
+        assert_eq!(
+            found[..3],
+            [
+                "found = a 1, as the user has it",
+                "found = a 2",
+                "found = a 4"
+            ]
+        );
+        assert_eq!(found.last(), Some(&"found = d 1"));
     }
 
     /// The render writes the rows and the plan after the working set, as

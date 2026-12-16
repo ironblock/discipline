@@ -16583,7 +16583,7 @@ enum ForkWork {
     /// One call.
     One(Box<ForkRun>),
     /// A meditation's record step.
-    Step(StepRun),
+    Step(Box<StepRun>),
 }
 
 /// The fork `fired`, run: a meditation's record step when it is one -- its
@@ -16591,7 +16591,7 @@ enum ForkWork {
 fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> ForkWork {
     let shown = interview_shown(&shared.lock().log, fired.fork);
     match shown {
-        Some(shown) => ForkWork::Step(record_step(shared, fired, &shown)),
+        Some(shown) => ForkWork::Step(Box::new(record_step(shared, fired, &shown))),
         None => ForkWork::One(Box::new(stream_fork(shared, fired))),
     }
 }
@@ -16600,7 +16600,7 @@ fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> ForkWork {
 fn settle_run(state: &mut State, fired: &Fired, run: ForkWork) -> log::ForkOutcome {
     match run {
         ForkWork::One(run) => settle_fork(state, fired, *run),
-        ForkWork::Step(run) => settle_step(state, fired, run),
+        ForkWork::Step(run) => settle_step(state, fired, *run),
     }
 }
 
@@ -17011,8 +17011,14 @@ fn step_capture(
 /// working memory would not take named, and the rest written as one turn --
 /// `value`, or `decline` when nothing was written. Then its `fork.settled`
 /// line, naming each other tool it called and each part not taken, as
-/// written; one `capture` line for each call read, `recorded` naming only
-/// the entries its parts wrote, with why for each part not taken; and its
+/// written; one `capture` line for each call read: `recorded` naming only
+/// the entries its parts wrote or retired, `deduped` naming the rows that
+/// hold the words of the lines it kept where it wrote nothing, `refused`
+/// where none of its parts was taken, else `judged`, each with why for each
+/// part not taken -- in plain words, and in working memory's own where it
+/// refused the part -- and what the log says of each other part: a row the
+/// bound took off the record, a line folded into a row that holds its
+/// words, a drop whose line was off the record already; and its
 /// `patch.refused` and `patch` lines. A stop writes nothing and logs no
 /// call: `cancelled`. A round that failed before any call was read:
 /// `failed`; every round cut off by its cap: `truncated`; no call to
@@ -17031,7 +17037,7 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
     let patches: Vec<Patch> = settled
         .patches
         .iter()
-        .map(|(patch, _)| patch.clone())
+        .map(|made| made.patch.clone())
         .chain(
             settled
                 .not_taken
@@ -17073,30 +17079,45 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
     });
     if run.ended != StepEnd::Stopped {
         for (index, read) in run.calls.iter().enumerate() {
-            let made: Vec<Patch> = settled
+            let made: Vec<&crate::meditation::rows::Made> = settled
                 .patches
                 .iter()
-                .filter(|(_, call)| *call == Some(index))
-                .map(|(patch, _)| patch.clone())
+                .filter(|made| written && made.call == index)
                 .collect();
-            let why: Vec<&str> = settled
+            let noted: Vec<&crate::meditation::rows::Noted> = settled
+                .noted
+                .iter()
+                .filter(|noted| noted.call == index)
+                .collect();
+            let not_taken: Vec<String> = settled
                 .not_taken
                 .iter()
                 .filter(|part| part.call == index)
-                .map(|part| part.why.as_str())
+                .map(|part| match &part.error {
+                    Some(error) => format!("{} ({error})", part.why),
+                    None => part.why.clone(),
+                })
+                .collect();
+            let why: Vec<String> = not_taken
+                .iter()
+                .cloned()
+                .chain(noted.iter().map(|noted| noted.said.clone()))
+                .chain(made.iter().filter_map(|made| made.said.clone()))
                 .collect();
             let why = (!why.is_empty()).then(|| why.join("; "));
-            let entries = if written {
-                entries_of(&made)
-            } else {
-                Vec::new()
-            };
+            let patches: Vec<Patch> = made.iter().map(|made| made.patch.clone()).collect();
+            let entries = entries_of(&patches);
+            let into: Vec<String> = noted
+                .iter()
+                .filter_map(|noted| noted.into.as_ref().map(|id| id.as_str().to_owned()))
+                .collect();
             let came_to = match (&read.refused, why) {
                 (Some(refused), _) => ("refused", Vec::new(), Some(refused.clone())),
                 (None, _) if read.call.name == CONFIRM_NAME => ("judged", Vec::new(), None),
                 (None, why) if !entries.is_empty() => ("recorded", entries, why),
-                (None, Some(why)) => ("refused", Vec::new(), Some(why)),
-                (None, None) => ("judged", Vec::new(), None),
+                (None, why) if !into.is_empty() => ("deduped", into, why),
+                (None, why) if !not_taken.is_empty() => ("refused", Vec::new(), why),
+                (None, why) => ("judged", Vec::new(), why),
             };
             state.push(step_capture((read.request, fork), &read.call, came_to));
         }
@@ -37383,7 +37404,8 @@ pub(in crate::drive) mod tests {
 
     /// Each round is told the lines the twelve-line bound took off the
     /// record after its call, and a later drop of one is told it is no
-    /// longer there. A plan given as one string is kept whole, and the
+    /// longer there; the call's `capture` line names each line the bound
+    /// took off, and why. A plan given as one string is kept whole, and the
     /// round says it came so; a call whose plan holds more than twelve
     /// lines is refused whole, saying why.
     #[test]
@@ -37442,7 +37464,19 @@ pub(in crate::drive) mod tests {
                 .iter()
                 .any(|(id, content)| id.starts_with("plan-") && content == "read it, then fix it")
         );
-        let came_to: Vec<(String, String)> = captured_of(&log, fork)
+        let captured = captured_of(&log, fork);
+        assert_eq!(
+            (&captured[0].2, captured[0].3.as_deref()),
+            (
+                &vec![
+                    "row-00000001".to_owned(),
+                    "row-00000013".to_owned(),
+                    "plan-00000001".to_owned()
+                ],
+                Some("line 1 left the record, which holds twelve lines")
+            )
+        );
+        let came_to: Vec<(String, String)> = captured
             .into_iter()
             .map(|(tool, outcome, _, _)| (tool, outcome))
             .collect();
@@ -37459,6 +37493,190 @@ pub(in crate::drive) mod tests {
             step_passed_over(&log, fork),
             [("refused".to_owned(), "drop 1".to_owned())]
         );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan in the words of a live entry that is not a plan -- here a note,
+    /// with no plan yet -- is not taken, since working memory would fold it
+    /// into the note and write no plan: the round is told so in plain
+    /// words, and the log names nothing written, working memory's own
+    /// words beside the plain ones.
+    #[test]
+    fn a_plan_in_the_words_of_a_note_is_not_taken() {
+        const WHY: &str = "the plan says what another part of the record already says";
+        let tree = scratch("record-plan-restates");
+        let session = rebuilding_over(
+            &tree,
+            &[("a-note".to_owned(), "run the tests".to_owned())],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"plan":["run the tests"]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), [format!("Not taken: {WHY}.")]);
+        let captured = captured_of(&log, fork);
+        assert_eq!(
+            (captured[0].1.as_str(), captured[0].2.is_empty()),
+            ("refused", true)
+        );
+        assert!(
+            captured[0]
+                .3
+                .as_deref()
+                .is_some_and(|why| why.starts_with(&format!(
+                    "{WHY} (working memory would fold it into `a-note`"
+                ))),
+            "{captured:?}"
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [("refused".to_owned(), "run the tests".to_owned())]
+        );
+        assert!(
+            !log.iter().any(|logged| matches!(
+                &logged.event,
+                Event::Patched { fork: Some(of), .. } if *of == fork
+            )),
+            "{log:#?}"
+        );
+        assert!(
+            !live_entries(&session)
+                .iter()
+                .any(|(id, _)| id.starts_with("plan-"))
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line kept in the words of a live row -- here one the operator
+    /// wrote while the step's second round was out -- is that row: nothing
+    /// is written for it, and its call's `capture` line says `deduped`,
+    /// naming the row.
+    #[test]
+    fn a_line_in_the_words_of_a_live_row_is_logged_deduped() {
+        let tree = scratch("record-line-deduped");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"keep":[{"found":"two"}]}"#)],
+                vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry("row-00000001", "found = two\nsee = none\nthen = none")
+            .expect("the operator's edit of the line");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), ["Done: kept line 2."]);
+        let live = live_entries(&session);
+        let row = live
+            .iter()
+            .find(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id.clone())
+            .expect("the operator's line");
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "deduped".to_owned(),
+                    vec![row.clone()],
+                    Some(format!("line 2 folded into `{row}`, which holds its words"))
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        assert!(
+            !live.iter().any(|(id, _)| id.starts_with("row-")),
+            "{live:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A drop the round was told it made, of a line another hand took off
+    /// the record before the step settled -- here the operator, who edited
+    /// the line and then retired the edit -- writes nothing, and its call's
+    /// `capture` line says the line was off the record already: not
+    /// refused, and not passed over.
+    #[test]
+    fn a_drop_of_a_line_already_off_the_record_is_not_refused() {
+        let tree = scratch("record-drop-off-already");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"drop":[1]}"#)],
+                vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry(
+                "row-00000001",
+                "found = one, as the user has it\nsee = none\nthen = none",
+            )
+            .expect("the operator's edit of the line");
+        let edit = live_entries(&session)
+            .into_iter()
+            .find(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id)
+            .expect("the operator's line");
+        session.retire_entry(&edit).expect("the operator's retire");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), ["Done: dropped line 1."]);
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "judged".to_owned(),
+                Vec::new(),
+                Some("line 1 was off the record already".to_owned())
+            )
+        );
+        assert!(step_passed_over(&log, fork).is_empty());
         reads_whole(&session);
         tidy(&[&tree]);
     }
