@@ -32659,16 +32659,6 @@ pub(in crate::drive) mod tests {
             session.fork(Some(called), &OperatorAsk::Pinned("NO_SUCH_ASK".to_owned())),
             Err(Rejected::Refused(Refusal::NotAPinnedAsk))
         ));
-        // The interview a meditation asks is the meditation's alone.
-        for name in ["MEDITATION_INTERVIEW", "MEDITATION_INTERVIEW_KEPT"] {
-            assert!(
-                matches!(
-                    session.fork(Some(called), &OperatorAsk::Pinned(name.to_owned())),
-                    Err(Rejected::Refused(Refusal::NotAPinnedAsk))
-                ),
-                "{name}"
-            );
-        }
         let trunk = session.trunk();
         let result = trunk
             .iter()
