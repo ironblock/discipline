@@ -2502,10 +2502,11 @@ pub enum Event {
         /// Why, when it was dropped or refused. A meditation's record
         /// step's `recorded` or `judged` call carries one too where a part
         /// of it was not taken, saying why, or where the log says more of a
-        /// part: a row the bound took off the record after it, or that
-        /// another hand took off before the step settled, a line folded
-        /// into a row that holds its words, a drop whose line was off the
-        /// record already.
+        /// part: a row the bound took off the record after it, that it
+        /// left the record, or, where another hand took it off before the
+        /// step settled, that it left before then; a line folded into a row
+        /// that holds its words; a drop whose line was off the record
+        /// already.
         why: Option<String>,
         /// The interview fork that made the call (#610), when a fork
         /// answered through the capture tools; absent for the trunk's own.

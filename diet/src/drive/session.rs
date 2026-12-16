@@ -17013,8 +17013,11 @@ fn step_capture(
 /// ([`crate::meditation::rows::NetChange::settled`]): a part another hand
 /// changed working memory under since its round refused -- one on an entry
 /// the operator wrote (#150) offered to the operator, but for a line the
-/// bound took off, which stays and is not offered -- each part a round
-/// did not take for an entry the operator wrote offered to the operator,
+/// bound took off that the operator edited, which stays and is not
+/// offered; a drop of a line another hand took off the record, or a line
+/// the bound took off that another hand took off the record, writing
+/// nothing and not refused -- each part a round did not take for an entry
+/// the operator wrote offered to the operator,
 /// and the rest written as one turn -- `value`, or `decline` when nothing
 /// was written. Then its `fork.settled` line, naming each other tool it
 /// called and each part not taken, as written; one `capture` line for each
@@ -17025,9 +17028,10 @@ fn step_capture(
 /// in working memory's own where it would not take the part; a line the
 /// bound took off after it that the operator edited since, which stays --
 /// and what the log says of each other part: a row the bound took off the
-/// record after it, or that another hand took off before the step settled;
-/// a line folded into a row that holds its words; a drop whose line was off
-/// the record already; and its `patch.refused` and `patch` lines, the
+/// record after it, that it left the record, or, where another hand took it
+/// off before the step settled, that it left before then; a line folded
+/// into a row that holds its words; a drop whose line was off the record
+/// already; and its `patch.refused` and `patch` lines, the
 /// `patch` line of a row the bound took off as the step settled,
 /// which no round was told of, saying why it went. A stop writes nothing
 /// and logs no call: `cancelled`. A round that failed before any call was
@@ -38571,6 +38575,48 @@ pub(in crate::drive) mod tests {
         assert!(step_passed_over(&log, fork).is_empty());
         reads_whole(&session);
         tidy(&[&tree]);
+    }
+
+    /// A call decides its plan before its lines: a line in the words of
+    /// the plan the same call writes is not kept, and the plan is written,
+    /// on an empty record and on a full one, where no line leaves the
+    /// record for the line not kept.
+    #[test]
+    fn a_line_in_the_words_of_its_own_calls_plan_is_not_kept() {
+        const CALL: &str =
+            r#"{"keep":[{"found":"a"}],"plan":["found = a\nsee = none\nthen = none"]}"#;
+        for (name, rows) in [
+            ("record-own-plan-words", Vec::new()),
+            ("record-own-plan-words-full", twelve_rows()),
+        ] {
+            let tree = scratch(name);
+            let (session, log, fork) = stepped(
+                &tree,
+                &rows,
+                vec![vec![revising("rev-1", CALL)], vec![confirming(0, "con-1")]],
+            );
+            assert_eq!(
+                told(&session),
+                [
+                    "Wrote the plan. Not taken: the line “a” says what another part of the record \
+                     already says."
+                ]
+            );
+            assert_eq!(
+                live_under(&session, "plan-"),
+                [(
+                    "plan-00000001".to_owned(),
+                    "found = a\nsee = none\nthen = none".to_owned()
+                )]
+            );
+            assert_eq!(live_under(&session, "row-"), rows);
+            assert_eq!(
+                step_passed_over(&log, fork),
+                [("refused".to_owned(), r#"{"found":"a"}"#.to_owned())]
+            );
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
     }
 
     /// Two record steps in one session write a log that reads back, and a

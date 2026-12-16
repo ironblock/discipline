@@ -824,16 +824,20 @@ impl NetChange {
     /// leaves; and again, with only the lines taken, until a pass takes the
     /// lines the pass before it took. A pass takes no line the pass before
     /// it did not. Its new lines are among that pass's, so its bound takes
-    /// no more lines off the record, and it takes the plan only where that
-    /// pass took it. Where both take the plan or neither does, they decide
-    /// each line alike. Where only that pass took the plan, a line on the
-    /// record held the plan's words, so no new line holds them, as it would
-    /// be that line said again: that pass's plan turned away no line this
-    /// pass takes. So each pass but the last takes fewer lines than the one
-    /// before it, and this ends. A line said again is decided
-    /// before the bound, which counts it among the newest: it writes
-    /// nothing, and its line leaves the record only where the bound takes
-    /// it off, as the round is told.
+    /// no more lines off the record. A line is turned away for the words
+    /// of a live entry that is not a row, and the bound takes off rows
+    /// alone, so the two passes decide each line alike but for the words of
+    /// the plan that stands after them: the call's own, an earlier call's,
+    /// or working memory's. Where those words differ, the plan that stands
+    /// after that pass stands only because its bound took off a line on the
+    /// record that held its words -- the call's plan, or an earlier call's
+    /// that another hand's change kept from standing -- and no new line
+    /// holds them, as it would be that line said again: that pass's plan
+    /// turned away no line this pass takes. So each pass but the last takes
+    /// fewer lines than the one before it, and this ends. A line said again
+    /// is decided before the bound, which counts it among the newest: it
+    /// writes nothing, and its line leaves the record only where the bound
+    /// takes it off, as the round is told.
     fn fold_rest(
         &mut self,
         object: &WorkingObject,
