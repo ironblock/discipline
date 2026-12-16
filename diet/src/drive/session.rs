@@ -10632,9 +10632,8 @@ fn audit_line(template: &RequestShape, state: &State) -> Option<u64> {
 ///
 /// A meditation's record step
 /// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) holds a room of its
-/// own: its ask as it stands, the record in it, and two rounds' output --
-/// the first round's, which the second sends back, its reasoning with it,
-/// and the second's. A later round goes only where it fits. The record is
+/// own: its ask as it stands, the record in it, and one round's output. A
+/// later round goes only where it fits. The record is
 /// read as the step reads it, but for the changed-files line, which takes
 /// the worktree's walk: at most twenty entries and a count. And since no
 /// native summary is written under the key, the native part is the native
@@ -10642,7 +10641,10 @@ fn audit_line(template: &RequestShape, state: &State) -> Option<u64> {
 /// ([`crate::meditation::native::OUTPUT_CAP`]): on a window between 33,000
 /// and 220,000 tokens, 13,000, the clamp's margin of 10,000 ([`margin`]) and
 /// 3,000 for the step of the conversation that ends past the line before the
-/// record step is cut from it. With both levers on, the larger room is held; with
+/// record step is cut from it. On a window of 33,000 tokens or less the native
+/// reserve is under 20,000, so none of it is held, and at a fork's cap of
+/// 8,192 a round of a window meditation gets at most the clamp's floor of
+/// 4,000. With both levers on, the larger room is held; with
 /// neither, none, and a session reserves exactly the native room.
 fn reserve_of(window: u64, template: &RequestShape, state: &State) -> (u64, Option<u64>) {
     let interview = state.interview.as_ref();
@@ -10668,7 +10670,7 @@ fn reserve_of(window: u64, template: &RequestShape, state: &State) -> (u64, Opti
     let stepping = interview.filter(|interview| interview.meditations.asks_first());
     let step_room = stepping.and_then(|interview| {
         let (ask, _) = record_ask(template, state, None)?;
-        Some(tokens(&ask).saturating_add(cap(interview).saturating_mul(2)))
+        Some(tokens(&ask).saturating_add(cap(interview)))
     });
     let native = crate::meditation::policy::native_reserve(window);
     let native = if stepping.is_some() {
@@ -38745,7 +38747,7 @@ pub(in crate::drive) mod tests {
     }
 
     /// The window's reserve holds the record step's room: its ask as it
-    /// stands, the record in it, and two rounds' output caps; and of the
+    /// stands, the record in it, and one round's output cap; and of the
     /// native reserve, all but the 20,000 a native summary's output takes,
     /// since none is written. With the key off it holds no room and the
     /// whole native reserve, and under a native summary, which asks no
@@ -38763,13 +38765,13 @@ pub(in crate::drive) mod tests {
         assert!(ask.starts_with("Pause before your next step."), "{ask}");
         assert_eq!(
             reserve_of(100_000, &shape, &state),
-            (13_000, Some(tokens + 2 * 64)),
-            "the ask, and two rounds of the session's output cap of 64 where it is under a \
+            (13_000, Some(tokens + 64)),
+            "the ask, and one round of the session's output cap of 64 where it is under a \
              fork's 8,192"
         );
         assert_eq!(
             window_line(&shape, &state),
-            Some(100_000 - 13_000 - tokens - 2 * 64)
+            Some(100_000 - 13_000 - tokens - 64)
         );
         // Under a native summary nothing is asked, and nothing is held.
         let interview = state.interview.as_mut().expect("working memory");
@@ -38779,7 +38781,7 @@ pub(in crate::drive) mod tests {
 
     /// At the declared windows of 65,536 and 131,072, with a fork's output
     /// cap of 8,192, the line is the window less 13,000 of native reserve,
-    /// 16,384 of two rounds' output and the step's ask. Twelve rows of full
+    /// 8,192 of one round's output and the step's ask. Twelve rows of full
     /// length, shown in the ask, lower it by about 4,600 tokens.
     #[test]
     fn the_line_under_the_key_at_the_declared_windows() {
@@ -38821,10 +38823,10 @@ pub(in crate::drive) mod tests {
             shape.limits.context_window = Some(window);
             assert_eq!(
                 reserve_of(window, &shape, &empty),
-                (13_000, Some(none + 16_384))
+                (13_000, Some(none + 8_192))
             );
-            assert_eq!(window_line(&shape, &empty), Some(window - 29_384 - none));
-            assert_eq!(window_line(&shape, &full), Some(window - 29_384 - twelve));
+            assert_eq!(window_line(&shape, &empty), Some(window - 21_192 - none));
+            assert_eq!(window_line(&shape, &full), Some(window - 21_192 - twelve));
         }
     }
 
