@@ -181,10 +181,11 @@ pub struct Revision {
     pub keep: Vec<Finding>,
     /// The numbers of the kept lines it drops, in order.
     pub drop: Vec<i64>,
-    /// The plan, one line each, in place of the plan shown.
+    /// The plan, in place of the plan shown: the list's items, or the one
+    /// string it came as, each as written.
     pub plan: Vec<String>,
-    /// Whether the plan came as one string and not a list: its one line,
-    /// whole.
+    /// Whether the plan came as one string and not a list: kept whole, as
+    /// written.
     pub plan_as_text: bool,
 }
 
@@ -206,10 +207,11 @@ impl Revision {
     /// `arguments`, a call's JSON text, read with `serde_json`: an object
     /// whose `keep` is a list of objects each with text under `found` (and
     /// under `see` and `then` when it says them), whose `drop` is a list of
-    /// whole numbers and whose `plan` is a list of at most
-    /// [`MAX_PLAN_LINES`] lines of text, each part optional. A plan given
-    /// as one string is its one line, whole and never split. A key it does
-    /// not name is passed over.
+    /// whole numbers and whose `plan` is a list of text, each part
+    /// optional. A plan given as one string is kept whole, as written. A
+    /// plan's lines are counted as the render shows them, at each newline,
+    /// whether it came as a list or as one string: at most
+    /// [`MAX_PLAN_LINES`]. A key it does not name is passed over.
     ///
     /// # Errors
     ///
@@ -263,10 +265,12 @@ impl Revision {
                 false,
             ),
         };
-        if plan.len() > MAX_PLAN_LINES {
+        // Counted as the render shows the plan ([`section`]): its text, as
+        // the step writes it, at each newline. The text is kept as written.
+        let lines = plan.join("\n").trim().lines().count();
+        if lines > MAX_PLAN_LINES {
             return Err(format!(
-                "its `plan` holds {} lines, and a plan holds at most {MAX_PLAN_LINES}",
-                plan.len()
+                "its `plan` holds {lines} lines, and a plan holds at most {MAX_PLAN_LINES}"
             ));
         }
         Ok(Self {
@@ -1032,9 +1036,11 @@ mod tests {
     }
 
     /// The arguments are read, each part optional and a key the tool does
-    /// not name passed over; a plan given as one string is its one line,
-    /// whole; arguments the tool does not take are refused, saying why, a
-    /// plan of more than twelve lines among them.
+    /// not name passed over; a plan given as one string is kept whole;
+    /// arguments the tool does not take are refused, saying why, a plan of
+    /// more than twelve lines among them, its lines counted as the render
+    /// shows them, at each newline, whether it came as a list or as one
+    /// string.
     #[test]
     fn a_revision_is_read_or_refused_saying_why() {
         assert_eq!(Revision::read("{}"), Ok(Revision::default()));
@@ -1054,8 +1060,19 @@ mod tests {
                 .map(|revision| revision.plan.len()),
             Ok(12)
         );
-        let thirteen: Vec<String> = (1..=13).map(|n| format!("{n}. a step")).collect();
-        let thirteen = json!({ "plan": thirteen }).to_string();
+        let lines = |n: usize| -> Vec<String> { (1..=n).map(|n| format!("{n}. a step")).collect() };
+        assert_eq!(
+            Revision::read(&json!({ "plan": lines(12).join("\n") }).to_string())
+                .map(|revision| (revision.plan.len(), revision.plan_as_text)),
+            Ok((1, true))
+        );
+        let thirteen = json!({ "plan": lines(13) }).to_string();
+        let thirteen_as_text = json!({ "plan": lines(13).join("\n") }).to_string();
+        let two_each: Vec<String> = lines(12)
+            .iter()
+            .map(|step| format!("{step}\nthen check it"))
+            .collect();
+        let two_each = json!({ "plan": two_each }).to_string();
         for (arguments, why) in [
             ("not json", "its arguments are not a JSON object"),
             ("[1]", "its arguments are not a JSON object"),
@@ -1081,6 +1098,14 @@ mod tests {
                 thirteen.as_str(),
                 "its `plan` holds 13 lines, and a plan holds at most 12",
             ),
+            (
+                thirteen_as_text.as_str(),
+                "its `plan` holds 13 lines, and a plan holds at most 12",
+            ),
+            (
+                two_each.as_str(),
+                "its `plan` holds 24 lines, and a plan holds at most 12",
+            ),
         ] {
             assert_eq!(
                 Revision::read(arguments),
@@ -1093,8 +1118,8 @@ mod tests {
     /// A kept line is an entry of its three lines, a field it does not say
     /// written `none`; the plan is an entry, its lines as written; each is
     /// the interview lane's, from its fork. The rows are numbered oldest
-    /// first, as a drop names them. A plan given as one string is one line,
-    /// never split.
+    /// first, as a drop names them. A plan given as one string is kept as
+    /// written.
     #[test]
     fn lines_and_the_plan_become_entries_as_written() {
         let mut object = object();

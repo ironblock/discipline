@@ -16892,9 +16892,9 @@ fn revised(
 
 /// What a `revise_record` call of a meditation's record step is shown it
 /// did, its lines named by the numbers the step gives them: the lines it
-/// dropped, those it kept, that it wrote the plan -- as one line, when it
-/// came as one string, `as_text` -- then the lines the bound took off the
-/// record after it; or that it changed nothing. Where a part of it will not
+/// dropped, those it kept, that it wrote the plan -- and that the plan came
+/// as one string, `as_text` -- then the lines the bound took off the record
+/// after it; or that it changed nothing. Where a part of it will not
 /// be taken, as working memory stands ([`crate::meditation::rows::NotTaken`]),
 /// what it did is said without `Done:`, and each part not taken is said with
 /// why.
@@ -16926,7 +16926,7 @@ fn revised_shown(
     }
     if told.planned && taken(Clause::Plan) {
         did.push(if as_text {
-            "wrote the plan as one line, since it came as one string".to_owned()
+            "wrote the plan, which came as one string".to_owned()
         } else {
             "wrote the plan".to_owned()
         });
@@ -37383,9 +37383,9 @@ pub(in crate::drive) mod tests {
 
     /// Each round is told the lines the twelve-line bound took off the
     /// record after its call, and a later drop of one is told it is no
-    /// longer there. A plan given as one string is one line, and the round
-    /// says so; a call whose plan holds more than twelve lines is refused
-    /// whole, saying why.
+    /// longer there. A plan given as one string is kept whole, and the
+    /// round says it came so; a call whose plan holds more than twelve
+    /// lines is refused whole, saying why.
     #[test]
     fn a_round_is_told_what_the_bound_took_and_what_is_not_taken() {
         let tree = scratch("record-bound-named");
@@ -37424,8 +37424,8 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             told(&session),
             [
-                "Done: kept line 13; wrote the plan as one line, since it came as one string. \
-                 Line 1 left the record, which holds twelve lines.",
+                "Done: kept line 13; wrote the plan, which came as one string. Line 1 left the \
+                 record, which holds twelve lines.",
                 "Not taken: line 1 is no longer on the record.",
                 "Not taken: its `plan` holds 13 lines, and a plan holds at most 12.",
             ]
