@@ -14771,6 +14771,9 @@ struct Fired {
     request: u64,
     shape: RequestShape,
     cancel: Cancel,
+    /// How its call was sized, aside from the trunk's ([`fork_call`]): what
+    /// a refusal's or a failure's overflow is read against.
+    sized: Sizing,
 }
 
 /// The capture gap after `turn` settled `final` at its trunk request `at`
@@ -14975,21 +14978,22 @@ fn fire_on<S>(
         queued_at,
         imperative: imperative.map(str::to_owned),
     });
-    let request = match fork_call(state, (turn, fork), (&mut shape, prompt, !refused), ceiling) {
-        Ok(request) => request,
-        Err(room) => {
-            state.push(Event::ForkSettled {
-                trailer: None,
-                fork,
-                outcome: log::ForkOutcome::Refused,
-                refused: Some(REFUSED_POOL.to_owned()),
-                pool: room,
-                not_run: Vec::new(),
-                passed_over: Vec::new(),
-            });
-            return None;
-        }
-    };
+    let (request, sized) =
+        match fork_call(state, (turn, fork), (&mut shape, prompt, !refused), ceiling) {
+            Ok(called) => called,
+            Err(room) => {
+                state.push(Event::ForkSettled {
+                    trailer: None,
+                    fork,
+                    outcome: log::ForkOutcome::Refused,
+                    refused: Some(REFUSED_POOL.to_owned()),
+                    pool: room,
+                    not_run: Vec::new(),
+                    passed_over: Vec::new(),
+                });
+                return None;
+            }
+        };
     let cancel = Cancel::new();
     state.flight = Some(Flight {
         turn,
@@ -15003,6 +15007,7 @@ fn fire_on<S>(
         request,
         shape,
         cancel,
+        sized,
     })
 }
 
@@ -15010,13 +15015,13 @@ fn fire_on<S>(
 /// sized it and `fits` whether its window leaves it the clamp's floor: when
 /// the pool beside it leaves the floor too (#782), its output cap clamped
 /// from `ceiling`, sized aside (#889), and its `request` logged, naming
-/// `fork`; else the pool's room, and nothing logged.
+/// `fork`, with how it was sized; else the pool's room, and nothing logged.
 fn fork_call(
     state: &mut State,
     (turn, fork): (u32, u64),
     (shape, prompt, fits): (&mut RequestShape, u64, bool),
     ceiling: u32,
-) -> Result<u64, Option<log::PoolRoom>> {
+) -> Result<(u64, Sizing), Option<log::PoolRoom>> {
     // Beside the forks cut during the turn still in flight (#782), each
     // prompt holds its own part of the pool.
     let (room, cap, crowded) = pool_room(state, shape.limits.context_window, (0, prompt), ceiling);
@@ -15028,9 +15033,12 @@ fn fork_call(
     }
     // Sized aside (#889): a gap fork moves no measurement the trunk's next
     // request is sized from, as a fork cut beside the trunk moves none.
-    let max_tokens = state.aside_sizing(|state| state.sized_at(shape, ceiling, prompt));
+    let (max_tokens, sized) = state.aside_sizing(|state| {
+        let max_tokens = state.sized_at(shape, ceiling, prompt);
+        (max_tokens, (state.last_sized, state.sent_estimate))
+    });
     shape.cache_prefix = Some(state.cached_prefix(shape));
-    Ok(state.push(Event::Requested {
+    let request = state.push(Event::Requested {
         turn,
         lane: Lane::Interview,
         head_sha256: crate::client::head::Head::of(shape).digest().to_owned(),
@@ -15038,7 +15046,8 @@ fn fork_call(
         fork: Some(fork),
         max_tokens,
         beside: None,
-    }))
+    });
+    Ok((request, sized))
 }
 
 /// The gap's fork, on the turn's own thread: its one call streamed into the
@@ -16203,7 +16212,10 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         });
         return Launched::Gone;
     }
-    let max_tokens = state.aside_sizing(|state| state.sized_at(&mut shape, ceiling, prompt));
+    let (max_tokens, sized) = state.aside_sizing(|state| {
+        let max_tokens = state.sized_at(&mut shape, ceiling, prompt);
+        (max_tokens, (state.last_sized, state.sent_estimate))
+    });
     shape.cache_prefix = Some(state.cached_prefix(&shape));
     let request = state.push(Event::Requested {
         turn,
@@ -16228,6 +16240,7 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         request,
         shape,
         cancel,
+        sized,
     })
 }
 
@@ -16484,7 +16497,12 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
     let mut trailer = None;
     let mut passed_over = Vec::new();
     let text = partial.clone();
-    let outcome = match fork_call_ended(state, request, (result, partial, reasoning, hosted)) {
+    let ended = fork_call_ended(
+        state,
+        (request, forked.sized),
+        (result, partial, reasoning, hosted),
+    );
+    let outcome = match ended {
         CallEnd::Finished { cut } => {
             if forked.cancel.is_asked() {
                 log::ForkOutcome::Cancelled
@@ -16645,6 +16663,7 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
         request: fired.request,
         shape: fired.shape.clone(),
         cancel: fired.cancel.clone(),
+        sized: fired.sized,
     };
     let mut staged = shared
         .lock()
@@ -16675,7 +16694,11 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
         said.reasoning.clone_from(&reasoning);
         hosted.onto(&mut said);
         let ended = state.aside_sizing(|state| {
-            fork_call_ended(state, round.request, (result, partial, reasoning, hosted))
+            fork_call_ended(
+                state,
+                (round.request, round.sized),
+                (result, partial, reasoning, hosted),
+            )
         });
         let calls = match ended {
             CallEnd::Stopped => {
@@ -16804,7 +16827,7 @@ fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> 
         template.limits.max_output_tokens,
     );
     let fit = state.fork_fit(&round.shape, ceiling);
-    let Ok(request) = fork_call(
+    let Ok((request, sized)) = fork_call(
         state,
         (round.turn, round.fork),
         (&mut round.shape, fit.prompt, !fit.refused),
@@ -16813,6 +16836,7 @@ fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> 
         return false;
     };
     round.request = request;
+    round.sized = sized;
     if let Some(flight) = state.flight.as_mut() {
         flight.request = request;
     }
@@ -17011,10 +17035,13 @@ enum CallEnd {
 /// A fork's call at `request`, ended as `result` says, with what it said
 /// (`partial`), its reasoning and a hosted API's parts: its line logged --
 /// `Capped` when its output cap ended it, else `Answered`; `Cancelled`;
-/// `Rejected`; `Failed` -- and how it ended.
+/// `Rejected`; `Failed` -- and how it ended. Logged against `sized`, the
+/// call's own sizing, as an audit's call is ([`audit_ended`]): a refusal's
+/// or a failure's overflow names the fork's prompt, not the trunk's. Its
+/// callers hold the trunk's sizing aside ([`State::aside_sizing`]).
 fn fork_call_ended(
     state: &mut State,
-    request: u64,
+    (request, sized): (u64, Sizing),
     (result, partial, reasoning, hosted): (
         Result<StreamEnded, TransportFailure>,
         String,
@@ -17022,6 +17049,7 @@ fn fork_call_ended(
         Hosted,
     ),
 ) -> CallEnd {
+    (state.last_sized, state.sent_estimate) = sized;
     match result {
         Ok(StreamEnded::Finished {
             finish_reason,
@@ -36597,6 +36625,80 @@ pub(in crate::drive) mod tests {
             ),
             "{render}"
         );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A fork's call the server refuses as an overflow names its own prompt
+    /// as it was sized, not the trunk's, whose sizing is held aside: a
+    /// one-call fork's, and a record step's later round's. Neither moves the
+    /// trunk's sizing.
+    #[test]
+    fn a_refused_fork_call_names_its_own_prompt_as_its_overflow() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let overflow_of = |session: &Session<Canned>, sent: usize| {
+            let shape = &session.shared.transport.sent()[sent];
+            let expected = log::Overflow {
+                prompt_tokens: estimate_of(shape) + ESTIMATE_PAD,
+                window: 100_000,
+                inferred: false,
+            };
+            let found = session
+                .events_from(0)
+                .into_iter()
+                .rev()
+                .find_map(|logged| match logged.event {
+                    Event::Rejected { overflow, .. } => Some(overflow),
+                    _ => None,
+                })
+                .flatten();
+            (found, expected)
+        };
+        let mut shape = template();
+        shape.limits.context_window = Some(100_000);
+        let session = Session::open_with(
+            Canned::new([deltas(&[SCOPED]), vec![Step::Reject(400, TYPED.to_owned())]]),
+            shape,
+            None,
+            None,
+            None,
+            Some(interviewing(&[log::Warrant::Scoping])),
+        );
+        session
+            .ask_marked("what are we building?", None, true)
+            .expect("accepted");
+        let log = wait_until(&session, "the fork to settle", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Failed]);
+        let trunk = session.shared.lock().last_sized;
+        let (found, expected) = overflow_of(&session, 1);
+        assert_ne!(
+            trunk.map(|(prompt, ..)| prompt),
+            Some(expected.prompt_tokens)
+        );
+        assert_eq!(found, Some(expected));
+        reads_whole(&session);
+
+        let tree = scratch("record-round-overflow");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", REVISION)],
+                vec![Step::Reject(400, TYPED.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let trunk = session.shared.lock().sizing();
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        let (found, expected) = overflow_of(&session, 2);
+        assert_eq!(found, Some(expected));
+        assert_eq!(session.shared.lock().sizing(), trunk);
         reads_whole(&session);
         tidy(&[&tree]);
     }
