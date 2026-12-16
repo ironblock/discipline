@@ -5,7 +5,9 @@
 //! under `meditation_interview`, a meditation first shows the model the
 //! record the rebuilt context will carry, and the model changes it through
 //! `revise_record`: each call's arguments read ([`Revision::read`]) and
-//! folded into working memory ([`folded`]).
+//! folded into the step's change ([`NetChange::fold`]), which is applied to
+//! working memory as it stands when the step settles
+//! ([`NetChange::settled`]).
 //!
 //! * **A row** is three lines -- what was found or decided, the command
 //!   that shows it again, what is meant to be done about it -- kept as one
@@ -17,8 +19,8 @@
 //!   whatever words: an earlier plan's too.
 //!
 //! The render writes them after the working set ([`section`]), the rows
-//! numbered as a `drop` names them ([`numbered`]), and a rebuilt context
-//! opens with one sentence saying whose record it is ([`standing`]).
+//! numbered as a `drop` names them, and a rebuilt context opens with one
+//! sentence saying whose record it is ([`standing`]).
 //!
 //! The bounds are those of the prototype this reproduces, a recorder that
 //! made the same carry for another harness: twelve rows, and the lengths
@@ -27,7 +29,7 @@
 use std::fmt::Write as _;
 
 use crate::meditation::render::Marks;
-use crate::object::{Applied, Entry, EntryId, Patch, Provenance, WorkingObject};
+use crate::object::{Entry, EntryId, EntryState, Patch, Provenance, WorkingObject};
 
 // Rows and the plan are told from every other entry by the prefix of the id
 // they were first written under, and by nothing else: an entry has no kind
@@ -50,6 +52,10 @@ pub const PLAN_PREFIX: &str = "plan-";
 
 /// The most rows live at once: past it the oldest retires.
 pub const MAX_ROWS: usize = 12;
+
+/// The most lines a plan holds: a call that writes more is refused whole,
+/// since the window's reserve counts a plan of this many.
+pub const MAX_PLAN_LINES: usize = 12;
 
 /// The most rounds a meditation's record step sends.
 pub const MAX_ROUNDS: usize = 4;
@@ -86,6 +92,27 @@ fn first_written<'a>(object: &'a WorkingObject, entry: &'a Entry) -> &'a EntryId
         at = older;
     }
     &at.id
+}
+
+/// The live entry of `object` that stands for the entry `id` names: that
+/// entry while it is live; once it was superseded, the entry that
+/// superseded it, followed to the live one; none once it, or the entry that
+/// took its place, stopped being live another way.
+fn standing_entry<'a>(object: &'a WorkingObject, id: &EntryId) -> Option<&'a Entry> {
+    let mut at = object.entry(id)?;
+    // A dump read back could link round; nothing walks a link twice.
+    let mut seen = vec![at.id.clone()];
+    loop {
+        match &at.state {
+            EntryState::Live => return Some(at),
+            EntryState::Voided { by } => {
+                let next = object.entry(by).filter(|next| !seen.contains(&next.id))?;
+                seen.push(next.id.clone());
+                at = next;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Whether `entry` of `object` is a row: written as one, or superseding
@@ -126,14 +153,8 @@ pub fn plan(object: &WorkingObject) -> Option<&Entry> {
 
 /// The live rows of `object` as the record a meditation's step shows them
 /// and the render writes them: each under its number, from 1, oldest
-/// first. The number is what a drop names.
-#[must_use]
-pub fn numbered(object: &WorkingObject) -> String {
-    numbered_marked(object, &Marks::new())
-}
-
-/// [`numbered`], each row in `marks` carrying its marker after its text, as
-/// a working-set line does (#150).
+/// first, the number a drop names; each row in `marks` carrying its marker
+/// after its text, as a working-set line does (#150).
 fn numbered_marked(object: &WorkingObject, marks: &Marks) -> String {
     let mut out = String::new();
     for (n, row) in (1..).zip(rows(object)) {
@@ -157,17 +178,20 @@ fn numbered_marked(object: &WorkingObject, marks: &Marks) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Revision {
     /// The new lines it keeps, in order.
-    pub keep: Vec<Kept>,
+    pub keep: Vec<Finding>,
     /// The numbers of the kept lines it drops, in order.
     pub drop: Vec<i64>,
     /// The plan, one line each, in place of the plan shown.
     pub plan: Vec<String>,
+    /// Whether the plan came as one string and not a list: its one line,
+    /// whole.
+    pub plan_as_text: bool,
 }
 
 /// One line `revise_record` keeps: what was found or decided, the command
 /// that shows it again, and what is meant to be done about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Kept {
+pub struct Finding {
     /// What was found or decided. Never empty.
     pub found: String,
     /// The command that shows it again, when the line says one.
@@ -182,8 +206,10 @@ impl Revision {
     /// `arguments`, a call's JSON text, read with `serde_json`: an object
     /// whose `keep` is a list of objects each with text under `found` (and
     /// under `see` and `then` when it says them), whose `drop` is a list of
-    /// whole numbers and whose `plan` is a list of text, each part
-    /// optional. A key it does not name is passed over.
+    /// whole numbers and whose `plan` is a list of at most
+    /// [`MAX_PLAN_LINES`] lines of text, each part optional. A plan given
+    /// as one string is its one line, whole and never split. A key it does
+    /// not name is passed over.
     ///
     /// # Errors
     ///
@@ -207,14 +233,14 @@ impl Revision {
                 let found = text("found")
                     .filter(|found| !found.trim().is_empty())
                     .ok_or_else(|| format!("line {} of its `keep` has no `found`", at + 1))?;
-                Ok(Kept {
+                Ok(Finding {
                     found,
                     see: text("see"),
                     then: text("then"),
                     written: line.to_string(),
                 })
             })
-            .collect::<Result<Vec<Kept>, String>>()?;
+            .collect::<Result<Vec<Finding>, String>>()?;
         let drop = list("drop")?
             .iter()
             .map(|number| {
@@ -223,44 +249,570 @@ impl Revision {
                 })
             })
             .collect::<Result<Vec<i64>, String>>()?;
-        let plan = list("plan")?
-            .iter()
-            .map(|line| {
-                line.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| "its `plan` holds a line that is not text".to_owned())
-            })
-            .collect::<Result<Vec<String>, String>>()?;
-        Ok(Self { keep, drop, plan })
+        let (plan, plan_as_text) = match given.get("plan") {
+            Some(Value::String(text)) => (vec![text.clone()], true),
+            _ => (
+                list("plan")?
+                    .iter()
+                    .map(|line| {
+                        line.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "its `plan` holds a line that is not text".to_owned())
+                    })
+                    .collect::<Result<Vec<String>, String>>()?,
+                false,
+            ),
+        };
+        if plan.len() > MAX_PLAN_LINES {
+            return Err(format!(
+                "its `plan` holds {} lines, and a plan holds at most {MAX_PLAN_LINES}",
+                plan.len()
+            ));
+        }
+        Ok(Self {
+            keep,
+            drop,
+            plan,
+            plan_as_text,
+        })
     }
 }
 
-/// Why a part of a `revise_record` call wrote nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unwritten {
-    /// A drop naming no line the step numbered, or one no longer live.
-    NoSuchRow,
-    /// A line or a plan working memory would not take: a plan in the words
-    /// of a live entry that is not the plan.
-    Refused,
+/// A record step's change to working memory: what its calls have asked,
+/// net of one another -- a line kept and then dropped is never written, a
+/// plan written again replaces the step's earlier one -- kept until the
+/// step settles, and then applied to working memory as it stands
+/// ([`NetChange::settled`]), part by part, so that no part depends on
+/// another the step staged.
+///
+/// Its lines are numbered as the step numbers them, from 1: the rows the
+/// record showed, then the lines its calls kept, in order. Each call is
+/// named by its place among the step's calls, from 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetChange {
+    /// The step's lines, in number order.
+    lines: Vec<StepLine>,
+    /// The drops it asks, each by the index of its line and its call, in
+    /// the order asked, a line at most once: the drops of lines the
+    /// operator wrote among them, which stay on the record and are offered
+    /// to the operator when the step settles (#150).
+    drops: Vec<(usize, usize)>,
+    /// The plan the step last wrote, where it is not the plan working
+    /// memory holds.
+    plan: Option<Planned>,
+    /// What its calls asked that never reached the change, and why.
+    dismissed: Vec<NotTaken>,
 }
 
-/// A `revise_record` call, folded: the patches it makes of working memory,
-/// in the order they apply; each part of it that wrote nothing, as written;
-/// and what it did, as the step tells the model.
+/// One of a record step's lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Folded {
-    /// The patches.
-    pub patches: Vec<Patch>,
-    /// What wrote nothing, and why.
-    pub unwritten: Vec<(Unwritten, String)>,
-    /// The rows it kept that working memory did not hold, by entry id, in
-    /// the order kept.
-    pub kept: Vec<EntryId>,
-    /// The numbers it dropped a live row by, in the order named.
+struct StepLine {
+    /// What it is.
+    is: LineIs,
+    /// How it left the record during the step, when it did.
+    left: Option<Left>,
+}
+
+/// What a record step's line is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LineIs {
+    /// A row the record showed, by the id the record showed it under.
+    Shown(EntryId),
+    /// A line a call kept: its row's text and the line as written.
+    Kept {
+        /// The row's text ([`lines_of`]).
+        content: String,
+        /// The line as the call wrote it.
+        written: String,
+        /// The call that kept it.
+        call: usize,
+    },
+}
+
+/// How a record step's line left the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// A drop took it off.
+    Dropped,
+    /// The bound took it off, after the call named.
+    Bounded(usize),
+}
+
+/// The plan a record step last wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Planned {
+    /// As its entry holds it: cut to [`PLAN_CHARS`].
+    content: String,
+    /// As the call wrote it.
+    written: String,
+    /// The call that wrote it.
+    call: usize,
+}
+
+/// What one `revise_record` call did to a record step's change, as the
+/// step tells the model ([`NetChange::fold`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Told {
+    /// The lines it dropped, by number.
     pub dropped: Vec<i64>,
-    /// Whether it wrote the plan.
+    /// The lines it kept, by the numbers the step gave them.
+    pub kept: Vec<i64>,
+    /// Whether the plan stands as it wrote it.
     pub planned: bool,
+    /// The lines the bound took off the record after it, by number,
+    /// oldest first.
+    pub left: Vec<i64>,
+}
+
+/// A part of a `revise_record` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clause {
+    /// A drop of the line numbered so.
+    Drop(i64),
+    /// A line kept, by the number the step gave it.
+    Keep(i64),
+    /// The plan.
+    Plan,
+}
+
+/// A part of a record step's call that writes nothing, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotTaken {
+    /// The call it is a part of.
+    pub call: usize,
+    /// Which part.
+    pub clause: Clause,
+    /// The part as the call wrote it: `drop <n>`, a kept line as JSON, the
+    /// plan's text.
+    pub written: String,
+    /// Why, in the words the model is shown.
+    pub why: String,
+    /// The change the operator-entry guard refused (#150), when it was
+    /// that: what is offered to the operator.
+    pub guarded: Option<Patch>,
+}
+
+/// A record step's change, applied to working memory as it stood when the
+/// step settled ([`NetChange::settled`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// The patches, in the order they apply, as one turn: each with the
+    /// call whose part made it, none for a row the bound retired as the
+    /// step settled.
+    pub patches: Vec<(Patch, Option<usize>)>,
+    /// Each part that writes nothing: those the step dismissed, in order,
+    /// then those working memory or the operator-entry guard refused.
+    pub not_taken: Vec<NotTaken>,
+}
+
+/// Why a drop names nothing: no line has its number.
+fn no_such_line(number: i64) -> String {
+    format!("there is no line {number}")
+}
+
+/// Why a drop names nothing: its line left the record.
+fn line_gone(number: i64) -> String {
+    format!("line {number} is no longer on the record")
+}
+
+/// Why a drop is not taken: its line is the operator's (#150).
+fn users_line(number: i64) -> String {
+    format!("line {number} is the user's, and only the user changes it")
+}
+
+/// Why a plan is not taken: the plan is the operator's (#150).
+const USERS_PLAN: &str = "the plan is the user's, and only the user changes it";
+
+/// Whether two texts say the same, whatever the spacing.
+fn same_words(one: &str, other: &str) -> bool {
+    one.split_whitespace().eq(other.split_whitespace())
+}
+
+impl NetChange {
+    /// A record step's change before any call: nothing, over the rows its
+    /// record numbered, by entry id in that order.
+    #[must_use]
+    pub fn over(shown: &[String]) -> Self {
+        Self {
+            lines: shown
+                .iter()
+                .filter_map(|id| EntryId::new(id).ok())
+                .map(|id| StepLine {
+                    is: LineIs::Shown(id),
+                    left: None,
+                })
+                .collect(),
+            drops: Vec::new(),
+            plan: None,
+            dismissed: Vec::new(),
+        }
+    }
+
+    /// The number the step gives the line at `at`.
+    fn number(at: usize) -> i64 {
+        i64::try_from(at).map_or(i64::MAX, |at| at.saturating_add(1))
+    }
+
+    /// The live entry of `object` that stands for the line at `at`: none
+    /// for a line a call kept, which no entry holds yet.
+    fn entry_of<'a>(&self, object: &'a WorkingObject, at: usize) -> Option<&'a Entry> {
+        match &self.lines[at].is {
+            LineIs::Shown(id) => standing_entry(object, id),
+            LineIs::Kept { .. } => None,
+        }
+    }
+
+    /// Whether the line at `at` is on the record, as `object` stands: one
+    /// no drop or bound took off, and, for a row the record showed, still
+    /// live, or superseded by an entry that is.
+    fn on_record(&self, object: &WorkingObject, at: usize) -> bool {
+        self.lines[at].left.is_none()
+            && match &self.lines[at].is {
+                LineIs::Shown(_) => self.entry_of(object, at).is_some(),
+                LineIs::Kept { .. } => true,
+            }
+    }
+
+    /// Whether the line at `at` is the operator's, as `object` stands: the
+    /// entry that stands for it is one the operator wrote (#150).
+    fn users(&self, object: &WorkingObject, at: usize) -> bool {
+        self.entry_of(object, at)
+            .is_some_and(|entry| object.by_operator(&entry.id))
+    }
+
+    /// The text of the line at `at`, as `object` stands.
+    fn text_of<'a>(&'a self, object: &'a WorkingObject, at: usize) -> Option<&'a str> {
+        match &self.lines[at].is {
+            LineIs::Shown(_) => self
+                .entry_of(object, at)
+                .map(|entry| entry.content.as_str()),
+            LineIs::Kept { content, .. } => Some(content),
+        }
+    }
+
+    /// A part of call `call` that never reaches the change.
+    fn dismiss(&mut self, call: usize, (clause, written): (Clause, String), why: String) {
+        self.dismissed.push(NotTaken {
+            call,
+            clause,
+            written,
+            why,
+            guarded: None,
+        });
+    }
+
+    /// `revision`, the step's call `call`, folded into the change against
+    /// `object`, working memory as it stands: what it did, as the step
+    /// tells the model.
+    ///
+    /// In order: each number dropped takes the line numbered so off the
+    /// record, but for a line the operator wrote, which stays and whose drop
+    /// is offered to the operator when the step settles; a number that
+    /// names no line, or one no longer on the record, is dismissed; a
+    /// number the call named already is that drop again. Each
+    /// line kept that says what a line on the record says is that line
+    /// said again; any other is the step's next line. The plan, where it
+    /// is not the plan as it stands, is the step's plan. Then, with more
+    /// than [`MAX_ROWS`] lines on the record, the oldest leave it, the lines
+    /// this call kept or said again counting as newer than every line it
+    /// did not, and a line the operator wrote passed over.
+    pub fn fold(&mut self, object: &WorkingObject, revision: &Revision, call: usize) -> Told {
+        let mut folded = Told::default();
+        let mut named = Vec::new();
+        for &number in &revision.drop {
+            if named.contains(&number) {
+                continue;
+            }
+            named.push(number);
+            let part = (Clause::Drop(number), format!("drop {number}"));
+            let at = usize::try_from(number)
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .filter(|at| *at < self.lines.len());
+            let Some(at) = at else {
+                self.dismiss(call, part, no_such_line(number));
+                continue;
+            };
+            if !self.on_record(object, at) {
+                self.dismiss(call, part, line_gone(number));
+                continue;
+            }
+            if self.users(object, at) {
+                if self.drops.iter().any(|(line, _)| *line == at) {
+                    self.dismiss(call, part, users_line(number));
+                } else {
+                    self.drops.push((at, call));
+                }
+                continue;
+            }
+            self.lines[at].left = Some(Left::Dropped);
+            self.drops.push((at, call));
+            folded.dropped.push(number);
+        }
+        // The lines this call kept or said again, newest last.
+        let mut newest: Vec<usize> = Vec::new();
+        for finding in &revision.keep {
+            let content = lines_of(finding);
+            let said = (0..self.lines.len()).find(|&at| {
+                self.on_record(object, at)
+                    && self
+                        .text_of(object, at)
+                        .is_some_and(|text| same_words(text, &content))
+            });
+            let at = said.unwrap_or_else(|| {
+                self.lines.push(StepLine {
+                    is: LineIs::Kept {
+                        content,
+                        written: finding.written.clone(),
+                        call,
+                    },
+                    left: None,
+                });
+                folded.kept.push(Self::number(self.lines.len() - 1));
+                self.lines.len() - 1
+            });
+            if !newest.contains(&at) {
+                newest.push(at);
+            }
+        }
+        let said = revision.plan.join("\n");
+        let said = said.trim();
+        if !said.is_empty() {
+            let content = cut(said, PLAN_CHARS);
+            let held = plan(object).map(|held| held.content.as_str());
+            let stands = self
+                .plan
+                .as_ref()
+                .map(|planned| planned.content.as_str())
+                .or(held);
+            if !stands.is_some_and(|stands| same_words(stands, &content)) {
+                // Back in the words working memory holds: nothing to write.
+                let back = held.is_some_and(|held| same_words(held, &content));
+                self.plan = (!back).then(|| Planned {
+                    content,
+                    written: said.to_owned(),
+                    call,
+                });
+                folded.planned = true;
+            }
+        }
+        let on: Vec<usize> = (0..self.lines.len())
+            .filter(|&at| self.on_record(object, at))
+            .collect();
+        let past = on.len().saturating_sub(MAX_ROWS);
+        let oldest: Vec<usize> = on
+            .iter()
+            .filter(|at| !newest.contains(at))
+            .chain(newest.iter().filter(|at| on.contains(at)))
+            .filter(|&&at| !self.users(object, at))
+            .take(past)
+            .copied()
+            .collect();
+        for at in oldest {
+            self.lines[at].left = Some(Left::Bounded(call));
+            folded.left.push(Self::number(at));
+        }
+        folded.left.sort_unstable();
+        folded
+    }
+
+    /// What of call `call`'s parts the change would not write, were it
+    /// applied to `object` as it stands ([`NetChange::settled`]): each part
+    /// the step dismissed, then each that working memory or the
+    /// operator-entry guard would refuse.
+    #[must_use]
+    pub fn not_taken(&self, object: &WorkingObject, call: usize) -> Vec<NotTaken> {
+        self.settled(object, (0, 0))
+            .not_taken
+            .into_iter()
+            .filter(|part| part.call == call)
+            .collect()
+    }
+
+    /// The change, applied part by part to `object` -- working memory as
+    /// it stands when the step settles -- as the patches of the step logged
+    /// as fork `fork` in turn `turn`. No part depends on another the step
+    /// staged: each is made against `object` and the parts made before it.
+    ///
+    /// In order: each drop retires the entry that now stands for its line;
+    /// each line the bound took off retires its entry the same way, but
+    /// for one the operator wrote since, which the bound passes over; each
+    /// line kept is added under the next [`ROW_PREFIX`] id; the plan is
+    /// added under the next [`PLAN_PREFIX`] id, superseding the live plan
+    /// when there is one and left alone when it says the same; and, with
+    /// more than [`MAX_ROWS`] rows then live, the oldest retire, the
+    /// operator's passed over. A drop whose line is no longer live writes
+    /// nothing; a drop or a plan that would change an entry the operator
+    /// wrote is refused (#150) and named, with the change, for the
+    /// operator; a patch working memory would refuse is named. The rest
+    /// apply.
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // the drops, the bound, the lines, the plan, then the bound again, in the order they apply
+    pub fn settled(&self, object: &WorkingObject, (turn, fork): (u32, u64)) -> Settled {
+        let mut staged = object.clone();
+        let mut settled = Settled {
+            patches: Vec::new(),
+            not_taken: self.dismissed.clone(),
+        };
+        let mut index = 0u32;
+        let mut at = || {
+            let provenance = Provenance {
+                turn,
+                lane: crate::formats::log::Lane::Interview.tag().to_owned(),
+                fork: Some(format!("f/{fork}")),
+                tangent: None,
+                index,
+            };
+            index = index.saturating_add(1);
+            provenance
+        };
+        for &(line, call) in &self.drops {
+            let number = Self::number(line);
+            let part = (Clause::Drop(number), format!("drop {number}"));
+            if let LineIs::Kept { .. } = self.lines[line].is {
+                // A line the step kept and dropped: never written.
+                continue;
+            }
+            let Some(target) = self.entry_of(&staged, line).map(|entry| entry.id.clone()) else {
+                settled.refuse(call, part, line_gone(number), None);
+                continue;
+            };
+            let patch = Patch::Retire {
+                target,
+                provenance: at(),
+            };
+            if self.users(&staged, line) {
+                settled.refuse(call, part, users_line(number), Some(patch));
+                continue;
+            }
+            settled.apply(&mut staged, patch, (call, part));
+        }
+        for (line, step_line) in self.lines.iter().enumerate() {
+            let Some(Left::Bounded(call)) = step_line.left else {
+                continue;
+            };
+            let Some(target) = self.entry_of(&staged, line).map(|entry| entry.id.clone()) else {
+                continue;
+            };
+            if staged.by_operator(&target) {
+                continue;
+            }
+            let patch = Patch::Retire {
+                target,
+                provenance: at(),
+            };
+            if staged.apply(&patch).is_ok() {
+                settled.patches.push((patch, Some(call)));
+            }
+        }
+        for (line, step_line) in self.lines.iter().enumerate() {
+            let LineIs::Kept {
+                content,
+                written,
+                call,
+            } = &step_line.is
+            else {
+                continue;
+            };
+            if step_line.left.is_some() {
+                continue;
+            }
+            let Some(id) = next_id(&staged, ROW_PREFIX) else {
+                continue;
+            };
+            let patch = Patch::Add {
+                id,
+                content: content.clone(),
+                provenance: at(),
+            };
+            let part = (Clause::Keep(Self::number(line)), written.clone());
+            settled.apply(&mut staged, patch, (*call, part));
+        }
+        if let Some(planned) = &self.plan {
+            let held = plan(&staged).map(|held| (held.id.clone(), held.content.clone()));
+            let stands = held
+                .as_ref()
+                .is_some_and(|(_, held)| same_words(held, &planned.content));
+            if let (false, Some(id)) = (stands, next_id(&staged, PLAN_PREFIX)) {
+                let part = (Clause::Plan, planned.written.clone());
+                let users = held
+                    .as_ref()
+                    .is_some_and(|(voids, _)| staged.by_operator(voids));
+                let patch = if let Some((voids, _)) = held {
+                    Patch::Supersede {
+                        id,
+                        content: planned.content.clone(),
+                        voids,
+                        provenance: at(),
+                        refuted: None,
+                    }
+                } else {
+                    Patch::Add {
+                        id,
+                        content: planned.content.clone(),
+                        provenance: at(),
+                    }
+                };
+                if users {
+                    settled.refuse(planned.call, part, USERS_PLAN.to_owned(), Some(patch));
+                } else {
+                    settled.apply(&mut staged, patch, (planned.call, part));
+                }
+            }
+        }
+        for target in past_the_bound(&staged) {
+            let patch = Patch::Retire {
+                target,
+                provenance: at(),
+            };
+            if staged.apply(&patch).is_ok() {
+                settled.patches.push((patch, None));
+            }
+        }
+        settled
+    }
+}
+
+impl Settled {
+    /// `patch`, part `part` of call `call`, applied to `staged` and kept;
+    /// or, where working memory refuses it, named with why, the part named
+    /// in it.
+    fn apply(
+        &mut self,
+        staged: &mut WorkingObject,
+        patch: Patch,
+        (call, part): (usize, (Clause, String)),
+    ) {
+        match staged.apply(&patch) {
+            Ok(_) => self.patches.push((patch, Some(call))),
+            Err(error) => {
+                let why = match part.0 {
+                    Clause::Drop(number) => format!("drop {number} was refused: {error}"),
+                    Clause::Keep(number) => format!("line {number} was refused: {error}"),
+                    Clause::Plan => format!("the plan was refused: {error}"),
+                };
+                self.refuse(call, part, why, None);
+            }
+        }
+    }
+
+    /// Part `part` of call `call`, written nothing, and why; `guarded`, the
+    /// change the operator-entry guard refused, when it was that.
+    fn refuse(
+        &mut self,
+        call: usize,
+        (clause, written): (Clause, String),
+        why: String,
+        guarded: Option<Patch>,
+    ) {
+        self.not_taken.push(NotTaken {
+            call,
+            clause,
+            written,
+            why,
+            guarded,
+        });
+    }
 }
 
 /// `text` cut to its first `most` characters.
@@ -292,7 +844,7 @@ fn next_id(object: &WorkingObject, prefix: &str) -> Option<EntryId> {
 
 /// A kept line as its row's entry holds it: three lines, a field the line
 /// does not say written `none`.
-fn lines_of(kept: &Kept) -> String {
+fn lines_of(finding: &Finding) -> String {
     let said = |field: &Option<String>| {
         field
             .as_deref()
@@ -300,156 +852,22 @@ fn lines_of(kept: &Kept) -> String {
     };
     format!(
         "found = {}\nsee = {}\nthen = {}",
-        cut(&kept.found, FOUND_CHARS),
-        said(&kept.see),
-        said(&kept.then)
+        cut(&finding.found, FOUND_CHARS),
+        said(&finding.see),
+        said(&finding.then)
     )
 }
 
-/// The patches `revision` makes of `object`: one `revise_record` call of
-/// the record step logged as fork `fork` in turn `turn`, whose rows are
-/// numbered by entry id in `numbered` -- those the record showed, then those
-/// the step kept since -- its patches indexed from `first`, after the
-/// step's earlier calls'.
-///
-/// In order: each number dropped retires the row numbered so; each line
-/// kept is added under the next [`ROW_PREFIX`] id; the plan is added under
-/// the next [`PLAN_PREFIX`] id, superseding the live plan when there is one
-/// and left alone when it says the same; and, with more than [`MAX_ROWS`]
-/// rows then live, the oldest retire, a row this call wrote or said again
-/// counting as newer than every row it did not. A patch working memory
-/// would refuse is left out and named in [`Folded::unwritten`], so the rest
-/// still apply.
-#[must_use]
-#[allow(clippy::too_many_lines)] // the drops, the lines, the plan, then the bound, in the order they apply
-pub fn folded(
-    object: &WorkingObject,
-    revision: &Revision,
-    numbered: &[String],
-    (turn, fork, first): (u32, u64, u32),
-) -> Folded {
-    let mut staged = object.clone();
-    let mut patches = Vec::new();
-    let mut unwritten = Vec::new();
-    let mut kept = Vec::new();
-    let mut dropped = Vec::new();
-    let mut planned = false;
-    let at = |patches: &[Patch]| Provenance {
-        turn,
-        lane: crate::formats::log::Lane::Interview.tag().to_owned(),
-        fork: Some(format!("f/{fork}")),
-        tangent: None,
-        index: first.saturating_add(u32::try_from(patches.len()).unwrap_or(u32::MAX)),
-    };
-    let mut named = Vec::new();
-    for &number in &revision.drop {
-        let target = usize::try_from(number)
-            .ok()
-            .and_then(|number| numbered.get(number.checked_sub(1)?))
-            .filter(|_| !named.contains(&number))
-            .and_then(|id| EntryId::new(id).ok());
-        named.push(number);
-        let retired = target.map(|target| Patch::Retire {
-            target,
-            provenance: at(&patches),
-        });
-        match retired {
-            Some(patch) if staged.apply(&patch).is_ok() => {
-                patches.push(patch);
-                dropped.push(number);
-            }
-            _ => unwritten.push((Unwritten::NoSuchRow, format!("drop {number}"))),
-        }
-    }
-    // The rows this call wrote, or said again while they were live, by the
-    // entry that holds each, in the order said.
-    let mut newest: Vec<EntryId> = Vec::new();
-    for line in &revision.keep {
-        let added = next_id(&staged, ROW_PREFIX).map(|id| Patch::Add {
-            id,
-            content: lines_of(line),
-            provenance: at(&patches),
-        });
-        let held = added.as_ref().and_then(|patch| match staged.apply(patch) {
-            Ok(Applied::Created(id)) => Some((id, true)),
-            Ok(Applied::Deduped(id) | Applied::Unchanged(id)) => Some((id, false)),
-            _ => None,
-        });
-        match (added, held) {
-            (Some(patch), Some((id, created))) => {
-                if !newest.contains(&id) {
-                    newest.push(id.clone());
-                }
-                if created {
-                    kept.push(id);
-                }
-                patches.push(patch);
-            }
-            _ => unwritten.push((Unwritten::Refused, line.written.clone())),
-        }
-    }
-    let said = revision.plan.join("\n");
-    let said = said.trim();
-    if !said.is_empty() {
-        let content = cut(said, PLAN_CHARS);
-        let held = plan(&staged).map(|held| (held.id.clone(), held.content.clone()));
-        let same = |held: &str| held.split_whitespace().eq(content.split_whitespace());
-        let patch = next_id(&staged, PLAN_PREFIX).map(|id| match &held {
-            Some((voids, _)) => Patch::Supersede {
-                id,
-                content: content.clone(),
-                voids: voids.clone(),
-                provenance: at(&patches),
-                refuted: None,
-            },
-            None => Patch::Add {
-                id,
-                content: content.clone(),
-                provenance: at(&patches),
-            },
-        });
-        match patch {
-            // The plan as it stands, said again: nothing to write.
-            _ if held.as_ref().is_some_and(|(_, held)| same(held)) => {}
-            Some(patch) if staged.apply(&patch).is_ok() => {
-                patches.push(patch);
-                planned = true;
-            }
-            _ => unwritten.push((Unwritten::Refused, said.to_owned())),
-        }
-    }
-    for target in past_the_bound(&staged, &newest) {
-        let patch = Patch::Retire {
-            target,
-            provenance: at(&patches),
-        };
-        if staged.apply(&patch).is_ok() {
-            patches.push(patch);
-        }
-    }
-    Folded {
-        patches,
-        unwritten,
-        kept,
-        dropped,
-        planned,
-    }
-}
-
 /// The live rows of `object` past [`MAX_ROWS`], the oldest first: what the
-/// bound retires. A row in `newest`, one the call wrote or said again, is
-/// newer than every row not in it, so the bound reaches one only when the
-/// call itself holds more rows than the bound. A row the operator wrote
-/// changes only by the operator (#150), so the bound passes over it.
-fn past_the_bound(object: &WorkingObject, newest: &[EntryId]) -> Vec<EntryId> {
-    let live: Vec<EntryId> = rows(object).map(|row| row.id.clone()).collect();
+/// bound retires. A row the operator wrote changes only by the operator
+/// (#150), so the bound passes over it.
+fn past_the_bound(object: &WorkingObject) -> Vec<EntryId> {
+    let live: Vec<&Entry> = rows(object).collect();
     let past = live.len().saturating_sub(MAX_ROWS);
-    live.iter()
-        .filter(|id| !newest.contains(id))
-        .chain(newest.iter().filter(|id| live.contains(id)))
-        .filter(|id| !object.by_operator(id))
+    live.into_iter()
+        .filter(|row| !object.by_operator(&row.id))
         .take(past)
-        .cloned()
+        .map(|row| row.id.clone())
         .collect()
 }
 
@@ -507,10 +925,10 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Revision, Unwritten, folded,
-        numbered, rows, standing,
+        Clause, FIELD_CHARS, FOUND_CHARS, MAX_ROWS, NetChange, NotTaken, PLAN_CHARS, Revision,
+        Settled, Told, numbered_marked, rows, standing,
     };
-    use crate::meditation::render::{Budget, OverBudget, render, rendered};
+    use crate::meditation::render::{Budget, Marks, OverBudget, render, rendered};
     use crate::object::{EntryId, EntryState, Patch, Provenance, WorkingObject};
     use serde_json::json;
 
@@ -524,17 +942,43 @@ mod tests {
         )
     }
 
-    /// `arguments`, a `revise_record` call's, folded into `object` as the
-    /// one call of the record step logged as `fork`, over the rows numbered
-    /// as the record shows them.
-    fn revised(object: &mut WorkingObject, fork: u64, arguments: &serde_json::Value) -> Folded {
-        let numbered: Vec<String> = rows(object).map(|row| row.id.as_str().to_owned()).collect();
-        let revision = Revision::read(&arguments.to_string()).expect("a revision");
-        let folded = folded(object, &revision, &numbered, (1, fork, 0));
+    /// `arguments`, a `revise_record` call's, read.
+    fn read(arguments: &serde_json::Value) -> Revision {
+        Revision::read(&arguments.to_string()).expect("a revision")
+    }
+
+    /// The live rows of `object` by entry id, oldest first, as a record
+    /// numbers them.
+    fn shown(object: &WorkingObject) -> Vec<String> {
+        rows(object).map(|row| row.id.as_str().to_owned()).collect()
+    }
+
+    /// `change`, settled on `object` as the step logged as `fork` in turn 1,
+    /// and its patches applied as one turn.
+    fn settled(object: &mut WorkingObject, change: &NetChange, fork: u64) -> Settled {
+        let settled = change.settled(object, (1, fork));
+        let patches: Vec<Patch> = settled
+            .patches
+            .iter()
+            .map(|(patch, _)| patch.clone())
+            .collect();
         object
-            .apply_turn(&folded.patches)
+            .apply_turn(&patches)
             .expect("the patches apply as one turn");
-        folded
+        settled
+    }
+
+    /// `arguments`, a `revise_record` call's, as the one call of the record
+    /// step logged as `fork` over the rows the record shows: folded, then
+    /// settled on `object`.
+    fn revised(
+        object: &mut WorkingObject,
+        fork: u64,
+        arguments: &serde_json::Value,
+    ) -> (Told, Settled) {
+        let mut change = NetChange::over(&shown(object));
+        let told = change.fold(object, &read(arguments), 0);
+        (told, settled(object, &change, fork))
     }
 
     /// Lines kept, each written with what was found and nothing else.
@@ -549,23 +993,69 @@ mod tests {
             .collect()
     }
 
+    /// The first line of each live row, oldest first.
+    fn found(object: &WorkingObject) -> Vec<&str> {
+        rows(object)
+            .filter_map(|row| row.content.lines().next())
+            .collect()
+    }
+
     fn five_lines(about: &str) -> serde_json::Value {
         json!({"keep": (1..=5)
             .map(|n| json!({"found": format!("{about} {n}"), "see": "none", "then": "go on"}))
             .collect::<Vec<_>>()})
     }
 
+    /// The operator's edit of `voids`: `id` in its place, saying `content`.
+    fn edited(id: &str, content: &str, voids: &str) -> Patch {
+        Patch::Supersede {
+            id: EntryId::new(id).expect("an id"),
+            content: content.to_owned(),
+            voids: EntryId::new(voids).expect("an id"),
+            provenance: Provenance {
+                turn: 2,
+                lane: crate::object::OPERATOR.to_owned(),
+                fork: None,
+                tangent: None,
+                index: 0,
+            },
+            refuted: None,
+        }
+    }
+
+    /// The parts not taken, each by its call, its part and why.
+    fn why_not(not_taken: &[NotTaken]) -> Vec<(usize, Clause, &str)> {
+        not_taken
+            .iter()
+            .map(|part| (part.call, part.clause, part.why.as_str()))
+            .collect()
+    }
+
     /// The arguments are read, each part optional and a key the tool does
-    /// not name passed over; arguments the tool does not take are refused,
-    /// saying why.
+    /// not name passed over; a plan given as one string is its one line,
+    /// whole; arguments the tool does not take are refused, saying why, a
+    /// plan of more than twelve lines among them.
     #[test]
     fn a_revision_is_read_or_refused_saying_why() {
         assert_eq!(Revision::read("{}"), Ok(Revision::default()));
         assert_eq!(
             Revision::read(r#"{"keep":[{"found":"a","see":"cat a","extra":1}],"drop":[2],"plan":["go"],"why":"x"}"#)
-                .map(|revision| (revision.keep.len(), revision.drop, revision.plan)),
-            Ok((1, vec![2], vec!["go".to_owned()]))
+                .map(|revision| (revision.keep.len(), revision.drop, revision.plan, revision.plan_as_text)),
+            Ok((1, vec![2], vec!["go".to_owned()], false))
         );
+        assert_eq!(
+            Revision::read(r#"{"plan":"1. read it\n2. fix it"}"#)
+                .map(|revision| (revision.plan, revision.plan_as_text)),
+            Ok((vec!["1. read it\n2. fix it".to_owned()], true))
+        );
+        let twelve: Vec<String> = (1..=12).map(|n| format!("{n}. a step")).collect();
+        assert_eq!(
+            Revision::read(&json!({ "plan": twelve }).to_string())
+                .map(|revision| revision.plan.len()),
+            Ok(12)
+        );
+        let thirteen: Vec<String> = (1..=13).map(|n| format!("{n}. a step")).collect();
+        let thirteen = json!({ "plan": thirteen }).to_string();
         for (arguments, why) in [
             ("not json", "its arguments are not a JSON object"),
             ("[1]", "its arguments are not a JSON object"),
@@ -586,6 +1076,11 @@ mod tests {
                 r#"{"plan":[1]}"#,
                 "its `plan` holds a line that is not text",
             ),
+            (r#"{"plan":7}"#, "its `plan` is not a list"),
+            (
+                thirteen.as_str(),
+                "its `plan` holds 13 lines, and a plan holds at most 12",
+            ),
         ] {
             assert_eq!(
                 Revision::read(arguments),
@@ -598,11 +1093,12 @@ mod tests {
     /// A kept line is an entry of its three lines, a field it does not say
     /// written `none`; the plan is an entry, its lines as written; each is
     /// the interview lane's, from its fork. The rows are numbered oldest
-    /// first, as a drop names them.
+    /// first, as a drop names them. A plan given as one string is one line,
+    /// never split.
     #[test]
     fn lines_and_the_plan_become_entries_as_written() {
         let mut object = object();
-        let folded = revised(
+        let (told, settled) = revised(
             &mut object,
             42,
             &json!({
@@ -613,15 +1109,9 @@ mod tests {
                 "plan": ["1. write the client", "2. test it"]
             }),
         );
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
-        assert!(folded.planned);
-        assert_eq!(
-            folded.kept,
-            [
-                EntryId::new("row-00000001").expect("an id"),
-                EntryId::new("row-00000002").expect("an id")
-            ]
-        );
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
+        assert!(told.planned);
+        assert_eq!(told.kept, [1, 2]);
         assert_eq!(
             live(&object),
             [
@@ -636,44 +1126,51 @@ mod tests {
                 ),
             ]
         );
-        for patch in &folded.patches {
+        for (patch, call) in &settled.patches {
             let from = patch.provenance();
             assert_eq!(
-                (from.turn, from.lane.as_str(), from.fork.as_deref()),
-                (1, "interview", Some("f/42"))
+                (from.turn, from.lane.as_str(), from.fork.as_deref(), *call),
+                (1, "interview", Some("f/42"), Some(0))
             );
         }
         assert_eq!(
-            numbered(&object),
+            numbered_marked(&object, &Marks::new()),
             "1. found = the port is 8080\n   see = cat server.toml\n   then = use it\n\
              2. found = two workers\n   see = none\n   then = none"
         );
+        let (told, _) = revised(&mut object, 43, &json!({"plan": "read it; then fix it"}));
+        assert!(told.planned);
+        assert_eq!(
+            super::plan(&object).map(|plan| plan.content.as_str()),
+            Some("read it; then fix it")
+        );
     }
 
-    /// A drop retires the row numbered so, and one that names no such row
-    /// writes nothing; a plan written later supersedes the plan, and the
-    /// same plan said again is left as it is.
+    /// A drop takes the row numbered so off the record, a number named
+    /// twice is one drop, and one that names no such line writes nothing and
+    /// says so; a plan written later supersedes the plan, and the same plan
+    /// said again is left as it is.
     #[test]
     fn a_drop_retires_the_row_numbered_and_a_later_plan_replaces_the_plan() {
         let mut object = object();
         let mut first = keeping(&["one", "two", "three"]);
         first["plan"] = json!(["the first plan"]);
         revised(&mut object, 10, &first);
-        let folded = revised(
+        let (told, settled) = revised(
             &mut object,
             20,
             &json!({"drop": [2, 2, 7], "keep": [{"found": "four"}], "plan": ["the second plan"]}),
         );
         assert_eq!(
-            folded.unwritten,
-            [
-                (Unwritten::NoSuchRow, "drop 2".to_owned()),
-                (Unwritten::NoSuchRow, "drop 7".to_owned()),
-            ]
+            why_not(&settled.not_taken),
+            [(0, Clause::Drop(7), "there is no line 7")]
         );
-        assert_eq!(folded.dropped, [2]);
-        let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
-        assert_eq!(shown, ["row-00000001", "row-00000003", "row-00000004"]);
+        assert_eq!(settled.not_taken[0].written, "drop 7");
+        assert_eq!((told.dropped, told.kept), (vec![2], vec![4]));
+        assert_eq!(
+            shown(&object),
+            ["row-00000001", "row-00000003", "row-00000004"]
+        );
         let state = |id: &str| {
             object
                 .entry(&EntryId::new(id).expect("an id"))
@@ -691,9 +1188,9 @@ mod tests {
             Some("the second plan")
         );
         // The plan as it stands, said again: nothing is written.
-        let folded = revised(&mut object, 30, &json!({"plan": ["the  second plan"]}));
-        assert!(folded.patches.is_empty(), "{folded:?}");
-        assert!(folded.unwritten.is_empty() && !folded.planned, "{folded:?}");
+        let (told, settled) = revised(&mut object, 30, &json!({"plan": ["the  second plan"]}));
+        assert!(settled.patches.is_empty(), "{settled:?}");
+        assert!(settled.not_taken.is_empty() && !told.planned, "{told:?}");
     }
 
     /// A drop that names several rows retires each it names that is
@@ -702,127 +1199,129 @@ mod tests {
     fn a_drop_of_several_rows_retires_each() {
         let mut object = object();
         revised(&mut object, 10, &keeping(&["one", "two", "three", "four"]));
-        let folded = revised(&mut object, 20, &json!({"drop": [1, 3, 9]}));
+        let (_, settled) = revised(&mut object, 20, &json!({"drop": [1, 3, 9]}));
         assert_eq!(
-            folded.unwritten,
-            [(Unwritten::NoSuchRow, "drop 9".to_owned())]
+            why_not(&settled.not_taken),
+            [(0, Clause::Drop(9), "there is no line 9")]
         );
-        let found: Vec<&str> = rows(&object)
-            .filter_map(|row| row.content.lines().next())
-            .collect();
-        assert_eq!(found, ["found = two", "found = four"]);
+        assert_eq!(found(&object), ["found = two", "found = four"]);
     }
 
-    /// The step numbers the rows it keeps after those the record showed,
-    /// so a later call drops one an earlier call kept by that number; and
-    /// a call's patches are indexed after the step's earlier calls'.
+    /// The step numbers the lines it keeps after those the record showed,
+    /// so a later call drops one an earlier call kept by that number; a
+    /// line kept and then dropped in one step is never written, and each
+    /// patch names the call whose part made it.
     #[test]
     fn a_later_call_drops_a_line_an_earlier_one_kept() {
         let mut object = object();
         revised(&mut object, 10, &keeping(&["one"]));
-        let mut numbered: Vec<String> = rows(&object)
-            .map(|row| row.id.as_str().to_owned())
-            .collect();
-        let first = folded(
-            &object,
-            &Revision::read(&keeping(&["two", "three"]).to_string()).expect("a revision"),
-            &numbered,
-            (2, 20, 0),
-        );
-        object.apply_turn(&first.patches).expect("applied");
-        numbered.extend(first.kept.iter().map(|id| id.as_str().to_owned()));
-        assert_eq!(numbered.len(), 3);
-        let second = folded(
-            &object,
-            &Revision::read(r#"{"drop":[3]}"#).expect("a revision"),
-            &numbered,
-            (2, 20, 2),
-        );
+        let mut change = NetChange::over(&shown(&object));
+        let first = change.fold(&object, &read(&keeping(&["two", "three"])), 0);
+        assert_eq!(first.kept, [2, 3]);
+        let second = change.fold(&object, &read(&json!({"drop": [3]})), 1);
         assert_eq!(second.dropped, [3]);
-        assert_eq!(
-            second.patches.first().map(|patch| patch.provenance().index),
-            Some(2)
-        );
-        object.apply_turn(&second.patches).expect("applied");
-        let found: Vec<&str> = rows(&object)
-            .filter_map(|row| row.content.lines().next())
+        let settled = settled(&mut object, &change, 20);
+        let made: Vec<(&str, Option<usize>)> = settled
+            .patches
+            .iter()
+            .map(|(patch, call)| match patch {
+                Patch::Add { id, .. } => (id.as_str(), *call),
+                _ => ("", *call),
+            })
             .collect();
-        assert_eq!(found, ["found = one", "found = two"]);
+        assert_eq!(made, [("row-00000002", Some(0))]);
+        assert_eq!(found(&object), ["found = one", "found = two"]);
     }
 
-    /// At most twelve rows are live: past that the oldest retire.
+    /// At most twelve rows are live: past that the oldest leave the record,
+    /// and the call that took them past the bound is told which.
     #[test]
     fn past_twelve_rows_the_oldest_retire() {
         let mut object = object();
+        let mut told = Vec::new();
         for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
-            revised(&mut object, fork, &five_lines(about));
+            told.push(revised(&mut object, fork, &five_lines(about)).0.left);
         }
-        let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
+        assert_eq!(told, [vec![], vec![], vec![1, 2, 3]]);
+        let shown = shown(&object);
         assert_eq!(shown.len(), MAX_ROWS);
         assert_eq!(shown[0], "row-00000004");
         assert_eq!(shown[11], "row-00000015");
-        assert_eq!(numbered(&object).lines().count(), MAX_ROWS * 3);
-        assert!(numbered(&object).contains("\n12. found = c 5\n   see = none"));
+        let numbered = numbered_marked(&object, &Marks::new());
+        assert_eq!(numbered.lines().count(), MAX_ROWS * 3);
+        assert!(numbered.contains("\n12. found = c 5\n   see = none"));
+    }
+
+    /// A line the bound took off the record is no longer on it: a later
+    /// call that drops it is told so, and writes nothing.
+    #[test]
+    fn a_drop_of_a_line_the_bound_took_off_says_so() {
+        let mut object = object();
+        revised(&mut object, 10, &five_lines("a"));
+        revised(&mut object, 20, &five_lines("b"));
+        revised(&mut object, 30, &keeping(&["c 1", "c 2"]));
+        let mut change = NetChange::over(&shown(&object));
+        let first = change.fold(&object, &read(&keeping(&["d 1"])), 0);
+        assert_eq!((first.kept, first.left), (vec![13], vec![1]));
+        let second = change.fold(&object, &read(&json!({"drop": [1, 2]})), 1);
+        assert_eq!(second.dropped, [2]);
+        let settled = settled(&mut object, &change, 40);
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(1, Clause::Drop(1), "line 1 is no longer on the record")]
+        );
+        let found = found(&object);
+        assert_eq!(found.len(), 11);
+        assert_eq!(found[0], "found = a 3");
+        assert_eq!(found.last(), Some(&"found = d 1"));
     }
 
     /// A call of more lines than the tool asks for keeps them in the order
-    /// written, past the ninth too, and the bound retires the first of
-    /// them.
+    /// written, past the ninth too, and the bound takes the first of them
+    /// off the record: they are never written.
     #[test]
     fn a_call_of_many_lines_keeps_them_in_the_order_written() {
         let mut object = object();
-        let found: Vec<String> = (1..=14).map(|n| format!("fact {n}")).collect();
-        let found: Vec<&str> = found.iter().map(String::as_str).collect();
-        revised(&mut object, 10, &keeping(&found));
-        let kept: Vec<&str> = rows(&object)
-            .filter_map(|row| row.content.lines().next())
-            .collect();
+        let lines: Vec<String> = (1..=14).map(|n| format!("fact {n}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (told, settled) = revised(&mut object, 10, &keeping(&lines));
+        assert_eq!(told.left, [1, 2]);
+        assert_eq!(settled.patches.len(), 12);
         let written: Vec<String> = (3..=14).map(|n| format!("found = fact {n}")).collect();
-        assert_eq!(kept, written);
+        assert_eq!(found(&object), written);
     }
 
     /// An entry that supersedes a row is that row, and one that supersedes
     /// the plan is the plan, whoever wrote it: an audit's `UPDATE`, the
     /// operator's edit. It is shown where the row or the plan is and not in
-    /// the working set, a drop reaches it, and the next plan supersedes it,
-    /// so one plan is carried.
+    /// the working set, and a drop reaches it. The plan the operator wrote
+    /// changes only by the operator (#150): a plan the model writes in its
+    /// place is not taken, and is offered to the operator.
     #[test]
     fn an_entry_that_supersedes_a_row_or_the_plan_is_one() {
         let mut object = object();
         let mut first = keeping(&["one", "two"]);
         first["plan"] = json!(["the first plan"]);
         revised(&mut object, 10, &first);
-        let corrected = |id: &str, content: &str, voids: &str, lane: &str| Patch::Supersede {
-            id: EntryId::new(id).expect("an id"),
-            content: content.to_owned(),
-            voids: EntryId::new(voids).expect("an id"),
-            provenance: Provenance {
-                turn: 2,
-                lane: lane.to_owned(),
-                fork: None,
-                tangent: None,
-                index: 0,
-            },
-            refuted: None,
-        };
         object
-            .apply(&corrected(
-                "audit-12-1",
-                "found = one, as the audit has it",
-                "row-00000001",
-                "audit",
-            ))
+            .apply(&Patch::Supersede {
+                id: EntryId::new("audit-12-1").expect("an id"),
+                content: "found = one, as the audit has it".to_owned(),
+                voids: EntryId::new("row-00000001").expect("an id"),
+                provenance: Provenance {
+                    turn: 2,
+                    lane: "audit".to_owned(),
+                    fork: None,
+                    tangent: None,
+                    index: 0,
+                },
+                refuted: None,
+            })
             .expect("the audit's update");
         object
-            .apply(&corrected(
-                "user-14",
-                "the operator's plan",
-                "plan-00000001",
-                "operator",
-            ))
+            .apply(&edited("user-14", "the operator's plan", "plan-00000001"))
             .expect("the operator's edit");
-        let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
-        assert_eq!(shown, ["audit-12-1", "row-00000002"]);
+        assert_eq!(shown(&object), ["audit-12-1", "row-00000002"]);
         assert_eq!(
             super::plan(&object).map(|plan| plan.id.as_str()),
             Some("user-14")
@@ -840,14 +1339,106 @@ mod tests {
                 && kept.ends_with("\nYour plan as you last wrote it:\nthe operator's plan\n"),
             "{text}"
         );
-        let folded = revised(
+        let (_, settled) = revised(
             &mut object,
             20,
             &json!({"drop": [1], "plan": ["the second plan"]}),
         );
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(
+                0,
+                Clause::Plan,
+                "the plan is the user's, and only the user changes it"
+            )]
+        );
+        assert!(matches!(
+            settled.not_taken[0].guarded,
+            Some(Patch::Supersede { ref voids, .. }) if voids.as_str() == "user-14"
+        ));
         let live: Vec<&str> = object.live().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(live, ["plan-00000002", "row-00000002"]);
+        assert_eq!(live, ["row-00000002", "user-14"]);
+    }
+
+    /// The step's change is applied to working memory as it stands when the
+    /// step settles, part by part: a line the operator edited while the
+    /// step ran is the operator's, so its drop is not taken but offered to
+    /// the operator, and the rest of the change is written. A plan the
+    /// step wrote twice is written once, the last.
+    #[test]
+    fn a_change_is_applied_to_working_memory_as_it_stands_when_the_step_settles() {
+        let mut object = object();
+        revised(&mut object, 10, &keeping(&["one", "two"]));
+        let mut change = NetChange::over(&shown(&object));
+        let mut first = keeping(&["three"]);
+        first["drop"] = json!([1]);
+        first["plan"] = json!(["plan A"]);
+        change.fold(&object, &read(&first), 0);
+        change.fold(&object, &read(&json!({"plan": ["plan B"]})), 1);
+        object
+            .apply(&edited(
+                "user-9",
+                "found = one, as the user has it",
+                "row-00000001",
+            ))
+            .expect("the operator's edit");
+        let settled = settled(&mut object, &change, 20);
+        assert_eq!(
+            why_not(&settled.not_taken),
+            [(
+                0,
+                Clause::Drop(1),
+                "line 1 is the user's, and only the user changes it"
+            )]
+        );
+        assert!(matches!(
+            settled.not_taken[0].guarded,
+            Some(Patch::Retire { ref target, .. }) if target.as_str() == "user-9"
+        ));
+        assert_eq!(
+            found(&object),
+            [
+                "found = one, as the user has it",
+                "found = two",
+                "found = three"
+            ]
+        );
+        let plans: Vec<&str> = object
+            .entries()
+            .filter(|entry| super::is_plan(&object, entry))
+            .map(|entry| entry.content.as_str())
+            .collect();
+        assert_eq!(plans, ["plan B"]);
+        let calls: Vec<Option<usize>> = settled.patches.iter().map(|(_, call)| *call).collect();
+        assert_eq!(calls, [Some(0), Some(1)]);
+    }
+
+    /// A drop of a line the operator wrote is not taken, while the step
+    /// runs as when it settles: the call is told why, and the line stays.
+    #[test]
+    fn a_drop_of_the_users_line_is_not_taken() {
+        let mut object = object();
+        revised(&mut object, 10, &keeping(&["one", "two"]));
+        object
+            .apply(&edited(
+                "user-9",
+                "found = one, as the user has it",
+                "row-00000001",
+            ))
+            .expect("the operator's edit");
+        let mut change = NetChange::over(&shown(&object));
+        let told = change.fold(&object, &read(&json!({"drop": [1, 2]})), 0);
+        assert_eq!(told.dropped, [2]);
+        assert_eq!(
+            why_not(&change.not_taken(&object, 0)),
+            [(
+                0,
+                Clause::Drop(1),
+                "line 1 is the user's, and only the user changes it"
+            )]
+        );
+        settled(&mut object, &change, 20);
+        assert_eq!(found(&object), ["found = one, as the user has it"]);
     }
 
     /// A row the operator wrote, by an edit, changes only by the operator
@@ -858,26 +1449,18 @@ mod tests {
         let mut object = object();
         revised(&mut object, 10, &five_lines("a"));
         object
-            .apply(&Patch::Supersede {
-                id: EntryId::new("user-14").expect("an id"),
-                content: "found = a 1, as the user has it".to_owned(),
-                voids: EntryId::new("row-00000001").expect("an id"),
-                provenance: Provenance {
-                    turn: 2,
-                    lane: crate::object::OPERATOR.to_owned(),
-                    fork: None,
-                    tangent: None,
-                    index: 0,
-                },
-                refuted: None,
-            })
+            .apply(&edited(
+                "user-14",
+                "found = a 1, as the user has it",
+                "row-00000001",
+            ))
             .expect("the operator's edit");
+        let mut left = Vec::new();
         for (fork, about) in [(20, "b"), (30, "c")] {
-            revised(&mut object, fork, &five_lines(about));
+            left.push(revised(&mut object, fork, &five_lines(about)).0.left);
         }
-        let found: Vec<&str> = rows(&object)
-            .filter_map(|row| row.content.lines().next())
-            .collect();
+        assert_eq!(left, [vec![], vec![2, 3, 4]]);
+        let found = found(&object);
         assert_eq!(found.len(), MAX_ROWS);
         assert_eq!(found[0], "found = a 1, as the user has it");
         assert_eq!(found[1], "found = a 5");
@@ -890,8 +1473,8 @@ mod tests {
         let mut object = object();
         revised(&mut object, 10, &json!({"plan": ["plan A"]}));
         revised(&mut object, 20, &json!({"plan": ["plan B"]}));
-        let folded = revised(&mut object, 30, &json!({"plan": ["plan A"]}));
-        assert!(folded.unwritten.is_empty() && folded.planned, "{folded:?}");
+        let (told, settled) = revised(&mut object, 30, &json!({"plan": ["plan A"]}));
+        assert!(settled.not_taken.is_empty() && told.planned, "{told:?}");
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("plan A")
@@ -913,24 +1496,18 @@ mod tests {
     /// beside it.
     #[test]
     fn a_row_said_again_after_it_was_retired_is_kept_again() {
-        let first_lines = |object: &WorkingObject| -> Vec<String> {
-            rows(object)
-                .filter_map(|row| row.content.lines().next())
-                .map(str::to_owned)
-                .collect()
-        };
         let mut dropped = object();
         revised(&mut dropped, 10, &keeping(&["the port is 8080"]));
         revised(&mut dropped, 20, &json!({"drop": [1]}));
-        let folded = revised(
+        let (told, settled) = revised(
             &mut dropped,
             30,
             &keeping(&["the port is 8080", "the host is local"]),
         );
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
-        assert_eq!(folded.kept.len(), 2);
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
+        assert_eq!(told.kept.len(), 2);
         assert_eq!(
-            first_lines(&dropped),
+            found(&dropped),
             ["found = the port is 8080", "found = the host is local"]
         );
         let read =
@@ -941,19 +1518,19 @@ mod tests {
         for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
             revised(&mut bounded, fork, &five_lines(about));
         }
-        let folded = revised(
+        let (_, settled) = revised(
             &mut bounded,
             40,
             &json!({"keep": [{"found": "a 1", "see": "none", "then": "go on"}]}),
         );
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
-        let found = first_lines(&bounded);
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
+        let found = found(&bounded);
         assert_eq!(found.len(), MAX_ROWS);
-        assert_eq!(found.last().map(String::as_str), Some("found = a 1"));
+        assert_eq!(found.last(), Some(&"found = a 1"));
     }
 
     /// A row said again while it is live stays one row, and the bound
-    /// does not retire it in the fold that said it: a row the call wrote
+    /// does not take it off in the call that said it: a row the call wrote
     /// counts as newer than every row it did not. It is no row the call
     /// kept.
     #[test]
@@ -963,16 +1540,14 @@ mod tests {
             revised(&mut object, fork, &five_lines(about));
         }
         revised(&mut object, 30, &keeping(&["c 1", "c 2"]));
-        let folded = revised(
+        let (told, settled) = revised(
             &mut object,
             40,
             &json!({"keep": [{"found": "a 1", "see": "none", "then": "go on"}, {"found": "d 1"}]}),
         );
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
-        assert_eq!(folded.kept.len(), 1, "{folded:?}");
-        let found: Vec<&str> = rows(&object)
-            .filter_map(|row| row.content.lines().next())
-            .collect();
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
+        assert_eq!((told.kept, told.left), (vec![13], vec![2]));
+        let found = found(&object);
         assert_eq!(found.len(), MAX_ROWS);
         assert_eq!(
             found.iter().filter(|line| **line == "found = a 1").count(),
@@ -1002,22 +1577,19 @@ mod tests {
             WorkingObject::from_dump(first.regime().clone(), &first.dump()).expect("it reads");
         let mut after = keeping(&["d 1"]);
         after["plan"] = json!(["the plan after the carry"]);
-        let folded = revised(&mut carried, 3, &after);
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let (_, settled) = revised(&mut carried, 3, &after);
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
         let mut again = keeping(&["e 1"]);
         again["plan"] = json!(["the plan at 60"]);
-        let folded = revised(&mut carried, 60, &again);
-        assert!(folded.unwritten.is_empty(), "{folded:?}");
+        let (_, settled) = revised(&mut carried, 60, &again);
+        assert!(settled.not_taken.is_empty(), "{settled:?}");
         // The two oldest carried rows retired, and the two new ones last.
-        let found: Vec<&str> = rows(&carried)
-            .filter_map(|row| row.content.lines().next())
-            .collect();
         let written: Vec<String> = [
             "a 3", "a 4", "a 5", "b 1", "b 2", "b 3", "b 4", "b 5", "c 1", "c 2", "d 1", "e 1",
         ]
         .map(|about| format!("found = {about}"))
         .into();
-        assert_eq!(found, written);
+        assert_eq!(found(&carried), written);
         assert_eq!(
             super::plan(&carried).map(|plan| plan.content.as_str()),
             Some("the plan at 60")
@@ -1059,7 +1631,7 @@ mod tests {
 
     /// A plan working memory would not take -- in the words of a live entry
     /// that is not the plan -- is named as the model wrote it, not as the
-    /// entry the fold made of it: whole, not cut to its bound.
+    /// entry the fold made of it: whole, not cut to its bound. Why says so.
     #[test]
     fn a_refused_plan_is_named_as_written() {
         let mut object = object();
@@ -1079,9 +1651,16 @@ mod tests {
             })
             .expect("a note");
         let written = format!("{words} and more");
-        let folded = revised(&mut object, 20, &json!({ "plan": [written.clone()] }));
-        assert_eq!(folded.unwritten, [(Unwritten::Refused, written)]);
-        assert!(!folded.planned);
+        let (_, settled) = revised(&mut object, 20, &json!({ "plan": [written.clone()] }));
+        assert_eq!(settled.not_taken.len(), 1, "{settled:?}");
+        let part = &settled.not_taken[0];
+        assert_eq!((part.clause, &part.written), (Clause::Plan, &written));
+        assert!(
+            part.why
+                .starts_with("the plan was refused: entry `plan-00000002` would restate `a-note`"),
+            "{}",
+            part.why
+        );
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("the first plan")
@@ -1140,11 +1719,11 @@ mod tests {
     }
 
     /// The operator's markers (#150) ride on a row and on the plan as on a
-    /// working-set line: after the entry's text. The rows as numbered alone
-    /// carry none.
+    /// working-set line: after the entry's text. The rows as numbered with
+    /// no marks carry none.
     #[test]
     fn the_operators_markers_ride_on_rows_and_the_plan() {
-        use crate::meditation::render::{EDITED, Marks, flagged, rendered_marked};
+        use crate::meditation::render::{EDITED, flagged, rendered_marked};
         let mut object = object();
         let mut first = keeping(&["one", "two"]);
         first["plan"] = json!(["1. first", "2. second"]);
@@ -1175,7 +1754,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(!numbered(&object).contains("[flagged"));
+        assert!(!numbered_marked(&object, &Marks::new()).contains("[flagged"));
     }
 
     /// The sentence names only the parts the summary holds.

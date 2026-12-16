@@ -16588,7 +16588,7 @@ enum Run {
 fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> Run {
     let shown = interview_shown(&shared.lock().log, fired.fork);
     match shown {
-        Some(shown) => Run::Step(record_step(shared, fired, shown)),
+        Some(shown) => Run::Step(record_step(shared, fired, &shown)),
         None => Run::One(Box::new(stream_fork(shared, fired))),
     }
 }
@@ -16603,23 +16603,34 @@ fn settle_run(state: &mut State, fired: &Fired, run: Run) -> log::ForkOutcome {
 
 /// A meditation's record step, run ([`record_step`]).
 struct StepRun {
-    /// The patches its calls folded, in order, on working memory as it
-    /// stood when the step began.
-    patches: Vec<Patch>,
-    /// One `capture` line for each call to the record tools that was read.
-    captures: Vec<Event>,
+    /// What its `revise_record` calls asked of working memory, net of one
+    /// another: applied as working memory stands when it settles.
+    net: crate::meditation::rows::NetChange,
+    /// Each call to `revise_record` or `confirm_record` that was read, in
+    /// call order: one `capture` line each.
+    calls: Vec<ReadCall>,
     /// Each other tool it called, by name, in call order.
     not_run: Vec<String>,
-    /// What its calls wrote that became no entry, as written.
-    passed_over: Vec<log::PassedOver>,
     /// How it ended.
     ended: StepEnd,
+}
+
+/// A call to `revise_record` or `confirm_record` a meditation's record step
+/// read ([`round_read`]).
+struct ReadCall {
+    /// The request of the round that made it.
+    request: u64,
+    /// The call.
+    call: Call,
+    /// Why it was refused whole, when it was: its arguments are not what
+    /// the tool takes.
+    refused: Option<String>,
 }
 
 /// How a meditation's record step ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepEnd {
-    /// A call to one of the record tools was read.
+    /// A call to `revise_record` or `confirm_record` was read.
     Answered,
     /// A stop reached a round.
     Stopped,
@@ -16627,12 +16638,12 @@ enum StepEnd {
     Failed,
     /// Every round sent was cut off by its output cap.
     Truncated,
-    /// No round called the record tools.
+    /// No round called `revise_record` or `confirm_record`.
     Unanswered,
 }
 
-/// What a call to any tool but the record tools is shown in a meditation's
-/// record step: the ask's own sentence.
+/// What a call to any tool but `revise_record` and `confirm_record` is
+/// shown in a meditation's record step: the ask's own sentence.
 const ONLY_THE_RECORD_TOOLS: &str =
     "No tool can run in this pause except revise_record and confirm_record.";
 
@@ -16640,13 +16651,14 @@ const ONLY_THE_RECORD_TOOLS: &str =
 /// round 1 is `fired`, sized and logged by [`fire_on`], its ask showing the
 /// record the rebuilt context will carry, its rows numbered as `shown`.
 /// Each round asks for the two tools and requires none. Its calls are read
-/// as it ends: a `revise_record` call folded into a staged copy of working
-/// memory ([`revised`]), kept across rounds and applied when the step
-/// settles ([`settle_step`]), the rows it keeps numbered after those shown;
-/// a `confirm_record` call read; a call to any other tool run by nothing
-/// and named. The next round sends the conversation, the ask, then
-/// each round's calls, the round's reasoning with them by the model's own
-/// convention, as on the conversation, and what each did.
+/// as it ends: a `revise_record` call folded into the step's change
+/// ([`revised`]), kept across rounds and applied to working memory as it
+/// stands when the step settles ([`settle_step`]), the lines it keeps
+/// numbered after those shown; a `confirm_record` call read; a call to any
+/// other tool run by nothing and named, `update_record` under self-capture
+/// too. The next round sends the conversation, the ask, then each round's
+/// calls, the round's reasoning with them by the model's own convention, as
+/// on the conversation, and what each did.
 ///
 /// The step ends after the round that confirms; after a round with no
 /// call, whose prose is never read; at a stop, which writes nothing; at a
@@ -16655,7 +16667,7 @@ const ONLY_THE_RECORD_TOOLS: &str =
 /// round 1 was. A round its output cap cut off writes nothing and is not
 /// sent back: the next round is sent as it was.
 #[allow(clippy::too_many_lines)] // each round: streamed, ended, read, then the next one sized
-fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<String>) -> StepRun {
+fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: &[String]) -> StepRun {
     let (turn, fork) = (fired.turn, fired.fork);
     let mut round = Fired {
         turn,
@@ -16665,17 +16677,10 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
         cancel: fired.cancel.clone(),
         sized: fired.sized,
     };
-    let mut staged = shared
-        .lock()
-        .interview
-        .as_ref()
-        .map(|interview| interview.object.clone());
-    let mut numbered = shown;
     let mut run = StepRun {
-        patches: Vec::new(),
-        captures: Vec::new(),
+        net: crate::meditation::rows::NetChange::over(shown),
+        calls: Vec::new(),
         not_run: Vec::new(),
-        passed_over: Vec::new(),
         ended: StepEnd::Unanswered,
     };
     let (mut answered, mut every_cut) = (false, true);
@@ -16729,9 +16734,9 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
             }
         };
         let (results, read, confirmed) = round_read(
-            (staged.as_mut(), &mut numbered),
+            state.interview.as_ref().map(|interview| &interview.object),
             (&calls, &mut run),
-            (turn, round.request, fork),
+            round.request,
         );
         answered |= read;
         if confirmed || sent == crate::meditation::rows::MAX_ROUNDS {
@@ -16772,38 +16777,34 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: Vec<Strin
     run
 }
 
-/// A round of a meditation's record step, its `calls` read ([`record_step`]):
-/// each `revise_record` call folded into `staged`, its rows numbered by
-/// `numbered` ([`revised`]); each `confirm_record` call read; each call to
-/// any other tool named in `run`. Returns what each call is shown, as the
-/// results the next round sends; whether a call to the record tools was
-/// read; and whether one confirmed.
+/// A round of a meditation's record step, made at `request`, its `calls`
+/// read ([`record_step`]): each `revise_record` call folded into the step's
+/// change against `object`, working memory as it stands ([`revised`]); each
+/// `confirm_record` call read; each call to any other tool named in `run`.
+/// Returns what each call is shown, as the results the next round sends;
+/// whether a call to `revise_record` or `confirm_record` was read; and
+/// whether one confirmed.
 fn round_read(
-    (mut staged, numbered): (Option<&mut WorkingObject>, &mut Vec<String>),
+    object: Option<&WorkingObject>,
     (calls, run): (&[Call], &mut StepRun),
-    (turn, request, fork): (u32, u64, u64),
+    request: u64,
 ) -> (Vec<Message>, bool, bool) {
     use crate::dogma::record::{CONFIRM_NAME, REVISE_NAME};
     let (mut answered, mut confirmed) = (false, false);
     let mut results = Vec::new();
     for call in calls {
         let shown = if call.name == REVISE_NAME {
-            let (shown, read) = revised(
-                staged.as_deref_mut(),
-                numbered,
-                (call, &mut *run),
-                (turn, request, fork),
-            );
+            let (shown, read) = revised(object, (call, &mut *run), request);
             answered |= read;
             shown
         } else if call.name == CONFIRM_NAME {
             answered = true;
             confirmed = true;
-            run.captures.push(step_capture(
-                (request, fork),
-                call,
-                ("judged", Vec::new(), None),
-            ));
+            run.calls.push(ReadCall {
+                request,
+                call: call.clone(),
+                refused: None,
+            });
             String::new()
         } else {
             run.not_run.push(call.name.clone());
@@ -16843,100 +16844,120 @@ fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> 
     true
 }
 
-/// One `revise_record` call of a meditation's record step, read and folded
-/// into `staged` ([`crate::meditation::rows::folded`]), its rows numbered
-/// by `numbered`, the rows it keeps numbered after them; its patches and
-/// what wrote nothing joined to `run`'s, and its `capture` line logged in
-/// `run`: `recorded`, naming the entries it wrote; `judged` when it changed
-/// nothing; `refused`, saying why, when its arguments are not what the tool
-/// takes. Returns what the model is shown of it, and whether it was read.
+/// One `revise_record` call of a meditation's record step, made at
+/// `request`, read and folded into the step's change against `object`,
+/// working memory as it stands ([`crate::meditation::rows::NetChange::fold`]),
+/// and named in `run`. Returns what the model is shown of it
+/// ([`revised_shown`]), and whether it was read: not when its arguments are
+/// not what the tool takes, or the session keeps no working memory, when it
+/// is refused whole.
 fn revised(
-    staged: Option<&mut WorkingObject>,
-    numbered: &mut Vec<String>,
+    object: Option<&WorkingObject>,
     (call, run): (&Call, &mut StepRun),
-    (turn, request, fork): (u32, u64, u64),
+    request: u64,
 ) -> (String, bool) {
     let read = crate::meditation::rows::Revision::read(&call.arguments).and_then(|revision| {
-        staged
-            .map(|staged| (revision, staged))
+        object
+            .map(|object| (revision, object))
             .ok_or_else(|| "the session keeps no working memory".to_owned())
     });
-    let (revision, staged) = match read {
+    let index = run.calls.len();
+    let (revision, object) = match read {
         Ok(read) => read,
         Err(why) => {
             let shown = format!("Not taken: {why}.");
-            run.captures.push(step_capture(
-                (request, fork),
-                call,
-                ("refused", Vec::new(), Some(why)),
-            ));
+            run.calls.push(ReadCall {
+                request,
+                call: call.clone(),
+                refused: Some(why),
+            });
             return (shown, false);
         }
     };
-    let first = u32::try_from(run.patches.len()).unwrap_or(u32::MAX);
-    let folded = crate::meditation::rows::folded(staged, &revision, numbered, (turn, fork, first));
-    if let Err(why) = staged.apply_turn(&folded.patches) {
-        let why = why.to_string();
-        let shown = format!("Not taken: {why}.");
-        run.captures.push(step_capture(
-            (request, fork),
-            call,
-            ("refused", Vec::new(), Some(why)),
-        ));
-        return (shown, false);
-    }
-    let kept: Vec<i64> = folded
-        .kept
-        .iter()
-        .map(|id| {
-            numbered.push(id.as_str().to_owned());
-            i64::try_from(numbered.len()).unwrap_or(i64::MAX)
-        })
-        .collect();
-    let shown = revised_shown(&folded.dropped, &kept, folded.planned);
-    let outcome = if folded.patches.is_empty() {
-        "judged"
-    } else {
-        "recorded"
-    };
-    run.captures.push(step_capture(
-        (request, fork),
-        call,
-        (outcome, entries_of(&folded.patches), None),
-    ));
-    run.passed_over.extend(
-        folded
-            .unwritten
-            .into_iter()
-            .map(|(_, text)| log::PassedOver {
-                why: "refused".to_owned(),
-                tag: None,
-                text,
-            }),
-    );
-    run.patches.extend(folded.patches);
-    (shown, true)
+    let told = run.net.fold(object, &revision, index);
+    let not_taken = run.net.not_taken(object, index);
+    run.calls.push(ReadCall {
+        request,
+        call: call.clone(),
+        refused: None,
+    });
+    (
+        revised_shown(&told, &not_taken, revision.plan_as_text),
+        true,
+    )
 }
 
 /// What a `revise_record` call of a meditation's record step is shown it
 /// did, its lines named by the numbers the step gives them: the lines it
-/// dropped, those it kept, and that it wrote the plan; or that it changed
-/// nothing.
-fn revised_shown(dropped: &[i64], kept: &[i64], planned: bool) -> String {
+/// dropped, those it kept, that it wrote the plan -- as one line, when it
+/// came as one string, `as_text` -- then the lines the bound took off the
+/// record after it; or that it changed nothing. Where a part of it will not
+/// be taken, as working memory stands ([`crate::meditation::rows::NotTaken`]),
+/// what it did is said without `Done:`, and each part not taken is said with
+/// why.
+fn revised_shown(
+    told: &crate::meditation::rows::Told,
+    not_taken: &[crate::meditation::rows::NotTaken],
+    as_text: bool,
+) -> String {
+    use crate::meditation::rows::Clause;
+    let taken = |clause: Clause| !not_taken.iter().any(|part| part.clause == clause);
+    let dropped: Vec<i64> = told
+        .dropped
+        .iter()
+        .copied()
+        .filter(|number| taken(Clause::Drop(*number)))
+        .collect();
+    let kept: Vec<i64> = told
+        .kept
+        .iter()
+        .copied()
+        .filter(|number| taken(Clause::Keep(*number)))
+        .collect();
     let mut did = Vec::new();
     if !dropped.is_empty() {
-        did.push(format!("dropped {}", lines_named(dropped)));
+        did.push(format!("dropped {}", lines_named(&dropped)));
     }
     if !kept.is_empty() {
-        did.push(format!("kept {}", lines_named(kept)));
+        did.push(format!("kept {}", lines_named(&kept)));
     }
-    if planned {
-        did.push("wrote the plan".to_owned());
+    if told.planned && taken(Clause::Plan) {
+        did.push(if as_text {
+            "wrote the plan as one line, since it came as one string".to_owned()
+        } else {
+            "wrote the plan".to_owned()
+        });
     }
-    if did.is_empty() {
+    let capital = |text: &str| {
+        let mut chars = text.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+            .unwrap_or_default()
+    };
+    let mut shown = Vec::new();
+    if !did.is_empty() {
+        let did = did.join("; ");
+        shown.push(if not_taken.is_empty() {
+            format!("Done: {did}.")
+        } else {
+            format!("{}.", capital(&did))
+        });
+    }
+    if !told.left.is_empty() {
+        shown.push(format!(
+            "{} left the record, which holds twelve lines.",
+            capital(&lines_named(&told.left))
+        ));
+    }
+    if !not_taken.is_empty() {
+        let why: Vec<&str> = not_taken.iter().map(|part| part.why.as_str()).collect();
+        shown.push(format!("Not taken: {}.", why.join("; ")));
+    }
+    if shown.is_empty() {
         "Nothing changed.".to_owned()
     } else {
-        format!("Done: {}.", did.join("; "))
+        shown.join(" ")
     }
 }
 
@@ -16979,26 +17000,65 @@ fn step_capture(
     }
 }
 
-/// A meditation's record step, settled. Where a call to the record tools
-/// was read, its staged patches are applied to working memory as one turn:
-/// `value`, or `decline` when they changed nothing or the operator's
-/// entries refused them all (#150). Then its `fork.settled` line, naming
-/// each other tool it called and what wrote nothing; one `capture` line for
-/// each call to the record tools read; and its `patch` lines. A stop writes
-/// nothing and logs no call: `cancelled`. A round that failed before any
-/// call was read: `failed`; every round cut off by its cap: `truncated`;
-/// no call to the record tools: `unparseable`.
+/// A meditation's record step, settled. Where a call to `revise_record` or
+/// `confirm_record` was read, the step's change is applied to working
+/// memory as it stands now, part by part
+/// ([`crate::meditation::rows::NetChange::settled`]): a part on an entry the
+/// operator wrote refused (#150) and offered to the operator, a part
+/// working memory would not take named, and the rest written as one turn --
+/// `value`, or `decline` when nothing was written. Then its `fork.settled`
+/// line, naming each other tool it called and each part not taken, as
+/// written; one `capture` line for each call read, `recorded` naming only
+/// the entries its parts wrote, with why for each part not taken; and its
+/// `patch.refused` and `patch` lines. A stop writes nothing and logs no
+/// call: `cancelled`. A round that failed before any call was read:
+/// `failed`; every round cut off by its cap: `truncated`; no call to
+/// `revise_record` or `confirm_record`: `unparseable`.
 fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutcome {
+    use crate::dogma::record::CONFIRM_NAME;
     let fork = fired.fork;
+    let settled = match (run.ended, state.interview.as_ref()) {
+        (StepEnd::Answered, Some(interview)) => {
+            run.net.settled(&interview.object, (fired.turn, fork))
+        }
+        _ => crate::meditation::rows::Settled::default(),
+    };
+    // The parts the guard refuses go with the rest, so that their
+    // `patch.refused` lines are logged as every fork's are ([`applied`]).
+    let patches: Vec<Patch> = settled
+        .patches
+        .iter()
+        .map(|(patch, _)| patch.clone())
+        .chain(
+            settled
+                .not_taken
+                .iter()
+                .filter_map(|part| part.guarded.clone()),
+        )
+        .collect();
     let (outcome, lines) = match run.ended {
-        StepEnd::Answered if run.patches.is_empty() => (log::ForkOutcome::Decline, Vec::new()),
-        StepEnd::Answered => applied(state, &run.patches, fork),
+        StepEnd::Answered if patches.is_empty() => (log::ForkOutcome::Decline, Vec::new()),
+        StepEnd::Answered => applied(state, &patches, fork),
         StepEnd::Stopped => (log::ForkOutcome::Cancelled, Vec::new()),
         StepEnd::Failed => (log::ForkOutcome::Failed, Vec::new()),
         StepEnd::Truncated => (log::ForkOutcome::Truncated, Vec::new()),
         StepEnd::Unanswered => (log::ForkOutcome::Unparseable, Vec::new()),
     };
-    let stopped = run.ended == StepEnd::Stopped;
+    let written = outcome == log::ForkOutcome::Value;
+    let passed_over = settled
+        .not_taken
+        .iter()
+        .map(|part| log::PassedOver {
+            why: if part.guarded.is_some() {
+                log::PASSED_OVER_GUARDED
+            } else {
+                "refused"
+            }
+            .to_owned(),
+            tag: None,
+            text: part.written.clone(),
+        })
+        .collect();
     state.push(Event::ForkSettled {
         trailer: None,
         fork,
@@ -17006,11 +17066,36 @@ fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutco
         refused: None,
         pool: None,
         not_run: run.not_run,
-        passed_over: if stopped { Vec::new() } else { run.passed_over },
+        passed_over,
     });
-    if !stopped {
-        for capture in run.captures {
-            state.push(capture);
+    if run.ended != StepEnd::Stopped {
+        for (index, read) in run.calls.iter().enumerate() {
+            let made: Vec<Patch> = settled
+                .patches
+                .iter()
+                .filter(|(_, call)| *call == Some(index))
+                .map(|(patch, _)| patch.clone())
+                .collect();
+            let why: Vec<&str> = settled
+                .not_taken
+                .iter()
+                .filter(|part| part.call == index)
+                .map(|part| part.why.as_str())
+                .collect();
+            let why = (!why.is_empty()).then(|| why.join("; "));
+            let entries = if written {
+                entries_of(&made)
+            } else {
+                Vec::new()
+            };
+            let came_to = match (&read.refused, why) {
+                (Some(refused), _) => ("refused", Vec::new(), Some(refused.clone())),
+                (None, _) if read.call.name == CONFIRM_NAME => ("judged", Vec::new(), None),
+                (None, why) if !entries.is_empty() => ("recorded", entries, why),
+                (None, Some(why)) => ("refused", Vec::new(), Some(why)),
+                (None, None) => ("judged", Vec::new(), None),
+            };
+            state.push(step_capture((read.request, fork), &read.call, came_to));
         }
     }
     for line in lines {
@@ -35591,6 +35676,40 @@ pub(in crate::drive) mod tests {
     fn rebuilding(tree: &Path, asking: bool, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = asking;
+        rebuilding_with(tree, interview, acts)
+    }
+
+    /// [`rebuilding`], asking, its working memory holding `entries` -- each
+    /// an id and its content, written on the interview lane -- before the
+    /// session opens.
+    fn rebuilding_over(
+        tree: &Path,
+        entries: &[(String, String)],
+        acts: Vec<Vec<Step>>,
+    ) -> Session<Canned> {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        for (index, (id, content)) in (0..).zip(entries) {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(id).expect("an id"),
+                    content: content.clone(),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index,
+                    },
+                })
+                .expect("an entry");
+        }
+        rebuilding_with(tree, interview, acts)
+    }
+
+    /// [`rebuilding`], over `interview`.
+    fn rebuilding_with(tree: &Path, interview: Interview, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut shape = looping();
         shape.limits.context_window = Some(100_000);
         declare_self_capture(&mut shape, Some(&interview));
@@ -37044,6 +37163,296 @@ pub(in crate::drive) mod tests {
                 "No tool can run in this pause except revise_record and confirm_record.",
                 "Done: kept line 1; wrote the plan."
             ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// What the rounds after the first were told of each call, in order.
+    fn told(session: &Session<Canned>) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        sent.last()
+            .expect("a round")
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.clone())
+            .collect()
+    }
+
+    /// Each `capture` line of fork `fork`: its tool, what it came to, the
+    /// entries it names and why.
+    fn captured_of(
+        log: &[Logged],
+        fork: u64,
+    ) -> Vec<(String, String, Vec<String>, Option<String>)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Captured {
+                    tool,
+                    outcome,
+                    entries,
+                    why,
+                    fork: Some(of),
+                    ..
+                } if *of == fork => {
+                    Some((tool.clone(), outcome.clone(), entries.clone(), why.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What fork `fork`'s settle names as passed over: why, and the part as
+    /// written.
+    fn step_passed_over(log: &[Logged], fork: u64) -> Vec<(String, String)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ForkSettled {
+                    fork: of,
+                    passed_over,
+                    ..
+                } if *of == fork => Some(passed_over.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|region| (region.why, region.text))
+            .collect()
+    }
+
+    /// The step's change is written to working memory as it stands when the
+    /// step settles, part by part. Here the operator edited the plan before
+    /// the step, and edits line 1 while its second round is out: the step's
+    /// drop of that line and its plan, written twice, change entries only
+    /// the operator changes (#150), so neither is taken -- each is offered
+    /// to the operator on a `patch.refused` line and named on the step's
+    /// `fork.settled` -- and the line it kept is written, `value`. Each
+    /// round is told what will not be taken, as working memory stands then;
+    /// each call's `capture` line names only what it wrote, and why for
+    /// what it did not.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one step, then each thing it left
+    fn a_step_writes_its_change_as_working_memory_stands_when_it_settles() {
+        const USERS_PLAN: &str = "the plan is the user's, and only the user changes it";
+        const USERS_LINE: &str = "line 1 is the user's, and only the user changes it";
+        let tree = scratch("record-settled-as-it-stands");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[
+                (
+                    "row-00000001".to_owned(),
+                    "found = the cache is in src/cache.rs\nsee = none\nthen = none".to_owned(),
+                ),
+                ("plan-00000001".to_owned(), "1. read the cache".to_owned()),
+            ],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising(
+                    "rev-1",
+                    r#"{"drop":[1],"keep":[{"found":"the cache is keyed by path"}],"plan":["plan A"]}"#,
+                )],
+                vec![
+                    Step::Hold(gate.clone()),
+                    revising("rev-2", r#"{"plan":["plan B"]}"#),
+                ],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session
+            .edit_entry("plan-00000001", "1. read the cache, as the user has it")
+            .expect("the operator's edit of the plan");
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry(
+                "row-00000001",
+                "found = the cache is in src/cache.rs, as the user has it\nsee = none\nthen = none",
+            )
+            .expect("the operator's edit of the line");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(rounds_of(&log, fork).len(), 3, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                format!("Dropped line 1; kept line 2. Not taken: {USERS_PLAN}."),
+                format!("Not taken: {USERS_PLAN}."),
+            ]
+        );
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "recorded".to_owned(),
+                    vec!["row-00000002".to_owned()],
+                    Some(USERS_LINE.to_owned())
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "refused".to_owned(),
+                    Vec::new(),
+                    Some(USERS_PLAN.to_owned())
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [
+                ("guarded".to_owned(), "drop 1".to_owned()),
+                ("guarded".to_owned(), "plan B".to_owned()),
+            ]
+        );
+        let live = live_entries(&session);
+        let users: Vec<&str> = live
+            .iter()
+            .filter(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(users.len(), 2, "{live:?}");
+        let refused: Vec<(log::PatchOp, String)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::PatchRefused {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    ..
+                } if *of == fork => Some((*op, entry.clone())),
+                _ => None,
+            })
+            .collect();
+        let row = users
+            .iter()
+            .find(|id| {
+                live.iter()
+                    .any(|(held, content)| held == *id && content.starts_with("found = "))
+            })
+            .expect("the operator's line");
+        let plan = users
+            .iter()
+            .find(|id| *id != row)
+            .expect("the operator's plan");
+        assert_eq!(
+            refused,
+            [
+                (log::PatchOp::Retire, (*row).to_owned()),
+                (log::PatchOp::Supersede, (*plan).to_owned()),
+            ]
+        );
+        let written: Vec<(log::PatchOp, String)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Patched {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    ..
+                } if *of == fork => Some((*op, entry.id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written, [(log::PatchOp::Add, "row-00000002".to_owned())]);
+        assert!(
+            live.iter().any(|(id, content)| id == "row-00000002"
+                && content == "found = the cache is keyed by path\nsee = none\nthen = none"),
+            "{live:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Each round is told the lines the twelve-line bound took off the
+    /// record after its call, and a later drop of one is told it is no
+    /// longer there. A plan given as one string is one line, and the round
+    /// says so; a call whose plan holds more than twelve lines is refused
+    /// whole, saying why.
+    #[test]
+    fn a_round_is_told_what_the_bound_took_and_what_is_not_taken() {
+        let tree = scratch("record-bound-named");
+        let rows: Vec<(String, String)> = (1..=12)
+            .map(|n| {
+                (
+                    format!("row-{n:08}"),
+                    format!("found = fact {n}\nsee = none\nthen = none"),
+                )
+            })
+            .collect();
+        let thirteen: Vec<String> = (1..=13).map(|n| format!("{n}. a step")).collect();
+        let too_long = serde_json::json!({ "plan": thirteen }).to_string();
+        let session = rebuilding_over(
+            &tree,
+            &rows,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising(
+                    "rev-1",
+                    r#"{"keep":[{"found":"fact 13"}],"plan":"read it, then fix it"}"#,
+                )],
+                vec![
+                    revising("rev-2", r#"{"drop":[1]}"#),
+                    Step::call(1, "rev-3", crate::dogma::record::REVISE_NAME, &too_long),
+                ],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                "Done: kept line 13; wrote the plan as one line, since it came as one string. \
+                 Line 1 left the record, which holds twelve lines.",
+                "Not taken: line 1 is no longer on the record.",
+                "Not taken: its `plan` holds 13 lines, and a plan holds at most 12.",
+            ]
+        );
+        let found: Vec<String> = live_entries(&session)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with("row-"))
+            .map(|(_, content)| content.lines().next().unwrap_or_default().to_owned())
+            .collect();
+        let kept: Vec<String> = (2..=13).map(|n| format!("found = fact {n}")).collect();
+        assert_eq!(found, kept);
+        assert!(
+            live_entries(&session)
+                .iter()
+                .any(|(id, content)| id.starts_with("plan-") && content == "read it, then fix it")
+        );
+        let came_to: Vec<(String, String)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(tool, outcome, _, _)| (tool, outcome))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("revise_record".to_owned(), "recorded".to_owned()),
+                ("revise_record".to_owned(), "refused".to_owned()),
+                ("revise_record".to_owned(), "refused".to_owned()),
+                ("confirm_record".to_owned(), "judged".to_owned()),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [("refused".to_owned(), "drop 1".to_owned())]
         );
         reads_whole(&session);
         tidy(&[&tree]);

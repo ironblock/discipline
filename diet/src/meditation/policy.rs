@@ -96,9 +96,10 @@ levers! {
     /// meditation has rebuilt the context since. Not before the meditation
     /// of the retry after an overflow. Once it is asked, the meditation is
     /// made, whatever the step did to the window's line. Its calls are read
-    /// with `serde_json` and folded into working memory ([`super::rows`]),
-    /// and the rebuilt context opens with one sentence saying whose record
-    /// it is. With it on, an empty working memory stops
+    /// with `serde_json` and folded into one change, applied to working
+    /// memory as it stands when the step settles ([`super::rows`]), and the
+    /// rebuilt context opens with one sentence saying whose record it is.
+    /// With it on, an empty working memory stops
     /// no meditation that asks first; one that asks nothing keeps the rule.
     /// It asks nothing under [`MEDITATION_CARRY`] `native_summary`, which
     /// carries no working memory.
