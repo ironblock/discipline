@@ -16633,15 +16633,16 @@ struct ReadCall {
 /// How a meditation's record step ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepEnd {
-    /// A call to `revise_record` or `confirm_record` was read.
+    /// A call to `revise_record` or `confirm_record` was taken.
     Answered,
     /// A stop reached a round.
     Stopped,
-    /// A round failed before any call was read.
+    /// A round failed before any call was taken.
     Failed,
     /// Every round sent was cut off by its output cap.
     Truncated,
-    /// No round called `revise_record` or `confirm_record`.
+    /// No call to `revise_record` or `confirm_record` was taken: none was
+    /// made, or each was a `revise_record` call refused whole.
     Unanswered,
 }
 
@@ -16785,8 +16786,8 @@ fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: &[String]
 /// change against `object`, working memory as it stands ([`revised`]); each
 /// `confirm_record` call read; each call to any other tool named in `run`.
 /// Returns what each call is shown, as the results the next round sends;
-/// whether a call to `revise_record` or `confirm_record` was read; and
-/// whether one confirmed.
+/// whether a call to `revise_record` or `confirm_record` was taken, which a
+/// `revise_record` call refused whole is not; and whether one confirmed.
 fn round_read(
     object: Option<&WorkingObject>,
     (calls, run): (&[Call], &mut StepRun),
@@ -16851,9 +16852,9 @@ fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> 
 /// `request`, read and folded into the step's change against `object`,
 /// working memory as it stands ([`crate::meditation::rows::NetChange::fold`]),
 /// and named in `run`. Returns what the model is shown of it
-/// ([`revised_shown`]), and whether it was read: not when its arguments are
-/// not what the tool takes, or the session keeps no working memory, when it
-/// is refused whole.
+/// ([`revised_shown`]), and whether it was taken: not when its arguments
+/// are not what the tool takes, or the session keeps no working memory,
+/// when it is refused whole.
 fn revised(
     object: Option<&WorkingObject>,
     (call, run): (&Call, &mut StepRun),
@@ -17004,7 +17005,7 @@ fn step_capture(
 }
 
 /// A meditation's record step, settled. Where a call to `revise_record` or
-/// `confirm_record` was read, the step's change is applied to working
+/// `confirm_record` was taken, the step's change is applied to working
 /// memory as it stands now, part by part
 /// ([`crate::meditation::rows::NetChange::settled`]): a part on an entry the
 /// operator wrote refused (#150) and offered to the operator, a part
@@ -17020,9 +17021,10 @@ fn step_capture(
 /// bound took off the record, a line folded into a row that holds its
 /// words, a drop whose line was off the record already; and its
 /// `patch.refused` and `patch` lines. A stop writes nothing and logs no
-/// call: `cancelled`. A round that failed before any call was read:
+/// call: `cancelled`. A round that failed before any call was taken:
 /// `failed`; every round cut off by its cap: `truncated`; no call to
-/// `revise_record` or `confirm_record`: `unparseable`.
+/// `revise_record` or `confirm_record` taken -- none made, or each one a
+/// `revise_record` call refused whole -- `unparseable`.
 fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutcome {
     use crate::dogma::record::CONFIRM_NAME;
     let fork = fired.fork;
