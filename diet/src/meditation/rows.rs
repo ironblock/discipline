@@ -1,24 +1,24 @@
-//! The interview a meditation asks before it rebuilds the context, and what
-//! working memory keeps of its answers: rows and a plan.
+//! What working memory keeps of a meditation's record step: rows and a plan.
 //!
 //! A rebuilt context carries what working memory holds, and what the model
 //! had found out or decided only in its own thinking is in neither. So,
-//! under `meditation_interview`, a meditation first asks the model for it on
-//! the conversation as it stands ([`ask`]), and folds the answer
-//! ([`folded`]):
+//! under `meditation_interview`, a meditation first shows the model the
+//! record the rebuilt context will carry, and the model changes it through
+//! `revise_record`: each call's arguments read ([`Revision::read`]) and
+//! folded into working memory ([`folded`]).
 //!
 //! * **A row** is three lines -- what was found or decided, the command
 //!   that shows it again, what is meant to be done about it -- kept as one
 //!   entry, as written. At most [`MAX_ROWS`] are live; past that the oldest
-//!   retires. `drop N` retires the row the ask showed as `N`. A row written
+//!   retires. A `drop` of `N` retires the row numbered `N`. A row written
 //!   again while it is live stays one row; written again after it was
 //!   retired, it is kept again.
 //! * **The plan** is one entry, and a plan written later replaces it, in
 //!   whatever words: an earlier plan's too.
 //!
-//! The render writes them after the working set ([`section`]), in the lines
-//! the ask shows them in ([`numbered`]), and a rebuilt context opens with
-//! one sentence saying whose record it is ([`standing`]).
+//! The render writes them after the working set ([`section`]), the rows
+//! numbered as a `drop` names them ([`numbered`]), and a rebuilt context
+//! opens with one sentence saying whose record it is ([`standing`]).
 //!
 //! The bounds are those of the prototype this reproduces, a recorder that
 //! made the same carry for another harness: twelve rows, and the lengths
@@ -26,8 +26,6 @@
 
 use std::fmt::Write as _;
 
-use crate::dogma::{FillError, Hole, Template};
-use crate::formats::rows::{Answer, Part, Row};
 use crate::meditation::render::Marks;
 use crate::object::{Applied, Entry, EntryId, Patch, Provenance, WorkingObject};
 
@@ -52,6 +50,9 @@ pub const PLAN_PREFIX: &str = "plan-";
 
 /// The most rows live at once: past it the oldest retires.
 pub const MAX_ROWS: usize = 12;
+
+/// The most rounds a meditation's record step sends.
+pub const MAX_ROUNDS: usize = 4;
 
 /// The most characters a row keeps of what was found.
 pub const FOUND_CHARS: usize = 900;
@@ -123,8 +124,9 @@ pub fn plan(object: &WorkingObject) -> Option<&Entry> {
     object.live().filter(|entry| is_plan(object, entry)).last()
 }
 
-/// The live rows of `object` as the ask and the render show them: each
-/// under its number, from 1, oldest first.
+/// The live rows of `object` as the record a meditation's step shows them
+/// and the render writes them: each under its number, from 1, oldest
+/// first. The number is what a drop names.
 #[must_use]
 pub fn numbered(object: &WorkingObject) -> String {
     numbered_marked(object, &Marks::new())
@@ -150,47 +152,115 @@ fn numbered_marked(object: &WorkingObject, marks: &Marks) -> String {
     out
 }
 
-/// The interview over `object`: the pinned ask it puts, its text, and the
-/// rows it shows, by entry id, in the order it numbers them -- what `drop N`
-/// names.
-///
-/// # Errors
-///
-/// [`FillError`] when the pinned text and its declared holes disagree, which
-/// the dogma's own tests hold they do not.
-pub fn ask(object: &WorkingObject) -> Result<(Template, String, Vec<String>), FillError> {
-    let shown: Vec<String> = rows(object).map(|row| row.id.as_str().to_owned()).collect();
-    if shown.is_empty() {
-        let template = Template::MeditationInterview;
-        return Ok((template, template.fill(&[])?, shown));
-    }
-    let template = Template::MeditationInterviewKept;
-    let text = template.fill(&[(Hole::Items, &numbered(object))])?;
-    Ok((template, text, shown))
+/// `revise_record`'s arguments, read: the lines it keeps, the numbers it
+/// drops and the plan it writes, each part empty when left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Revision {
+    /// The new lines it keeps, in order.
+    pub keep: Vec<Kept>,
+    /// The numbers of the kept lines it drops, in order.
+    pub drop: Vec<i64>,
+    /// The plan, one line each, in place of the plan shown.
+    pub plan: Vec<String>,
 }
 
-/// Why a part of an answer wrote nothing.
+/// One line `revise_record` keeps: what was found or decided, the command
+/// that shows it again, and what is meant to be done about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// What was found or decided. Never empty.
+    pub found: String,
+    /// The command that shows it again, when the line says one.
+    pub see: Option<String>,
+    /// What is meant to be done about it, when the line says.
+    pub then: Option<String>,
+    /// The line as the call wrote it, as JSON.
+    pub written: String,
+}
+
+impl Revision {
+    /// `arguments`, a call's JSON text, read with `serde_json`: an object
+    /// whose `keep` is a list of objects each with text under `found` (and
+    /// under `see` and `then` when it says them), whose `drop` is a list of
+    /// whole numbers and whose `plan` is a list of text, each part
+    /// optional. A key it does not name is passed over.
+    ///
+    /// # Errors
+    ///
+    /// Why the arguments are not what the tool takes, in the words the
+    /// model is shown.
+    pub fn read(arguments: &str) -> Result<Self, String> {
+        use serde_json::Value;
+        let Ok(Value::Object(given)) = serde_json::from_str::<Value>(arguments) else {
+            return Err("its arguments are not a JSON object".to_owned());
+        };
+        let list = |key: &str| match given.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => Ok(items.clone()),
+            Some(_) => Err(format!("its `{key}` is not a list")),
+        };
+        let keep = list("keep")?
+            .into_iter()
+            .enumerate()
+            .map(|(at, line)| {
+                let text = |key: &str| line.get(key).and_then(Value::as_str).map(str::to_owned);
+                let found = text("found")
+                    .filter(|found| !found.trim().is_empty())
+                    .ok_or_else(|| format!("line {} of its `keep` has no `found`", at + 1))?;
+                Ok(Kept {
+                    found,
+                    see: text("see"),
+                    then: text("then"),
+                    written: line.to_string(),
+                })
+            })
+            .collect::<Result<Vec<Kept>, String>>()?;
+        let drop = list("drop")?
+            .iter()
+            .map(|number| {
+                number.as_i64().ok_or_else(|| {
+                    "its `drop` holds something that is not a whole number".to_owned()
+                })
+            })
+            .collect::<Result<Vec<i64>, String>>()?;
+        let plan = list("plan")?
+            .iter()
+            .map(|line| {
+                line.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "its `plan` holds a line that is not text".to_owned())
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        Ok(Self { keep, drop, plan })
+    }
+}
+
+/// Why a part of a `revise_record` call wrote nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unwritten {
-    /// Text that is no row, drop or plan.
-    Text,
-    /// `NONE`.
-    None,
-    /// A drop naming no row the ask showed, or one no longer live.
+    /// A drop naming no line the step numbered, or one no longer live.
     NoSuchRow,
-    /// A row or a plan working memory would not take: a plan in the words
+    /// A line or a plan working memory would not take: a plan in the words
     /// of a live entry that is not the plan.
     Refused,
 }
 
-/// An answer, folded: the patches it makes of working memory, in the order
-/// they apply, and each part of it that wrote nothing, as written.
+/// A `revise_record` call, folded: the patches it makes of working memory,
+/// in the order they apply; each part of it that wrote nothing, as written;
+/// and what it did, as the step tells the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folded {
     /// The patches.
     pub patches: Vec<Patch>,
     /// What wrote nothing, and why.
     pub unwritten: Vec<(Unwritten, String)>,
+    /// The rows it kept that working memory did not hold, by entry id, in
+    /// the order kept.
+    pub kept: Vec<EntryId>,
+    /// The numbers it dropped a live row by, in the order named.
+    pub dropped: Vec<i64>,
+    /// Whether it wrote the plan.
+    pub planned: bool,
 }
 
 /// `text` cut to its first `most` characters.
@@ -220,9 +290,9 @@ fn next_id(object: &WorkingObject, prefix: &str) -> Option<EntryId> {
     EntryId::new(&format!("{prefix}{:08}", highest.saturating_add(1))).ok()
 }
 
-/// A row as its entry holds it: three lines, a field the row does not say
-/// written `none`.
-fn lines_of(row: &Row) -> String {
+/// A kept line as its row's entry holds it: three lines, a field the line
+/// does not say written `none`.
+fn lines_of(kept: &Kept) -> String {
     let said = |field: &Option<String>| {
         field
             .as_deref()
@@ -230,93 +300,97 @@ fn lines_of(row: &Row) -> String {
     };
     format!(
         "found = {}\nsee = {}\nthen = {}",
-        cut(&row.found, FOUND_CHARS),
-        said(&row.see),
-        said(&row.then)
+        cut(&kept.found, FOUND_CHARS),
+        said(&kept.see),
+        said(&kept.then)
     )
 }
 
-/// The patches `answer` makes of `object`, the answer to the interview fork
-/// logged at `fork` in turn `turn`, which showed the rows `shown`
-/// ([`ask`]).
+/// The patches `revision` makes of `object`: one `revise_record` call of
+/// the record step logged as fork `fork` in turn `turn`, whose rows are
+/// numbered by entry id in `numbered` -- those the record showed, then those
+/// the step kept since -- its patches indexed from `first`, after the
+/// step's earlier calls'.
 ///
-/// In order: each `drop N` retires the row shown as `N`; each row is added
-/// under the next [`ROW_PREFIX`] id; the plan is added under the next
-/// [`PLAN_PREFIX`] id, superseding the live plan when there is one and left
-/// alone when it says the same; and, with more than [`MAX_ROWS`] rows then
-/// live, the oldest retire, a row this answer wrote or said again counting
-/// as newer than every row it did not. A patch working memory would refuse
-/// is left out and named in [`Folded::unwritten`], so the rest still apply.
+/// In order: each number dropped retires the row numbered so; each line
+/// kept is added under the next [`ROW_PREFIX`] id; the plan is added under
+/// the next [`PLAN_PREFIX`] id, superseding the live plan when there is one
+/// and left alone when it says the same; and, with more than [`MAX_ROWS`]
+/// rows then live, the oldest retire, a row this call wrote or said again
+/// counting as newer than every row it did not. A patch working memory
+/// would refuse is left out and named in [`Folded::unwritten`], so the rest
+/// still apply.
 #[must_use]
+#[allow(clippy::too_many_lines)] // the drops, the lines, the plan, then the bound, in the order they apply
 pub fn folded(
     object: &WorkingObject,
-    answer: &Answer,
-    shown: &[String],
-    (turn, fork): (u32, u64),
+    revision: &Revision,
+    numbered: &[String],
+    (turn, fork, first): (u32, u64, u32),
 ) -> Folded {
     let mut staged = object.clone();
     let mut patches = Vec::new();
     let mut unwritten = Vec::new();
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    let mut planned = false;
     let at = |patches: &[Patch]| Provenance {
         turn,
         lane: crate::formats::log::Lane::Interview.tag().to_owned(),
         fork: Some(format!("f/{fork}")),
         tangent: None,
-        index: u32::try_from(patches.len()).unwrap_or(u32::MAX),
+        index: first.saturating_add(u32::try_from(patches.len()).unwrap_or(u32::MAX)),
     };
-    let mut dropped = Vec::new();
-    for part in &answer.parts {
-        match part {
-            Part::Drop { number, line } => {
-                let target = usize::try_from(*number)
-                    .ok()
-                    .and_then(|number| shown.get(number.checked_sub(1)?))
-                    .filter(|_| !dropped.contains(number))
-                    .and_then(|id| EntryId::new(id).ok());
-                dropped.push(*number);
-                let retired = target.map(|target| Patch::Retire {
-                    target,
-                    provenance: at(&patches),
-                });
-                match retired {
-                    Some(patch) if staged.apply(&patch).is_ok() => patches.push(patch),
-                    _ => unwritten.push((Unwritten::NoSuchRow, line.clone())),
-                }
+    let mut named = Vec::new();
+    for &number in &revision.drop {
+        let target = usize::try_from(number)
+            .ok()
+            .and_then(|number| numbered.get(number.checked_sub(1)?))
+            .filter(|_| !named.contains(&number))
+            .and_then(|id| EntryId::new(id).ok());
+        named.push(number);
+        let retired = target.map(|target| Patch::Retire {
+            target,
+            provenance: at(&patches),
+        });
+        match retired {
+            Some(patch) if staged.apply(&patch).is_ok() => {
+                patches.push(patch);
+                dropped.push(number);
             }
-            Part::None { line } => unwritten.push((Unwritten::None, line.clone())),
-            Part::Text(passage) => unwritten.push((Unwritten::Text, passage.clone())),
-            Part::Row(_) => {}
+            _ => unwritten.push((Unwritten::NoSuchRow, format!("drop {number}"))),
         }
     }
-    let written = answer.parts.iter().filter_map(|part| match part {
-        Part::Row(row) => Some(row),
-        _ => None,
-    });
-    // The rows this answer wrote, or said again while they were live, by
-    // the entry that holds each, in the order said.
+    // The rows this call wrote, or said again while they were live, by the
+    // entry that holds each, in the order said.
     let mut newest: Vec<EntryId> = Vec::new();
-    for row in written {
-        let content = lines_of(row);
+    for line in &revision.keep {
         let added = next_id(&staged, ROW_PREFIX).map(|id| Patch::Add {
             id,
-            content: content.clone(),
+            content: lines_of(line),
             provenance: at(&patches),
         });
         let held = added.as_ref().and_then(|patch| match staged.apply(patch) {
-            Ok(Applied::Created(id) | Applied::Deduped(id) | Applied::Unchanged(id)) => Some(id),
+            Ok(Applied::Created(id)) => Some((id, true)),
+            Ok(Applied::Deduped(id) | Applied::Unchanged(id)) => Some((id, false)),
             _ => None,
         });
         match (added, held) {
-            (Some(patch), Some(id)) => {
+            (Some(patch), Some((id, created))) => {
                 if !newest.contains(&id) {
-                    newest.push(id);
+                    newest.push(id.clone());
+                }
+                if created {
+                    kept.push(id);
                 }
                 patches.push(patch);
             }
-            _ => unwritten.push((Unwritten::Refused, row.written.clone())),
+            _ => unwritten.push((Unwritten::Refused, line.written.clone())),
         }
     }
-    if let Some(said) = answer.plan.as_deref() {
+    let said = revision.plan.join("\n");
+    let said = said.trim();
+    if !said.is_empty() {
         let content = cut(said, PLAN_CHARS);
         let held = plan(&staged).map(|held| (held.id.clone(), held.content.clone()));
         let same = |held: &str| held.split_whitespace().eq(content.split_whitespace());
@@ -337,7 +411,10 @@ pub fn folded(
         match patch {
             // The plan as it stands, said again: nothing to write.
             _ if held.as_ref().is_some_and(|(_, held)| same(held)) => {}
-            Some(patch) if staged.apply(&patch).is_ok() => patches.push(patch),
+            Some(patch) if staged.apply(&patch).is_ok() => {
+                patches.push(patch);
+                planned = true;
+            }
             _ => unwritten.push((Unwritten::Refused, said.to_owned())),
         }
     }
@@ -350,13 +427,19 @@ pub fn folded(
             patches.push(patch);
         }
     }
-    Folded { patches, unwritten }
+    Folded {
+        patches,
+        unwritten,
+        kept,
+        dropped,
+        planned,
+    }
 }
 
 /// The live rows of `object` past [`MAX_ROWS`], the oldest first: what the
-/// bound retires. A row in `newest`, one the answer wrote or said again, is
+/// bound retires. A row in `newest`, one the call wrote or said again, is
 /// newer than every row not in it, so the bound reaches one only when the
-/// answer itself holds more rows than the bound. A row the operator wrote
+/// call itself holds more rows than the bound. A row the operator wrote
 /// changes only by the operator (#150), so the bound passes over it.
 fn past_the_bound(object: &WorkingObject, newest: &[EntryId]) -> Vec<EntryId> {
     let live: Vec<EntryId> = rows(object).map(|row| row.id.clone()).collect();
@@ -424,12 +507,12 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Unwritten, ask, folded, numbered,
-        rows, standing,
+        FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Revision, Unwritten, folded,
+        numbered, rows, standing,
     };
-    use crate::dogma::Template;
     use crate::meditation::render::{Budget, OverBudget, render, rendered};
     use crate::object::{EntryId, EntryState, Patch, Provenance, WorkingObject};
+    use serde_json::json;
 
     fn object() -> WorkingObject {
         let start = r#"{"source":{"kind":"live"},"record":"start","regime":{"arm":"baseline","dogma_version":0,"substrates":[{"id":"local","engine":{"name":"a-runtime","version_or_digest":"1.0"},"weights":{"kind":"digest","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"hardware_fingerprint":"aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123","sampler_card":{"seed":0},"reasoning":"on"}]}}"#;
@@ -441,16 +524,22 @@ mod tests {
         )
     }
 
-    /// `answer` folded into `object` as the answer to the interview fork at
-    /// `fork`, over the rows its ask would have shown.
-    fn answered(object: &mut WorkingObject, fork: u64, answer: &str) -> Folded {
-        let (_, _, shown) = ask(object).expect("an ask");
-        let answer = crate::formats::rows::parse(answer).expect("an answer");
-        let folded = folded(object, &answer, &shown, (1, fork));
+    /// `arguments`, a `revise_record` call's, folded into `object` as the
+    /// one call of the record step logged as `fork`, over the rows numbered
+    /// as the record shows them.
+    fn revised(object: &mut WorkingObject, fork: u64, arguments: &serde_json::Value) -> Folded {
+        let numbered: Vec<String> = rows(object).map(|row| row.id.as_str().to_owned()).collect();
+        let revision = Revision::read(&arguments.to_string()).expect("a revision");
+        let folded = folded(object, &revision, &numbered, (1, fork, 0));
         object
             .apply_turn(&folded.patches)
             .expect("the patches apply as one turn");
         folded
+    }
+
+    /// Lines kept, each written with what was found and nothing else.
+    fn keeping(found: &[&str]) -> serde_json::Value {
+        json!({"keep": found.iter().map(|found| json!({"found": found})).collect::<Vec<_>>()})
     }
 
     fn live(object: &WorkingObject) -> Vec<(&str, &str)> {
@@ -460,33 +549,79 @@ mod tests {
             .collect()
     }
 
-    fn five_rows(about: &str) -> String {
-        use std::fmt::Write as _;
-        let mut answer = String::new();
-        for n in 1..=5 {
-            let _ = write!(answer, "found = {about} {n}\nsee = none\nthen = go on\n\n");
-        }
-        answer
+    fn five_lines(about: &str) -> serde_json::Value {
+        json!({"keep": (1..=5)
+            .map(|n| json!({"found": format!("{about} {n}"), "see": "none", "then": "go on"}))
+            .collect::<Vec<_>>()})
     }
 
-    /// A row is an entry of its three lines, a field it does not say
-    /// written `none`; the plan is an entry as written; each is the
-    /// interview lane's, from its fork. The next ask shows the rows
-    /// numbered, oldest first, and names them in that order.
+    /// The arguments are read, each part optional and a key the tool does
+    /// not name passed over; arguments the tool does not take are refused,
+    /// saying why.
     #[test]
-    fn rows_and_the_plan_become_entries_as_written() {
+    fn a_revision_is_read_or_refused_saying_why() {
+        assert_eq!(Revision::read("{}"), Ok(Revision::default()));
+        assert_eq!(
+            Revision::read(r#"{"keep":[{"found":"a","see":"cat a","extra":1}],"drop":[2],"plan":["go"],"why":"x"}"#)
+                .map(|revision| (revision.keep.len(), revision.drop, revision.plan)),
+            Ok((1, vec![2], vec!["go".to_owned()]))
+        );
+        for (arguments, why) in [
+            ("not json", "its arguments are not a JSON object"),
+            ("[1]", "its arguments are not a JSON object"),
+            (r#"{"keep":"a"}"#, "its `keep` is not a list"),
+            (
+                r#"{"keep":[{"see":"cat a"}]}"#,
+                "line 1 of its `keep` has no `found`",
+            ),
+            (
+                r#"{"keep":[{"found":"a"},{"found":" "}]}"#,
+                "line 2 of its `keep` has no `found`",
+            ),
+            (
+                r#"{"drop":["2"]}"#,
+                "its `drop` holds something that is not a whole number",
+            ),
+            (
+                r#"{"plan":[1]}"#,
+                "its `plan` holds a line that is not text",
+            ),
+        ] {
+            assert_eq!(
+                Revision::read(arguments),
+                Err(why.to_owned()),
+                "{arguments}"
+            );
+        }
+    }
+
+    /// A kept line is an entry of its three lines, a field it does not say
+    /// written `none`; the plan is an entry, its lines as written; each is
+    /// the interview lane's, from its fork. The rows are numbered oldest
+    /// first, as a drop names them.
+    #[test]
+    fn lines_and_the_plan_become_entries_as_written() {
         let mut object = object();
-        let (template, text, shown) = ask(&object).expect("an ask");
-        assert_eq!(template, Template::MeditationInterview);
-        assert_eq!(text, Template::MeditationInterview.text());
-        assert!(shown.is_empty());
-        let folded = answered(
+        let folded = revised(
             &mut object,
             42,
-            "found = the port is 8080\nsee = cat server.toml\nthen = use it\n\n\
-             found = two workers\n\nPLAN\n1. write the client\n2. test it\n",
+            &json!({
+                "keep": [
+                    {"found": "the port is 8080", "see": "cat server.toml", "then": "use it"},
+                    {"found": "two workers"}
+                ],
+                "plan": ["1. write the client", "2. test it"]
+            }),
         );
         assert!(folded.unwritten.is_empty(), "{folded:?}");
+        assert!(folded.planned);
+        assert_eq!(
+            folded.kept,
+            [
+                EntryId::new("row-00000001").expect("an id"),
+                EntryId::new("row-00000002").expect("an id")
+            ]
+        );
         assert_eq!(
             live(&object),
             [
@@ -508,43 +643,35 @@ mod tests {
                 (1, "interview", Some("f/42"))
             );
         }
-        let (template, text, shown) = ask(&object).expect("an ask");
-        assert_eq!(template, Template::MeditationInterviewKept);
-        assert_eq!(shown, ["row-00000001", "row-00000002"]);
-        assert!(
-            text.contains(
-                "These are the lines you have kept so far:\n\
-                 1. found = the port is 8080\n   see = cat server.toml\n   then = use it\n\
-                 2. found = two workers\n   see = none\n   then = none\n\
-                 First: is there anything you have found out or decided since those lines"
-            ),
-            "{text}"
+        assert_eq!(
+            numbered(&object),
+            "1. found = the port is 8080\n   see = cat server.toml\n   then = use it\n\
+             2. found = two workers\n   see = none\n   then = none"
         );
     }
 
-    /// `drop N` retires the row the ask showed as `N`, and one that names
-    /// no such row writes nothing; a plan written later supersedes the
-    /// plan, and the same plan said again is left as it is.
+    /// A drop retires the row numbered so, and one that names no such row
+    /// writes nothing; a plan written later supersedes the plan, and the
+    /// same plan said again is left as it is.
     #[test]
-    fn a_drop_retires_the_row_shown_and_a_later_plan_replaces_the_plan() {
+    fn a_drop_retires_the_row_numbered_and_a_later_plan_replaces_the_plan() {
         let mut object = object();
-        answered(
-            &mut object,
-            10,
-            "found = one\n\nfound = two\n\nfound = three\n\nPLAN\nthe first plan\n",
-        );
-        let folded = answered(
+        let mut first = keeping(&["one", "two", "three"]);
+        first["plan"] = json!(["the first plan"]);
+        revised(&mut object, 10, &first);
+        let folded = revised(
             &mut object,
             20,
-            "drop 2\ndrop 2 again\ndrop 7\n\nfound = four\n\nPLAN\nthe second plan\n",
+            &json!({"drop": [2, 2, 7], "keep": [{"found": "four"}], "plan": ["the second plan"]}),
         );
         assert_eq!(
             folded.unwritten,
             [
-                (Unwritten::NoSuchRow, "drop 2 again".to_owned()),
+                (Unwritten::NoSuchRow, "drop 2".to_owned()),
                 (Unwritten::NoSuchRow, "drop 7".to_owned()),
             ]
         );
+        assert_eq!(folded.dropped, [2]);
         let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
         assert_eq!(shown, ["row-00000001", "row-00000003", "row-00000004"]);
         let state = |id: &str| {
@@ -563,26 +690,22 @@ mod tests {
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("the second plan")
         );
-        // Nothing new, and the plan as it stands: nothing is written.
-        let folded = answered(&mut object, 30, "NONE\n\nPLAN\nthe  second plan\n");
+        // The plan as it stands, said again: nothing is written.
+        let folded = revised(&mut object, 30, &json!({"plan": ["the  second plan"]}));
         assert!(folded.patches.is_empty(), "{folded:?}");
-        assert_eq!(folded.unwritten, [(Unwritten::None, "NONE".to_owned())]);
+        assert!(folded.unwritten.is_empty() && !folded.planned, "{folded:?}");
     }
 
-    /// A drop that names several rows retires each it names that the ask
-    /// showed, and names the line for each that it did not.
+    /// A drop that names several rows retires each it names that is
+    /// numbered, and names each number that is not.
     #[test]
     fn a_drop_of_several_rows_retires_each() {
         let mut object = object();
-        answered(
-            &mut object,
-            10,
-            "found = one\n\nfound = two\n\nfound = three\n\nfound = four\n",
-        );
-        let folded = answered(&mut object, 20, "drop 1, 3 and 9\n");
+        revised(&mut object, 10, &keeping(&["one", "two", "three", "four"]));
+        let folded = revised(&mut object, 20, &json!({"drop": [1, 3, 9]}));
         assert_eq!(
             folded.unwritten,
-            [(Unwritten::NoSuchRow, "drop 1, 3 and 9".to_owned())]
+            [(Unwritten::NoSuchRow, "drop 9".to_owned())]
         );
         let found: Vec<&str> = rows(&object)
             .filter_map(|row| row.content.lines().next())
@@ -590,12 +713,49 @@ mod tests {
         assert_eq!(found, ["found = two", "found = four"]);
     }
 
+    /// The step numbers the rows it keeps after those the record showed,
+    /// so a later call drops one an earlier call kept by that number; and
+    /// a call's patches are indexed after the step's earlier calls'.
+    #[test]
+    fn a_later_call_drops_a_line_an_earlier_one_kept() {
+        let mut object = object();
+        revised(&mut object, 10, &keeping(&["one"]));
+        let mut numbered: Vec<String> = rows(&object)
+            .map(|row| row.id.as_str().to_owned())
+            .collect();
+        let first = folded(
+            &object,
+            &Revision::read(&keeping(&["two", "three"]).to_string()).expect("a revision"),
+            &numbered,
+            (2, 20, 0),
+        );
+        object.apply_turn(&first.patches).expect("applied");
+        numbered.extend(first.kept.iter().map(|id| id.as_str().to_owned()));
+        assert_eq!(numbered.len(), 3);
+        let second = folded(
+            &object,
+            &Revision::read(r#"{"drop":[3]}"#).expect("a revision"),
+            &numbered,
+            (2, 20, 2),
+        );
+        assert_eq!(second.dropped, [3]);
+        assert_eq!(
+            second.patches.first().map(|patch| patch.provenance().index),
+            Some(2)
+        );
+        object.apply_turn(&second.patches).expect("applied");
+        let found: Vec<&str> = rows(&object)
+            .filter_map(|row| row.content.lines().next())
+            .collect();
+        assert_eq!(found, ["found = one", "found = two"]);
+    }
+
     /// At most twelve rows are live: past that the oldest retire.
     #[test]
     fn past_twelve_rows_the_oldest_retire() {
         let mut object = object();
         for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
-            answered(&mut object, fork, &five_rows(about));
+            revised(&mut object, fork, &five_lines(about));
         }
         let shown: Vec<&str> = rows(&object).map(|row| row.id.as_str()).collect();
         assert_eq!(shown.len(), MAX_ROWS);
@@ -605,37 +765,33 @@ mod tests {
         assert!(numbered(&object).contains("\n12. found = c 5\n   see = none"));
     }
 
-    /// An answer of more rows than the ask asks for keeps them in the order
-    /// written, past the ninth too, and the bound retires the first of them.
+    /// A call of more lines than the tool asks for keeps them in the order
+    /// written, past the ninth too, and the bound retires the first of
+    /// them.
     #[test]
-    fn an_answer_of_many_rows_keeps_them_in_the_order_written() {
-        use std::fmt::Write as _;
+    fn a_call_of_many_lines_keeps_them_in_the_order_written() {
         let mut object = object();
-        let mut answer = String::new();
-        for n in 1..=14 {
-            let _ = write!(answer, "found = fact {n}\n\n");
-        }
-        answered(&mut object, 10, &answer);
-        let found: Vec<&str> = rows(&object)
+        let found: Vec<String> = (1..=14).map(|n| format!("fact {n}")).collect();
+        let found: Vec<&str> = found.iter().map(String::as_str).collect();
+        revised(&mut object, 10, &keeping(&found));
+        let kept: Vec<&str> = rows(&object)
             .filter_map(|row| row.content.lines().next())
             .collect();
         let written: Vec<String> = (3..=14).map(|n| format!("found = fact {n}")).collect();
-        assert_eq!(found, written);
+        assert_eq!(kept, written);
     }
 
     /// An entry that supersedes a row is that row, and one that supersedes
     /// the plan is the plan, whoever wrote it: an audit's `UPDATE`, the
     /// operator's edit. It is shown where the row or the plan is and not in
-    /// the working set, `drop N` reaches it, and the next plan supersedes
-    /// it, so one plan is carried.
+    /// the working set, a drop reaches it, and the next plan supersedes it,
+    /// so one plan is carried.
     #[test]
     fn an_entry_that_supersedes_a_row_or_the_plan_is_one() {
         let mut object = object();
-        answered(
-            &mut object,
-            10,
-            "found = one\n\nfound = two\n\nPLAN\nthe first plan\n",
-        );
+        let mut first = keeping(&["one", "two"]);
+        first["plan"] = json!(["the first plan"]);
+        revised(&mut object, 10, &first);
         let corrected = |id: &str, content: &str, voids: &str, lane: &str| Patch::Supersede {
             id: EntryId::new(id).expect("an id"),
             content: content.to_owned(),
@@ -684,7 +840,11 @@ mod tests {
                 && kept.ends_with("\nYour plan as you last wrote it:\nthe operator's plan\n"),
             "{text}"
         );
-        let folded = answered(&mut object, 20, "drop 1\n\nPLAN\nthe second plan\n");
+        let folded = revised(
+            &mut object,
+            20,
+            &json!({"drop": [1], "plan": ["the second plan"]}),
+        );
         assert!(folded.unwritten.is_empty(), "{folded:?}");
         let live: Vec<&str> = object.live().map(|entry| entry.id.as_str()).collect();
         assert_eq!(live, ["plan-00000002", "row-00000002"]);
@@ -696,7 +856,7 @@ mod tests {
     #[test]
     fn the_bound_passes_over_a_row_the_operator_wrote() {
         let mut object = object();
-        answered(&mut object, 10, &five_rows("a"));
+        revised(&mut object, 10, &five_lines("a"));
         object
             .apply(&Patch::Supersede {
                 id: EntryId::new("user-14").expect("an id"),
@@ -713,7 +873,7 @@ mod tests {
             })
             .expect("the operator's edit");
         for (fork, about) in [(20, "b"), (30, "c")] {
-            answered(&mut object, fork, &five_rows(about));
+            revised(&mut object, fork, &five_lines(about));
         }
         let found: Vec<&str> = rows(&object)
             .filter_map(|row| row.content.lines().next())
@@ -728,10 +888,10 @@ mod tests {
     #[test]
     fn a_plan_said_again_after_another_is_the_plan() {
         let mut object = object();
-        answered(&mut object, 10, "NONE\n\nPLAN\nplan A\n");
-        answered(&mut object, 20, "NONE\n\nPLAN\nplan B\n");
-        let folded = answered(&mut object, 30, "NONE\n\nPLAN\nplan A\n");
-        assert_eq!(folded.unwritten, [(Unwritten::None, "NONE".to_owned())]);
+        revised(&mut object, 10, &json!({"plan": ["plan A"]}));
+        revised(&mut object, 20, &json!({"plan": ["plan B"]}));
+        let folded = revised(&mut object, 30, &json!({"plan": ["plan A"]}));
+        assert!(folded.unwritten.is_empty() && folded.planned, "{folded:?}");
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("plan A")
@@ -748,8 +908,8 @@ mod tests {
         assert_eq!(read, object);
     }
 
-    /// A row said again after it was retired, by `drop N` or by the bound,
-    /// is kept again, as the newest row; the answer's other rows are kept
+    /// A row said again after it was retired, by a drop or by the bound, is
+    /// kept again, as the newest row; the call's other lines are kept
     /// beside it.
     #[test]
     fn a_row_said_again_after_it_was_retired_is_kept_again() {
@@ -760,14 +920,15 @@ mod tests {
                 .collect()
         };
         let mut dropped = object();
-        answered(&mut dropped, 10, "found = the port is 8080\n");
-        answered(&mut dropped, 20, "drop 1\n");
-        let folded = answered(
+        revised(&mut dropped, 10, &keeping(&["the port is 8080"]));
+        revised(&mut dropped, 20, &json!({"drop": [1]}));
+        let folded = revised(
             &mut dropped,
             30,
-            "found = the port is 8080\n\nfound = the host is local\n",
+            &keeping(&["the port is 8080", "the host is local"]),
         );
         assert!(folded.unwritten.is_empty(), "{folded:?}");
+        assert_eq!(folded.kept.len(), 2);
         assert_eq!(
             first_lines(&dropped),
             ["found = the port is 8080", "found = the host is local"]
@@ -778,9 +939,13 @@ mod tests {
         // Retired by the bound, then said again.
         let mut bounded = object();
         for (fork, about) in [(10, "a"), (20, "b"), (30, "c")] {
-            answered(&mut bounded, fork, &five_rows(about));
+            revised(&mut bounded, fork, &five_lines(about));
         }
-        let folded = answered(&mut bounded, 40, "found = a 1\nsee = none\nthen = go on\n");
+        let folded = revised(
+            &mut bounded,
+            40,
+            &json!({"keep": [{"found": "a 1", "see": "none", "then": "go on"}]}),
+        );
         assert!(folded.unwritten.is_empty(), "{folded:?}");
         let found = first_lines(&bounded);
         assert_eq!(found.len(), MAX_ROWS);
@@ -788,21 +953,23 @@ mod tests {
     }
 
     /// A row said again while it is live stays one row, and the bound
-    /// does not retire it in the fold that said it: a row the answer wrote
-    /// counts as newer than every row it did not.
+    /// does not retire it in the fold that said it: a row the call wrote
+    /// counts as newer than every row it did not. It is no row the call
+    /// kept.
     #[test]
     fn a_row_said_again_while_live_is_one_row_the_bound_leaves() {
         let mut object = object();
         for (fork, about) in [(10, "a"), (20, "b")] {
-            answered(&mut object, fork, &five_rows(about));
+            revised(&mut object, fork, &five_lines(about));
         }
-        answered(&mut object, 30, "found = c 1\n\nfound = c 2\n");
-        let folded = answered(
+        revised(&mut object, 30, &keeping(&["c 1", "c 2"]));
+        let folded = revised(
             &mut object,
             40,
-            "found = a 1\nsee = none\nthen = go on\n\nfound = d 1\n",
+            &json!({"keep": [{"found": "a 1", "see": "none", "then": "go on"}, {"found": "d 1"}]}),
         );
         assert!(folded.unwritten.is_empty(), "{folded:?}");
+        assert_eq!(folded.kept.len(), 1, "{folded:?}");
         let found: Vec<&str> = rows(&object)
             .filter_map(|row| row.content.lines().next())
             .collect();
@@ -818,7 +985,7 @@ mod tests {
 
     /// A session carried from another (`serve --carry`) starts its log
     /// again, so its forks' `seq` start low again. Rows and the plan are
-    /// numbered from what working memory holds, so an answer there is
+    /// numbered from what working memory holds, so a call there is
     /// numbered after the rows it carried, is shown newest last and leaves
     /// the carried rows to the bound, and a `seq` the first session also
     /// used names nothing already held.
@@ -826,22 +993,20 @@ mod tests {
     fn rows_and_the_plan_are_numbered_from_working_memory_not_the_fork() {
         let mut first = object();
         for (fork, about) in [(40, "a"), (50, "b")] {
-            answered(&mut first, fork, &five_rows(about));
+            revised(&mut first, fork, &five_lines(about));
         }
-        answered(
-            &mut first,
-            60,
-            "found = c 1\n\nfound = c 2\n\nPLAN\nthe carried plan\n",
-        );
+        let mut last = keeping(&["c 1", "c 2"]);
+        last["plan"] = json!(["the carried plan"]);
+        revised(&mut first, 60, &last);
         let mut carried =
             WorkingObject::from_dump(first.regime().clone(), &first.dump()).expect("it reads");
-        let folded = answered(
-            &mut carried,
-            3,
-            "found = d 1\n\nPLAN\nthe plan after the carry\n",
-        );
+        let mut after = keeping(&["d 1"]);
+        after["plan"] = json!(["the plan after the carry"]);
+        let folded = revised(&mut carried, 3, &after);
         assert!(folded.unwritten.is_empty(), "{folded:?}");
-        let folded = answered(&mut carried, 60, "found = e 1\n\nPLAN\nthe plan at 60\n");
+        let mut again = keeping(&["e 1"]);
+        again["plan"] = json!(["the plan at 60"]);
+        let folded = revised(&mut carried, 60, &again);
         assert!(folded.unwritten.is_empty(), "{folded:?}");
         // The two oldest carried rows retired, and the two new ones last.
         let found: Vec<&str> = rows(&carried)
@@ -861,19 +1026,20 @@ mod tests {
 
     /// A row and a plan are kept to the recorder's lengths.
     #[test]
-    fn a_long_answer_is_cut_to_its_bounds() {
+    fn a_long_call_is_cut_to_its_bounds() {
         let mut object = object();
         let long = |n: usize| "x".repeat(n);
-        answered(
+        revised(
             &mut object,
             10,
-            &format!(
-                "found = {}\nsee = {}\nthen = {}\nPLAN\n{}\n",
-                long(FOUND_CHARS + 50),
-                long(FIELD_CHARS + 50),
-                long(FIELD_CHARS + 50),
-                long(PLAN_CHARS + 50)
-            ),
+            &json!({
+                "keep": [{
+                    "found": long(FOUND_CHARS + 50),
+                    "see": long(FIELD_CHARS + 50),
+                    "then": long(FIELD_CHARS + 50)
+                }],
+                "plan": [long(PLAN_CHARS + 50)]
+            }),
         );
         let row = rows(&object).next().expect("a row");
         assert_eq!(
@@ -897,7 +1063,7 @@ mod tests {
     #[test]
     fn a_refused_plan_is_named_as_written() {
         let mut object = object();
-        answered(&mut object, 10, "NONE\n\nPLAN\nthe first plan\n");
+        revised(&mut object, 10, &json!({"plan": ["the first plan"]}));
         let words = "x".repeat(PLAN_CHARS);
         object
             .apply(&Patch::Add {
@@ -913,8 +1079,9 @@ mod tests {
             })
             .expect("a note");
         let written = format!("{words} and more");
-        let folded = answered(&mut object, 20, &format!("PLAN\n{written}\n"));
+        let folded = revised(&mut object, 20, &json!({ "plan": [written.clone()] }));
         assert_eq!(folded.unwritten, [(Unwritten::Refused, written)]);
+        assert!(!folded.planned);
         assert_eq!(
             super::plan(&object).map(|plan| plan.content.as_str()),
             Some("the first plan")
@@ -944,10 +1111,13 @@ mod tests {
             })
             .expect("an entry");
         let before = render(&object, None);
-        answered(
+        revised(
             &mut object,
             42,
-            "found = the port is 8080\nsee = cat server.toml\nthen = use it\n\nPLAN\n1. write the client\n2. test it\n",
+            &json!({
+                "keep": [{"found": "the port is 8080", "see": "cat server.toml", "then": "use it"}],
+                "plan": ["1. write the client", "2. test it"]
+            }),
         );
         assert_eq!(render(&object, None), format!("{before}{KEPT}"));
         let tight = rendered(
@@ -970,17 +1140,15 @@ mod tests {
     }
 
     /// The operator's markers (#150) ride on a row and on the plan as on a
-    /// working-set line: after the entry's text. The ask shows the rows
-    /// without them.
+    /// working-set line: after the entry's text. The rows as numbered alone
+    /// carry none.
     #[test]
     fn the_operators_markers_ride_on_rows_and_the_plan() {
         use crate::meditation::render::{EDITED, Marks, flagged, rendered_marked};
         let mut object = object();
-        answered(
-            &mut object,
-            10,
-            "found = one\n\nfound = two\n\nPLAN\n1. first\n2. second\n",
-        );
+        let mut first = keeping(&["one", "two"]);
+        first["plan"] = json!(["1. first", "2. second"]);
+        revised(&mut object, 10, &first);
         let marks: Marks = [
             (
                 EntryId::new("row-00000002").expect("an id"),
@@ -1007,8 +1175,7 @@ mod tests {
             ),
             "{text}"
         );
-        let (_, asked, _) = ask(&object).expect("an ask");
-        assert!(!asked.contains("[flagged"), "{asked}");
+        assert!(!numbered(&object).contains("[flagged"));
     }
 
     /// The sentence names only the parts the summary holds.
@@ -1026,12 +1193,12 @@ mod tests {
                  word.{ENDS}"
             )
         );
-        answered(&mut both, 10, "NONE\n\nPLAN\nthe plan\n");
+        revised(&mut both, 10, &json!({"plan": ["the plan"]}));
         assert_eq!(
             standing(&both, false, false),
             format!("{OPENS}: the plan you wrote for yourself at pauses.{ENDS}")
         );
-        answered(&mut both, 20, "found = a\n");
+        revised(&mut both, 20, &keeping(&["a"]));
         assert_eq!(
             standing(&both, true, true),
             format!(
@@ -1040,7 +1207,7 @@ mod tests {
             )
         );
         let mut rows_alone = object();
-        answered(&mut rows_alone, 10, "found = a\n");
+        revised(&mut rows_alone, 10, &keeping(&["a"]));
         assert_eq!(
             standing(&rows_alone, false, false),
             format!("{OPENS}: the lines you wrote for yourself at pauses.{ENDS}")

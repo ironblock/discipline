@@ -279,8 +279,9 @@ pub const FORK_LOCAL_SENTENCE: &str = "Answer only this question, then end your 
 /// template so that a check can hold the claim rather than a reviewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Site {
-    /// A disposable, single-turn fork off the warm tail of the canonical
-    /// session. The session continues in parallel.
+    /// A disposable fork off the warm tail of the canonical session: one
+    /// turn, or the rounds of a meditation's record step, which the session
+    /// waits for. Otherwise the session continues in parallel.
     Fork,
     /// The control's summarise-and-replace turn. Nothing continues in
     /// parallel: the answer replaces the conversation.

@@ -1040,8 +1040,8 @@ vocabulary! {
     Lane {
         /// The canonical session.
         Trunk => "trunk",
-        /// A fork's single call off the trunk's warm tail, never appended
-        /// to it (v5, #374).
+        /// A fork's call off the trunk's warm tail, never appended to it
+        /// (v5, #374): one, or each round of a meditation's record step.
         Interview => "interview",
         /// A meditation's audit (v7, #504): a fork's call, put the dogma's audit
         /// ask over working memory before the refill.
@@ -1064,7 +1064,7 @@ vocabulary! {
         /// The settled turn's ask was marked a scoping question.
         Scoping => "scoping",
         /// A meditation (v7, #504): its audit, on the `audit` lane; or, on
-        /// the `interview` lane, the interview it asks before it rebuilds
+        /// the `interview` lane, the record step it asks before it rebuilds
         /// the context (`meditation_interview`). Never a regimen's interview
         /// warrant.
         Meditation => "meditation",
@@ -2036,8 +2036,8 @@ pub enum Event {
         /// or `call:<class>:<id>` -- the router's class of the call and its
         /// id. A gap may hold several forks that carry one, each after the
         /// last settled; absent (a log before #564), the gap's only fork.
-        /// A meditation's interview says `meditation:<reason>`, the reason
-        /// of the meditation it is asked before.
+        /// A meditation's record step says `meditation:<reason>`, the
+        /// reason of the meditation it is asked before.
         trigger: Option<String>,
         /// Which ask of its set it sent (v7, #595): the router kind's tag;
         /// a pinned template's name, lower case (#783); or, from v37,
@@ -2083,9 +2083,9 @@ pub enum Event {
         /// The live notes a refutation interview offered, by id (v9, #878):
         /// those most like its trigger's text, in that order; on every
         /// refutation fork, empty when no note was live. Or the rows a
-        /// meditation's interview showed, by id, in the order its ask
-        /// numbered them, which is what a `drop N` in its answer names; on
-        /// every such fork, empty when no row was kept.
+        /// meditation's record step numbered in its record, by id, in that
+        /// order, which is what a drop names; on every such fork, empty when
+        /// no row was kept.
         offered: Option<Vec<String>>,
         /// When the operator posted it, on the line's own clock, never after
         /// its `t` (v46, N4): an operator's fork posted while a turn ran,
