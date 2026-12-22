@@ -1602,6 +1602,9 @@ pub struct HostedStart {
     pub max_api_requests: Option<u64>,
     /// How it tries a 429 or 529 again, where it does.
     pub retries: Option<crate::client::stream::RetryPolicy>,
+    /// The pad on a prompt that is wholly estimated, where it is not
+    /// [`ESTIMATE_PAD`].
+    pub estimate_pad: Option<u64>,
 }
 
 /// The phase graph `interview` runs under, as `session.start` names it
@@ -2730,6 +2733,9 @@ struct State {
     /// estimate of the request it measured: what the next request's prompt
     /// is sized from (#588).
     measured_prompt: Option<(u64, u64)>,
+    /// What a prompt that is wholly estimated is padded by
+    /// ([`State::prompt_of`]).
+    estimate_pad: u64,
     /// The latest tool-calling step's measurement, the trunk's only once
     /// that step's exchange joins it (a `max_steps` settling).
     step_tokens: Option<u64>,
@@ -2929,6 +2935,7 @@ impl State {
             warming: None,
             proposal: None,
             measured_prompt: None,
+            estimate_pad: ESTIMATE_PAD,
             step_tokens: None,
             ran: Vec::new(),
             opened_at: Instant::now(),
@@ -3138,12 +3145,13 @@ impl State {
     /// The prompt a request on `shape` would send, as [`State::sized`]
     /// sizes it (#588): the latest measured prompt plus the estimate of what
     /// was added since; with none to go on, or a prompt that shrank (a
-    /// meditation), the whole estimate plus [`ESTIMATE_PAD`].
+    /// meditation), the whole estimate plus the session's pad
+    /// ([`ESTIMATE_PAD`], unless its start says another).
     fn prompt_of(&self, shape: &RequestShape) -> u64 {
         let estimate = estimate_of(shape);
         match self.measured_prompt {
             Some((measured, then)) if estimate >= then => measured + (estimate - then),
-            _ => estimate + ESTIMATE_PAD,
+            _ => estimate + self.estimate_pad,
         }
     }
 
@@ -3803,6 +3811,9 @@ impl<S: Streaming + 'static> Session<S> {
             });
         let tools = tools.map(|tools| readable_outputs(tools, opened));
         let mut state = State::opening(trunk, phase_at_open.clone(), interview, tools.as_ref());
+        if let Some(pad) = hosted.as_ref().and_then(|hosted| hosted.estimate_pad) {
+            state.estimate_pad = pad;
+        }
         // The evidence counts the trunk's growth from its head (#788).
         state.phase_floor = estimate_of(&template);
         state.meditation_floor = state.phase_floor;

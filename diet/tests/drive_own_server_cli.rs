@@ -1119,6 +1119,44 @@ fn a_drive_check_reaches_the_operators_own_server_and_a_refused_key_fails_it() {
     );
 }
 
+/// A server with a small window: the first question leaves room for an
+/// answer, and a job of several steps goes on.
+#[test]
+fn a_drive_server_with_a_small_window_leaves_room_for_an_answer() {
+    if !sandboxed() {
+        return;
+    }
+    for window in [12_000, 20_000, 32_768] {
+        let server = StandIn::answering(move |asked| {
+            if asked.head.starts_with("GET /v1/models ") {
+                let listed = json!({"data": [{"id": "my-model", "max_model_len": window}]});
+                return answer_json(200, &listed);
+            }
+            like_vllm(asked)
+        });
+        let desk = Desk::new();
+        let log = desk.kept.at("session.log");
+        let endpoint = format!("http://{}/v1", server.address);
+        let session = Served::start(&desk, &endpoint, &["--log", &log]);
+        assert_eq!(session.announced["context_window"], window);
+        let lines = session.ask("make the files", &log);
+        assert_eq!(
+            made(&desk.tree.0),
+            (Some("written\n".to_owned()), Some("ran\n".to_owned())),
+            "{lines:#?}"
+        );
+        let caps: Vec<u64> = server
+            .chats()
+            .iter()
+            .filter_map(|request| request["max_tokens"].as_u64())
+            .collect();
+        assert!(
+            caps.iter().all(|cap| (4_000..window).contains(cap)),
+            "{window}: {caps:?}"
+        );
+    }
+}
+
 /// The window: `--context-window` first, then the regimen's, then the
 /// server's report.
 #[test]

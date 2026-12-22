@@ -1429,6 +1429,9 @@ fn serve(args: &[String]) -> ExitCode {
                         unchecked: api_unchecked.flatten(),
                         max_api_requests,
                         retries,
+                        estimate_pad: window
+                            .filter(|_| unregistered)
+                            .map(|(tokens, _)| own_server::estimate_pad(tokens)),
                         pins_nothing: regime.as_ref().is_some_and(|regime| {
                             diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
                         }),

@@ -37,6 +37,15 @@ pub const HEAD: &str = include_str!("../../drive/heads/own-server.md");
 /// Assumed, and called so on the start line.
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
+/// The pad on a prompt that is wholly estimated, in a window of `window`
+/// tokens: an eighth of it, and never more than what every other session's
+/// is padded by. That is 20,000 tokens, more than a small window holds, so a
+/// first question was sent with room for no answer.
+#[must_use]
+pub fn estimate_pad(window: u64) -> u64 {
+    (window / 8).min(crate::drive::session::ESTIMATE_PAD)
+}
+
 /// How long the model list is waited for.
 const LIST_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -352,6 +361,18 @@ mod tests {
             max_wait_seconds: 60,
         };
         assert_eq!(retries(BUILT_IN), Ok(Some(policy)));
+    }
+
+    #[test]
+    fn a_small_window_is_padded_by_an_eighth_of_it() {
+        for (window, pad) in [
+            (8_192, 1_024),
+            (32_768, 4_096),
+            (160_000, 20_000),
+            (262_144, 20_000),
+        ] {
+            assert_eq!(estimate_pad(window), pad, "{window}");
+        }
     }
 
     /// Off macOS the one line the sandbox there cannot enforce is gone, and
