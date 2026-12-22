@@ -15682,15 +15682,8 @@ fn fire_on<S>(
         Role::User,
         imperative.map_or_else(|| question.clone(), |line| format!("{line}\n{question}")),
     ));
-    // Its tail: the regimen's, or the default (#826), clamped as the trunk's
-    // is (#588); refused unsent when its window leaves less than the floor.
-    let ceiling = fork_ceiling(
-        state
-            .interview
-            .as_ref()
-            .and_then(|interview| interview.fork_tail),
-        shared.template.limits.max_output_tokens,
-    );
+    // Refused unsent when its window leaves less than the floor.
+    let ceiling = tail_of(&shared.template, state);
     let (fit, model) = fitted(shared, state, &mut shape, (why, ceiling));
     let ForkFit {
         prompt,
@@ -15782,9 +15775,11 @@ fn fire_on<S>(
 /// that met the refusal goes on ([`retried`]). The new window was not known to
 /// be too small, so no rebuild was due and nothing was asked. It is asked on the
 /// turn's own thread, which waits for it, and the turn's stop reaches it.
-/// Nothing is asked where no model was changed since the trunk was last
-/// answered, where the regimen asks no question before a rebuild, or where a
-/// rebuild has nothing to drop.
+/// Nothing is asked where there is no other model to ask, since the present
+/// one has just refused this length: none was changed since the trunk was last
+/// answered, or the one before has no room for the question either. Nor where
+/// the regimen asks no question before a rebuild, or where a rebuild has
+/// nothing to drop.
 fn asked_of_the_model_before<'a, S: Streaming>(
     shared: &'a Shared<S>,
     mut state: MutexGuard<'a, State>,
@@ -15795,9 +15790,7 @@ fn asked_of_the_model_before<'a, S: Streaming>(
         matches!(logged.event, Event::Asked { turn: asked, .. } if asked == turn)
             .then_some(logged.seq)
     });
-    if last_reader(&state.log).is_none()
-        || state.stop_due()
-        || window_split(&shared.template, &state, shape, Forced::Overflow).is_none()
+    if state.stop_due() || window_split(&shared.template, &state, shape, Forced::Overflow).is_none()
     {
         return state;
     }
@@ -15805,6 +15798,15 @@ fn asked_of_the_model_before<'a, S: Streaming>(
     let Some((asked, firing)) = asked.zip(firing) else {
         return state;
     };
+    let mut asking = shared.template.clone();
+    asking.messages.clone_from(&shape.messages);
+    let question = Message::new(Role::User, firing.question.clone());
+    asking.messages.push(question);
+    let ceiling = tail_of(&shared.template, &state);
+    let (_, elsewhere) = fitted(shared, &state, &mut asking, (firing.why, ceiling));
+    if elsewhere.is_none() {
+        return state;
+    }
     let conversation = Some(shape.messages.clone());
     let place = (conversation, Timing::Arrival, None);
     let Some(mut fired) = fire_on(shared, &mut state, (turn, asked), firing, place, None) else {
@@ -15822,6 +15824,13 @@ fn asked_of_the_model_before<'a, S: Streaming>(
     state.forking = None;
     state.aside_sizing(|state| settle_fork(state, &fired, run));
     state
+}
+
+/// The most a fork may write: the regimen's tail, or the default (#826),
+/// clamped as the trunk's cap is (#588).
+fn tail_of(template: &RequestShape, state: &State) -> u32 {
+    let declared = state.interview.as_ref().and_then(|asks| asks.fork_tail);
+    fork_ceiling(declared, template.limits.max_output_tokens)
 }
 
 /// How the fork `shape` fits its window ([`State::fork_fit`]), and the model
@@ -39631,6 +39640,47 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
         every_head_rebuilds(&session.events_from(0));
         tidy(&[&tree]);
+    }
+
+    /// Where no other model has room for that question, none is asked: the
+    /// present one has just refused the same length, and a log in which it was
+    /// asked again does not read. It is so when the operator went to another
+    /// model and came back with no message between, and when the model before
+    /// is nearly full itself. The turn then goes as it goes with no change.
+    #[test]
+    fn a_question_that_no_other_model_can_hold_is_not_asked_after_a_refused_length() {
+        let refused_then = |fill: u64, to: &[(&str, Option<u64>)]| {
+            let tree = scratch("model-none-to-ask");
+            let mut session = rebuilding(
+                &tree,
+                true,
+                vec![
+                    vec![
+                        Step::Delta("the cache is in src/cache.rs".to_owned()),
+                        measured(fill),
+                    ],
+                    vec![Step::Reject(400, TOO_LONG.to_owned())],
+                    deltas(&["done"]),
+                ],
+            );
+            keeping_a_tail(&mut session);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            for (model, window) in to {
+                assert_eq!(change(&session, model, *window), Ok(()));
+            }
+            session.ask("now build it", None).expect("accepted");
+            let log = wait_until(&session, "turn two", two_settled);
+            assert!(fork_outcomes(&log).is_empty(), "{log:#?}");
+            reads_whole(&session);
+            every_head_rebuilds(&log);
+            tidy(&[&tree]);
+            asked_models(&session)
+        };
+        let back = [("other-model", Some(65_536)), ("a-model", None)];
+        assert_eq!(refused_then(30_000, &back), ["a-model"; 2]);
+        let last = [("small-model", None)];
+        assert_eq!(refused_then(99_900, &last), ["a-model", "small-model"]);
     }
 
     /// The regimen's tail, as the built-in one keeps it.
