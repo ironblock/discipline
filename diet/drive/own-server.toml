@@ -45,6 +45,12 @@ env_passthrough = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO
 # which holds what the person keeps by hand.
 meditation_interview = "on"
 
+# A rebuild in the middle of a turn keeps the turn's own steps, so that the model goes on where it was. It keeps the
+# last ones whole. Before them it keeps older ones without their long outputs, which the same calls show again. Each
+# number is an estimate in tokens and an upper bound: on a small window, less is kept.
+meditation_tail_tokens = 15000
+meditation_collapsed_tokens = 15000
+
 # Nothing else asks the model a question, so there is no `interview_warrant`, no `refutation_interview` and no
 # `meditation_audit`. A question after each read makes the model describe files that are on the disk anyway.
 # `self_capture` stays off, because a model seldom follows a standing instruction to take notes.
