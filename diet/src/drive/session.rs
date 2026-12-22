@@ -36604,7 +36604,7 @@ pub(in crate::drive) mod tests {
                 if !whole {
                     assert_eq!(
                         step[2].content,
-                        "(Output not kept: 2,400 characters, 20 lines. The same call shows it again.)"
+                        "(You have read this output: 2,400 characters, 20 lines. It is no longer shown here. The same call shows it again.)"
                     );
                 }
                 (number, whole)

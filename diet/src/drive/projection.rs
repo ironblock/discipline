@@ -3448,7 +3448,7 @@ mod tests {
             results[..2],
             [
                 "recorded: r3/call-1/fact",
-                "(Output not kept: 464 characters, 11 lines. The same call shows it again.)"
+                "(You have read this output: 464 characters, 11 lines. It is no longer shown here. The same call shows it again.)"
             ]
         );
         assert!(results[2].starts_with("08:30 the tests of part 1"));

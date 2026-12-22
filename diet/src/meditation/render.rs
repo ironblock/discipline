@@ -551,7 +551,8 @@ pub fn estimated_tokens(message: &Message) -> u64 {
 const COLLAPSED_KEEPS_CHARS: usize = 400;
 
 /// The line a collapsed step carries in a dropped image's place.
-const IMAGE_NOT_KEPT: &str = "(Image not kept. The same call shows it again.)";
+const IMAGE_NOT_KEPT: &str =
+    "(You have seen this image. It is no longer shown here. The same call shows it again.)";
 
 /// `message` as a collapsed step carries it
 /// ([`super::policy::MEDITATION_COLLAPSED_TOKENS`]). A tool result over
@@ -576,7 +577,7 @@ pub fn collapsed(message: &Message) -> Message {
     if characters + image.map_or(0, |line| line.len() + 1) > COLLAPSED_KEEPS_CHARS {
         let lines = rides.content.lines().count();
         rides.content = format!(
-            "(Output not kept: {} characters, {} {}. The same call shows it again.)",
+            "(You have read this output: {} characters, {} {}. It is no longer shown here. The same call shows it again.)",
             with_separators(characters),
             with_separators(lines),
             if lines == 1 { "line" } else { "lines" },
@@ -1023,14 +1024,14 @@ mod collapsed_tests {
         let over = collapsed(&result(&"é".repeat(401)));
         assert_eq!(
             over.content,
-            "(Output not kept: 401 characters, 1 line. The same call shows it again.)"
+            "(You have read this output: 401 characters, 1 line. It is no longer shown here. The same call shows it again.)"
         );
         assert_eq!(over.role, Role::Tool);
         assert_eq!(over.tool_call_id.as_deref(), Some("c"));
         let long = "a line of the output, forty letters long\n".repeat(1_212);
         assert_eq!(
             collapsed(&result(&long)).content,
-            "(Output not kept: 49,692 characters, 1,212 lines. The same call shows it again.)"
+            "(You have read this output: 49,692 characters, 1,212 lines. It is no longer shown here. The same call shows it again.)"
         );
     }
 
@@ -1051,11 +1052,12 @@ mod collapsed_tests {
     /// that fits beside that line stays.
     #[test]
     fn an_image_in_a_result_is_dropped_and_named() {
-        const LINE: &str = "(Image not kept. The same call shows it again.)";
+        const LINE: &str =
+            "(You have seen this image. It is no longer shown here. The same call shows it again.)";
         let alone = collapsed(&picture(""));
         assert_eq!(alone.content, LINE);
         assert!(alone.images.is_empty());
-        assert_eq!(estimated_tokens(&alone), 12, "no image is counted");
+        assert_eq!(estimated_tokens(&alone), 22, "no image is counted");
         let short = collapsed(&picture("a chart"));
         assert_eq!(short.content, format!("a chart\n{LINE}"));
         assert!(short.images.is_empty());
@@ -1063,7 +1065,7 @@ mod collapsed_tests {
         assert_eq!(
             long.content,
             format!(
-                "(Output not kept: 2,000 characters, 1 line. The same call shows it again.)\n{LINE}"
+                "(You have read this output: 2,000 characters, 1 line. It is no longer shown here. The same call shows it again.)\n{LINE}"
             )
         );
         assert!(long.images.is_empty());
@@ -1078,22 +1080,22 @@ mod collapsed_tests {
             result(&"x".repeat(9_000)),
             result("short"),
             picture(""),
-            picture(&"x".repeat(352)),
-            picture(&"x".repeat(353)),
+            picture(&"x".repeat(314)),
+            picture(&"x".repeat(315)),
             picture(&"x".repeat(9_000)),
         ] {
             let once = collapsed(&message);
             assert_eq!(collapsed(&once), once, "{}", message.content.len());
         }
         assert!(
-            collapsed(&picture(&"x".repeat(352)))
+            collapsed(&picture(&"x".repeat(314)))
                 .content
                 .starts_with('x')
         );
         assert!(
-            collapsed(&picture(&"x".repeat(353)))
+            collapsed(&picture(&"x".repeat(315)))
                 .content
-                .starts_with("(Output not kept: 353 characters")
+                .starts_with("(You have read this output: 315 characters")
         );
     }
 
