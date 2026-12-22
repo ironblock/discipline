@@ -179,10 +179,19 @@
       "window_by": "flag"
     },
     {
-      "from": "awaiting",
-      "kind": "settlement",
+      "from": "my-model",
+      "kind": "model.changed",
       "seq": 21,
       "t": 105,
+      "to": "my-model",
+      "window": 32768,
+      "window_by": "reported"
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 22,
+      "t": 110,
       "to": "ended"
     }
   ],

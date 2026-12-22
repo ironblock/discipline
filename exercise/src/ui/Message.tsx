@@ -308,6 +308,13 @@ function AssistantBody({
   );
 }
 
+/** What a change of model says of its window: what the server gives, this session's own bound, or that nobody gives one. */
+function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
+  if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
+  if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
+  return `this session sends it ${count(window)} tokens at most`;
+}
+
 /**
  * Where the operator changed the model (#1182), drawn across the trunk. Until a message has gone to it, what the change
  * costs is said under it, once.
@@ -318,7 +325,9 @@ export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
       <div className="ex-turnend" data-known="">
         <span className="ex-turnend__rule" aria-hidden="true" />
         <span>
-          the model is <strong>{node.to}</strong> from here on · it can take {count(node.window)} tokens
+          {node.again ? 'the model is still ' : 'the model is '}
+          <strong>{node.to}</strong>
+          {node.again ? '' : ' from here on'} · {holds(node)}
         </span>
         <span className="ex-turnend__rule" aria-hidden="true" />
       </div>

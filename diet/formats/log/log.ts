@@ -9,7 +9,7 @@ export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 
 export const PRESENCE_WINDOW_MS = 2000;
 
 export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "ask.returned", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped"] as const;
-export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model"] as const;
+export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long"] as const;
 export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
 export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
 export type Authority = (typeof AUTHORITIES)[number];
@@ -154,6 +154,7 @@ export type Refusal =
   | "anchor-not-unique"
   | "model-fixed"
   | "no-such-model"
+  | "too-long"
 ;
 
 export type FailReason =

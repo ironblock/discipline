@@ -339,11 +339,11 @@ fn like_a_hosted_api(asked: &Asked) -> Answered {
     next_step(&request, "reasoning_content")
 }
 
-/// A gateway in front of three models, as far as these tests go. It asks for
-/// a key. `my-model` and `small-model` report their windows, and a request
-/// that is longer than the model's is refused, at four characters a token.
-/// `strict-model` reports none, and refuses the field that `my-model` thinks
-/// in. The question before a rebuild is answered with one row.
+/// A gateway in front of five models, as far as these tests go. It asks for
+/// a key. A request that is longer than the model's window is refused, at four
+/// characters a token. `quiet-model` and `strict-model` do not report theirs,
+/// and `strict-model` refuses the field that `my-model` thinks in. The question
+/// before a rebuild is answered with one row.
 fn like_a_gateway(asked: &Asked) -> Answered {
     let refused =
         |status: u16, message: String| answer_json(status, &json!({"error": {"message": message}}));
@@ -354,13 +354,16 @@ fn like_a_gateway(asked: &Asked) -> Answered {
         return answer_json(
             200,
             &json!({"data": [{"id": "my-model", "max_model_len": 65536},
-                {"id": "small-model", "max_model_len": 16384}, {"id": "strict-model"}]}),
+                {"id": "small-model", "max_model_len": 16384}, {"id": "strict-model"},
+                {"id": "quiet-model"}, {"id": "tiny-model", "max_model_len": 4096}]}),
         );
     }
     let request = asked.json();
     let window = match request["model"].as_str() {
         Some("my-model" | "strict-model") => 65_536,
+        Some("quiet-model") => 32_768,
         Some("small-model") => 16_384,
+        Some("tiny-model") => 4_096,
         _ => return refused(404, "The model does not exist.".to_owned()),
     };
     let tokens = asked.body.len() / 4;
@@ -867,7 +870,8 @@ fn a_drive_servers_change_of_model_applies_to_the_next_request_and_is_logged() {
         listed.ends_with(
             "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536}, \
              {\"id\": \"small-model\", \"context\": 16384}, {\"id\": \"strict-model\", \
-             \"context\": null}]}"
+             \"context\": null}, {\"id\": \"quiet-model\", \"context\": null}, \
+             {\"id\": \"tiny-model\", \"context\": 4096}]}"
         ) && !listed.contains("sk-test-key"),
         "{listed}"
     );
@@ -960,7 +964,8 @@ fn a_drive_servers_record_of_two_models_projects_and_checks() {
 /// A conversation that a smaller model cannot hold: the context is rebuilt
 /// before the first request that the model is sent. The model that read the
 /// conversation answers the question before the rebuild, so what it knew is
-/// kept, and no request is longer than the window of the model it asks. A
+/// kept, and no request is longer than the window of the model it asks. While
+/// a tangent is open nothing is rebuilt, so the change waits for its end. A
 /// session carried from there goes on with the model that its start names.
 #[test]
 fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
@@ -977,6 +982,17 @@ fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
         held > 16_384 - 4_000,
         "after {held} tokens the smaller window has room for an answer"
     );
+    let reply = session.command(&json!({"kind": "open-tangent", "id": "t/1"}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let reply = change(&session, "small-model");
+    assert!(
+        reply.starts_with("HTTP/1.1 409 ")
+            && reply.contains("\"refused\":\"tangent-open\"")
+            && reply.contains("End the tangent first, then change the model."),
+        "{reply}"
+    );
+    let reply = session.command(&json!({"kind": "close-tangent", "dispositions": {}}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let reply = change(&session, "small-model");
     assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let before = server.chats().len();
@@ -1022,6 +1038,66 @@ fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
     let last = server.chats().pop().expect("a request");
     assert_eq!(last["model"], "my-model");
     assert!(last.to_string().contains("the port is 5182"), "{last}");
+}
+
+/// A model refuses a message as too long, and there is no other model to ask
+/// the question before a rebuild: the operator came back to the one model that
+/// read the conversation, or that one is nearly full itself. The question is
+/// not asked again of the model that has just refused the length, so
+/// `check-log`, `record --log` and `--carry` read the log.
+#[test]
+fn a_drive_servers_refused_length_after_a_change_of_model_leaves_a_log_that_reads() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_gateway);
+    let read = |desk: &Desk, log: &str| {
+        let (said, code) = ran(DIET, &["check-log", log]);
+        assert_eq!(code, Some(0), "{said}");
+        let regimen = concat!(env!("CARGO_MANIFEST_DIR"), "/drive/own-server.toml");
+        let offline = desk.kept.at("offline.jsonl");
+        let args = [
+            "record",
+            "--log",
+            log,
+            "--regimen",
+            regimen,
+            "--out",
+            &offline,
+        ];
+        let (said, code) = ran(DRIVE, &args);
+        assert_eq!(code, Some(0), "{said}");
+    };
+    let too_long = |lines: &[Value]| {
+        let refused = |line: &&Value| line["reason"] == "context_overflow";
+        lines.iter().filter(refused).count()
+    };
+    // There and back, on a model whose window nobody gives.
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let session = behind_the_gateway(&desk, &server, &["--model", "quiet-model"]);
+    session.ask("run: seq -f %040g 1 1240", &log);
+    for model in ["my-model", "quiet-model"] {
+        let reply = change(&session, model);
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    }
+    let lines = session.ask(&format!("read this {}", "word ".repeat(18_000)), &log);
+    assert_eq!(too_long(&lines), 1, "{lines:#?}");
+    session.ask("next", &log);
+    assert_eq!(session.end(), Some(0));
+    read(&desk, &log);
+    // A full model, then one that cannot hold what a rebuild leaves either.
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let session = behind_the_gateway(&desk, &server, &["--model", "small-model"]);
+    session.ask("where is it?", &log);
+    session.ask(&format!("read this {}", "word ".repeat(7_500)), &log);
+    let reply = change(&session, "tiny-model");
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let lines = session.ask("next", &log);
+    assert_ne!(too_long(&lines), 0, "{lines:#?}");
+    assert_eq!(session.end(), Some(0));
+    read(&desk, &log);
 }
 
 /// A server that says it is asked too fast. `kind` carries the header that

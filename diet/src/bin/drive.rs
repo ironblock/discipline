@@ -1477,16 +1477,7 @@ fn serve(args: &[String]) -> ExitCode {
         .map(str::to_owned);
     // The models of a server that nobody registered are asked for with what
     // the session's own requests carry (#1182).
-    let own = regimen_file
-        .as_deref()
-        .filter(|_| unregistered)
-        .and_then(|path| own_server::read_regimen(path).ok())
-        .and_then(|text| regimen::parse(&text).ok())
-        .map(|regimen| own_server::Own {
-            transport: transport.clone(),
-            declared: declared_window,
-            regimen,
-        });
+    let own = unregistered.then(|| own_server::Own::new(transport.clone(), declared_window));
     let session = served_session(
         transport,
         (shape, dialect, blind),
