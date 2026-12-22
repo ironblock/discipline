@@ -72,7 +72,7 @@ The app asks you first when the model is working on a turn, because that turn is
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it.
 
-The model's commands run with the `PATH` of your own shell, so they find the tools that you installed. macOS gives an app that is opened from the Finder a `PATH` of the system's folders alone. Before the first start, the app asks your login shell for its `PATH`, and takes nothing else from it. If the shell does not answer within five seconds, the app adds Homebrew's folders to the `PATH` that it has. An app that is started from a terminal keeps the terminal's `PATH`.
+The model's commands run with the `PATH` of your own shell, so they find the tools that you installed. macOS gives an app that is opened from the Finder a `PATH` of the system's folders alone. So the app asks your login shell for its `PATH`, once, before it first runs `diet-drive`. If the shell does not answer within five seconds, the app adds Homebrew's folders to the `PATH` that it has. In the same question it asks for the proxy that your shell's files set, by the names that `diet-drive` reads: `HTTPS_PROXY` and `NO_PROXY`, and the same names in lower case. A proxy that the app's own environment names stays as it is. The app takes nothing else from the shell, and it shows and logs none of the values. An app that is started from a terminal keeps the terminal's environment.
 
 ## Where things are kept
 

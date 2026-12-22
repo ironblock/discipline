@@ -55,7 +55,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod login_path;
+mod login_shell;
 mod setup;
 
 use std::io::{Read as _, Write as _};
@@ -312,13 +312,10 @@ async fn ask_models(
         Key::Kept | Key::None => None,
         Key::Typed(_) => Some(setup::STDIN.to_owned()),
     };
-    let (mut events, mut child) = app
-        .shell()
-        .sidecar("diet-drive")
-        .map_err(|why| why.to_string())?
-        .args(setup::models_args(&endpoint, file.as_deref()))
-        .spawn()
-        .map_err(|why| format!("diet-drive could not be started: {why}"))?;
+    // The person's shell is asked first, away from the thread that others await on.
+    let _ = spawn_blocking(login_shell::env).await;
+    let args = setup::models_args(&endpoint, file.as_deref());
+    let (mut events, mut child) = diet_drive(app, args)?;
     if let Key::Typed(key) = key {
         let _ = child.write(key.as_bytes());
     }
@@ -779,7 +776,9 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         .transpose()?;
     let titlebar = now(app).titlebar;
     // Before the handover, since the person's shell may take a while to answer.
-    let path = login_path::login_path();
+    if !matches!(drive, Drive::Remote(_)) {
+        login_shell::env();
+    }
     let events = {
         let shell = app.state::<Shell>();
         let _handover = locked(&shell.handover);
@@ -802,7 +801,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
             }
         };
         let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
-        spawn(app, mine, args, path, stdin.as_deref(), authorization)?
+        spawn(app, mine, args, stdin.as_deref(), authorization)?
     };
     match sidecar(app, mine, events) {
         Ok(url) => page(&url, titlebar),
@@ -1069,26 +1068,32 @@ fn profile_args(profile: &str, auth: Option<&Auth>) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-/// `diet-drive` with ARGS as the sidecar of start MINE, PATH its `PATH` when the
-/// app's own will not do, STDIN its first line there; what it will say. It is
-/// held from here on, so that a quit or another start ends it whatever it is at.
-/// The caller holds the handover.
+/// `diet-drive` with ARGS, and what the person's shell adds to its environment
+/// ([`login_shell`]), which the first call waits for.
+fn diet_drive(
+    app: &AppHandle,
+    args: Vec<String>,
+) -> Result<(Receiver<CommandEvent>, CommandChild), String> {
+    app.shell()
+        .sidecar("diet-drive")
+        .map_err(|why| why.to_string())?
+        .args(args)
+        .envs(login_shell::env().iter().map(|(name, value)| (name, value)))
+        .spawn()
+        .map_err(|why| format!("diet-drive could not be started: {why}"))
+}
+
+/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN its first line
+/// there; what it will say. It is held from here on, so that a quit or another
+/// start ends it whatever it is at. The caller holds the handover.
 fn spawn(
     app: &AppHandle,
     mine: u64,
     args: Vec<String>,
-    path: Option<&str>,
     stdin: Option<&str>,
     authorization: Option<String>,
 ) -> Result<Receiver<CommandEvent>, String> {
-    let (events, mut child) = app
-        .shell()
-        .sidecar("diet-drive")
-        .map_err(|why| why.to_string())?
-        .args(args)
-        .envs(path.map(|path| ("PATH", path)))
-        .spawn()
-        .map_err(|why| format!("diet-drive could not be started: {why}"))?;
+    let (events, mut child) = diet_drive(app, args)?;
     if let Some(pair) = stdin {
         // One line, as `--auth-stdin` reads it; every command serve runs is
         // given a null stdin, so none reads what is left on the pipe. A sidecar
