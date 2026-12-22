@@ -135,6 +135,8 @@ export interface Generation {
   };
   /** Where a running request is, from its progress frames; absent once it has answered. */
   readonly meter?: Meter;
+  /** The server limits how fast it is asked, and the request waits to be sent again (#555): the retry it waits for, and the session time that goes out. */
+  readonly heldBack?: { readonly status: number; readonly until: number; readonly attempt: number };
 }
 
 /**
@@ -624,6 +626,7 @@ interface GenerationBuilder {
   request: LineOf<'request'>;
   deltas: LineOf<'delta'>[];
   frames: LineOf<'progress'>[];
+  retried?: LineOf<'request.retried'>;
   response?: LineOf<'response'>;
   cancelled?: LineOf<'cancelled'>;
   failed?: LineOf<'request.failed'>;
@@ -664,6 +667,10 @@ function generation(g: GenerationBuilder, unnamed: number): Generation {
         }
       : {}),
     ...(!response && !failed && g.frames.length > 0 ? { meter: meterOf(g.frames) } : {}),
+    // One sent again at once, without a field that the server refused, waits for nothing.
+    ...(progress === 'prefill' && g.frames.length === 0 && g.retried && g.retried.wait_ms > 0
+      ? { heldBack: { status: g.retried.status, until: g.retried.t + g.retried.wait_ms, attempt: g.retried.attempt } }
+      : {}),
   };
 }
 
@@ -1111,9 +1118,12 @@ export function fold(written: readonly LogLine[]): Session {
         if (at !== undefined) shadows.set(at, (shadows.get(at) ?? []).map((shadow) => (shadow.seq === e.shadow ? { ...shadow, answer: e.outcome } : shadow)));
         break;
       }
-      // A hosted API's 429 or 529, retried (#555): the request's own attempt, drawn on no node yet.
-      case 'request.retried':
+      // A server's 429 or 529, retried (#555): onto the request that waits.
+      case 'request.retried': {
+        const g = generations.get(e.request);
+        if (g) g.retried = e;
         break;
+      }
       // A scenario runner's grade of an attempt (#942): the operator's verdict, never the model's, drawn on no node yet.
       case 'grade':
         break;

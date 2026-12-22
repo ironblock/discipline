@@ -18,6 +18,13 @@
   margin-left: 0;
 }
 
+/* A request that waits for a server that limits how fast it is asked: it goes on by itself. */
+.ex-heldback {
+  margin: 0.3rem 0 0;
+  color: var(--warn);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+}
+
 /* A request that failed: what the server or the drive said, verbatim, under the answer so far. */
 .ex-failure[data-level='bad'],
 .ex-stop[data-level='bad'] { color: var(--bad); }

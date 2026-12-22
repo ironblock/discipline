@@ -369,7 +369,7 @@ export type SteerReturned = V0.SteerReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
-/** A hosted API's 429 or 529, retried before its next attempt (v13, #555). Folded, not yet drawn. */
+/** A server's 429 or 529, retried before its next attempt (v13, #555). */
 export type RequestRetried = V0.RequestRetriedLine;
 /** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
  * (v8, #782). Folded, not yet drawn: the kitchen sink writes one since its window grew (#931). */
