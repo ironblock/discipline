@@ -54,7 +54,7 @@ async function mount(): Promise<void> {
   // The native shell holds the drive's credential and hands it over here, never in a URL (#719, `drive/credential.ts`);
   // in a browser there is none, and Vite's proxy presents it. A shell that will not hand it over is said so (the app audit).
   const credential = drive ? await shellCredential() : {};
-  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why });
+  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
 
   createRoot(root!).render(

@@ -105,6 +105,12 @@ struct Now {
     page: Option<String>,
     /// The window is on the setup page, and no start moves it from there.
     in_settings: bool,
+    /// There is no session, and the window says why. Its page may then ask for
+    /// the settings, which the page that draws a session's output may not.
+    failed: bool,
+    /// It may ask for the same start again, too. Not once a profile's session
+    /// has run: the profile names one log, and a start empties it.
+    again: bool,
     /// The project folder that the setup page shows.
     picked: Option<String>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
@@ -119,6 +125,8 @@ impl Now {
         self.folder = None;
         self.page = shell_page("starting", None).ok();
         self.in_settings = false;
+        self.failed = false;
+        self.again = false;
         self.start
     }
 
@@ -130,6 +138,33 @@ impl Now {
         }
         self.page = Some(page);
         self.page.clone().filter(|_| !self.in_settings)
+    }
+
+    /// START has come to no session, or lost the one that it had (RAN), for the
+    /// reason WHY: the page that says so, shown as [`Now::come_to`] shows one.
+    fn fail(&mut self, start: u64, why: &str, ran: bool) -> Option<String> {
+        if self.start != start {
+            return None;
+        }
+        self.failed = true;
+        self.again = !ran || self.setup.is_some();
+        let page = shell_page("failed", Some(why)).ok()?;
+        let again = if self.again { "" } else { "&again=no" };
+        self.come_to(start, format!("{page}{again}"))
+    }
+
+    /// The project folder for a start from the setup page.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not on that page: a call from any other is not the
+    /// person's.
+    fn chosen(&self) -> Result<Option<String>, String> {
+        if self.in_settings {
+            Ok(self.picked.clone())
+        } else {
+            Err("The settings are not open.".to_owned())
+        }
     }
 
     /// The setup page, open on the project folder FOLDER. None when the window
@@ -144,8 +179,11 @@ impl Now {
     }
 
     /// The page that the setup page was opened over, or what its start has come
-    /// to since.
+    /// to since. None when the window is not on the setup page.
     fn close_settings(&mut self) -> Option<String> {
+        if !self.in_settings {
+            return None;
+        }
         self.in_settings = self.page.is_none();
         self.page.clone()
     }
@@ -351,7 +389,7 @@ async fn start_session(
     model: String,
     context_window: String,
 ) -> Result<bool, String> {
-    let folder = now(&app).picked.clone();
+    let folder = now(&app).chosen()?;
     let kept = kept(&app);
     let setup = Setup::entered(kept.as_ref(), folder, &endpoint, &model, &context_window)?;
     spawn_blocking(move || {
@@ -366,11 +404,15 @@ async fn start_session(
     .map_err(|why| why.to_string())?
 }
 
-/// The setup page, from the page that says why there is no session.
+/// The setup page, from the page that says why there is no session, and from no
+/// other.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn open_settings(app: AppHandle) {
-    to_settings(&app);
+    let failed = now(&app).failed;
+    if failed {
+        to_settings(&app);
+    }
 }
 
 /// The setup page's Cancel: back to the session, or to what its start came to.
@@ -380,12 +422,17 @@ fn close_settings(app: AppHandle) {
     show(&app, Now::close_settings);
 }
 
-/// The start that failed, once more.
+/// The start that failed, once more, where it may be made again.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn try_again(app: AppHandle) {
-    let setup = now(&app).setup.clone();
-    begin(&app, setup);
+    let (again, setup) = {
+        let now = now(&app);
+        (now.again, now.setup.clone())
+    };
+    if again {
+        begin(&app, setup);
+    }
 }
 
 /// What the setup page is filled in with: what the session was started from, or
@@ -732,19 +779,17 @@ fn begin(app: &AppHandle, setup: Option<Setup>) {
 fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let page = drive_page(&app, mine, setup).unwrap_or_else(|why| {
+        let came_to = drive_page(&app, mine, setup);
+        if let Err(why) = &came_to {
+            eprintln!("exercise: {why}");
             drop_empty_folder(&app, mine);
-            failed(&why)
-        });
+        }
         refresh_menu(&app);
-        show(&app, |now| now.come_to(mine, page));
+        show(&app, |now| match came_to {
+            Ok(page) => now.come_to(mine, page),
+            Err(why) => now.fail(mine, &why, false),
+        });
     });
-}
-
-/// The page that says WHY there is no session, which stderr is told too.
-fn failed(why: &str) -> String {
-    eprintln!("exercise: {why}");
-    shell_page("failed", Some(why)).unwrap_or_default()
 }
 
 /// The drive of start MINE found, its credential held, and the sidecar started
@@ -1202,8 +1247,9 @@ async fn hear(
                 // Not of a session that is over: the app may be quitting, and
                 // its main thread waiting for this one.
                 if ended.code != Some(0) && now(&app).start == mine {
-                    let page = failed(&why.take().unwrap_or_else(|| stopped(ended.code)));
-                    show(&app, |now| now.come_to(mine, page));
+                    let why = why.take().unwrap_or_else(|| stopped(ended.code));
+                    eprintln!("exercise: {why}");
+                    show(&app, |now| now.fail(mine, &why, true));
                 }
             }
             _ => {}
@@ -1405,9 +1451,6 @@ mod tests {
             drive(&setup().settings()),
             Ok(Some(Drive::Own(kept))) if kept == setup()
         ));
-        // Nothing named opens the setup page.
-        assert!(matches!(kept_drive(None), Ok(None)));
-        assert!(matches!(drive("{}"), Ok(None)));
         for refused in [
             r#"{"drive": "http://127.0.0.1:7801/", "profile": "floor"}"#,
             r#"{"profile": "floor", "serve": {}}"#,
@@ -1415,6 +1458,66 @@ mod tests {
         ] {
             assert!(drive(refused).is_err(), "{refused}");
         }
+    }
+
+    /// With no settings.json, or one that names nothing to run, there is nothing
+    /// to start: the window opens on the setup page, whose Cancel has nothing to
+    /// go back to.
+    #[test]
+    fn a_first_launch_with_no_settings_opens_the_setup_page() {
+        assert!(matches!(kept_drive(None), Ok(None)));
+        assert!(matches!(kept_drive(Some(&settings("{}"))), Ok(None)));
+        let mut now = Now::default();
+        let page = now.open_settings(None);
+        assert_eq!(page.as_deref(), Some("index.html?shell=setup"));
+        assert_eq!(now.close_settings(), None);
+        assert_eq!(now.open_settings(None), None, "it is there already");
+    }
+
+    /// The page of a start that failed may try it again or open the settings. A
+    /// session's page may do neither, and a profile's session, once it has run,
+    /// is not started again over its log.
+    #[test]
+    fn a_failed_start_offers_a_way_on() {
+        let mut now = Now::default();
+        let start = now.begin(Some(setup()));
+        assert!(!now.failed && !now.again);
+        let page = now.fail(start, "no answer", false);
+        assert_eq!(
+            page.as_deref(),
+            Some("index.html?shell=failed&why=no+answer")
+        );
+        assert!(now.failed && now.again);
+        let start = now.begin(Some(setup()));
+        now.come_to(start, "the session".to_owned());
+        assert!(!now.failed && !now.again);
+        assert!(now.fail(start, "it stopped", true).is_some());
+        assert!(now.failed && now.again, "its log is its own");
+
+        let profile = now.begin(None);
+        assert!(now.fail(profile, "refused", false).is_some());
+        assert!(now.again, "a refused start has emptied nothing");
+        let profile = now.begin(None);
+        now.come_to(profile, "the session".to_owned());
+        let page = now.fail(profile, "it stopped", true).expect("a page");
+        assert!(page.ends_with("&again=no"), "{page}");
+        assert!(now.failed && !now.again);
+    }
+
+    /// Only the setup page starts a session, on the folder that the shell's own
+    /// panel gave it: not the page that draws a session's output, though the
+    /// settings were open before.
+    #[test]
+    fn a_session_is_started_from_the_open_settings_alone() {
+        let mut now = Now::default();
+        now.open_settings(Some("/projects/my-app".to_owned()));
+        assert_eq!(now.chosen(), Ok(Some("/projects/my-app".to_owned())));
+        let start = now.begin(Some(setup()));
+        now.come_to(start, "the session".to_owned());
+        assert!(now.chosen().is_err());
+        now.open_settings(Some("/projects/my-app".to_owned()));
+        now.close_settings();
+        assert!(now.chosen().is_err());
     }
 
     /// A profile's sidecar is started as it was before the setup page.
@@ -1470,11 +1573,6 @@ mod tests {
             now.come_to(start, "its end".to_owned()).as_deref(),
             Some("its end")
         );
-        // Before the first start there is nothing to go back to.
-        let mut first = Now::default();
-        assert!(first.open_settings(None).is_some());
-        assert_eq!(first.close_settings(), None);
-        assert_eq!(first.open_settings(None), None);
     }
 
     /// A `serve` on loopback that gives ANSWERS, one to a request, then is gone:

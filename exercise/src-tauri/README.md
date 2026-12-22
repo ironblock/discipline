@@ -70,7 +70,7 @@ With no settings the app opens on a setup page. The page asks for five things:
 
 The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
 
-A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it.
+A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
 The model's commands run with the `PATH` of your own shell, so they find the tools that you installed. macOS gives an app that is opened from the Finder a `PATH` of the system's folders alone. So the app asks your login shell for its `PATH`, once, before it first runs `diet-drive`. If the shell does not answer within five seconds, the app adds Homebrew's folders to the `PATH` that it has. In the same question it asks for the proxy that your shell's files set, by the names that `diet-drive` reads: `HTTPS_PROXY` and `NO_PROXY`, and the same names in lower case. A proxy that the app's own environment names stays as it is. The app takes nothing else from the shell, and it shows and logs none of the values. An app that is started from a terminal keeps the terminal's environment.
 
@@ -124,7 +124,7 @@ The page renders model output and holds a credential, so its CSP (`tauri.conf.js
 
 When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does. The sidecar then has ten seconds to write its record before the app kills it. A `SIGKILL` of the app leaves the sidecar running. When another session takes its place, the sidecar writes its record in its own time.
 
-The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. It never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
+The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell starts nothing for another page: the page that draws the model's output can neither start a session nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
 
 ## Notifications
 

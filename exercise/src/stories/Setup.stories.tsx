@@ -246,13 +246,25 @@ export const Starting: Story = {
 
 export const Failed: Story = {
   name: 'a start that failed: why, and two ways on',
-  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.' } },
+  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.', again: true } },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(page.getByRole('alert').textContent).toMatch(/did not answer/);
     await expect(document.activeElement?.textContent).toBe('Try again');
     await userEvent.click(page.getByRole('button', { name: 'Try again' }));
     await expect(args.shell.tryAgain).toHaveBeenCalledOnce();
+    await userEvent.click(page.getByRole('button', { name: 'Settings…' }));
+    await expect(args.shell.openSettings).toHaveBeenCalledOnce();
+  },
+};
+
+export const StoppedProfile: Story = {
+  name: 'a profile’s session that stopped: no second start, which would empty its log',
+  args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false } },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await expect(page.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await expect(document.activeElement?.textContent).toBe('Settings…');
     await userEvent.click(page.getByRole('button', { name: 'Settings…' }));
     await expect(args.shell.openSettings).toHaveBeenCalledOnce();
   },

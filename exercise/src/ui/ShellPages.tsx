@@ -21,14 +21,14 @@ export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly
           <img className="ex-header__logo-img" data-for="dark" src={logoDark} alt="Discipline" />
           <img className="ex-header__logo-img" data-for="light" src={logoLight} alt="Discipline" />
         </span>
-        {page.kind === 'setup' ? <Setup shell={shell} /> : page.kind === 'starting' ? <p role="status">Starting the session…</p> : <Failed why={page.why} shell={shell} />}
+        {page.kind === 'setup' ? <Setup shell={shell} /> : page.kind === 'starting' ? <p role="status">Starting the session…</p> : <Failed why={page.why} again={page.again} shell={shell} />}
       </section>
     </main>
   );
 }
 
 /** Why there is no session, in the sentence that the shell was given, and what to do about it. */
-function Failed({ why, shell }: { readonly why: string; readonly shell: Shell }) {
+function Failed({ why, again, shell }: { readonly why: string; readonly again: boolean; readonly shell: Shell }) {
   return (
     <>
       <h1 className="ex-shell__title">No session is running</h1>
@@ -36,10 +36,12 @@ function Failed({ why, shell }: { readonly why: string; readonly shell: Shell })
         {why}
       </p>
       <div className="ex-shell__actions">
-        <button type="button" className="ex-shell__go" autoFocus onClick={() => void shell.tryAgain()}>
-          Try again
-        </button>
-        <button type="button" onClick={() => void shell.openSettings()}>
+        {again ? (
+          <button type="button" className="ex-shell__go" autoFocus onClick={() => void shell.tryAgain()}>
+            Try again
+          </button>
+        ) : null}
+        <button type="button" autoFocus={!again} onClick={() => void shell.openSettings()}>
           Settings…
         </button>
       </div>

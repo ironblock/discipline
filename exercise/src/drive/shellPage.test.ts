@@ -16,7 +16,9 @@ describe('shellPage: what the shell shows while it has no drive', () => {
   it('is the setup, the start, then a failure with its reason', () => {
     expect(shellPage('?shell=setup')).toEqual({ kind: 'setup' });
     expect(shellPage('?shell=starting')).toEqual({ kind: 'starting' });
-    expect(shellPage('?shell=failed&why=serve+exited+%28code+1%29')).toEqual({ kind: 'failed', why: 'serve exited (code 1)' });
-    expect(shellPage('?shell=failed')).toEqual({ kind: 'failed', why: 'the shell could not start its drive' });
+    expect(shellPage('?shell=failed&why=serve+exited+%28code+1%29')).toEqual({ kind: 'failed', why: 'serve exited (code 1)', again: true });
+    // A profile's session has run, and another start would empty its log.
+    expect(shellPage('?shell=failed&why=it+stopped&again=no')).toEqual({ kind: 'failed', why: 'it stopped', again: false });
+    expect(shellPage('?shell=failed')).toEqual({ kind: 'failed', why: 'the shell could not start its drive', again: true });
   });
 });
