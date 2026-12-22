@@ -1082,11 +1082,13 @@ impl HttpStream {
                 server.takes()
             };
             let mut seen = None;
-            let ended = self.hiding(self.attempt(
+            // Read as the server wrote it: a header's value may be a word that a
+            // refusal is read by. Nothing of it leaves this loop unhidden.
+            let ended = self.attempt(
                 (shape, Some(sent), deadline, cancel),
                 on_delta,
                 (false, &mut seen),
-            )?);
+            )?;
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
                     let again = server.learned(*status, body, sent);
@@ -1132,6 +1134,11 @@ impl HttpStream {
                 keyed: self.is_keyed(),
                 window: shape.limits.context_window,
             };
+            let too_long = super::compatible::overflows(&ended);
+            let mut ended = self.hiding(ended);
+            if too_long && let Ended::Rejected { class, .. } = &mut ended {
+                *class = Some(Rejection::ContextOverflow);
+            }
             return Ok(Compatible::said(ended, seen, asked));
         }
     }
@@ -2149,6 +2156,36 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// A header's value that is a common word does not keep a refusal from
+    /// being read: neither the field it names nor that the prompt is too long.
+    #[test]
+    fn a_refusal_is_read_before_its_secrets_are_hidden() {
+        let refused = |said: &str| Act::Status(400, format!("{{\"error\":\"{said}\"}}"));
+        let too_long = "This model's maximum context length is 8192 tokens";
+        let stub = Stub::serving(vec![
+            refused("Unknown parameter: stream_options"),
+            refused(too_long),
+            refused(too_long),
+        ])
+        .expect("loopback");
+        let ended = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
+            .with_headers(Headers::read("X-Mode: stream\nX-Pool: context\n").expect("headers"))
+            .compatible()
+            .stream(
+                &shape(),
+                Instant::now() + Duration::from_secs(10),
+                &Cancel::new(),
+                &mut |_| {},
+            )
+            .expect("it answered");
+        assert_eq!(stub.heads().len(), 3, "a field left out, then the cap");
+        let Ended::Rejected { body, class, .. } = ended else {
+            panic!("a refusal: {ended:?}");
+        };
+        assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
+        assert!(body.contains("maximum [hidden] length"), "{body}");
     }
 
     #[test]
