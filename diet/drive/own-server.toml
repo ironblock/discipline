@@ -30,8 +30,15 @@ approval_policy = "approvals are off: every command runs without a prompt; the s
 # system's folders and the project folder.
 sandbox_reads = "all"
 
+# Beside the secrets that no command ever reads (`~/.ssh`, `~/.aws` and others): the folder that `BEGIN.md` keeps
+# keys in. A command of one session has no use for the key of another.
+sandbox_secrets = ["~/.config/discipline"]
+
 # A command has the network that the machine has, because installing a package needs it.
 network = "host"
+# Behind a company's proxy, `npm` and `git` reach the network through the proxy that these name. A password in a
+# proxy's address is cut out first.
+env_passthrough = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]
 
 # Before the harness rebuilds the context, it asks the model one question: what does it know that stands only in
 # its thinking? A rebuilt context would lose that, and nothing else holds it. This key also keeps working memory,

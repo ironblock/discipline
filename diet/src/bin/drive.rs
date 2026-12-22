@@ -40,7 +40,7 @@ use diet::client::shape::{
 };
 use diet::client::stream::{Bearer, Headers, HttpStream};
 use diet::client::stub::Stub;
-use diet::client::transport::{Endpoint, Http, printable};
+use diet::client::transport::{Endpoint, EndpointError, Http, printable};
 use diet::drive::attach::Attaching;
 use diet::drive::own_server;
 use diet::drive::regimen::{SUBSTRATE_KEYS, regime_of};
@@ -3158,18 +3158,24 @@ fn declared_open((flag, file): (&str, &str), declared: &std::path::Path) -> Stri
 fn scrubbed(args: &[String]) -> ExitCode {
     use std::os::unix::process::CommandExt as _;
     let args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    let after = |flag: &str| {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1))
+    };
     let regimen = if args
         .first()
         .is_some_and(|first| first == SERVE || first == CHECK)
     {
-        args.iter()
-            .position(|arg| arg == "--regimen")
-            .and_then(|at| args.get(at + 1))
+        // As `serve_args` picks it: the built-in one for a worktree alone.
+        after("--regimen")
+            .map(|path| path.to_string_lossy())
+            .or_else(|| after("--worktree").map(|_| own_server::BUILT_IN.into()))
     } else {
-        args.first()
+        args.first().map(|path| path.to_string_lossy())
     };
     let mut names = regimen
-        .and_then(|path| isolation_policy_of(&path.to_string_lossy()))
+        .and_then(|path| isolation_policy_of(&path))
         .unwrap_or_else(IsolationPolicy::merged_usr)
         .environment;
     // The operator's deny list (#1014) crosses to the drive, which applies
@@ -3194,8 +3200,13 @@ fn scrubbed(args: &[String]) -> ExitCode {
             );
         }
     };
+    // Whatever proxy a name is for, a command may be given it, and none is
+    // given a password.
     let vars = std::env::vars_os().map(|(name, value)| {
-        let proxy = diet::client::proxy::VARIABLES.iter().any(|it| name == **it);
+        let proxy = name
+            .to_ascii_lowercase()
+            .to_string_lossy()
+            .ends_with("_proxy");
         match value.to_str().filter(|_| proxy) {
             Some(address) => (name, diet::client::proxy::redacted(address).into()),
             None => (name, value),
@@ -4319,11 +4330,15 @@ fn models_at(
     let endpoint = Endpoint::parse(endpoint).map_err(|why| {
         (
             own_server::NoList::Unreachable,
-            format!(
-                "{} is not an address that a server can have ({why}). Give one such as \
-                 http://localhost:8000/v1.",
-                printable(endpoint)
-            ),
+            if why == EndpointError::Credentials {
+                format!("The address cannot be used: {why}.")
+            } else {
+                format!(
+                    "{} is not an address that a server can have ({why}), so give one such as \
+                     http://localhost:8000/v1.",
+                    printable(endpoint)
+                )
+            },
         )
     })?;
     let transport = to_own_server(HttpStream::new(endpoint))
@@ -4372,6 +4387,7 @@ fn check(args: &[String]) -> ExitCode {
         };
         println!("{what:<9}{word:<9}{why}");
     };
+    let at = printable(&endpoint);
     let transport = match Endpoint::parse(&endpoint) {
         Ok(parsed) => {
             let transport = HttpStream::new(parsed.for_chat());
@@ -4388,16 +4404,14 @@ fn check(args: &[String]) -> ExitCode {
                 credentialed(transport, (key_file.as_deref(), header_file.as_deref()))
             })
         }
-        Err(why) => Err(format!(
-            "{} is not an endpoint: {why}",
-            printable(&endpoint)
-        )),
+        Err(why) => Err(format!("{at} is not an endpoint: {why}")),
     };
     // The endpoint, and the models it lists beside its chat requests.
     let list = transport.as_ref().map_or_else(
         |_| String::new(),
         |transport| transport.endpoint().models_path(),
     );
+    let asked = printable(&list);
     let listed = transport
         .as_ref()
         .map_err(Clone::clone)
@@ -4407,13 +4421,7 @@ fn check(args: &[String]) -> ExitCode {
                     &list,
                     std::time::Instant::now() + std::time::Duration::from_secs(10),
                 )
-                .map_err(|why| {
-                    format!(
-                        "{} did not answer GET {}: {why}",
-                        printable(&endpoint),
-                        printable(&list)
-                    )
-                })
+                .map_err(|why| format!("{at} did not answer GET {asked}: {why}"))
         });
     said(
         "endpoint",
@@ -4422,12 +4430,7 @@ fn check(args: &[String]) -> ExitCode {
             (Ok(reply), Ok(transport)) if matches!(reply.status, 401 | 403) => Err(
                 diet::client::compatible::refused_key(reply.status, transport.is_keyed()),
             ),
-            (Ok(reply), _) => Ok(format!(
-                "{} answered GET {} {}",
-                printable(&endpoint),
-                printable(&list),
-                reply.status
-            )),
+            (Ok(reply), _) => Ok(format!("{at} answered GET {asked} {}", reply.status)),
             (Err(why), _) => Err(why.clone()),
         },
     );
@@ -4783,13 +4786,12 @@ fn answering(given: Option<&String>) -> Result<(Option<Stub>, Endpoint), (u8, St
         let url = stub.url();
         (Some(stub), url)
     };
-    let endpoint = Endpoint::parse(&url)
-        .map_err(|why| {
-            (
-                EXIT_INPUT,
-                format!("`{}` is not an endpoint: {why:?}", printable(&url)),
-            )
-        })?;
+    let endpoint = Endpoint::parse(&url).map_err(|why| {
+        (
+            EXIT_INPUT,
+            format!("`{}` is not an endpoint: {why:?}", printable(&url)),
+        )
+    })?;
     Ok((served, endpoint))
 }
 

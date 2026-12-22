@@ -1081,6 +1081,66 @@ fn a_drive_servers_environment_never_holds_a_proxys_password() {
     );
 }
 
+/// What a command is given and refused under the built-in regimen: the names
+/// of the proxies, for `npm` and `git`, and no key, whichever profile's it is
+/// and whatever its folder is called.
+#[test]
+fn a_drive_servers_commands_know_the_proxy_and_read_no_profiles_key() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let desk = Desk::new();
+    let home = desk.kept.at("home");
+    let (config, app) = (
+        format!("{home}/.config/discipline"),
+        format!("{home}/Library/Application Support/an app"),
+    );
+    for folder in [&config, &app] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    let (other, own) = (format!("{config}/other.key"), format!("{app}/endpoint.key"));
+    std::fs::write(&other, "sk-another-profiles").expect("a key");
+    std::fs::write(&own, "sk-test-key").expect("a key");
+    let log = desk.kept.at("session.log");
+    let proxy = "proxy.test:3128";
+    let session = Served::start_with(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &["--key-file", &own, "--log", &log],
+        &[
+            ("HOME", &home),
+            ("HTTPS_PROXY", &format!("http://{proxy}")),
+            ("HTTP_PROXY", &format!("http://me:s3cret@{proxy}")),
+            ("NO_PROXY", ".corp.test"),
+        ],
+    );
+    let lines = session.ask(
+        &format!("run: env | grep _PROXY | sort; cat '{other}' '{own}'"),
+        &log,
+    );
+    let ran = lines
+        .iter()
+        .find(|line| line["kind"] == "tool_call" && line["name"] == "bash")
+        .expect("the command ran");
+    let shown = ran["shown"].as_str().expect("what it showed");
+    for given in [
+        format!("HTTPS_PROXY=http://{proxy}"),
+        format!("HTTP_PROXY=http://@{proxy}"),
+        "NO_PROXY=.corp.test".to_owned(),
+    ] {
+        assert!(shown.lines().any(|line| line == given), "{given}: {shown}");
+    }
+    assert!(
+        !shown.contains("s3cret") && !shown.contains("sk-"),
+        "{shown}"
+    );
+    // It looked for both, and was refused both.
+    for key in [&other, &own] {
+        assert!(shown.contains(&format!("{key}: ")), "{key}: {shown}");
+    }
+}
+
 /// `diet-drive check` on a server nobody registered: it is reached as
 /// `serve` reaches it, on the system's authorities too, and a key that the
 /// server refuses fails the endpoint, though the server answered.
@@ -1401,7 +1461,10 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
     };
     let me = "me:hunter2";
     for subcommand in ["models", "serve", "check"] {
-        for endpoint in [format!("https://{me}@{gone}/v1"), format!("http://{me}@{gone}")] {
+        for endpoint in [
+            format!("https://{me}@{gone}/v1"),
+            format!("http://{me}@{gone}"),
+        ] {
             let said = run(subcommand, &endpoint);
             assert!(
                 said.contains("holds a name or a password") && !said.contains("hunter2"),
@@ -1416,7 +1479,10 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
     }
     // A server that answers with no list is named without the query too.
     let server = StandIn::answering(|_| answer_json(404, &json!({"detail": "Not Found"})));
-    let said = run("models", &format!("http://{}/v1?key=hunter2", server.address));
+    let said = run(
+        "models",
+        &format!("http://{}/v1?key=hunter2", server.address),
+    );
     assert!(
         said.contains("not a list of models") && !said.contains("hunter2"),
         "{said}"
