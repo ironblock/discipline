@@ -719,7 +719,7 @@ fn shadow_offer_lever(regimen: &Regimen) -> String {
 #[must_use]
 #[allow(clippy::too_many_lines)] // one table of levers, written out
 pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<String, String> {
-    use crate::meditation::policy::MEDITATION_TAIL_TOKENS;
+    use crate::meditation::policy::{MEDITATION_COLLAPSED_TOKENS, MEDITATION_TAIL_TOKENS};
     let word = |key: &str| match regimen.get(key) {
         Some(regimen::Value::String(word)) => word.clone(),
         Some(regimen::Value::Integer(n)) => n.to_string(),
@@ -732,6 +732,14 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         // #932: never meditate.
         Some(regimen::Value::String(word)) if word == "none" => "none".to_owned(),
         Some(regimen::Value::Integer(n)) => format!("tail:{n}"),
+        Some(_) => undeclared(),
+    };
+    // The older steps of a running turn that ride with their outputs
+    // collapsed; none where no meditation fires.
+    let depth = match regimen.get(MEDITATION_COLLAPSED_TOKENS) {
+        None | Some(regimen::Value::Integer(0)) => depth,
+        _ if depth == "none" => depth,
+        Some(regimen::Value::Integer(n)) => format!("{depth}+collapsed:{n}"),
         Some(_) => undeclared(),
     };
     let triggers = meditation_triggers(regimen);
@@ -1900,6 +1908,35 @@ mod tests {
             "operator-declared+cadence+window"
         );
         assert_eq!(at(&paced, "compaction_depth"), "tail:8000");
+    }
+
+    /// The compaction depth names the steps that ride collapsed beside the
+    /// tail, or alone; nothing where no meditation fires.
+    #[test]
+    fn the_compaction_depth_names_the_steps_that_ride_collapsed() {
+        let depth = |text: &str| {
+            serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
+                ["compaction_depth"]
+                .clone()
+        };
+        let collapsed = "meditation_collapsed_tokens = 15000\n";
+        assert_eq!(depth(collapsed), "total+collapsed:15000");
+        assert_eq!(
+            depth(&format!("meditation_tail_tokens = 8000\n{collapsed}")),
+            "tail:8000+collapsed:15000"
+        );
+        assert_eq!(
+            depth(&format!("meditation_tail_tokens = \"none\"\n{collapsed}")),
+            "none"
+        );
+        assert_eq!(
+            depth("meditation_tail_tokens = 8000\nmeditation_collapsed_tokens = 0\n"),
+            "tail:8000"
+        );
+        assert_eq!(
+            depth("meditation_collapsed_tokens = \"lots\"\n"),
+            UNDECLARED
+        );
     }
     use crate::formats::record::{Budget, Count, ReasoningControl};
     use crate::formats::regimen;
