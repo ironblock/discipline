@@ -84,6 +84,9 @@ const MCP: &str = "mcp";
 /// The first-run check (#717).
 const CHECK: &str = "check";
 
+/// The subcommand that lists the models a server has.
+const MODELS: &str = "models";
+
 /// The scenario runner's subcommand (#760).
 const SCENARIO: &str = "scenario";
 
@@ -3112,6 +3115,8 @@ fn usage() -> String {
     out.push_str("       (a profile from the per-user config; `diet-drive serve --help`)\n");
     out.push_str("       diet-drive serve --endpoint URL --model NAME --worktree DIR ...\n");
     out.push_str("       (the same on any model server, with nothing else to write)\n");
+    out.push_str("       diet-drive models --endpoint URL [--key-file FILE]\n");
+    out.push_str("       (the models a server lists; `diet-drive models --help`)\n");
     out.push_str("       diet-drive check --profile NAME [--config FILE]\n");
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
@@ -4146,6 +4151,67 @@ fn mcp(args: &[String]) -> ExitCode {
     }
 }
 
+fn models_usage() -> String {
+    String::from(
+        "usage: diet-drive models --endpoint URL [--key-file FILE]\n\
+         The models that the OpenAI-compatible server at URL lists, as one JSON line:\n\
+         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}]}, `context` its\n\
+         context window in tokens, or null where the server gives none. URL is the\n\
+         server's base URL (http://localhost:8000/v1), and --key-file names a file\n\
+         holding its key. When there is no list it exits 1 and prints\n\
+         {\"ok\": false, \"error\": WHY, \"kind\": KIND}, KIND being unreachable,\n\
+         refused (the key) or not-a-model-server.\n",
+    )
+}
+
+/// `diet-drive models`: what the server at `--endpoint` lists, as one JSON
+/// line whose shape the desktop shell reads.
+fn models(args: &[String]) -> ExitCode {
+    let mut endpoint = None;
+    let mut key_file = None;
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match (flag.as_str(), rest.next()) {
+            ("--endpoint", Some(value)) => endpoint = Some(value.clone()),
+            ("--key-file", Some(value)) => key_file = Some(value.clone()),
+            _ => {
+                eprint!("{}", models_usage());
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    }
+    let Some(endpoint) = endpoint else {
+        eprint!("{}", models_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let (line, code) = own_server::listing(models_at(&endpoint, key_file.as_deref()));
+    println!("{line}");
+    ExitCode::from(code)
+}
+
+/// The models at `endpoint`, asked with the key in `key_file`.
+fn models_at(
+    endpoint: &str,
+    key_file: Option<&str>,
+) -> Result<Vec<own_server::Model>, (own_server::NoList, String)> {
+    let endpoint = Endpoint::parse(endpoint).map_err(|why| {
+        (
+            own_server::NoList::Unreachable,
+            format!(
+                "{endpoint} is not an address that a server can have ({why}), so give one such \
+                 as http://localhost:8000/v1."
+            ),
+        )
+    })?;
+    let mut transport = HttpStream::new(endpoint);
+    if let Some(key_file) = key_file {
+        let bearer = bearer_from(key_file)
+            .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
+        transport = transport.with_bearer(bearer);
+    }
+    own_server::models(&transport)
+}
+
 fn check_usage() -> String {
     String::from(
         "usage: diet-drive check --profile NAME [--config FILE]\n\
@@ -4395,6 +4461,11 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some(SCENARIO) => return scenario(&args[1..]),
         Some(LEVERS) => return levers(&args[1..]),
+        Some(MODELS) if asks_for_help(&args[1..]) => {
+            print!("{}", models_usage());
+            return ExitCode::SUCCESS;
+        }
+        Some(MODELS) => return models(&args[1..]),
         Some(PAIR) => return pair(&args[1..]),
         Some(ARMS) => return arms(&args[1..]),
         Some(TABLE) => return table(&args[1..]),

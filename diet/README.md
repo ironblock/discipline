@@ -154,6 +154,8 @@ The block is in the result's shown text, so the log carries it and the projectio
 - **A refusal is a sentence** in `request.failed`: a refused key, an unknown model, a rate limit, a conversation that is too long. It names the next step and repeats the server's own words. A refusal in the words that common servers use for a prompt that is too long is a `context_overflow`, so the context is rebuilt and the request goes again, once a turn.
 - **An image is refused,** as on any substrate whose entry declares no vision.
 
+`diet-drive models --endpoint URL [--key-file FILE]` prints the models that a server lists and the window of each, as one JSON line.
+
 **Warrants by what a step produced** (#783): `interview_warrant` may also name `evidence`, `trouble` and `open`. Each is gated on every trunk step, the final answer included. The gates, their numbers and their order are the predecessor's, its intent (`diet/src/drive/warrants.rs`).
 - **`evidence`:** a call to `read` or `bash` whose shown result is at least 3000 characters. The first 2 in call order each fire the pinned EVIDENCE ask, filled with the call (`bash of <command>`) and its size. A directory listing never forks, and an output a fork already covered this turn forks no second time.
 - **`trouble`:** a call that ran and exited non-zero or timed out, or a standard tool that reported its own failure, or a `bash` call whose shown output matches the predecessor's error pattern. A standard tool's result quotes content, so its text is never read for an error (#894). Or: the step's reasoning and text matching its surprise pattern, at most once every 3 steps. An error always fires. It fires three forks, the pinned GOTCHAS, DECISIONS and CONSTRAINTS asks.
@@ -168,6 +170,6 @@ A step fires its evidence forks, then the trio, then open. They run in the gap, 
 **Two binaries**, built from the repository root with `cargo build -p discipline-diet`:
 
 - `diet` is the command-line reader of every format (`diet check-log`, `diet check-record`, ...). Anything outside this library that reads a format goes through it.
-- `diet-drive` drives a session. `diet-drive <regimen> <worktree> <output.jsonl>` runs a pinned three-turn script as a batch. `diet-drive serve` serves one interactive session over HTTP, which is what a harness talks to. `diet-drive --help` and `diet-drive serve --help` print each form's usage.
+- `diet-drive` drives a session. `diet-drive <regimen> <worktree> <output.jsonl>` runs a pinned three-turn script as a batch. `diet-drive serve` serves one interactive session over HTTP, which is what a harness talks to. `diet-drive models` lists the models that a server has. `diet-drive --help` and `diet-drive serve --help` print each form's usage.
 
 **To drive a session, start with [`drive/BEGIN.md`](drive/BEGIN.md).**

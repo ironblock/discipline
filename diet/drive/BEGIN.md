@@ -14,13 +14,19 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
    cargo build -p discipline-diet --bin diet-drive
    ```
 
-2. Make the password that protects your session. The model's commands can reach the session's own port, and this keeps them out of it.
+2. Ask your server which models it has. Give the address that you would give any OpenAI client, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`.
+
+   ```
+   target/debug/diet-drive models --endpoint http://localhost:8000/v1
+   ```
+
+3. Make the password that protects your session. The model's commands can reach the session's own port, and this keeps them out of it.
 
    ```
    mkdir -p ~/.config/discipline && (umask 077 && printf 'driver:%s\n' "$(openssl rand -hex 16)" > ~/.config/discipline/drive.auth)
    ```
 
-3. Start the session in your project's folder. Give the address that you would give any OpenAI client, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. The log is kept outside the project's folder, where the model's commands cannot write.
+4. Start the session in your project's folder. Add `--key-file` here too if your server wants a key. The log is kept outside the project's folder, where the model's commands cannot write.
 
    ```
    mkdir -p ~/drives
@@ -29,7 +35,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
        --port 7801 --allow-origin http://localhost:5173 --log ~/drives/my-app.log
    ```
 
-4. Start the page, as [step 2](#2-start-the-surface) below says, and open `http://localhost:5173/?drive`. The page needs the tools in [What you need](#what-you-need).
+5. Start the page, as [step 2](#2-start-the-surface) below says, and open `http://localhost:5173/?drive`. The page needs the tools in [What you need](#what-you-need).
 
 To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
 

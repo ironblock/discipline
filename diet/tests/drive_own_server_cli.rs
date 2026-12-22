@@ -79,6 +79,16 @@ impl StandIn {
             .map(Asked::json)
             .collect()
     }
+
+    /// The heads of every request it was sent, in order.
+    fn heads(&self) -> Vec<String> {
+        self.asked
+            .lock()
+            .expect("the requests")
+            .iter()
+            .map(|asked| asked.head.clone())
+            .collect()
+    }
 }
 
 /// One request off `stream`, read whole by its `Content-Length`.
@@ -710,6 +720,94 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
         error.starts_with("the built-in regimen runs commands") && error.contains("--auth-file"),
         "{error}"
     );
+}
+
+/// `diet-drive models`: its line and exit code, for a server that lists its
+/// models, one that wants a key, one that is no model server, and none.
+#[test]
+fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
+    let listed = |endpoint: &str, more: &[&str]| {
+        let out = Command::new(DRIVE)
+            .args(["models", "--endpoint", endpoint])
+            .args(more)
+            .output()
+            .expect("diet-drive runs");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(said.lines().count(), 1, "one line: {said:?}");
+        (out.status.code(), said)
+    };
+    let vllm = StandIn::answering(like_vllm);
+    let (code, said) = listed(&format!("http://{}", vllm.address), &[]);
+    assert_eq!(
+        (code, said.as_str()),
+        (
+            Some(0),
+            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536}]}\n"
+        )
+    );
+
+    let hosted = StandIn::answering(like_a_hosted_api);
+    let base = format!("http://{}/api/v1", hosted.address);
+    let kept = Dir::new("models");
+    let (right, wrong) = (kept.at("right"), kept.at("wrong"));
+    std::fs::write(&right, "sk-test-key\n").expect("a key");
+    std::fs::write(&wrong, "sk-another\n").expect("a key");
+    let (code, said) = listed(&base, &["--key-file", &right]);
+    assert_eq!(
+        (code, said.as_str()),
+        (
+            Some(0),
+            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": null}, \
+             {\"id\": \"other\", \"context\": null}]}\n"
+        )
+    );
+
+    let gone = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| TcpListener::local_addr(&listener))
+        .expect("loopback");
+    let missing = kept.at("no-such-file");
+    for (endpoint, more, kind, says) in [
+        (
+            base.as_str(),
+            &["--key-file", &wrong][..],
+            "refused",
+            "refused the key",
+        ),
+        (&base, &[], "refused", "asks for a key"),
+        (
+            &base,
+            &["--key-file", &missing],
+            "refused",
+            "cannot be read",
+        ),
+        (
+            &format!("http://{}/v1", hosted.address),
+            &["--key-file", &right],
+            "not-a-model-server",
+            "not a list of models",
+        ),
+        (
+            &format!("http://{gone}/v1"),
+            &[],
+            "unreachable",
+            "did not answer",
+        ),
+        (
+            "localhost:8000",
+            &[],
+            "unreachable",
+            "http://localhost:8000/v1",
+        ),
+    ] {
+        let (code, said) = listed(endpoint, more);
+        assert_eq!(code, Some(1), "{said}");
+        let line: Value = serde_json::from_str(&said).expect("JSON");
+        assert_eq!(line["ok"], false, "{said}");
+        assert_eq!(line["kind"], kind, "{said}");
+        let error = line["error"].as_str().expect("an error");
+        assert!(error.contains(says) && error.ends_with('.'), "{error}");
+        assert!(!said.contains("sk-"), "a key was printed: {said}");
+    }
 }
 
 /// A named regimen still names its head: nothing built in stands in for a

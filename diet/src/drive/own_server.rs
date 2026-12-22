@@ -141,6 +141,53 @@ pub enum NoList {
     NotAModelServer,
 }
 
+impl NoList {
+    /// The word `diet-drive models` prints.
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Refused => "refused",
+            Self::NotAModelServer => "not-a-model-server",
+        }
+    }
+}
+
+/// What `diet-drive models` prints for `models`, one JSON line, and its
+/// exit code. The desktop shell reads the line, so its shape is fixed.
+#[must_use]
+pub fn listing(models: Result<Vec<Model>, (NoList, String)>) -> (String, u8) {
+    let text = |text: String| Value::String(text).to_string();
+    match models {
+        Ok(models) => {
+            let models: Vec<String> = models
+                .into_iter()
+                .map(|model| {
+                    format!(
+                        "{{\"id\": {}, \"context\": {}}}",
+                        text(model.id),
+                        model
+                            .context
+                            .map_or_else(|| "null".to_owned(), |tokens| tokens.to_string())
+                    )
+                })
+                .collect();
+            (
+                format!("{{\"ok\": true, \"models\": [{}]}}", models.join(", ")),
+                0,
+            )
+        }
+        Err((kind, why)) => (
+            format!(
+                "{{\"ok\": false, \"error\": {}, \"kind\": \"{}\"}}",
+                text(why),
+                kind.tag()
+            ),
+            1,
+        ),
+    }
+}
+
 /// The models the server behind `transport` lists, asked at the path beside
 /// its chat requests.
 ///
@@ -453,6 +500,38 @@ mod tests {
         let (kind, why) = models(&HttpStream::new(endpoint)).expect_err("no server");
         assert_eq!(kind, NoList::Unreachable, "{why}");
         assert!(why.contains("did not answer"), "{why}");
+    }
+
+    /// The two lines the desktop shell reads, byte for byte.
+    #[test]
+    fn the_listing_is_the_line_the_shell_reads() {
+        let models = vec![
+            Model {
+                id: "my-model".to_owned(),
+                context: Some(131_072),
+            },
+            Model {
+                id: "other".to_owned(),
+                context: None,
+            },
+        ];
+        assert_eq!(
+            listing(Ok(models)),
+            (
+                "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}, \
+                 {\"id\": \"other\", \"context\": null}]}"
+                    .to_owned(),
+                0
+            )
+        );
+        assert_eq!(
+            listing(Err((NoList::Refused, "a \"quoted\" why.".to_owned()))),
+            (
+                "{\"ok\": false, \"error\": \"a \\\"quoted\\\" why.\", \"kind\": \"refused\"}"
+                    .to_owned(),
+                1
+            )
+        );
     }
 
     #[test]

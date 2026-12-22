@@ -324,8 +324,8 @@ pub fn refusal(
             // An unknown model, by the names servers type it, or a path
             // that is no chat endpoint.
             404 | 400 if words.contains("model") && names_no_model(&words) => format!(
-                "The model server does not serve `{model}`. Check the name against the \
-                 models that it lists."
+                "The model server does not serve `{model}`. Run `diet-drive models` with the \
+                 same --endpoint to see the models that it lists."
             ),
             403 => "The model server does not allow this request (HTTP 403). The key may not be \
                     allowed to use this model."
@@ -538,7 +538,7 @@ mod tests {
             (
                 400,
                 "{\"error\":{\"message\":\"my-model is not a valid model ID\",\"code\":400}}",
-                "the models that it lists",
+                "`diet-drive models`",
                 "not a valid model ID",
             ),
             (
