@@ -17,6 +17,9 @@
  *                             best first: `{"paths": [<path>, ...]}`; 404 in a
  *                             session with no project folder, 500 with the
  *                             `reason` when they could not be listed.
+ *   GET  /slash-commands      a person's own commands, as their files say now:
+ *                             `{"commands": [{name, description?, text, from}],
+ *                             "left_out": [{file, reason}]}`.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
@@ -49,7 +52,7 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
-import type { Ack, Command, DriveTransport, Link, Paths, Prompt, Uploaded } from './transport.ts';
+import type { Ack, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
 
 /** What the transport needs from the browser: injectable, so a test can stand in for the server. */
@@ -159,6 +162,17 @@ export class HttpTransport implements DriveTransport {
       const said = (await reply.json()) as { readonly paths?: unknown; readonly reason?: unknown };
       if (Array.isArray(said.paths)) return { paths: said.paths.map(String) };
       return typeof said.reason === 'string' ? { why: said.reason } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The person's own slash commands (`GET /slash-commands`). */
+  readonly slashCommands = async (): Promise<SlashCommands | undefined> => {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}slash-commands`);
+      const said = (await reply.json()) as Partial<SlashCommands>;
+      return said.commands && said.left_out ? { commands: said.commands, left_out: said.left_out } : undefined;
     } catch {
       return undefined;
     }

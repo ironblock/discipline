@@ -1,8 +1,12 @@
 /**
- * The word being typed in the ask box that a list completes. `@` begins a file's name: the list offers the project's
- * paths, and the one taken stands in the message in place of the word (`useCompletion.ts`, `Choices.tsx`).
+ * The word being typed in the ask box that a list completes (`useCompletion.ts`, `Choices.tsx`). `@` begins a file's
+ * name: the list offers the project's paths, and the one taken stands in the message in place of the word. `/` at the
+ * start of an empty box begins a command's name (`slash.ts`).
  */
+import type { Paths } from '../drive/transport.ts';
+
 export interface Word {
+  readonly sign: '@' | '/';
   /** Where the word stands in the text: from its sign, to the first space after it. */
   readonly from: number;
   readonly to: number;
@@ -10,13 +14,56 @@ export interface Word {
   readonly typed: string;
 }
 
-/** The word of TEXT that the caret stands in, when it begins with `@`: at the start of the text, or after a space. */
-export function fileWord(text: string, caret: number): Word | undefined {
+/** One entry of the list. */
+export interface Choice {
+  /** What stands before its name: a file's folders. */
+  readonly folder?: string;
+  readonly name: string;
+  /** What it is for. */
+  readonly about?: string;
+}
+
+/** What is like a word: what the list shows. */
+export interface Found {
+  /** What the list holds, for a screen reader. */
+  readonly label: string;
+  /** The best first. */
+  readonly choices: readonly Choice[];
+  /** Said in place of an empty list. */
+  readonly none: string;
+  /** Said under the list, a line each. */
+  readonly beside?: readonly string[];
+  /** Said of the box's keys while the list has choices. */
+  readonly keys: string;
+}
+
+/** The word of TEXT that the caret stands in, when it begins with `@`, or with `/` at the start of the text. */
+export function wordAt(text: string, caret: number): Word | undefined {
   let from = caret;
   while (from > 0 && !/\s/.test(text[from - 1] ?? '')) from -= 1;
-  if (from === caret || text[from] !== '@') return undefined;
+  const sign = text[from];
+  if (from === caret || !(sign === '@' || (sign === '/' && from === 0))) return undefined;
   const to = caret + (/^\S*/.exec(text.slice(caret))?.[0].length ?? 0);
-  return { from, to, typed: text.slice(from + 1, to) };
+  return { sign, from, to, typed: text.slice(from + 1, to) };
+}
+
+/** Whether WORD of TEXT was begun just now, the caret right after its sign: a list opens then, and at no word that was pasted. */
+export function begun(text: string, caret: number, word: Word): boolean {
+  return caret === word.from + 1 && (word.sign === '@' || text === '/');
+}
+
+/** The project's paths as the list shows them. */
+export function foundPaths(answer: Paths): Found {
+  const paths = 'paths' in answer ? answer.paths : [];
+  return {
+    label: 'files of the project',
+    choices: paths.map((path) => {
+      const name = path.lastIndexOf('/', path.length - 2) + 1;
+      return { folder: path.slice(0, name), name: path.slice(name) };
+    }),
+    none: 'why' in answer ? `the project's files could not be listed: ${answer.why}` : 'no file or folder is like that',
+    keys: 'enter takes the path · esc closes the list',
+  };
 }
 
 /**

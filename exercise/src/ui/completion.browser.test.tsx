@@ -118,7 +118,7 @@ test('Esc closes the list while a turn runs and arms no cancel; the letters afte
 test('nothing like the word: the box says so, and Enter sends the text as it stands', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('Ask @nobody');
-  await expect.poll(() => document.querySelector('.ex-choices[role="status"]')?.textContent).toBe('no file or folder is like that');
+  await expect.poll(() => document.querySelector('.ex-choices > [role="status"]')?.textContent).toBe('no file or folder is like that');
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Ask @nobody' }]);
   expect(document.querySelector('.ex-choices')).toBeNull();

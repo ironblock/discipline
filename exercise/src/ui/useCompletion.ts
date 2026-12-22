@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 
-import type { Paths } from '../drive/transport.ts';
-import type { Word } from './completion.ts';
+import { begun, wordAt } from './completion.ts';
+import type { Choice, Found, Word } from './completion.ts';
 import { composes, sends } from './typing.ts';
 
 /** The list open at the box. */
@@ -10,30 +10,29 @@ interface Listing {
   /** The word it is for, as typed so far. */
   readonly typed: string;
   /** What was found, and for which letters: older ones, until the answer to the last is here. */
-  readonly found?: Paths & { readonly like: string };
+  readonly found?: Found & { readonly like: string };
   /** The choice that Enter takes. */
   readonly active: number;
 }
 
-const NONE: readonly string[] = [];
+const NONE: readonly Choice[] = [];
 
 /**
  * The list that completes a word in the box INPUT: it opens as the word's sign is typed, each letter narrows it, and
  * TAKE is told the choice and the word it stands for. The focus stays in the box, whose keys, changes and caret this
- * reads. FIND answers what is like the letters, or nothing where there is no list to offer; without FIND there is none.
+ * reads. FIND answers what is like the word, or nothing where there is no list to offer; without FIND there is none.
  */
-export function useCompletion({ input, wordAt, find, take, send }: {
+export function useCompletion({ input, find, take, send }: {
   readonly input: RefObject<HTMLTextAreaElement | null>;
-  readonly wordAt: (text: string, caret: number) => Word | undefined;
-  readonly find: ((typed: string) => Promise<Paths | undefined>) | undefined;
-  readonly take: (choice: string, word: Word) => void;
+  readonly find: ((word: Word) => Promise<Found | undefined>) | undefined;
+  readonly take: (choice: Choice, word: Word) => void;
   /** What Enter does with no list open. */
   readonly send: () => void;
 }) {
   const [listing, setListing] = useState<Listing | undefined>();
-  const choices = listing?.found && 'paths' in listing.found ? listing.found.paths : NONE;
-  /** The letters whose answer is still to come. */
-  const wanted = useRef<string | undefined>(undefined);
+  const choices = listing?.found?.choices ?? NONE;
+  /** The word whose answer is still to come. */
+  const wanted = useRef<Word | undefined>(undefined);
   const asking = useRef(false);
   /** The Enter or Tab that came before the answer. */
   const early = useRef<string | undefined>(undefined);
@@ -59,17 +58,17 @@ export function useCompletion({ input, wordAt, find, take, send }: {
     if (choice !== undefined && word) take(choice, word);
   };
 
-  /** Ask what is like TYPED: one question at a time, so the letters typed while one is out are the next. */
-  const ask = async (typed: string) => {
-    wanted.current = typed;
+  /** Ask what is like WORD: one question at a time, so the letters typed while one is out are the next. */
+  const ask = async (word: Word) => {
+    wanted.current = word;
     if (asking.current || !find) return;
     asking.current = true;
     while (wanted.current !== undefined) {
-      const like: string = wanted.current;
-      const found = await find(like);
-      if (wanted.current !== like) continue;
+      const asked: Word = wanted.current;
+      const found = await find(asked);
+      if (wanted.current !== asked) continue;
       wanted.current = undefined;
-      if (found) setListing((now) => now && { ...now, found: { ...found, like }, active: 0 });
+      if (found) setListing((now) => now && { ...now, found: { ...found, like: asked.typed }, active: 0 });
       else {
         const enter = early.current === 'Enter';
         shut();
@@ -99,11 +98,10 @@ export function useCompletion({ input, wordAt, find, take, send }: {
     /** The text changed under the person's hand. */
     typed: () => {
       const word = find && here();
-      // It opens at the sign, and at no word that was pasted, or whose list was closed.
-      if (!word || !(listing || input.current?.selectionStart === word.from + 1)) return shut();
+      if (!word || !input.current || !(listing || begun(input.current.value, input.current.selectionStart, word))) return shut();
       early.current = undefined;
       setListing((now) => ({ active: 0, ...now, typed: word.typed }));
-      void ask(word.typed);
+      void ask(word);
     },
     /** The caret moved: out of the word, the list closes. */
     moved: () => {

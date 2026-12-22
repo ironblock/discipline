@@ -1,27 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
-import { fileWord, withPath } from './completion.ts';
+import { begun, wordAt, withPath } from './completion.ts';
 
-/** The word at the caret, `|` in TEXT. */
+/** The word at the caret, `|` in TEXT, with its sign. */
 const at = (text: string) => {
   const caret = text.indexOf('|');
-  return fileWord(text.replace('|', ''), caret)?.typed;
+  const word = wordAt(text.replace('|', ''), caret);
+  return word && word.sign + word.typed;
 };
 
 /** TEXT with PATH taken at the caret, `|`, and the caret after it. */
 const taken = (text: string, path: string) => {
   const caret = text.indexOf('|');
   const plain = text.replace('|', '');
-  const next = withPath(plain, fileWord(plain, caret)!, path);
+  const next = withPath(plain, wordAt(plain, caret)!, path);
   return `${next.text.slice(0, next.caret)}|${next.text.slice(next.caret)}`;
 };
 
 describe('the word that `@` begins', () => {
   it('stands at the start of the text or after a space, and is the whole word the caret is in', () => {
-    expect(at('@|')).toBe('');
-    expect(at('read @src/ma|')).toBe('src/ma');
-    expect(at('read\n@ma|in and go')).toBe('main');
-    expect(at('look at @|main.rs please')).toBe('main.rs');
+    expect(at('@|')).toBe('@');
+    expect(at('read @src/ma|')).toBe('@src/ma');
+    expect(at('read\n@ma|in and go')).toBe('@main');
+    expect(at('look at @|main.rs please')).toBe('@main.rs');
   });
 
   it('is no other word', () => {
@@ -40,5 +41,16 @@ describe('the word that `@` begins', () => {
 
   it('gives way to a path in backticks when the path holds a space', () => {
     expect(taken('read @no|', 'my notes/a b.md')).toBe('read `my notes/a b.md` |');
+  });
+});
+
+describe('the word that `/` begins', () => {
+  it('stands at the start of the text, and opens a list only in a box that was empty', () => {
+    expect(at('/|')).toBe('/');
+    expect(at('/team/re|view src')).toBe('/team/review');
+    expect(at('/review src|')).toBeUndefined();
+    expect(at('read /|')).toBeUndefined();
+    expect(begun('/', 1, wordAt('/', 1)!)).toBe(true);
+    expect(begun('/ and more', 1, wordAt('/ and more', 1)!)).toBe(false);
   });
 });

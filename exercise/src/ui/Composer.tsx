@@ -2,19 +2,19 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
-import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, Uploaded } from '../drive/transport.ts';
+import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { fileWord, withPath } from './completion.ts';
-import type { Word } from './completion.ts';
+import { foundPaths, withPath } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import { composes, sends } from './typing.ts';
 import { useCompletion } from './useCompletion.ts';
+import { useSlash } from './useSlash.ts';
 import './panel.css';
 import './composer.css';
 
@@ -33,6 +33,8 @@ export interface ComposerProps {
   readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
   readonly paths?: ((typed: string) => Promise<Paths | undefined>) | undefined;
+  /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
+  readonly slashCommands?: (() => Promise<SlashCommands | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
   readonly tangents?: boolean;
   /** The tangent open now and the live entries born in it, with their text; and the id the next one opens as. */
@@ -84,9 +86,6 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
 /** The same line for a turn whose drive takes what is said while it works. */
 const STEER_LINE = 'working · enter sends after this step · esc cancels';
 
-/** The same line while the list of files is open: whose keys Enter and Esc are now. */
-const LIST_LINE = 'enter takes the path · esc closes the list';
-
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
 
@@ -118,7 +117,7 @@ const CANCEL_ARMED_MS = 3_000;
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -185,6 +184,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     setRefusal(refused.known ? refused.label : `not taken: ${refused.label}`);
   };
   const run = (command: Command) => dispatch && void dispatch(command).then(answer);
+  const refill = () => run(to !== '' && moves.includes(to) ? { kind: 'meditation', to } : { kind: 'meditation' });
 
   const open = tangent?.open;
   // Every entry the tangent has, ruled: keep unless the operator said otherwise.
@@ -254,6 +254,15 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
+    if (draft.startsWith('/')) {
+      sending.current = true;
+      const does = await slash.meaning(draft).finally(() => {
+        sending.current = false;
+      });
+      // What was typed on meanwhile is another message.
+      if (box.current !== draft) return;
+      if (does) return does();
+    }
     const text = draft.trim();
     const files = attached.map((a) => a.sha256);
     const named = files.length > 0 ? { files } : {};
@@ -281,23 +290,51 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
   };
 
-  // `@` begins a file's name (`useCompletion.ts`): the path taken stands in the message, and the caret goes after it.
+  // The list at the box (`useCompletion.ts`): `@` begins a file's name, whose path then stands in the message, and `/` in
+  // an empty box a command (`slash.ts`), whose text then does. The caret goes after what was put there.
   const input = useRef<HTMLTextAreaElement>(null);
-  const caret = useRef<number | undefined>(undefined);
+  const placed = useRef<{ readonly caret: number; readonly whole?: boolean } | undefined>(undefined);
+  // The box is as tall as the text a command put there, so that all of it is seen before it is sent, until it is empty.
+  const grown = useRef(false);
   useLayoutEffect(() => {
-    if (caret.current !== undefined) input.current?.setSelectionRange(caret.current, caret.current);
-    caret.current = undefined;
+    const [field, at] = [input.current, placed.current];
+    placed.current = undefined;
+    if (field && at) field.setSelectionRange(at.caret, at.caret);
+    if (field && at?.whole) {
+      grown.current = true;
+      field.style.height = `${field.scrollHeight}px`;
+    } else if (field && draft === '' && grown.current) {
+      grown.current = false;
+      field.style.height = '';
+    }
+  });
+  const put = (next: { readonly text: string; readonly caret: number; readonly whole?: boolean }) => {
+    placed.current = next;
+    setDraft(next.text);
+  };
+  const slash = useSlash({
+    read: slashCommands,
+    put: (text) => put({ text, caret: text.length, whole: true }),
+    refill: () => {
+      // As the button, which cannot be pressed now.
+      if (!idle) return answer({ ok: false, refused: 'in-flight' });
+      setDraft('');
+      refill();
+    },
+    refuse: (why) => setRefusal(`not taken: ${why}`),
   });
   const typeable = state !== 'ended' && state !== 'connecting';
   const list = useCompletion({
     input,
-    wordAt: fileWord,
-    find: typeable && link === 'live' ? paths : undefined,
-    take: (path: string, word: Word) => {
-      const next = withPath(draft, word, path);
-      caret.current = next.caret;
-      setDraft(next.text);
-    },
+    find:
+      typeable && link === 'live'
+        ? async (word) => {
+            if (word.sign === '/') return slash.find(word.typed);
+            const found = await paths?.(word.typed);
+            return found && foundPaths(found);
+          }
+        : undefined,
+    take: ({ folder = '', name }, word) => (word.sign === '/' ? slash.take(name) : put(withPath(draft, word, folder + name))),
     send: () => void send(),
   });
   const listId = useId();
@@ -449,16 +486,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
           ))}
         </ul>
       ) : null}
-      {list.found ? (
-        <Choices
-          id={listId}
-          label="files of the project"
-          choices={list.choices}
-          none={'why' in list.found ? `the project's files could not be listed: ${list.found.why}` : 'no file or folder is like that'}
-          active={list.active}
-          onPick={list.pick}
-        />
-      ) : null}
+      {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
       <textarea
         ref={input}
         className="ex-composer__input"
@@ -488,9 +516,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
               ? 'the connection to the drive is lost · your draft is kept'
               : cancelling
                 ? 'cancel the turn? esc again'
-                : list.choices.length > 0
-                  ? LIST_LINE
-                  : (refusal ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+                : list.found && list.choices.length > 0
+                  ? list.found.keys
+                  : (refusal ?? slash.says(draft) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
         </span>
         <span className="ex-composer__spacer" />
         {/* As `diet` takes it: only while awaiting. Leaving the button, or the composer leaving idle, disarms it. */}
@@ -522,7 +550,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
               </select>
             </>
           ) : null}
-          <button type="button" disabled={!idle || !dispatch} onClick={() => run(to !== '' && moves.includes(to) ? { kind: 'meditation', to } : { kind: 'meditation' })}>
+          <button type="button" disabled={!idle || !dispatch} onClick={refill}>
             refill
           </button>
         </span>

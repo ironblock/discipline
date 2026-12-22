@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 
+import type { Found } from './completion.ts';
 import './choices.css';
 
 /** The space between the box and the list, in px (`choices.css`). */
@@ -18,15 +19,13 @@ function place(list: HTMLElement | null) {
 }
 
 /**
- * The list at the ask box (`useCompletion.ts`): what is like the word being typed, and the one that Enter takes; or, with
- * none, the line NONE that says so. The focus stays in the box, which names this list and the marked choice to a screen
+ * The list at the ask box (`useCompletion.ts`): what is like the word being typed, and the one that Enter takes; or,
+ * with none, the line that says so. The focus stays in the box, which names this list and the marked choice to a screen
  * reader (`aria-activedescendant`).
  */
-export function Choices({ id, label, choices, none, active, onPick }: {
+export function Choices({ id, found, active, onPick }: {
   readonly id: string;
-  readonly label: string;
-  readonly choices: readonly string[];
-  readonly none: string;
+  readonly found: Found;
   readonly active: number;
   readonly onPick: (index: number) => void;
 }) {
@@ -34,26 +33,28 @@ export function Choices({ id, label, choices, none, active, onPick }: {
   useLayoutEffect(() => {
     // Its answer is no clean-up: a newer browser gives a promise.
     void marked.current?.scrollIntoView({ block: 'nearest' });
-  }, [active, choices]);
-  if (choices.length === 0) {
-    return (
-      <p ref={place} className="ex-choices" role="status">
-        {none}
-      </p>
-    );
-  }
+  }, [active, found]);
   return (
     // A press on the list leaves the focus in the box.
-    <ul ref={place} id={id} className="ex-choices" role="listbox" aria-label={label} onMouseDown={(e) => e.preventDefault()}>
-      {choices.map((path, index) => {
-        const name = path.lastIndexOf('/', path.length - 2) + 1;
-        return (
-          <li key={path} id={`${id}-${index}`} ref={index === active ? marked : undefined} className="ex-choices__choice" role="option" aria-selected={index === active} onClick={() => onPick(index)}>
-            <span className="ex-choices__folder">{path.slice(0, name)}</span>
-            {path.slice(name)}
-          </li>
-        );
-      })}
-    </ul>
+    <div ref={place} className="ex-choices" onMouseDown={(e) => e.preventDefault()}>
+      {found.choices.length === 0 ? (
+        <p role="status">{found.none}</p>
+      ) : (
+        <ul id={id} role="listbox" aria-label={found.label}>
+          {found.choices.map(({ folder = '', name, about }, index) => (
+            <li key={folder + name} id={`${id}-${index}`} ref={index === active ? marked : undefined} className="ex-choices__choice" role="option" aria-selected={index === active} onClick={() => onPick(index)}>
+              <span className="ex-choices__folder">{folder}</span>
+              {name}
+              {about === undefined ? null : <span className="ex-choices__about"> {about}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {found.beside?.map((line) => (
+        <p key={line} className="ex-choices__beside">
+          {line}
+        </p>
+      ))}
+    </div>
   );
 }
