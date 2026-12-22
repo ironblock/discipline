@@ -498,3 +498,54 @@ describe('the shadows offered as suggestions, as the fold names their answers (#
     expect(offered.map((shadow) => shadow.offered)).toEqual([true, true, true]);
   });
 });
+
+describe('a change of model, as the fold names it (#1182)', () => {
+  const log = logOf('a-change-of-model-and-back.jsonl');
+  const changes = log.flatMap((line, at) => (line.kind === 'model.changed' ? [at] : []));
+  /** The session as it stood after the line at AT. */
+  const after = (at: number) => fold(log.slice(0, at + 1));
+  const nodes = (at: number) => after(at).eras.flatMap((era) => era.nodes);
+
+  it('names the model and the window of the last change, and the start’s model before one', () => {
+    const named = [0, ...changes].map((at) => [after(at).model, after(at).window]);
+    expect(named).toEqual([
+      ['my-model', undefined],
+      ['small-model', 16_384],
+      ['my-model', 65_536],
+      ['my-model', 32_768],
+    ]);
+  });
+
+  it('says who gave the window, and that the model in use was taken again', () => {
+    const marks = nodes(changes.at(-1)!).filter((node) => node.kind === 'model');
+    expect(marks.map(({ windowBy, again }) => [windowBy, again])).toEqual([
+      ['reported', undefined],
+      ['flag', undefined],
+      ['reported', true],
+    ]);
+  });
+
+  it('stands where it was made, and says that the next message is read from the start until a request has gone', () => {
+    const [first] = changes as [number];
+    expect(nodes(first).at(-1)).toMatchObject({ kind: 'model', to: 'small-model', window: 16_384, unread: true });
+    // The question before a rebuild goes to the model that read the conversation, so the new one has read nothing yet.
+    const asked = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'interview');
+    expect(nodes(asked).find((node) => node.kind === 'model')).toMatchObject({ unread: true });
+    const sent = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'trunk');
+    expect(nodes(sent).find((node) => node.kind === 'model')).not.toHaveProperty('unread');
+  });
+
+  it('has nothing to read again when nothing was said before it, or when the model read it last', () => {
+    const early = [log[0]!, { ...log[changes[0]!]!, seq: 1 }] as LogLine[];
+    expect(fold(early).eras[0]?.nodes[0]).not.toHaveProperty('unread');
+    const [first] = changes as [number];
+    const back = { ...log[changes[1]!]!, seq: first + 1 } as LogLine;
+    const there = fold([...log.slice(0, first + 1), back]).eras.flatMap((era) => era.nodes);
+    expect(there.filter((node) => node.kind === 'model').map((node) => node.unread)).toEqual([undefined, undefined]);
+  });
+
+  it('names the model that a side call asked, when it is not the session’s', () => {
+    const [branch] = [...fold(log).branches.values()].flat();
+    expect(branch?.model).toBe('my-model');
+  });
+});

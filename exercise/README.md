@@ -135,6 +135,15 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it stands at its place in the turn, or it is the next turn's ask. Until
   then `take back` puts it back in the box. A turn that is cancelled or
   fails puts it back too. Esc twice cancels the turn.
+- **The model's name** stands in the header. Where the session runs on a
+  person's own server and that server lists another model, the name opens the
+  list, by the mouse or the keyboard. Typing narrows it. The next message goes
+  to the model that is taken. The page marks where the model was changed, and
+  says how much the model can take or that the server does not say it. Until a
+  message has gone, it says that the new model reads the conversation from the
+  start. The model in use can be taken again. The session then reads again how
+  much it can take. While a turn runs the list says when a model can be taken.
+  On any other session, and on a replay, the name is only a name.
 - **`@` in the box completes the name of a project file.** Typed at the start
   of the text or after a space, it opens a list of the project's files and
   folders, and the letters after it narrow the list. Enter or Tab takes the

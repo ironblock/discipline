@@ -298,7 +298,22 @@ export interface SettledNode extends Provenance {
   readonly endedAt: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode>;
+/** Where the operator changed the model (#1182): every request after it asks another of the server's models. */
+export interface ModelNode extends Provenance {
+  readonly kind: 'model';
+  readonly id: string;
+  readonly to: string;
+  /** They took the model in use again, and its window is another now. */
+  readonly again?: true;
+  /** The context window in force from here, in tokens, and who gave it: under `kept` the server gives none for this model. */
+  readonly window: number;
+  readonly windowBy: string;
+  /** The conversation before it has not gone to this model yet, so the next message is read from the start. */
+  readonly unread?: true;
+  readonly endedAt: number;
+}
+
+export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -328,6 +343,8 @@ export interface BranchNode extends Provenance, Partial<Generation> {
   readonly question: string;
   /** The line it was sent before its question (log v49's `imperative`, audit 9): an operator's fork under v6. */
   readonly imperative?: string;
+  /** The model it asked (#1182), when that is not the session's. */
+  readonly model?: string;
   /** AHEAD (`slots`): prefix tokens shared with the trunk; `diet`'s fork line does not say. */
   readonly prefixTokens?: number;
   /** What triggered it (#620): `turn_end`, or `call:<class>:<id>`. */
@@ -526,7 +543,10 @@ export interface Session {
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
   readonly opened: number;
   readonly arm: string;
+  /** The model that the next request asks: the start's, or the last one the operator changed to (#1182). */
   readonly model: string;
+  /** The context window in force since the operator changed the model, in tokens. Before that, the levers name it. */
+  readonly window?: number;
   /** The lever states the session ran under, as its `session.start` declares them (#573); absent when undeclared. */
   readonly levers: Levers;
   readonly slots: number;
@@ -807,6 +827,9 @@ export function fold(written: readonly LogLine[]): Session {
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
   const returned: { steer: number; text: string }[] = [];
+  // The operator's last change of model (#1182), and the model that the conversation last went to.
+  let changed: LineOf<'model.changed'> | undefined;
+  let readBy: string | undefined;
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
@@ -815,7 +838,8 @@ export function fold(written: readonly LogLine[]): Session {
     | { kind: 'user'; turn: number; steer?: number }
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
-    | { kind: 'settled'; line: LineOf<'turn.settled'> };
+    | { kind: 'settled'; line: LineOf<'turn.settled'> }
+    | { kind: 'model'; line: LineOf<'model.changed'> };
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
     {
@@ -911,6 +935,10 @@ export function fold(written: readonly LogLine[]): Session {
         waiting.delete(e.steer);
         break;
       }
+      case 'model.changed':
+        changed = e;
+        era().slots.push({ kind: 'model', line: e });
+        break;
       case 'ask':
         asks.set(e.turn, e);
         if (e.steer !== undefined) waiting.delete(e.steer);
@@ -924,6 +952,7 @@ export function fold(written: readonly LogLine[]): Session {
         generations.set(e.seq, { request: e, deltas: [], frames: [] });
         if (e.lane === 'trunk') {
           joined = undefined;
+          readBy = changed?.to ?? start.model;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -1481,6 +1510,18 @@ export function fold(written: readonly LogLine[]): Session {
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
+        case 'model':
+          return brand<ModelNode>({
+            kind: 'model',
+            id: id(slot.line.seq),
+            to: slot.line.to,
+            ...(slot.line.from === slot.line.to ? { again: true as const } : {}),
+            window: slot.line.window,
+            windowBy: slot.line.window_by,
+            ...(slot.line === changed && readBy !== undefined && readBy !== changed.to ? { unread: true as const } : {}),
+            endedAt: slot.line.t,
+            ...provenance(slot.line),
+          });
       }
     });
     const meditationLine = raw.meditation;
@@ -1556,6 +1597,7 @@ export function fold(written: readonly LogLine[]): Session {
       why: fork.why,
       question: fork.question,
       ...(fork.imperative !== undefined ? { imperative: fork.imperative } : {}),
+      ...(fork.model !== undefined ? { model: fork.model } : {}),
       ...(fork.prefix_tokens !== undefined ? { prefixTokens: fork.prefix_tokens } : {}),
       ...(fork.trigger !== undefined ? { trigger: fork.trigger } : {}),
       // A side call has finished when it settles, after its patches -- not at its response.
@@ -1629,7 +1671,8 @@ export function fold(written: readonly LogLine[]): Session {
     opened: start.opened,
     arm: start.arm ?? '',
     levers: leversOf(start),
-    model: start.model,
+    model: changed?.to ?? start.model,
+    ...(changed ? { window: changed.window } : {}),
     slots,
     trunkSlot,
     phase,

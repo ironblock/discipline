@@ -305,6 +305,10 @@ export const refusalOf = registry<Refusal>({
   // The operator's retire of their own entry (#1050).
   'not-the-operators': { label: 'not taken: only an entry of yours can be retired here', level: 'warn' },
   'anchor-not-unique': { label: 'not taken: an anchor is in that line more than once', level: 'warn' },
+  // A change of model (#1182).
+  'model-fixed': { label: 'not taken: this session keeps the model it started with', level: 'quiet' },
+  'no-such-model': { label: 'not taken: the server no longer lists that model', level: 'warn' },
+  'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
   'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },

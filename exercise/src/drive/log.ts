@@ -261,6 +261,8 @@ export interface Fork extends At {
   readonly queued_at?: number;
   /** The line sent before its question (log v49, audit 9): an operator's fork under v6. */
   readonly imperative?: string;
+  /** The model it asked (#1182), when that is not the session's: the one that read the conversation before a change. */
+  readonly model?: string;
 }
 
 /** How a fork ended. */
@@ -366,6 +368,8 @@ export type Steer = V0.SteerLine;
 export type Steered = V0.SteeredLine;
 /** It came back unsent: taken back, or its turn was cancelled or failed (v53). */
 export type SteerReturned = V0.SteerReturnedLine;
+/** The operator changed the model (#1182): every later request asks `to`, in the window it names. */
+export type ModelChanged = V0.ModelChangedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -418,6 +422,7 @@ export type LogLine =
   | WrapAccepted
   | OperatorNote
   | ForkQueued
+  | ModelChanged
   | Steer
   | Steered
   | SteerReturned

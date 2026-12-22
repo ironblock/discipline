@@ -32,6 +32,7 @@ import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-ke
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
 import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1324,6 +1325,72 @@ export const ServedMessageAtItsPlace: Story = {
     const said = canvasElement.querySelector<HTMLElement>('[id="6"]')!;
     await expect(said.textContent).toContain('sent while it worked');
     await expect(said.querySelector('.ex-harness-note[data-note="notice"]')?.textContent).toContain('The user pinned a fact: The port is 5182.');
+  },
+};
+
+/** The fixture's session up to its first change of model, behind a server that lists two. The change that the page asks
+ * for is logged, as serve logs it, and the lines after it come when the story lets them. */
+function changing(): { readonly web: Web; readonly rest: () => void } {
+  const lines = changedModel.trimEnd().split('\n');
+  const at = lines.findIndex((line) => line.includes('"kind":"model.changed"'));
+  const { EventSource: Served } = serving(lines.slice(0, at).join('\n'));
+  const sources: EventSourceLike[] = [];
+  const more = (from: number, to: number) => {
+    for (const data of lines.slice(from, to)) sources.at(-1)?.onmessage?.(new MessageEvent('message', { data }));
+  };
+  const web: Web = {
+    EventSource: class extends Served {
+      constructor(url: string) {
+        super(url);
+        sources.push(this);
+      }
+    },
+    fetch: async (url, init) => {
+      if (/(^|\/)models$/.test(url)) return new Response('{"ok": true, "models": [{"id": "my-model", "context": 65536}, {"id": "small-model", "context": 16384}]}');
+      if (typeof init?.body === 'string') {
+        posted.push(JSON.parse(init.body));
+        more(at, at + 1);
+      }
+      return new Response('{}', { status: 200 });
+    },
+  };
+  return { web, rest: () => more(at + 1, lines.length) };
+}
+const CHANGING = changing();
+
+/** `?drive` (#1182): another of the server's models, taken from the header. The name changes when the log says so. The
+ * page says once what the change costs, until a message has gone to the new model, and marks where the change was made. */
+export const ServedChangeOfModel: Story = {
+  name: '?drive: another of the server’s models, for the next message',
+  args: { drive: true, web: CHANGING.web },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    posted.length = 0;
+    await userEvent.click(await page.findByRole('button', { name: 'my-model: change the model' }, slow));
+    const field = await page.findByRole('combobox', { name: 'Find a model' });
+    // Over the minimap, which stands where the list opens.
+    const { left, top, height } = field.getBoundingClientRect();
+    await expect(document.elementFromPoint(left + 4, top + height / 2)).toBe(field);
+    await userEvent.type(field, 'small{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'change-model', model: 'small-model' }]), slow);
+    await expect(await page.findByRole('button', { name: 'small-model: change the model' }, slow)).toBeTruthy();
+    const change = canvasElement.querySelector<HTMLElement>('.ex-model-change')!;
+    await expect(change.textContent).toContain('the model is small-model from here on · it can take 16,384 tokens');
+    const cost = 'The next message is read from the start by small-model, because the server has nothing of the conversation ready for it.';
+    await expect(change.textContent).toContain(cost);
+    CHANGING.rest();
+    // The next message has gone, so the cost is no longer said. The page is at the model that the log changed to last.
+    await waitFor(async () => expect(canvasElement.textContent).not.toContain(cost), slow);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-header__model')?.textContent).toBe('my-model'), slow);
+    // The bound of `--context-window` is this session's, and the server gives the window that is read again.
+    const marks = [...canvasElement.querySelectorAll('.ex-model-change .ex-turnend')].map((mark) => mark.textContent);
+    await expect(marks.slice(1)).toEqual([
+      'the model is my-model from here on · this session sends it 65,536 tokens at most',
+      'the model is still my-model · it can take 32,768 tokens',
+    ]);
+    // The question before the rebuild went to the model that had read the conversation, and says so.
+    await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
   },
 };
 

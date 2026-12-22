@@ -50,6 +50,8 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
             title: [`kept: ${node.audit.kept.join(', ') || 'none'}`, `updated: ${node.audit.updated.join(', ') || 'none'}`, `removed: ${node.audit.removed.join(', ') || 'none'}`].join('\n'),
           },
           node.trigger !== undefined && { value: <span className="ex-branch__trigger">{node.trigger}</span>, title: 'what triggered this fork' },
+          // Asked of another model than the session's (#1182).
+          node.model !== undefined && { value: <span className="ex-branch__model">{`asked ${node.model}`}</span>, title: 'the model that read the conversation before the change, since the new one has no room for it' },
           // One chunk of an audit run in several at once (#854): which, and whether another ran beside it.
           node.chunk && {
             value: <span className="ex-branch__chunk">{`chunk ${node.chunk.n} of ${node.chunk.of}${node.chunk.overlapped ? ' · overlapped' : ''}`}</span>,
