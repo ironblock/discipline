@@ -155,6 +155,27 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   says so when files may be missing from it: while a large project is read for
   the first time, and when it was too large to read whole. A replay lists
   nothing, and neither does a session with no project folder.
+- **`/` in an empty box lists commands.** `/refill` is built in and does what
+  the refill button does. The others are the person's own. They are the
+  Markdown files that OpenCode 2 reads: those under `commands/` or `command/`
+  in the project's `.opencode`, and in `~/.config/opencode` or the folder that
+  `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
+  person sends it with Enter as any message, so they see what goes to the
+  model. The words typed after a command's name stand where its text says
+  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
+  left out has a line under the list that says why.
+  - **A project's command was written by whoever wrote the project.** It is
+    only text, and a person sees it before they send it. The box grows with
+    its text, up to a part of the window, and says when it holds more than it
+    shows. A file that holds a character that does not show is left out.
+  - **Some of what OpenCode 2 does with these files is not done here.** A
+    shell command in the text (`` !`git diff` ``) is not run, and a file's
+    name (`@README.md`) is not replaced by the file: both stay as they are
+    written. The fields that name an agent or a model are ignored. The
+    commands in an `opencode.json` are not read.
+  - **A new session and the settings have no command.** They stay in the
+    desktop app's menu (Cmd-N and Cmd-,). This page draws what a model wrote,
+    so it must not be able to start a session on another server.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation

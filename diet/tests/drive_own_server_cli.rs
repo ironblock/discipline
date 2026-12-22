@@ -475,6 +475,8 @@ impl Desk {
             .env_remove("DIET_SANDBOX_SECRETS")
             .env_remove("SSL_CERT_FILE")
             .env_remove("SSL_CERT_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("OPENCODE_CONFIG_DIR")
             .env("XDG_STATE_HOME", self.kept.at("state"))
             .args(args);
         command
@@ -534,21 +536,18 @@ impl Served {
             .unwrap_or_else(|| panic!("it did not start: {}", self.announced))
     }
 
-    /// `GET` of `path`, with the credential: the reply.
-    fn get(&self, path: &str) -> String {
+    /// `GET path`, with the credential: the JSON it answers.
+    fn get(&self, path: &str) -> Value {
         let address = self.address();
         let mut stream = TcpStream::connect(address).expect("connects");
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\r\n");
         stream
-            .write_all(
-                format!(
-                    "GET {path} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}Connection: close\r\n\r\n"
-                )
-                .as_bytes(),
-            )
+            .write_all(request.as_bytes())
             .expect("the request is written");
         let mut reply = String::new();
         let _ = stream.read_to_string(&mut reply);
-        reply
+        let (_, body) = reply.split_once("\r\n\r\n").expect("a body");
+        serde_json::from_str(body).unwrap_or_else(|why| panic!("{reply}: {why}"))
     }
 
     /// `POST /commands`, with the credential: the reply.
@@ -860,15 +859,18 @@ fn a_drive_servers_change_of_model_applies_to_the_next_request_and_is_logged() {
     let session = behind_the_gateway(&desk, &server, &[]);
     session.ask("make the files", &log);
     let listed = session.get("/models");
-    assert!(
-        listed.ends_with(
-            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536}, \
-             {\"id\": \"small-model\", \"context\": 16384}, {\"id\": \"strict-model\", \
-             \"context\": null}, {\"id\": \"quiet-model\", \"context\": null}, \
-             {\"id\": \"tiny-model\", \"context\": 4096}]}"
-        ) && !listed.contains("sk-test-key"),
-        "{listed}"
+    let of = |id: &str, context: Option<u64>| json!({"id": id, "context": context});
+    assert_eq!(
+        listed,
+        json!({"ok": true, "models": [
+            of("my-model", Some(65_536)),
+            of("small-model", Some(16_384)),
+            of("strict-model", None),
+            of("quiet-model", None),
+            of("tiny-model", Some(4_096)),
+        ]})
     );
+    assert!(!listed.to_string().contains("sk-test-key"), "{listed}");
     let refused = change(&session, "strict-mode");
     assert!(refused.starts_with("HTTP/1.1 409 "), "{refused}");
     assert!(
@@ -1392,6 +1394,35 @@ fn a_proxy(behind: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
         }
     });
     (address, asked)
+}
+
+/// A person's own slash commands are read where their environment says that
+/// they keep them, though the drive goes on under only some of its names.
+#[test]
+fn a_drive_server_reads_a_persons_commands_where_their_environment_says() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    for (name, within) in [
+        ("OPENCODE_CONFIG_DIR", "commands"),
+        ("XDG_CONFIG_HOME", "opencode/commands"),
+    ] {
+        let desk = Desk::new();
+        let own = desk.kept.at("own");
+        let commands = Path::new(&own).join(within);
+        std::fs::create_dir_all(&commands).expect("a directory");
+        std::fs::write(commands.join("explain.md"), "Explain it.").expect("a command");
+        let session = Served::start_with(&desk, &endpoint, &[], &[(name, &own)]);
+        let held = session.get("/slash-commands");
+        assert_eq!(
+            held["commands"],
+            json!([{"name": "explain", "text": "Explain it.", "from": "person"}]),
+            "{name}"
+        );
+        assert_eq!(session.end(), Some(0));
+    }
 }
 
 /// Over https, a server that only the company's proxy can reach is reached

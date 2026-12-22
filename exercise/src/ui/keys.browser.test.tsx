@@ -220,6 +220,23 @@ test('what comes back unsent goes back in the box, ahead of what was typed since
   await expect.element(box).toHaveValue('Use pnpm.\n\nAnd be brief.\n\nWhat');
 });
 
+test('a message that comes back is a message still, even when it begins as a command does', async () => {
+  const { sent, show, box } = await steering();
+  await userEvent.click(box);
+  for (const [text, steer] of [['/refill', 11], ['!`git diff`', 12]] as const) {
+    // As a slash command's file may put one there.
+    await userEvent.keyboard(` ${text}{Enter}`);
+    await expect.poll(() => sent.at(-1)).toEqual({ kind: 'steer', text });
+    await expect.element(box).toHaveValue('');
+    await show('awaiting', [{ steer, text }]);
+    await expect.element(box).toHaveValue(` ${text}`);
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text });
+    await expect.element(box).toHaveValue('');
+    await show('turn', []);
+  }
+});
+
 test('what another page sent, and what an earlier page got back, stay out of this box', async () => {
   const { box } = await steering([{ steer: 4, text: 'From the other window.' }]);
   await settle();

@@ -1519,15 +1519,88 @@ export const ServedFileListClosedInATurn: Story = {
   },
 };
 
-/** A recording has no project to list. */
-export const ReplayListsNoFiles: Story = {
-  name: 'a replay: @ lists nothing',
+/** `posting`, for a person with commands of their own, one file of which did not read. */
+function withCommands(log: string): Web {
+  const web = posting(log);
+  const held = {
+    commands: [
+      { name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged. Say in one line what is now true.', from: 'person' },
+      { name: 'team/review', description: 'Review a file for the team', text: 'Review $1.\n\nLook for: $2', from: 'project' },
+    ],
+    left_out: [{ file: '.opencode/commands/long.md', reason: 'it is longer than 64 KB' }],
+  };
+  return { ...web, fetch: async (url, init) => (/(?:^|\/)slash-commands$/.test(url) ? Response.json(held) : web.fetch(url, init)) };
+}
+
+/** `?drive`: `/` in an empty box lists a person's own commands and the project's, what each is for, and what did not read. */
+export const ServedCommandList: Story = {
+  name: '?drive: / lists the commands, and the file that did not read',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, '/');
+    await waitFor(async () =>
+      expect(offered(canvasElement)).toEqual([
+        '/commit Commit what is staged',
+        '/team/review from the project · Review a file for the team',
+        '/refill rebuilds the context from working memory, as the refill button does',
+      ]),
+    );
+    const list = canvasElement.querySelector('.ex-choices')!;
+    await expect(list.querySelector('.ex-choices__beside')?.textContent).toBe('.opencode/commands/long.md is left out: it is longer than 64 KB');
+    for (const text of list.querySelectorAll('[role="option"], span, p')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a command's text stands in the box with the words typed after its name in it, and goes as any message. */
+export const ServedCommandTaken: Story = {
+  name: '?drive: a command puts its text in the box, and the person sends it',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/team/review src/main.rs missing tests');
+    await waitFor(async () => expect(says(canvasElement)).toBe('enter puts the text of /team/review in the box'));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Review src/main.rs.\n\nLook for: missing tests'));
+    await expect(posted).toEqual([]);
+    // Not before it could be read.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Review src/main.rs.\n\nLook for: missing tests' })]));
+  },
+};
+
+/** `?drive`: `/refill` posts what the refill button posts. */
+export const ServedRefillCommand: Story = {
+  name: '?drive: /refill does what the refill button does',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/refill');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(1));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toHaveLength(1));
+    await expect(box).toHaveValue('');
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'refill' }));
+    await waitFor(async () => expect(posted).toHaveLength(2));
+    const [typed, pressed] = posted as Record<string, unknown>[];
+    await expect({ ...typed, idle_gap: undefined }).toEqual({ ...pressed, idle_gap: undefined });
+    await expect(typed).toMatchObject({ kind: 'declare-meditation' });
+  },
+};
+
+/** A recording has no project to list, and takes no command. */
+export const ReplayListsNothing: Story = {
+  name: 'a replay: @ and / list nothing',
   args: { recording: 'first-drive', speed: 100_000 },
   play: async ({ canvasElement }) => {
-    const box = await typeInBox(canvasElement, 'Read @main');
+    const box = await typeInBox(canvasElement, '/');
     await new Promise((resolve) => setTimeout(resolve, 300));
     await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
-    await expect(box).toHaveValue('Read @main');
+    await userEvent.keyboard(' @main');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await expect(box).toHaveValue('/ @main');
   },
 };
 

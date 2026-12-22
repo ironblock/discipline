@@ -1476,6 +1476,7 @@ fn serve(args: &[String]) -> ExitCode {
         credential,
         ui,
         own_server: own,
+        slash: diet::drive::slash::persons(),
         ..Config::default()
     };
     let running = match started(
@@ -3194,10 +3195,17 @@ fn scrubbed(args: &[String]) -> ExitCode {
     // it; a command is given only its policy's variables, never this one.
     // So does how a server of the operator's own is reached: where the
     // system's certificate authorities are, and the proxy, refused where it
-    // holds a password (`client::proxy`).
-    for name in [diet::drive::probe::SECRETS, "SSL_CERT_FILE", "SSL_CERT_DIR"]
-        .into_iter()
-        .chain(diet::client::proxy::VARIABLES)
+    // holds a password (`client::proxy`). And so does where the operator keeps
+    // their configuration, and OpenCode's (`drive::slash`).
+    for name in [
+        diet::drive::probe::SECRETS,
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "XDG_CONFIG_HOME",
+        diet::drive::slash::FOLDER,
+    ]
+    .into_iter()
+    .chain(diet::client::proxy::VARIABLES)
     {
         if !names.iter().any(|named| named == name) {
             names.push(name.to_owned());

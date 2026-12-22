@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::slash::unseen;
 use crate::client::vocabulary;
 
 /// The most paths one answer holds.
@@ -176,9 +177,14 @@ impl Paths {
         })
     }
 
-    /// Hold what a reading came to, in place of the one before.
+    /// Hold what a reading came to, in place of the one before. A file whose
+    /// name holds a character that does not show is left out: the name goes
+    /// into a message, and a person must see all of what they send.
     fn hold(&self, read: Result<Listed, String>) {
-        let read = read.map(|listed| (with_folders(&listed.files), listed.cut));
+        let read = read.map(|mut listed| {
+            listed.files.retain(|file| unseen(file).is_none());
+            (with_folders(&listed.files), listed.cut)
+        });
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         *held = match read {
             Ok((paths, cut)) => Held {
@@ -326,6 +332,23 @@ mod tests {
         let files = listed(&[one, two, "cave.md"]);
         let found = paths.like(&forms, move || Ok(files));
         assert_eq!(found.expect("read").paths, [one, two]);
+    }
+
+    /// A path goes into a message, so one that holds what a person cannot see
+    /// is not offered, and neither is what stands in such a folder. The
+    /// joiners that Persian and many an emoji need are seen in what they join.
+    #[test]
+    fn a_name_that_holds_what_does_not_show_is_not_offered() {
+        let files = [
+            "src/main.rs\u{e0054}\u{e0068}",
+            "src/gpj.\u{202e}sr.main",
+            "src/main\u{200f}.rs",
+            "src/main\u{200d}\u{200d}\u{200d}.rs",
+            "src\u{200b}/main.rs",
+            "src/main\u{200c}.rs",
+        ];
+        assert_eq!(found(&files, "main"), ["src/main\u{200c}.rs"]);
+        assert_eq!(found(&files, "src/"), ["src/", "src/main\u{200c}.rs"]);
     }
 
     /// The project is read once for the letters of one name. A read that
