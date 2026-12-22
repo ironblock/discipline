@@ -1,5 +1,8 @@
+import { useState } from 'react';
+
 import logoDark from '../../../logo/logo-dark.svg?url';
 import logoLight from '../../../logo/logo-light.svg?url';
+import { sentenceOf } from '../drive/shell.ts';
 import type { Shell } from '../drive/shell.ts';
 import type { ShellPage } from '../drive/shellPage.ts';
 import { OldSession } from './OldSession.tsx';
@@ -40,6 +43,8 @@ export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly
 
 /** Why there is no session, in the sentence that the shell was given, and what to do about it. */
 function Failed({ why, again, shell }: { readonly why: string; readonly again: boolean; readonly shell: Shell }) {
+  const [refused, setRefused] = useState<string>();
+  const said = (asked: Promise<void>) => void asked.catch((why: unknown) => setRefused(sentenceOf(why)));
   return (
     <>
       <h1 className="ex-shell__title">No session is running</h1>
@@ -48,13 +53,18 @@ function Failed({ why, again, shell }: { readonly why: string; readonly again: b
       </p>
       <div className="ex-shell__actions">
         {again ? (
-          <button type="button" className="ex-shell__go" autoFocus onClick={() => void shell.tryAgain()}>
+          <button type="button" className="ex-shell__go" autoFocus onClick={() => said(shell.tryAgain())}>
             Try again
           </button>
         ) : null}
-        <button type="button" autoFocus={!again} onClick={() => void shell.openSettings()}>
+        <button type="button" autoFocus={!again} onClick={() => said(shell.openSettings())}>
           Settings…
         </button>
+        {refused !== undefined ? (
+          <p className="ex-shell__why" role="alert">
+            {refused}
+          </p>
+        ) : null}
       </div>
     </>
   );

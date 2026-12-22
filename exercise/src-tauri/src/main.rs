@@ -195,6 +195,21 @@ impl Now {
         }
     }
 
+    /// Nothing, when there is no session: the page that says so has a way to the
+    /// setup page.
+    ///
+    /// # Errors
+    ///
+    /// The other way there, for a page that the shell did not send the window to:
+    /// a session's, which could not get its credential.
+    fn may_open_settings(&self) -> Result<(), String> {
+        if self.failed {
+            Ok(())
+        } else {
+            Err("Open Settings… from the menu.".to_owned())
+        }
+    }
+
     /// The setup page, open on the project folder FOLDER. None when the window
     /// is on it already, since showing it again would empty its fields.
     fn open_settings(&mut self, folder: Option<String>) -> Option<String> {
@@ -511,11 +526,10 @@ async fn start_session(
 /// other.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
-fn open_settings(app: AppHandle) {
-    let failed = now(&app).failed;
-    if failed {
-        to_settings(&app);
-    }
+fn open_settings(app: AppHandle) -> Result<(), String> {
+    now(&app).may_open_settings()?;
+    to_settings(&app);
+    Ok(())
 }
 
 /// One page back, from a page of the shell's own: its Cancel, and an old
@@ -1688,12 +1702,15 @@ mod tests {
         let mut now = Now::default();
         let start = now.begin(Some(setup()));
         assert!(!now.failed && !now.again);
+        let why = now.may_open_settings().expect_err("a start is no failure");
+        assert!(why.contains("from the menu"), "{why}");
         let page = now.fail(start, "no answer", false);
         assert_eq!(
             page.as_deref(),
             Some("index.html?shell=failed&why=no+answer")
         );
         assert!(now.failed && now.again);
+        assert_eq!(now.may_open_settings(), Ok(()));
         let start = now.begin(Some(setup()));
         now.come_to(start, "the session".to_owned());
         assert!(!now.failed && !now.again);

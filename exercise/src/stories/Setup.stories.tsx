@@ -260,6 +260,19 @@ export const Failed: Story = {
   },
 };
 
+export const NoCredential: Story = {
+  name: 'a session’s page that got no credential: Settings… says the other way there',
+  args: {
+    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false },
+    shell: shellWith(NOTHING, LISTED, { openSettings: fn(async () => Promise.reject('Open Settings… from the menu.')) }),
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'Settings…' }));
+    await expect(await page.findByText('Open Settings… from the menu.')).toBeVisible();
+  },
+};
+
 export const StoppedProfile: Story = {
   name: 'a profile’s session that stopped: no second start, which would empty its log',
   args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false } },
