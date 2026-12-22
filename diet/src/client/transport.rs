@@ -320,7 +320,7 @@ impl Transport for Http {
             body
         );
         exchange(
-            (&self.endpoint, &self.trust),
+            (&self.endpoint, &self.trust, None),
             &request,
             self.reply_cap,
             deadline,
@@ -339,10 +339,11 @@ impl Transport for Http {
 }
 
 /// Write `request` to `endpoint`'s host and port -- over TLS under `trust`
-/// for an `https` one -- and read one reply of at most `reply_cap` bytes,
-/// giving up at `deadline`. One connection, closed after.
+/// for an `https` one, through `proxy` when there is one -- and read one
+/// reply of at most `reply_cap` bytes, giving up at `deadline`. One
+/// connection, closed after.
 pub(super) fn exchange(
-    (endpoint, trust): (&Endpoint, &super::tls::Trust),
+    (endpoint, trust, proxy): (&Endpoint, &super::tls::Trust, Option<&super::proxy::Proxy>),
     request: &str,
     reply_cap: usize,
     deadline: Instant,
@@ -354,7 +355,7 @@ pub(super) fn exchange(
     let started = Instant::now();
     let remaining = |now: Instant| deadline.checked_duration_since(now);
 
-    let mut stream = super::tls::connect(endpoint, trust, deadline, started)?;
+    let mut stream = super::tls::connect(endpoint, (trust, proxy), deadline, started)?;
 
     // Both directions carry the deadline. A socket with a read timeout and
     // no write timeout stalls forever against a server that never drains

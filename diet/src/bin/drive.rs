@@ -170,6 +170,23 @@ fn carry_usage(out: &mut String) {
     out.push_str("start line names each file's sha256, in order (v30).\n");
 }
 
+/// serve's usage for a model server nobody registered, and what reaches one.
+fn own_server_usage(out: &mut String) {
+    out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
+    out.push_str("and no --regimen, serve runs under the regimen built into this binary\n");
+    out.push_str("(diet/drive/own-server.toml), and with no --head too, under its system\n");
+    out.push_str("prompt. The model's commands run in --worktree, under the sandbox.\n");
+    out.push_str("Nothing about the server is declared: the first line says so.\n");
+    out.push_str("--context-window is how many tokens the model holds at once; the context\n");
+    out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
+    out.push_str("number above the one the server reports is lowered to that. With neither,\n");
+    out.push_str("the server's GET /v1/models says, and failing that 128000 is assumed, and\n");
+    out.push_str("the first line says which.\n");
+    out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
+    out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
+    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
+}
+
 fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
@@ -188,16 +205,7 @@ fn serve_usage() -> String {
          \x20                       [--run JSON] [--rehearse-as RUNG]\n\
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
-    out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
-    out.push_str("and no --regimen, serve runs under the regimen built into this binary\n");
-    out.push_str("(diet/drive/own-server.toml), and with no --head too, under its system\n");
-    out.push_str("prompt. The model's commands run in --worktree, under the sandbox.\n");
-    out.push_str("Nothing about the server is declared: the first line says so.\n");
-    out.push_str("--context-window is how many tokens the model holds at once; the context\n");
-    out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
-    out.push_str("number above the one the server reports is lowered to that. With neither,\n");
-    out.push_str("the server's GET /v1/models says, and failing that 128000 is assumed, and\n");
-    out.push_str("the first line says which.\n\n");
+    own_server_usage(&mut out);
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
     out.push_str("($XDG_CONFIG_HOME/discipline/drive.toml, or --config); a flag given\n");
     out.push_str("here beats the profile's (#717).\n\n");
@@ -223,9 +231,6 @@ fn serve_usage() -> String {
     out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
-    out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
-    out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
-    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n");
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
     out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
     out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
@@ -930,10 +935,10 @@ fn serve(args: &[String]) -> ExitCode {
     // would sample at defaults nobody recorded.
     // The operator's own server is one nobody records a setting of, which
     // its start says.
-    let own_server = regime.as_ref().is_some_and(on_own_server);
+    let unregistered = regime.as_ref().is_some_and(on_own_server);
     if let Some(regime) = regime.as_ref().filter(|regime| {
         diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
-            && !own_server
+            && !unregistered
             && !diet::drive::registry::identity(registry(), &regime.substrates[0].id)
                 .is_ok_and(|identity| identity.server_kind.as_deref() == Some("api"))
     }) {
@@ -1030,7 +1035,7 @@ fn serve(args: &[String]) -> ExitCode {
                 // "off" is the record's word for a thinking state that was
                 // not requested. The operator's own server is told nothing
                 // of it, so its own default applies.
-                if own_server && regime.substrates[0].reasoning == Reasoning::Off {
+                if unregistered && regime.substrates[0].reasoning == Reasoning::Off {
                     wire.kwargs.remove("enable_thinking");
                 }
                 shape.template_kwargs = wire.kwargs;
@@ -1156,8 +1161,11 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
-    if own_server {
-        transport = transport.compatible();
+    if unregistered {
+        transport = match to_own_server(transport) {
+            Ok(transport) => transport,
+            Err(why) => return fail(EXIT_INPUT, &why),
+        };
     }
     for (flag, file) in [
         ("--key-file", key_file.as_deref()),
@@ -1295,7 +1303,7 @@ fn serve(args: &[String]) -> ExitCode {
     // The operator's own server, silent on its window: one is assumed, and
     // said to be, since the context is rebuilt before a window fills.
     let (window, in_force_word) = match window {
-        None if own_server => (
+        None if unregistered => (
             Some((own_server::DEFAULT_CONTEXT_WINDOW, "assumed")),
             Some(format!(
                 "none:in_force:{}:assumed;served:none",
@@ -1377,7 +1385,7 @@ fn serve(args: &[String]) -> ExitCode {
     // declared whether the operator's own server does, so it is asked: one
     // that refuses an image is sent words in its place.
     let blind = substrate
-        .filter(|_| !own_server)
+        .filter(|_| !unregistered)
         .filter(|id| {
             diet::drive::registry::identity(registry(), id)
                 .is_ok_and(|identity| !diet::drive::served::takes_images(&identity))
@@ -1473,7 +1481,7 @@ fn serve(args: &[String]) -> ExitCode {
                 .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
             log_path.as_deref().zip(running.log_held),
             record_file.as_deref().zip(running.record_held),
-            (unsent_budget, window.filter(|_| own_server)),
+            (unsent_budget, window.filter(|_| unregistered)),
         )
     );
     ended(&watching, running)
@@ -2992,6 +3000,15 @@ fn bearer_from(path: &str) -> Result<Bearer, String> {
         .ok_or_else(|| format!("{path} holds no usable key: empty, or holding a control character"))
 }
 
+/// `transport` as the operator's own server is reached: with only what it
+/// takes, on the system's authorities too, and through the proxy that the
+/// environment names for an `https` address.
+fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
+    let proxy =
+        diet::client::proxy::Proxy::of(transport.endpoint(), |name| std::env::var(name).ok())?;
+    Ok(transport.compatible().with_proxy(proxy))
+}
+
 /// The headers every request to the endpoint carries, from a FILE, as
 /// secret as the key: a refusal names the file and the line, never what the
 /// line holds.
@@ -3120,9 +3137,13 @@ fn scrubbed(args: &[String]) -> ExitCode {
         .environment;
     // The operator's deny list (#1014) crosses to the drive, which applies
     // it; a command is given only its policy's variables, never this one.
-    // So does where the system's certificate authorities are, when the
-    // environment says: paths, and no secret.
-    for name in [diet::drive::probe::SECRETS, "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+    // So does how a server of the operator's own is reached: where the
+    // system's certificate authorities are, and the proxy, refused where it
+    // holds a password (`client::proxy`).
+    for name in [diet::drive::probe::SECRETS, "SSL_CERT_FILE", "SSL_CERT_DIR"]
+        .into_iter()
+        .chain(diet::client::proxy::VARIABLES)
+    {
         if !names.iter().any(|named| named == name) {
             names.push(name.to_owned());
         }
@@ -3136,7 +3157,14 @@ fn scrubbed(args: &[String]) -> ExitCode {
             );
         }
     };
-    let why = isolation::scrubbed_drive(&exe, &args, &names, std::env::vars_os()).exec();
+    let vars = std::env::vars_os().map(|(name, value)| {
+        let proxy = diet::client::proxy::VARIABLES.iter().any(|it| name == **it);
+        match value.to_str().filter(|_| proxy) {
+            Some(address) => (name, diet::client::proxy::redacted(address).into()),
+            None => (name, value),
+        }
+    });
+    let why = isolation::scrubbed_drive(&exe, &args, &names, vars).exec();
     fail(
         EXIT_HALT,
         &format!("could not re-execute with a scrubbed environment: {why}"),
@@ -3697,12 +3725,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let regime = match lines.first().map(|line| &line.event) {
-        Some(diet::formats::log::Event::SessionStart { model, .. }) => {
-            own_server::naming(regime, registry(), model)
-        }
-        _ => regime,
-    };
+    let regime = own_server::naming(regime, registry(), model_asked(&lines));
     let recording = recording.map_or_else(
         || {
             std::path::Path::new(&log_path)
@@ -3787,6 +3810,14 @@ fn record_from_log(args: &[String]) -> ExitCode {
         return ExitCode::from(EXIT_OUTPUT);
     }
     ExitCode::SUCCESS
+}
+
+/// The model a log's session asked for, by its first line.
+fn model_asked(lines: &[diet::formats::log::Line]) -> &str {
+    match lines.first().map(|line| &line.event) {
+        Some(diet::formats::log::Event::SessionStart { model, .. }) => model,
+        _ => "",
+    }
 }
 
 /// A log that stopped before its `ended` (#230): a crash, or a signal sent
@@ -4212,6 +4243,10 @@ fn models_usage() -> String {
 /// `diet-drive models`: what the server at `--endpoint` lists, as one JSON
 /// line whose shape the desktop shell reads.
 fn models(args: &[String]) -> ExitCode {
+    if asks_for_help(args) {
+        print!("{}", models_usage());
+        return ExitCode::SUCCESS;
+    }
     let mut endpoint = None;
     let mut key_file = None;
     let mut header_file = None;
@@ -4253,7 +4288,8 @@ fn models_at(
             ),
         )
     })?;
-    let transport = credentialed(HttpStream::new(endpoint).compatible(), files)
+    let transport = to_own_server(HttpStream::new(endpoint))
+        .and_then(|transport| credentialed(transport, files))
         .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
     own_server::models(&transport)
 }
@@ -4304,14 +4340,14 @@ fn check(args: &[String]) -> ExitCode {
             let own = regimen_file.as_deref().is_some_and(|path| {
                 registered_regime(path, None, None).is_ok_and(|(regime, _)| on_own_server(&regime))
             });
-            credentialed(
-                if own {
-                    transport.compatible()
-                } else {
-                    transport
-                },
-                (key_file.as_deref(), header_file.as_deref()),
-            )
+            if own {
+                to_own_server(transport)
+            } else {
+                Ok(transport)
+            }
+            .and_then(|transport| {
+                credentialed(transport, (key_file.as_deref(), header_file.as_deref()))
+            })
         }
         Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
     };
@@ -4523,10 +4559,6 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some(SCENARIO) => return scenario(&args[1..]),
         Some(LEVERS) => return levers(&args[1..]),
-        Some(MODELS) if asks_for_help(&args[1..]) => {
-            print!("{}", models_usage());
-            return ExitCode::SUCCESS;
-        }
         Some(MODELS) => return models(&args[1..]),
         Some(PAIR) => return pair(&args[1..]),
         Some(ARMS) => return arms(&args[1..]),

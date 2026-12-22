@@ -29,6 +29,7 @@ mod unsupported {
     use std::net::{TcpStream, ToSocketAddrs as _};
     use std::time::{Duration, Instant};
 
+    use super::super::proxy::Proxy;
     use super::super::transport::{Endpoint, TransportFailure};
 
     /// No roots: there is no TLS to trust them for.
@@ -85,7 +86,7 @@ mod unsupported {
     /// Always for `https`; otherwise as the socket fails.
     pub fn connect(
         endpoint: &Endpoint,
-        _trust: &Trust,
+        (_trust, _proxy): (&Trust, Option<&Proxy>),
         deadline: Instant,
         started: Instant,
     ) -> Result<Conn, TransportFailure> {
@@ -122,6 +123,7 @@ mod native {
     use rustls::pki_types::{CertificateDer, ServerName};
     use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
+    use super::super::proxy::Proxy;
     use super::super::transport::{Endpoint, TransportFailure, is_timeout};
 
     /// Which certificate authorities a TLS connection trusts.
@@ -245,7 +247,8 @@ mod native {
 
     /// A connection to `endpoint` before `deadline`: the socket, and for an
     /// `https` endpoint the TLS handshake completed under `trust`, the socket's
-    /// timeouts bounding it. A timeout reports the time since `started`.
+    /// timeouts bounding it. An `https` one goes through `proxy`, when there is
+    /// one. A timeout reports the time since `started`.
     ///
     /// # Errors
     ///
@@ -254,7 +257,7 @@ mod native {
     /// included; [`TransportFailure::Timeout`] when the budget runs out first.
     pub fn connect(
         endpoint: &Endpoint,
-        trust: &Trust,
+        (trust, proxy): (&Trust, Option<&Proxy>),
         deadline: Instant,
         started: Instant,
     ) -> Result<Conn, TransportFailure> {
@@ -270,7 +273,11 @@ mod native {
         // Each address the host resolves to, in order, until one connects: a
         // host with an IPv6 and an IPv4 address (`localhost`, a hosted API)
         // answers on whichever it listens on.
-        let addresses: Vec<_> = (endpoint.host.as_str(), endpoint.port)
+        let proxy = proxy.filter(|_| endpoint.tls);
+        let first = proxy.map_or((endpoint.host.as_str(), endpoint.port), |proxy| {
+            (proxy.host.as_str(), proxy.port)
+        });
+        let addresses: Vec<_> = first
             .to_socket_addrs()
             .map_err(|why| TransportFailure::Connect(why.to_string()))?
             .collect();
@@ -286,7 +293,7 @@ mod native {
                 Err(why) => failed = TransportFailure::Connect(why.to_string()),
             }
         }
-        let socket = opened.ok_or(failed)?;
+        let mut socket = opened.ok_or(failed)?;
         if !endpoint.tls {
             return Ok(Conn::Plain(socket));
         }
@@ -295,6 +302,15 @@ mod native {
             .set_read_timeout(Some(left))
             .and_then(|()| socket.set_write_timeout(Some(left)))
             .map_err(|why| TransportFailure::Connect(why.to_string()))?;
+        if let Some(proxy) = proxy {
+            proxy.tunnel(&mut socket, endpoint).map_err(|why| {
+                if is_timeout(&why) {
+                    timeout()
+                } else {
+                    TransportFailure::Connect(why.to_string())
+                }
+            })?;
+        }
         let name = ServerName::try_from(endpoint.host.clone())
             .map_err(|why| TransportFailure::Connect(format!("not a TLS server name: {why}")))?;
         let session = ClientConnection::new(Arc::clone(&trust.0), name)
@@ -476,7 +492,7 @@ mod native {
             let (port, heard) = serving(config, CAPTURED, None);
             let refused = connect(
                 &endpoint("localhost", port),
-                &Trust::default(),
+                (&Trust::default(), None),
                 deadline(),
                 Instant::now(),
             )
@@ -495,7 +511,7 @@ mod native {
             let (port, heard) = serving(config, CAPTURED, None);
             let refused = connect(
                 &endpoint("localhost", port),
-                &Trust::only(&root).expect("a root"),
+                (&Trust::only(&root).expect("a root"), None),
                 deadline(),
                 Instant::now(),
             )

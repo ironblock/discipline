@@ -9,6 +9,7 @@
 //!
 //! **Every test here has `drive` in its name**, as in `drive_serve_cli.rs`.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -52,18 +53,39 @@ impl StandIn {
     /// One that answers each request with `answer`, for as long as the test
     /// runs.
     fn answering(answer: impl Fn(&Asked) -> Answered + Send + 'static) -> Self {
+        Self::answering_under(None, answer)
+    }
+
+    /// The same, over TLS under `tls` when it is given.
+    fn answering_under(
+        tls: Option<Arc<rustls::ServerConfig>>,
+        answer: impl Fn(&Asked) -> Answered + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let address = TcpListener::local_addr(&listener).expect("an address");
         let asked = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&asked);
+        let serve = move |stream: &mut dyn ReadWrite| {
+            if let Some(request) = request_on(stream) {
+                kept.lock().expect("the requests").push(request.clone());
+                let _ = stream.write_all(rendered(&answer(&request)).as_bytes());
+                let _ = stream.flush();
+            }
+        };
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let Some(request) = request_on(&mut stream) else {
-                    continue;
-                };
-                kept.lock().expect("the requests").push(request.clone());
-                let _ = stream.write_all(rendered(&answer(&request)).as_bytes());
+                match &tls {
+                    None => serve(&mut stream),
+                    Some(config) => {
+                        let session = rustls::ServerConnection::new(Arc::clone(config))
+                            .expect("a TLS session");
+                        let mut stream = rustls::StreamOwned::new(session, stream);
+                        serve(&mut stream);
+                        stream.conn.send_close_notify();
+                        let _ = stream.flush();
+                    }
+                }
             }
         });
         Self { address, asked }
@@ -91,8 +113,55 @@ impl StandIn {
     }
 }
 
+/// A stream a stand-in answers on, plain or under TLS.
+trait ReadWrite: Read + Write {}
+impl<T: Read + Write> ReadWrite for T {}
+
+/// A certificate for `name` that nobody signed but itself: the server's
+/// configuration, and the certificate as a system's store holds one.
+fn certified(name: &str) -> (Arc<rustls::ServerConfig>, String) {
+    let made = rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("a certificate");
+    let der = made.cert.der().to_vec();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.key_pair.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![der.clone().into()], key.into())
+    .expect("a server configuration");
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        base64(&der)
+    );
+    (Arc::new(config), pem)
+}
+
+/// Standard base64, padded (RFC 4648, section 4).
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes
+        .chunks(3)
+        .flat_map(|chunk| {
+            let all = chunk
+                .iter()
+                .chain([0, 0].iter())
+                .take(3)
+                .fold(0_u32, |all, byte| (all << 8) | u32::from(*byte));
+            (0..4).map(move |at| {
+                if at > chunk.len() {
+                    '='
+                } else {
+                    char::from(LETTERS[(all >> (18 - 6 * at)) as usize & 63])
+                }
+            })
+        })
+        .collect()
+}
+
 /// One request off `stream`, read whole by its `Content-Length`.
-fn request_on(stream: &mut impl Read) -> Option<Asked> {
+fn request_on(stream: &mut (impl Read + ?Sized)) -> Option<Asked> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 16 * 1024];
     loop {
@@ -129,6 +198,18 @@ fn answer_json(status: u16, body: &Value) -> Answered {
     (status, "application/json", body.to_string())
 }
 
+/// The command that a message asks the scripted model to run, after `run: `.
+fn asked_to_run(request: &Value) -> Option<String> {
+    request["messages"].as_array()?.iter().find_map(|message| {
+        let text = match &message["content"] {
+            Value::Array(parts) => parts.last()?["text"].as_str()?,
+            content => content.as_str()?,
+        };
+        text.split_once("run: ")
+            .map(|(_, command)| command.to_owned())
+    })
+}
+
 /// The scripted model's next step, streamed: `write` first, then `bash`,
 /// then an answer, counted by the tool results it has been shown. Its
 /// thinking goes in `thinking`, and its counts are sent when asked for.
@@ -153,7 +234,9 @@ fn next_step(request: &Value, thinking: &str) -> Answered {
             call(
                 "call-2",
                 "bash",
-                json!({"command": "cat made/by-write.txt && echo ran > made/by-bash.txt"}),
+                json!({"command": asked_to_run(request).unwrap_or_else(|| {
+                    "cat made/by-write.txt && echo ran > made/by-bash.txt".to_owned()
+                })}),
             ),
             "tool_calls",
         ),
@@ -172,10 +255,10 @@ fn next_step(request: &Value, thinking: &str) -> Answered {
             "completion_tokens": 20, "total_tokens": 1220 + 100 * seen}}),
         );
     }
-    let mut body: String = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
+    let mut body = String::new();
+    for event in &events {
+        let _ = write!(body, "data: {event}\n\n");
+    }
     body.push_str("data: [DONE]\n\n");
     (200, "text/event-stream", body)
 }
@@ -317,8 +400,13 @@ impl Desk {
     /// The binary, given only what the machine's own settings cannot change.
     fn command(&self, args: &[String]) -> Command {
         let mut command = Command::new(DRIVE);
+        for name in diet::client::proxy::VARIABLES {
+            command.env_remove(name);
+        }
         command
             .env_remove("DIET_SANDBOX_SECRETS")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
             .env("XDG_STATE_HOME", self.kept.at("state"))
             .args(args);
         command
@@ -341,8 +429,14 @@ impl Drop for Served {
 
 impl Served {
     fn start(desk: &Desk, endpoint: &str, more: &[&str]) -> Self {
+        Self::start_with(desk, endpoint, more, &[])
+    }
+
+    /// The same, with `env` set in its environment.
+    fn start_with(desk: &Desk, endpoint: &str, more: &[&str], env: &[(&str, &str)]) -> Self {
         let mut child = desk
             .command(&desk.flags(endpoint, more))
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .expect("diet-drive starts");
@@ -489,20 +583,20 @@ fn a_drive_server_with_no_regimen_and_no_head_works_in_the_worktree_on_a_server_
     let server = StandIn::answering(like_vllm);
     let desk = Desk::new();
     let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
-    let served = Served::start(
+    let session = Served::start(
         &desk,
         &format!("http://{}/v1", server.address),
         &["--log", &log, "--record", &record],
     );
     // Nothing about the server is declared, and the first line says so; the
     // window is the one that it reports.
-    let first = &served.announced;
+    let first = &session.announced;
     assert_eq!(first["substrate"], "own-server", "{first}");
     assert_eq!(first["server_facts"], "undeclared", "{first}");
     assert_eq!(first["context_window"], 65_536, "{first}");
     assert_eq!(first["context_window_from"], "reported", "{first}");
 
-    let lines = served.ask("make the files", &log);
+    let lines = session.ask("make the files", &log);
     assert_eq!(
         calls(&lines),
         [
@@ -564,6 +658,7 @@ fn a_drive_server_with_no_regimen_and_no_head_works_in_the_worktree_on_a_server_
         head.starts_with("You are a coding assistant working with a person."),
         "{head}"
     );
+    assert!(sent[0]["messages"][1]["content"].is_string(), "{}", sent[0]);
     // The model's thinking goes back where it came from.
     assert_eq!(
         sent[2]["messages"][2]["reasoning"], "step 0: go on",
@@ -576,9 +671,15 @@ fn a_drive_server_with_no_regimen_and_no_head_works_in_the_worktree_on_a_server_
         sent[2]
     );
 
-    assert_eq!(served.end(), Some(0));
+    assert_eq!(session.end(), Some(0));
+    the_record_reads_and_names_the_model(&record);
+}
+
+/// The record at `record` is one that `diet` reads, and it names the model
+/// that was asked, which its substrate's entry cannot.
+fn the_record_reads_and_names_the_model(record: &str) {
     let checked = Command::new(DIET)
-        .args(["check-record", &record])
+        .args(["check-record", record])
         .output()
         .expect("diet runs");
     assert_eq!(
@@ -587,9 +688,8 @@ fn a_drive_server_with_no_regimen_and_no_head_works_in_the_worktree_on_a_server_
         "{}",
         String::from_utf8_lossy(&checked.stdout)
     );
-    // The record names the model that was asked, which its entry cannot.
     let started: Value = serde_json::from_str(
-        std::fs::read_to_string(&record)
+        std::fs::read_to_string(record)
             .expect("the record")
             .lines()
             .next()
@@ -613,14 +713,14 @@ fn a_drive_server_leaves_out_what_a_hosted_api_refuses_and_assumes_a_window() {
     let (log, key) = (desk.kept.at("session.log"), desk.kept.at("key"));
     std::fs::write(&key, "sk-test-key\n").expect("the key");
     // A base URL with a path of its own, as a hosted API gives it.
-    let served = Served::start(
+    let session = Served::start(
         &desk,
         &format!("http://{}/api/v1", server.address),
         &["--key-file", &key, "--log", &log],
     );
-    assert_eq!(served.announced["context_window"], 128_000);
-    assert_eq!(served.announced["context_window_from"], "assumed");
-    let lines = served.ask("make the files", &log);
+    assert_eq!(session.announced["context_window"], 128_000);
+    assert_eq!(session.announced["context_window_from"], "assumed");
+    let lines = session.ask("make the files", &log);
     assert_eq!(
         made(&desk.tree.0),
         (Some("written\n".to_owned()), Some("ran\n".to_owned())),
@@ -641,7 +741,194 @@ fn a_drive_server_leaves_out_what_a_hosted_api_refuses_and_assumes_a_window() {
         .filter_map(|line| line["status"].as_u64())
         .collect();
     assert_eq!(again, [400, 400], "{lines:#?}");
-    assert_eq!(served.end(), Some(0));
+    assert_eq!(session.end(), Some(0));
+}
+
+/// A gateway in front of a server asks for a header of its own. It goes
+/// with every request, is written nowhere, and no command reads its file.
+#[test]
+fn a_drive_server_sends_the_headers_a_gateway_asks_for_and_keeps_them_secret() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(|asked| {
+        if asked.head.contains("\r\nX-Gateway: let-me-in") {
+            like_vllm(asked)
+        } else {
+            (403, "text/html", "<html>blocked</html>".to_owned())
+        }
+    });
+    let desk = Desk::new();
+    let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+    let headers = desk.kept.at("headers");
+    std::fs::write(&headers, "X-Gateway: let-me-in\n\nX-Team: ours\n").expect("the headers");
+    let endpoint = format!("http://{}/v1", server.address);
+    let more = [
+        "--header-file",
+        &headers,
+        "--log",
+        &log,
+        "--record",
+        &record,
+    ];
+    let session = Served::start(&desk, &endpoint, &more);
+    assert_eq!(session.announced["context_window_from"], "reported");
+    let lines = session.ask(&format!("run: cat {headers}"), &log);
+    let ran = lines
+        .iter()
+        .find(|line| line["kind"] == "tool_call" && line["name"] == "bash")
+        .expect("the command ran");
+    assert!(
+        ran["stderr"]
+            .as_str()
+            .is_some_and(|said| said.contains("not permitted") || said.contains("No such file")),
+        "a command read the headers: {ran}"
+    );
+    assert!(
+        server
+            .heads()
+            .iter()
+            .all(|head| head.contains("\r\nX-Team: ours")),
+        "{:?}",
+        server.heads()
+    );
+    assert!(!session.announced.to_string().contains("let-me-in"));
+    assert_eq!(session.end(), Some(0));
+    for written in [&log, &record] {
+        let text = std::fs::read_to_string(written).expect("written");
+        assert!(!text.contains("let-me-in"), "{written} holds a secret");
+    }
+    // A line that is not a header is named by its number, and not repeated.
+    std::fs::write(&headers, "X-Gateway: let-me-in\nlet-me-in\n").expect("the headers");
+    let (code, error) = refused(&desk, &desk.flags(&endpoint, &["--header-file", &headers]));
+    assert_eq!(code, Some(1), "{error}");
+    assert!(
+        error.contains("line 2 is not a header") && !error.contains("let-me-in"),
+        "{error}"
+    );
+    // One key, not two.
+    let key = desk.kept.at("key");
+    std::fs::write(&key, "sk-test-key").expect("the key");
+    std::fs::write(&headers, "authorization: Basic abc\n").expect("the headers");
+    let both = desk.flags(&endpoint, &["--header-file", &headers, "--key-file", &key]);
+    let (_, error) = refused(&desk, &both);
+    assert!(error.contains("one of the two"), "{error}");
+}
+
+/// Over https, a certificate that the system's own store vouches for is
+/// taken, and one that nothing vouches for is refused before the start.
+#[test]
+fn a_drive_server_over_https_takes_a_certificate_the_systems_store_vouches_for() {
+    if !sandboxed() {
+        return;
+    }
+    let (tls, pem) = certified("localhost");
+    let server = StandIn::answering_under(Some(tls), like_vllm);
+    let endpoint = format!("https://localhost:{}/v1", server.address.port());
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let store = desk.kept.at("store.pem");
+    let (code, error) = refused(&desk, &desk.flags(&endpoint, &[]));
+    assert_eq!(code, Some(1), "{error}");
+    assert!(
+        error.contains("certificate that this machine does not trust")
+            && error.contains("SSL_CERT_FILE"),
+        "{error}"
+    );
+    std::fs::write(&store, &pem).expect("a store");
+    let session = Served::start_with(
+        &desk,
+        &endpoint,
+        &["--log", &log],
+        &[("SSL_CERT_FILE", &store)],
+    );
+    assert_eq!(session.announced["context_window_from"], "reported");
+    let lines = session.ask("make the files", &log);
+    assert_eq!(
+        made(&desk.tree.0),
+        (Some("written\n".to_owned()), Some("ran\n".to_owned())),
+        "{lines:#?}"
+    );
+}
+
+/// A proxy that carries each `CONNECT` to `behind`, whatever host it names,
+/// and what it was asked for.
+fn a_proxy(behind: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+    let address = TcpListener::local_addr(&listener).expect("an address");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut near) = stream else { return };
+            let Some(request) = request_on(&mut near) else {
+                continue;
+            };
+            kept.lock().expect("the requests").push(request.head);
+            let _ = near.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+            let mut far = TcpStream::connect(behind).expect("the server behind it");
+            let (mut from_near, mut to_far) = (
+                near.try_clone().expect("a handle"),
+                far.try_clone().expect("a handle"),
+            );
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_near, &mut to_far);
+                let _ = to_far.shutdown(std::net::Shutdown::Write);
+            });
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut far, &mut near);
+                let _ = near.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    (address, asked)
+}
+
+/// Over https, a server that only the company's proxy can reach is reached
+/// through it, and a proxy with a password in its address is refused.
+#[test]
+fn a_drive_server_over_https_goes_through_the_proxy_the_environment_names() {
+    if !sandboxed() {
+        return;
+    }
+    let (tls, pem) = certified("model.test");
+    let server = StandIn::answering_under(Some(tls), like_vllm);
+    let (proxy, asked) = a_proxy(server.address);
+    let desk = Desk::new();
+    let (log, store) = (desk.kept.at("session.log"), desk.kept.at("store.pem"));
+    std::fs::write(&store, &pem).expect("a store");
+    let through = format!("http://{proxy}");
+    let session = Served::start_with(
+        &desk,
+        "https://model.test/v1",
+        &["--log", &log],
+        &[("SSL_CERT_FILE", &store), ("HTTPS_PROXY", &through)],
+    );
+    session.ask("make the files", &log);
+    assert_eq!(
+        made(&desk.tree.0),
+        (Some("written\n".to_owned()), Some("ran\n".to_owned()))
+    );
+    let asked = asked.lock().expect("the requests").clone();
+    assert!(!asked.is_empty());
+    assert!(
+        asked
+            .iter()
+            .all(|head| head.starts_with("CONNECT model.test:443 HTTP/1.1")),
+        "{asked:?}"
+    );
+    let host = "proxy.test:3128";
+    let out = desk
+        .command(&desk.flags("https://model.test/v1", &[]))
+        .env("HTTPS_PROXY", format!("http://me:s3cret@{host}"))
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("password") && !said.contains("s3cret"),
+        "{said}"
+    );
 }
 
 /// The window: `--context-window` first, then the server's report.
@@ -658,13 +945,13 @@ fn a_drive_servers_window_is_the_flag_then_the_servers_report() {
         ("200000", 65_536, "reported"),
     ] {
         let desk = Desk::new();
-        let served = Served::start(&desk, &endpoint, &["--context-window", window]);
+        let session = Served::start(&desk, &endpoint, &["--context-window", window]);
         assert_eq!(
-            served.announced["context_window"], in_force,
+            session.announced["context_window"], in_force,
             "{}",
-            served.announced
+            session.announced
         );
-        assert_eq!(served.announced["context_window_from"], from);
+        assert_eq!(session.announced["context_window_from"], from);
     }
     for bad in ["0", "many", "-1"] {
         let desk = Desk::new();

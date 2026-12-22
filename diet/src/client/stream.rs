@@ -399,6 +399,7 @@ pub struct HttpStream {
     bearer: Option<Bearer>,
     headers: Headers,
     trust: super::tls::Trust,
+    proxy: Option<super::proxy::Proxy>,
     wire: Wire,
     budget: Option<Arc<RequestBudget>>,
     retry: Option<RetryPolicy>,
@@ -585,6 +586,7 @@ impl HttpStream {
             bearer: None,
             headers: Headers::default(),
             trust: super::tls::Trust::default(),
+            proxy: None,
             wire: Wire::OpenAi,
             budget: None,
             retry: None,
@@ -630,13 +632,13 @@ impl HttpStream {
     }
 
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
-    /// retries. `takes` is what a server nobody registered is sent. `taken`
+    /// retries. `fields` is what a server nobody registered takes. `taken`
     /// when the budget was taken for it already; `seen` is set to the
     /// reply's `retry-after`, in seconds, when it sent one.
     #[allow(clippy::too_many_lines)]
     fn attempt(
         &self,
-        (shape, takes, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
+        (shape, fields, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
         (taken, seen): (bool, &mut Option<u64>),
     ) -> Result<Ended, TransportFailure> {
@@ -673,7 +675,12 @@ impl HttpStream {
         // Over TLS for an `https` endpoint (#555): the handshake is part
         // of the connect, and the stopper below shuts the socket under it.
         let connect_by = Instant::now() + remaining().ok_or_else(timeout)?;
-        let mut socket = super::tls::connect(&self.endpoint, &self.trust, connect_by, started)?;
+        let mut socket = super::tls::connect(
+            &self.endpoint,
+            (&self.trust, self.proxy.as_ref()),
+            connect_by,
+            started,
+        )?;
 
         // The stopper: a second handle on the same socket, shut from
         // whichever thread asks. Shutting it is what makes a read blocked
@@ -695,9 +702,9 @@ impl HttpStream {
 
         let (body, authorization) = match &self.wire {
             Wire::OpenAi => (
-                takes.map_or_else(
+                fields.map_or_else(
                     || wire::streaming_body(shape),
-                    |takes| wire::compatible_body(shape, takes),
+                    |fields| wire::compatible_body(shape, fields),
                 ),
                 self.authorization(),
             ),
@@ -848,6 +855,13 @@ impl HttpStream {
         self
     }
 
+    /// The same, an `https` endpoint reached through `proxy`.
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: Option<super::proxy::Proxy>) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
     /// The same, sending `bearer` with every request.
     #[must_use]
     pub fn with_bearer(mut self, bearer: Bearer) -> Self {
@@ -934,7 +948,7 @@ impl HttpStream {
             self.endpoint.authority()
         );
         transport::exchange(
-            (&self.endpoint, &self.trust),
+            (&self.endpoint, &self.trust, self.proxy.as_ref()),
             &request,
             self.reply_cap,
             deadline,
@@ -952,6 +966,7 @@ impl HttpStream {
             bearer: None,
             headers: Headers::default(),
             trust: super::tls::Trust::default(),
+            proxy: None,
             wire: Wire::OpenAi,
             budget: None,
             retry: None,

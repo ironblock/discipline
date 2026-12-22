@@ -86,6 +86,7 @@ pub mod compatible;
 pub mod echo;
 pub mod head;
 pub mod journal;
+pub mod proxy;
 pub mod shape;
 pub mod stream;
 pub mod stub;

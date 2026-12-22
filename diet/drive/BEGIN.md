@@ -47,6 +47,10 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 
 **The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt.
 
+**Over https,** the session trusts the certificates that your system trusts, so a server with a company's own certificate works. It goes through the proxy that `HTTPS_PROXY` names, except to the hosts that `NO_PROXY` lists. A proxy whose address holds a password is refused, because the model's commands could read it.
+
+**When the server refuses a request,** the page says why in a sentence and what to do next: a wrong key, a model that the server does not have, a limit on how fast it is asked, a conversation that is too long.
+
 **The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, or `assumed`). It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
 
 **To start with one word,** write these flags into a profile once ([A profile, and the first-run check](#a-profile-and-the-first-run-check)):
