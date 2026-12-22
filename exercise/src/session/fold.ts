@@ -85,6 +85,15 @@ export interface UserNode extends Provenance {
   readonly files?: readonly FileRef[];
   /** The operator marked it the scope answer (the `ask` line's `scoping`, log v5, #453): its turn warrants the interview fork. */
   readonly scoping?: true;
+  /** The operator sent it while the turn ran (log v52's `steered`): it stands where the model read it, and begins no turn. */
+  readonly steered?: true;
+}
+
+/** What the operator said while a turn ran and no request has carried yet (log v52): named by its `steer` line. */
+export interface Waiting extends Provenance {
+  readonly steer: number;
+  readonly text: string;
+  readonly files?: readonly FileRef[];
 }
 
 export type Progress = 'prefill' | 'streaming' | 'done' | 'cancelled' | 'failed';
@@ -502,6 +511,10 @@ export interface Session {
    * session ends.
    */
   readonly queuedFork?: { readonly question: string; readonly t: number };
+  /** What the operator said while a turn ran that the model has not read yet, oldest first (log v52). */
+  readonly waiting: readonly Folded<Waiting>[];
+  /** What the operator said while a turn ran that came back unsent: taken back, or its turn was cut short (log v52). */
+  readonly returned: readonly { readonly steer: number; readonly text: string }[];
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -720,6 +733,8 @@ export function fold(written: readonly LogLine[]): Session {
       eras: [],
       gaps: [],
       branches: new Map(),
+      waiting: [],
+      returned: [],
       memory: [],
       keepsMemory: false,
       occupancy: [],
@@ -776,8 +791,16 @@ export function fold(written: readonly LogLine[]): Session {
   const tangentTurns = new Map<string, number[]>();
   const rolledBack = new Set<number>();
 
+  // What the operator said while a turn ran (v52): every message by its `steer` line, and those still held.
+  const steers = new Map<number, LineOf<'steer'>>();
+  const waiting = new Map<number, LineOf<'steer'>>();
+  const returned: { steer: number; text: string }[] = [];
+  // The one that joined last, whose notices follow it, until the request that carries it.
+  let joined: number | undefined;
+  const joinedNotices = new Map<number, string[]>();
+
   type Slot =
-    | { kind: 'user'; turn: number }
+    | { kind: 'user'; turn: number; steer?: number }
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
     | { kind: 'settled'; line: LineOf<'turn.settled'> };
@@ -861,8 +884,25 @@ export function fold(written: readonly LogLine[]): Session {
         settledTo = e.to;
         if (e.to === 'ended') queuedFork = undefined;
         break;
+      case 'steer':
+        steers.set(e.seq, e);
+        waiting.set(e.seq, e);
+        break;
+      case 'steered':
+        waiting.delete(e.steer);
+        joined = e.steer;
+        era().slots.push({ kind: 'user', turn: e.turn, steer: e.steer });
+        break;
+      case 'steer.returned': {
+        const back = steers.get(e.steer);
+        if (back) returned.push({ steer: e.steer, text: back.text });
+        waiting.delete(e.steer);
+        break;
+      }
       case 'ask':
         asks.set(e.turn, e);
+        if (e.steer !== undefined) waiting.delete(e.steer);
+        joined = undefined;
         if (openTangent !== undefined) tangentTurns.get(openTangent)?.push(e.turn);
         openTurn = e.turn;
         lastAskSeq = e.seq;
@@ -871,6 +911,7 @@ export function fold(written: readonly LogLine[]): Session {
       case 'request':
         generations.set(e.seq, { request: e, deltas: [], frames: [] });
         if (e.lane === 'trunk') {
+          joined = undefined;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -1041,7 +1082,8 @@ export function fold(written: readonly LogLine[]): Session {
         recalls.set(e.turn, e);
         break;
       case 'notice':
-        notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
+        if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
+        else notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
         break;
       // A background job's end (#614): onto the call that started it; what it said reaches the model as the next ask's
       // notice.
@@ -1295,6 +1337,21 @@ export function fold(written: readonly LogLine[]): Session {
       };
       switch (slot.kind) {
         case 'user': {
+          const said = slot.steer !== undefined ? steers.get(slot.steer) : undefined;
+          if (said)
+            return brand<UserNode>({
+              kind: 'user',
+              id: id(said.seq),
+              turn: slot.turn,
+              text: said.text,
+              logged: { seq: said.seq, text: said.text },
+              endedAt: said.t,
+              steered: true,
+              ...(outOf(slot.turn) ? { outOfContext: outOf(slot.turn)! } : {}),
+              ...(said.files && said.files.length > 0 ? { files: said.files } : {}),
+              ...(joinedNotices.has(said.seq) ? { noticed: joinedNotices.get(said.seq)!.join('\n\n') } : {}),
+              ...provenance(said),
+            });
           const ask = asks.get(slot.turn)!;
           const firstSeq = firstRequestOfTurn.get(slot.turn);
           const first = firstSeq !== undefined ? generations.get(firstSeq) : undefined;
@@ -1550,6 +1607,8 @@ export function fold(written: readonly LogLine[]): Session {
     state,
     ...(lastSettled !== undefined ? { lastSettled } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
+    waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
+    returned,
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',

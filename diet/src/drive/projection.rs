@@ -842,6 +842,20 @@ pub fn riding(
     {
         return Err(format!("turn {turn}'s step: {why}"));
     }
+    // The request the recording sent after the refill: the turn's next on
+    // the trunk, before the turn settled. What the operator said joins the
+    // turn between the two (v52), and rides with it.
+    let (sent_at, _, next_at) = ride_requests(lines, at);
+    let joins = |i: usize| {
+        sent_at.is_some_and(|sent| i < sent)
+            && matches!(
+                lines[i].event,
+                Line::Steer { .. } | Line::Steered { .. } | Line::Notice { .. }
+            )
+    };
+    for i in (at + 1..sent_at.unwrap_or(at + 1)).filter(|i| joins(*i)) {
+        walk.line(&lines[i])?;
+    }
     let (messages, _) = walk.request_messages(turn);
     let at_trunk = walk.trunk.clone();
     let rode = messages[at_trunk.len()..].to_vec();
@@ -881,9 +895,6 @@ pub fn riding(
         messages.extend(carried.iter().cloned());
         messages
     };
-    // The request the recording sent after the refill: the turn's next on
-    // the trunk, before the turn settled.
-    let (sent_at, _, next_at) = ride_requests(lines, at);
     let head_at = |i: usize| match &lines[i].event {
         Line::Request {
             head_sha256: Some(head),
@@ -942,8 +953,8 @@ pub fn riding(
     // request's head covers it, when one was sent before another refill or
     // tangent and still carries what rode as it rode.
     let next = next_at.and_then(head_at);
-    for line in &lines[at + 1..next_at.unwrap_or(at + 1)] {
-        walk.line(line)?;
+    for i in (at + 1..next_at.unwrap_or(at + 1)).filter(|i| !joins(*i)) {
+        walk.line(&lines[i])?;
     }
     if let Some((request, of_turn, logged)) = next {
         let (messages, unrebuilt) = walk.request_messages(of_turn);
@@ -973,10 +984,20 @@ fn kept_messages(dir: &std::path::Path, sha256: &str) -> Option<Vec<Message>> {
     crate::client::shape::messages_of_json(std::str::from_utf8(&bytes).ok()?).ok()
 }
 
-/// Steps that rode into a resumed turn (#1151's re-review), from their
-/// messages: each assistant message, its calls, and the result shown each.
-fn ridden_steps(messages: &[Message]) -> Vec<Step> {
-    messages
+/// What rode into a resumed turn after its ask (#1151's re-review), from the
+/// messages: what joined the turn before its first step (v52), then the
+/// steps, each an assistant message, its calls, the result shown each, and
+/// what joined the turn after them.
+fn ridden_steps(messages: &[Message]) -> (Vec<Message>, Vec<Step>) {
+    let joined = |from: usize| -> Vec<Message> {
+        messages[from..]
+            .iter()
+            .take_while(|message| message.role != Role::Assistant)
+            .filter(|message| message.role == Role::User)
+            .cloned()
+            .collect()
+    };
+    let steps = messages
         .iter()
         .enumerate()
         .filter(|(_, message)| message.role == Role::Assistant)
@@ -995,9 +1016,11 @@ fn ridden_steps(messages: &[Message]) -> Vec<Step> {
                     (call.clone(), shown)
                 })
                 .collect(),
+            after: joined(at + 1),
             unrebuilt: None,
         })
-        .collect()
+        .collect();
+    (joined(0), steps)
 }
 
 /// The walk over a log's lines after its first.
@@ -1069,6 +1092,15 @@ struct Walk<'a> {
     /// Each turn's tool steps so far, in order: what the session sent after
     /// the ask, and what it put back on the trunk.
     steps: BTreeMap<u32, Vec<Step>>,
+    /// What the operator said while a turn ran (v52), by its `steer` line:
+    /// its words and the files attached to it.
+    said_meanwhile: BTreeMap<u64, (String, Option<Vec<log::RecordedFile>>)>,
+    /// What joined each turn after its ask and before its first step (v52),
+    /// and why an attachment among it could not be read back.
+    joined_the_ask: BTreeMap<u32, (Vec<Message>, Option<String>)>,
+    /// The turn whose latest message is one that joined it (v52): the notes
+    /// after it ride in that message, and not in the ask's.
+    joined: Option<u32>,
     /// The steps that rode into a resumed turn from the log this one was
     /// carried from (v50, #1151), by turn, as many as no refill has
     /// compacted yet: this log holds none of them.
@@ -1121,6 +1153,9 @@ struct Step {
     /// Its calls, in order, each with the result message it was shown, when
     /// it was shown anything: `read`'s images on it, read back (#557).
     calls: Vec<(ToolCall, Option<Message>)>,
+    /// What the operator said while it ran, which joined the turn after its
+    /// results (v52).
+    after: Vec<Message>,
     /// Why a result's image could not be read back, from the first that
     /// could not: every head that carries the step names it (#557).
     unrebuilt: Option<String>,
@@ -1128,12 +1163,14 @@ struct Step {
 
 impl Step {
     /// The messages the session sent after this step: the assistant's call
-    /// message, then a result for each call that was shown one.
+    /// message, then a result for each call that was shown one, then what
+    /// joined the turn after them.
     fn messages(&self) -> Vec<Message> {
         let mut said = self.said.clone();
         said.tool_calls = self.calls.iter().map(|(call, _)| call.clone()).collect();
         let mut messages = vec![said];
         messages.extend(self.calls.iter().filter_map(|(_, shown)| shown.clone()));
+        messages.extend(self.after.iter().cloned());
         messages
     }
 }
@@ -1321,6 +1358,9 @@ impl<'a> Walk<'a> {
             stepped,
             cancelled_text: BTreeMap::new(),
             steps: BTreeMap::new(),
+            said_meanwhile: BTreeMap::new(),
+            joined_the_ask: BTreeMap::new(),
+            joined: None,
             ridden: BTreeMap::new(),
             compacted: BTreeMap::new(),
             trunk_unrebuilt: None,
@@ -1501,7 +1541,9 @@ impl<'a> Walk<'a> {
                         .and_then(|dir| kept_messages(dir, &resumed.steps_sha256))
                     {
                         Some(messages) => {
-                            self.steps.insert(*turn, ridden_steps(&messages));
+                            let (joined, steps) = ridden_steps(&messages);
+                            self.joined_the_ask.insert(*turn, (joined, None));
+                            self.steps.insert(*turn, steps);
                         }
                         None => {
                             self.ridden.insert(*turn, resumed.turn_steps_kept);
@@ -1509,7 +1551,19 @@ impl<'a> Walk<'a> {
                     }
                 }
                 self.asks.insert(*turn, text.clone());
+                self.joined = None;
                 self.ask(line.seq, *turn, files.as_ref());
+            }
+            // What the operator said while a turn ran (v52): no row of its
+            // own; the trunk it rebuilds the next heads from carries it.
+            Line::Steer { text, files, .. } => {
+                self.said_meanwhile
+                    .insert(line.seq, (text.clone(), files.clone()));
+                self.no_row(line);
+            }
+            Line::Steered { turn, steer } => {
+                self.steered(*turn, *steer);
+                self.no_row(line);
             }
             Line::Request {
                 turn,
@@ -1592,9 +1646,7 @@ impl<'a> Walk<'a> {
             | Line::Reminded { turn, text }
             | Line::Notice { turn, text }
             // A phase's ground rules (v8, #787), entered with no meditation.
-            | Line::PhaseNoted { turn, text } => {
-                self.notes.entry(*turn).or_default().push(text.clone());
-            }
+            | Line::PhaseNoted { turn, text } => self.noted(*turn, text),
             // Facts the record has no row for at all, named once per kind.
             Line::IdleGap { .. }
             | Line::Refused { .. }
@@ -1614,6 +1666,8 @@ impl<'a> Walk<'a> {
             // The operator's fork queued while a turn ran (audit 7): no row;
             // the fork that fires has its own.
             | Line::ForkQueued { .. }
+            // What they said while one ran and the conversation never took.
+            | Line::SteerReturned { .. }
             | Line::Capture { .. }
             // The operator's ruling on a phase proposal (#124): a meditation it
             // declares has its own row.
@@ -2094,6 +2148,7 @@ impl<'a> Walk<'a> {
             head_sha256: Some(head_sha256.to_owned()),
         });
         if lane == Lane::Trunk {
+            self.joined = None;
             self.turn_of.insert(seq, turn);
             self.head_change(seq, turn, head_sha256);
         } else if lane == Lane::Warm {
@@ -2131,6 +2186,7 @@ impl<'a> Walk<'a> {
             .map(|why| format!("turn {turn}'s attachment: {why}"))
             .or_else(|| self.tools.as_ref().err().cloned())
             .or_else(|| self.trunk_unrebuilt.clone())
+            .or_else(|| self.joined_the_ask.get(&turn)?.1.clone())
             .or_else(|| {
                 self.steps
                     .get(&turn)
@@ -2140,10 +2196,56 @@ impl<'a> Walk<'a> {
             });
         let asked = asked.unwrap_or_else(|_| Message::new(Role::User, String::new()));
         messages.extend(self.with_notes(asked, notes));
+        if let Some((joined, _)) = self.joined_the_ask.get(&turn) {
+            messages.extend(joined.iter().cloned());
+        }
         for step in self.steps.get(&turn).into_iter().flatten() {
             messages.extend(step.messages());
         }
         (messages, unrebuilt)
+    }
+
+    /// What the operator said at the `steer` line `steer`, joined to turn
+    /// `turn` as the session joins it (v52): after its last step's results,
+    /// or after its ask when it has taken none.
+    fn steered(&mut self, turn: u32, steer: u64) {
+        let (text, files) = self.said_meanwhile.remove(&steer).unwrap_or_default();
+        let read = self.attached(&text, files.as_ref());
+        let why = read.as_ref().err().cloned();
+        let mut message = read.unwrap_or_else(|_| Message::new(Role::User, text));
+        message.steered = true;
+        let last = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut());
+        let (joined, unrebuilt) = if let Some(step) = last {
+            (&mut step.after, &mut step.unrebuilt)
+        } else {
+            let (joined, unrebuilt) = self.joined_the_ask.entry(turn).or_default();
+            (joined, unrebuilt)
+        };
+        joined.push(message);
+        if unrebuilt.is_none() {
+            *unrebuilt = why.map(|why| format!("a message sent while it ran: {why}"));
+        }
+        self.joined = Some(turn);
+    }
+
+    /// A note of the harness's in turn `turn`: in the message that joined it
+    /// last (v52), or in its ask.
+    fn noted(&mut self, turn: u32, text: &str) {
+        let joined = if self.joined == Some(turn) {
+            match self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
+                Some(step) => step.after.last_mut(),
+                None => self
+                    .joined_the_ask
+                    .get_mut(&turn)
+                    .and_then(|(joined, _)| joined.last_mut()),
+            }
+        } else {
+            None
+        };
+        match joined {
+            Some(message) => message.notes.push(text.to_owned()),
+            None => self.notes.entry(turn).or_default().push(text.to_owned()),
+        }
     }
 
     fn head_change(&mut self, seq: u64, turn: u32, logged: &str) {
@@ -2370,11 +2472,21 @@ impl<'a> Walk<'a> {
     /// and each attached file read back from the recording and attached
     /// through [`crate::client::attach`], in the line's order (#372).
     fn user_message(&self, turn: u32) -> Result<Message, String> {
-        let mut message = Message::new(
-            Role::User,
-            self.asks.get(&turn).cloned().unwrap_or_default(),
-        );
-        let Some(files) = self.ask_files.get(&turn) else {
+        self.attached(
+            self.asks.get(&turn).map_or("", String::as_str),
+            self.ask_files.get(&turn),
+        )
+    }
+
+    /// A user message of `text`, with each of `files` read back from the
+    /// recording and attached to it.
+    fn attached(
+        &self,
+        text: &str,
+        files: Option<&Vec<log::RecordedFile>>,
+    ) -> Result<Message, String> {
+        let mut message = Message::new(Role::User, text);
+        let Some(files) = files else {
             return Ok(message);
         };
         let Some(recording) = &self.recording else {
@@ -2405,6 +2517,7 @@ impl<'a> Walk<'a> {
                 request: to_request,
                 said,
                 calls: Vec::new(),
+                after: Vec::new(),
                 unrebuilt: None,
             });
             return;
@@ -2431,6 +2544,13 @@ impl<'a> Walk<'a> {
         let notes = self.notes.get(&turn).cloned().unwrap_or_default();
         let opening = self.with_notes(asked, notes);
         self.trunk.extend(opening);
+        if let Some((joined, unrebuilt)) = self.joined_the_ask.remove(&turn) {
+            if let Some(why) = unrebuilt {
+                self.trunk_unrebuilt
+                    .get_or_insert_with(|| format!("the trunk carries turn {turn}'s {why}"));
+            }
+            self.trunk.extend(joined);
+        }
         // The steps a split compacted from its requests first: the session's
         // exchange kept them (#884), and counts of steps count them.
         let compacted = self.compacted.remove(&turn).unwrap_or_default();
@@ -2895,6 +3015,7 @@ mod tests {
                 files: None,
                 task: None,
                 resumed: None,
+                steer: None,
             },
             Line::Settlement {
                 from: State::Awaiting,
@@ -3309,6 +3430,7 @@ mod tests {
                     files: None,
                     task: None,
                     resumed: None,
+                    steer: None,
                 },
                 Line::Settlement {
                     from: State::Awaiting,

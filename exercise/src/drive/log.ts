@@ -357,6 +357,12 @@ export type WrapAccepted = V0.WrapAcceptedLine;
 export type OperatorNote = V0.OperatorNoteLine;
 /** The operator's fork posted while a turn runs, queued for its next step (v48, audit 7): until its `fork` names it. */
 export type ForkQueued = V0.ForkQueuedLine;
+/** What the operator said while a turn ran, held until a later line says what became of it (v52). */
+export type Steer = V0.SteerLine;
+/** It joined the turn, and the next trunk request carries it (v52). */
+export type Steered = V0.SteeredLine;
+/** It came back unsent: taken back, or its turn was cancelled or failed (v52). */
+export type SteerReturned = V0.SteerReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -409,6 +415,9 @@ export type LogLine =
   | WrapAccepted
   | OperatorNote
   | ForkQueued
+  | Steer
+  | Steered
+  | SteerReturned
   | Correction
   | RequestRetried
   | Grade

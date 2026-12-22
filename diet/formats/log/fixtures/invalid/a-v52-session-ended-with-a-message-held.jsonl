@@ -1,0 +1,10 @@
+{"compaction_persists":true,"fork_delivery":"meditation","head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tool_output":"capped","tool_output_max_bytes":51200,"tool_output_max_lines":2000,"tools":["bash"],"version":52}
+{"kind":"ask","seq":1,"t":5,"text":"Start the dev server.","turn":1}
+{"from":"awaiting","kind":"settlement","seq":2,"t":10,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":3,"t":15,"turn":1}
+{"kind":"steer","seq":4,"t":20,"text":"Use pnpm.","turn":1}
+{"kind":"delta","request":3,"seq":5,"t":25,"text":"Started."}
+{"finish_reason":"stop","kind":"response","seq":6,"t":30,"text":"Started.","to_request":3}
+{"kind":"turn.settled","reason":"final","seq":7,"t":35,"turn":1}
+{"from":"turn","kind":"settlement","seq":8,"t":40,"to":"awaiting"}
+{"from":"awaiting","kind":"settlement","seq":9,"t":45,"to":"ended"}

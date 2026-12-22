@@ -278,6 +278,8 @@ Beside it the command writes:
   - a refused command that is not an ask;
   - a flag, edit or retire whose entry's text does not pick it alone;
   - a keep from an ask;
+  - a pin;
+  - a message sent while a turn ran (`steer`);
   - a wrap that keeps nothing;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;
