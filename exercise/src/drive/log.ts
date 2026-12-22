@@ -366,6 +366,8 @@ export type Steer = V0.SteerLine;
 export type Steered = V0.SteeredLine;
 /** It came back unsent: taken back, or its turn was cancelled or failed (v53). */
 export type SteerReturned = V0.SteerReturnedLine;
+/** It was said in the session this one goes on from, whose conversation does not hold it (v54). */
+export type AskReturned = V0.AskReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -421,6 +423,7 @@ export type LogLine =
   | Steer
   | Steered
   | SteerReturned
+  | AskReturned
   | Correction
   | RequestRetried
   | Grade

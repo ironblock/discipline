@@ -75,7 +75,8 @@ export function receiptOf(lines: readonly LogLine[]): Omit<Receipt, 'liveEntries
   return {
     asks: asks.length,
     sideCalls: forks.length,
-    patches: of('patch').length,
+    // An entry that came along with the conversation (log v54) is no patch of this session's.
+    patches: of('patch').filter((e) => e.carried !== true).length,
     mimicry: [...settled.values()].filter((s) => s.outcome === 'mimicry').length,
     idleBeforeRefill,
     sideCallMs: sideCalls.reduce((sum, [a, b]) => sum + (b - a), 0),

@@ -439,6 +439,15 @@ pub enum Event {
         carried_from: Option<log::CarriedFrom>,
         /// The carried files under the run's sealed paths (#948).
         carried_source: Option<Vec<String>>,
+        /// The directory the session's commands run in, as the model is told
+        /// it, when it runs any.
+        cwd: Option<String>,
+        /// The session whose end this one goes on from, and what was kept of
+        /// it.
+        resumed_from: Option<Box<log::ResumedFrom>>,
+        /// The worktree's files as they stood when the conversation began,
+        /// kept in the recording by this sha256 ([`super::carry::digests`]).
+        worktree_start_sha256: Option<String>,
     },
     /// An ask was accepted, and a turn begins on it.
     Asked {
@@ -999,6 +1008,8 @@ pub enum Event {
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
+        /// Whether the entry came with the session this one goes on from.
+        carried: bool,
     },
     /// A self-capture call and what it came to (#609).
     /// The operator's ruling on the model's pending phase proposal (#124).
@@ -1127,6 +1138,15 @@ pub enum Event {
     ForkQueued {
         /// The question the fork will ask.
         question: String,
+    },
+    /// Something the operator said in the session this one goes on from,
+    /// which the conversation does not hold: the surface puts it back in the
+    /// box.
+    AskReturned {
+        /// What they said.
+        text: String,
+        /// The files they attached to it, by reference.
+        files: Vec<log::RecordedFile>,
     },
     /// The operator's message taken while a turn runs, held until a
     /// [`Event::Steered`], an [`Event::Asked`] or an
@@ -2732,10 +2752,12 @@ struct State {
     /// until the turn is resumed.
     riding_prompt: Option<u64>,
     riding_steps: u64,
-    /// The carried trunk as this session was started from it (#1151's
-    /// re-review), until a recording keeps it: what a reader of this log
-    /// rebuilds its heads from.
-    carried_json: Option<String>,
+    /// What this session was started with that no line of its log holds, each
+    /// with its media type, until a recording keeps it: the worktree's files
+    /// as they stood, and the trunk and working memory it was carried with
+    /// (#1151's re-review), which a reader of this log rebuilds its heads
+    /// from.
+    kept_at_start: Vec<(Vec<u8>, String)>,
     /// The refills that replaced the trunk (#1151's re-review): what the
     /// stop counts, where a refill that changed nothing is none.
     changed_refills: u64,
@@ -3045,7 +3067,7 @@ impl State {
             riding_files: Vec::new(),
             riding_prompt: None,
             riding_steps: 0,
-            carried_json: None,
+            kept_at_start: Vec::new(),
             changed_refills: 0,
             resuming: None,
             carried_calls: Vec::new(),
@@ -3391,6 +3413,18 @@ impl State {
             });
         }
         notes
+    }
+
+    /// The worktree's files as they stood when the conversation began, by
+    /// path to digest, for the recording to keep, and the sha256 of that:
+    /// what a refill's changed-files line counts from (N5), for a session
+    /// that goes on from this one's end. `None` where nothing is recorded.
+    fn keep_worktree_start(&mut self) -> Option<String> {
+        self.recording.as_ref()?;
+        let text = serde_json::to_string(self.worktree_at_start.as_ref()?).ok()?;
+        let sha256 = crate::digest::sha256_hex(text.as_bytes());
+        self.kept_at_start.push(kept_json(text));
+        Some(sha256)
     }
 
     fn deliver(&mut self, turn: u32) -> Option<Message> {
@@ -3953,6 +3987,7 @@ impl<S: Streaming + 'static> Session<S> {
         // so they ride as a note on the first ask.
         let phase_document = state.phase_document();
         state.phase_note_due = state.phase_note();
+        let worktree_start_sha256 = state.keep_worktree_start();
         state.push(Event::Started {
             opened,
             model: template.model.clone(),
@@ -3989,6 +4024,11 @@ impl<S: Streaming + 'static> Session<S> {
             answer_tools_sha256: None,
             carried_from: None,
             carried_source: None,
+            cwd: tools
+                .as_ref()
+                .map(|tools| tools.shown_roots.text(&tools.cwd)),
+            resumed_from: None,
+            worktree_start_sha256,
         });
         Self::sharing(Shared {
             transport,
@@ -4041,10 +4081,12 @@ impl<S: Streaming + 'static> Session<S> {
         if state.recording.is_none() {
             state.recording = Some(dir);
         }
-        // The trunk a carried session started from (#1151's re-review), by
-        // its digest beside the log, as the first session kept it.
-        if let (Some(json), Some(dir)) = (state.carried_json.take(), state.recording.clone()) {
-            let _ = super::attach::kept_whole(&dir, json.as_bytes(), "application/json");
+        // What the session was started with, by its digest beside the log, as
+        // the first session kept it (#1151's re-review).
+        if let Some(dir) = state.recording.clone() {
+            for (bytes, media_type) in std::mem::take(&mut state.kept_at_start) {
+                let _ = super::attach::kept_whole(&dir, &bytes, &media_type);
+            }
         }
     }
 
@@ -4106,7 +4148,16 @@ impl<S: Streaming + 'static> Session<S> {
             state.riding_files = carry.riding_files;
             state.riding_prompt = carry.riding_prompt;
             state.riding_steps = carry.riding_steps;
-            state.carried_json = Some(crate::client::shape::messages_json(&state.trunk));
+            let trunk = crate::client::shape::messages_json(&state.trunk);
+            state.kept_at_start.push(kept_json(trunk));
+            // Its working memory too, which a session that goes on from this
+            // one's end starts from.
+            if let Some(object) = &carry.object {
+                let object = object.clone().into_bytes();
+                state
+                    .kept_at_start
+                    .push((object, "application/x-ndjson".to_owned()));
+            }
             state.carried_calls = carry.calls;
             // The phase the carried session was in (#1071), when the graph
             // has it: its rules ride in the carried refill, so no note is due
@@ -6508,9 +6559,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
             answer_tools_sha256,
             carried_from,
             carried_source,
+            cwd,
+            resumed_from,
+            worktree_start_sha256,
         } => log::Event::SessionStart {
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
+            cwd: cwd.clone(),
+            resumed_from: resumed_from.clone(),
+            worktree_start_sha256: worktree_start_sha256.clone(),
             run: run.clone(),
             rehearsing_as: rehearsing_as.clone(),
             head_nonce: head_nonce.clone(),
@@ -6996,6 +7053,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             tangent,
             reason,
             refuted,
+            carried,
         } => log::Event::Patch {
             fork: *fork,
             lane: lane.clone(),
@@ -7005,6 +7063,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             tangent: tangent.clone(),
             reason: reason.clone(),
             refuted: refuted.clone(),
+            carried: carried.then_some(true),
         },
         Event::PhaseRuled {
             call,
@@ -7126,6 +7185,10 @@ pub fn line_of(logged: &Logged) -> log::Line {
             steer: *steer,
         },
         Event::SteerReturned { steer } => log::Event::SteerReturned { steer: *steer },
+        Event::AskReturned { text, files } => log::Event::AskReturned {
+            text: text.clone(),
+            files: (!files.is_empty()).then(|| files.clone()),
+        },
         Event::WrapAccepted { call, from, entry } => log::Event::WrapAccepted {
             call: *call,
             from: *from,
@@ -14702,6 +14765,11 @@ pub fn cwd_named(line: &str) -> Option<&str> {
         .filter(|cwd| !cwd.is_empty())
 }
 
+/// `text`, a JSON document, as a recording keeps it.
+fn kept_json(text: String) -> (Vec<u8>, String) {
+    (text.into_bytes(), "application/json".to_owned())
+}
+
 /// Whether two lines naming a working directory, as [`start_cwd_note`]
 /// words them, name one directory (#1157): word for word, or, where both
 /// resolve -- a `~` path under this machine's home, a symlinked parent --
@@ -18102,6 +18170,7 @@ fn patched(fork: Option<u64>, patch: &Patch, object: &WorkingObject) -> Event {
             }),
             _ => None,
         },
+        carried: false,
     }
 }
 
@@ -21155,6 +21224,9 @@ pub(in crate::drive) mod tests {
                 answer_tools_sha256: None,
                 carried_from: None,
                 carried_source: None,
+                cwd: None,
+                resumed_from: None,
+                worktree_start_sha256: None,
                 bash_timeout_ms: None,
                 shown_roots: None,
                 opened: 1_790_000_000_000,
@@ -21412,6 +21484,7 @@ pub(in crate::drive) mod tests {
                 tangent: Some("t/1".to_owned()),
                 reason: None,
                 refuted: None,
+                carried: false,
             },
             Event::Meditated {
                 asks: None,
@@ -21700,6 +21773,11 @@ pub(in crate::drive) mod tests {
             text: "use pnpm".to_owned(),
         });
         events.push(Event::SteerReturned { steer: 91 });
+        // What the session this one goes on from gave back.
+        events.push(Event::AskReturned {
+            text: "build it".to_owned(),
+            files: Vec::new(),
+        });
         let mut kinds = std::collections::BTreeSet::new();
         for event in &events {
             kinds.insert(match event {
@@ -21762,9 +21840,10 @@ pub(in crate::drive) mod tests {
                 Event::Steer { .. } => 58,
                 Event::Steered { .. } => 59,
                 Event::SteerReturned { .. } => 60,
+                Event::AskReturned { .. } => 61,
             });
         }
-        assert_eq!(kinds.len(), 59, "a variant has no sample");
+        assert_eq!(kinds.len(), 60, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -21846,6 +21925,9 @@ pub(in crate::drive) mod tests {
                 answer_tools_sha256: None,
                 carried_from: None,
                 carried_source: None,
+                cwd: None,
+                resumed_from: None,
+                worktree_start_sha256: None,
             },
             log::Event::Ask {
                 turn: 1,
@@ -22085,6 +22167,7 @@ pub(in crate::drive) mod tests {
                 tangent: Some("t/1".to_owned()),
                 reason: None,
                 refuted: None,
+                carried: None,
             },
             log::Event::Meditation {
                 asks: None,
@@ -22370,6 +22453,10 @@ pub(in crate::drive) mod tests {
         });
         lines.push(log::Event::Steered { turn: 2, steer: 90 });
         lines.push(log::Event::SteerReturned { steer: 91 });
+        lines.push(log::Event::AskReturned {
+            text: "build it".to_owned(),
+            files: None,
+        });
         lines
     }
 
@@ -28621,6 +28708,7 @@ pub(in crate::drive) mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: false,
         };
         for op in [
             log::PatchOp::Park,

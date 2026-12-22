@@ -570,6 +570,7 @@ pub fn project_in(
                 run,
                 rehearsing_as,
                 carried_from,
+                resumed_from,
                 ..
             },
         ..
@@ -607,6 +608,12 @@ pub fn project_in(
         // The rung a rehearsal ran under the declarations of (#926).
         rehearsing_as: rehearsing_as.clone(),
         carried_from: carried_from.clone(),
+        resumed_from: resumed_from.as_ref().map(|from| {
+            Box::new(record::ResumedFrom {
+                log_sha256: from.log_sha256.clone(),
+                turns: from.turns,
+            })
+        }),
     }];
     events.extend(walk.events);
     Ok(Projection {
@@ -643,6 +650,7 @@ fn walk_of<'a>(
                 compaction_persists,
                 phase_document,
                 carried_from,
+                resumed_from,
                 ..
             },
         ..
@@ -688,6 +696,27 @@ fn walk_of<'a>(
             .find_map(|sha256| kept_messages(dir, &sha256))
         {
             walk.trunk = trunk;
+        }
+    }
+    // The conversation that a session goes on with from another's end (v54),
+    // kept the same way, and what its start says of it.
+    if let (Some(from), Some(dir)) = (resumed_from, recording) {
+        match kept_messages(dir, &from.trunk_sha256) {
+            Some(trunk) => {
+                walk.refilled = from.refilled;
+                walk.tangent_trunk = from.tangent.as_ref().map(|(_, messages)| {
+                    let messages = usize::try_from(*messages).unwrap_or(usize::MAX);
+                    trunk[..messages.min(trunk.len())].to_vec()
+                });
+                walk.trunk = trunk;
+            }
+            None => {
+                walk.trunk_unrebuilt = Some(format!(
+                    "the conversation that the session started from, files/{}, is not kept \
+                     beside the log",
+                    from.trunk_sha256
+                ));
+            }
         }
     }
     // The phase it opened in (#787), which the start row names.
@@ -1686,8 +1715,10 @@ impl<'a> Walk<'a> {
             // The operator's fork queued while a turn ran (audit 7): no row;
             // the fork that fires has its own.
             | Line::ForkQueued { .. }
-            // What they said while one ran and the conversation never took.
+            // What they said while one ran and the conversation never took,
+            // and what the session it goes on from gave back.
             | Line::SteerReturned { .. }
+            | Line::AskReturned { .. }
             | Line::Capture { .. }
             // The operator's ruling on a phase proposal (#124): a meditation it
             // declares has its own row.
@@ -2989,6 +3020,9 @@ mod tests {
             answer_tools_sha256: None,
             carried_from: None,
             carried_source: None,
+            cwd: None,
+            resumed_from: None,
+            worktree_start_sha256: None,
         }
     }
 
@@ -3026,6 +3060,7 @@ mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: None,
         });
         let projection = project(&numbered(events), &regime(), None).expect("projected");
         let kinds: Vec<&str> = projection
@@ -4229,6 +4264,7 @@ mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: None,
         };
         let mut events = vec![start()];
         events.extend(answered(1, 3, Some(warm()), None));
