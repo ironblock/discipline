@@ -10568,19 +10568,30 @@ fn window_line(template: &RequestShape, interview: Option<&Interview>) -> Option
     })
 }
 
-/// Each budget for what rides a refill under a running turn is held to one
-/// part in this many of the window's line ([`riding_budgets`]).
-const RIDING_SHARE: u64 = 7;
+/// The tokens of the window's line that a turn has before anything rides a
+/// refill by a budget ([`riding_budgets`]): for its head, its ask, its last
+/// step, and the work it does before the next refill.
+const LINE_TO_WORK_IN: u64 = 30_000;
+
+/// Each of those budgets is held to one part in this many of what the line
+/// has above that.
+const RIDING_SHARE: u64 = 5;
+
+/// What such a budget is never held below: little on any window, and a small
+/// tail that a regimen chose for a small one stays as it is.
+const RIDING_LEAST: u64 = 500;
 
 /// The budgets a refill under a running turn keeps by, in estimated tokens:
 /// the regimen's `meditation_tail_tokens`, for the whole turns before the
 /// running one and for that turn's last steps, and its
-/// `meditation_collapsed_tokens`. Each is held to a seventh of the window's
-/// line ([`window_line`]). So at most three sevenths of it ride beside the
-/// turn's ask and its last step, and the turn has room to work in before the
-/// next refill. With no window known, each is as declared.
+/// `meditation_collapsed_tokens`. Each is held to a fifth of what the
+/// window's line ([`window_line`]) has above [`LINE_TO_WORK_IN`], so that the
+/// turn has room to work in before the next refill, and never below
+/// [`RIDING_LEAST`]. With no window known, each is as declared.
 fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) {
-    let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| line / RIDING_SHARE);
+    let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| {
+        (line.saturating_sub(LINE_TO_WORK_IN) / RIDING_SHARE).max(RIDING_LEAST)
+    });
     let declared = &interview.meditations;
     (
         declared.tail_tokens.min(most),
@@ -35232,12 +35243,13 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// Each budget for what rides under a turn is held to a seventh of the
-    /// window's line. At 131,072 tokens that leaves 15,000 as it is, with no
-    /// row kept and with twelve at full length, and it is less on a smaller
-    /// window. With no window known each budget is as declared.
+    /// Each budget for what rides under a turn is held to a fifth of what the
+    /// window's line has above 30,000 tokens. At 131,072 tokens that leaves
+    /// 15,000 as it is, with no row kept and with twelve at full length. It
+    /// is less on a smaller window, and never under 500, so a small tail
+    /// stays as declared. With no window known each budget is.
     #[test]
-    fn what_rides_under_a_turn_is_held_to_a_seventh_of_the_windows_line() {
+    fn what_rides_under_a_turn_is_held_to_a_fifth_of_the_line_above_30_000() {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
         interview.meditations.tail_tokens = 15_000;
@@ -35248,10 +35260,13 @@ pub(in crate::drive) mod tests {
             shape.limits.context_window = window;
             riding_budgets(&shape, interview)
         };
-        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_665));
-        assert_eq!(budgets(Some(65_536), &interview), (6_303, 6_303));
-        assert_eq!(budgets(Some(32_768), &interview), (2_777, 2_777));
+        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_932));
+        assert_eq!(budgets(Some(65_536), &interview), (2_824, 2_824));
+        assert_eq!(budgets(Some(32_768), &interview), (500, 500));
         assert_eq!(budgets(None, &interview), (15_000, 20_000));
+        interview.meditations.tail_tokens = 400;
+        assert_eq!(budgets(Some(32_768), &interview), (400, 500));
+        interview.meditations.tail_tokens = 15_000;
         for n in 1..=12 {
             interview
                 .object
@@ -35268,7 +35283,7 @@ pub(in crate::drive) mod tests {
                 })
                 .expect("a row");
         }
-        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_002));
+        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_003));
     }
 
     /// A model at work, behind a server that measures each prompt at its
@@ -35318,30 +35333,29 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// What rides a refill under a turn leaves the turn room to work, on a
-    /// small window too. Here two budgets of 15,000 meet a window of 32,768,
-    /// whose line is 19,440: each is held to 2,777. The turn takes nine
-    /// steps between one refill and the next. Unheld, the two would fill the
-    /// context to its line, and from the first refill on the turn would
-    /// refill, and ask its interview, at every step. The turn before it is
-    /// over the held tail and is not kept. The meditation line names the tail
-    /// as held, so every head rebuilds.
-    #[test]
-    fn a_small_windows_turn_takes_many_steps_between_its_refills() {
-        let (tree, dir) = (scratch("small-window"), scratch("small-window-recording"));
+    /// A turn of `steps` steps of about 1,800 tokens as [`Working`] takes
+    /// them, over a `window`, both budgets at `budget` and the interview on:
+    /// how many steps came between one refill and the next, and what each
+    /// refill kept by and kept.
+    fn working_over(
+        window: u64,
+        budget: u64,
+        steps: usize,
+    ) -> (Vec<usize>, Vec<(u64, log::TurnSteps)>) {
+        let name = format!("working-{window}-{budget}");
+        let (tree, dir) = (scratch(&name), scratch(&format!("{name}-recording")));
         let log_text = format!("{:<99}\n", "a line of the log").repeat(40);
         std::fs::write(tree.join("log.txt"), log_text).expect("written");
         let (mut shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
-        shape.limits.context_window = Some(32_768);
+        shape.limits.context_window = Some(window);
         shape.limits.max_output_tokens = 8_192;
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
-        interview.meditations.tail_tokens = 15_000;
-        interview.meditations.collapsed_tokens = 15_000;
-        assert_eq!(window_line(&shape, Some(&interview)), Some(19_440));
+        interview.meditations.tail_tokens = budget;
+        interview.meditations.collapsed_tokens = budget;
         let session = Session::open_with(
             Working {
-                steps: 30,
+                steps,
                 taken: Mutex::new(0),
             },
             shape,
@@ -35357,8 +35371,7 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "the long turn", two_settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
         let refills = mid_turn_refills(&log);
-        assert_eq!(refills.len(), 3, "{:?}", turn_steps(&log));
-        let steps_between: Vec<usize> = refills
+        let between = refills
             .windows(2)
             .map(|two| {
                 log[two[0]..two[1]]
@@ -35367,23 +35380,57 @@ pub(in crate::drive) mod tests {
                     .count()
             })
             .collect();
-        assert_eq!(steps_between, [9, 9], "{:?}", turn_steps(&log));
-        for at in refills {
-            let Event::Meditated {
-                tail_tokens,
-                carried_turns,
-                turn_steps: Some(steps),
-                ..
-            } = &log[at].event
-            else {
-                unreachable!("a refill that split the turn")
-            };
-            assert_eq!((*tail_tokens, *carried_turns), (2_777, 0));
-            assert_eq!((steps.kept, steps.collapsed), (4, 3));
-        }
+        let kept = refills
+            .iter()
+            .filter_map(|at| match &log[*at].event {
+                Event::Meditated {
+                    tail_tokens,
+                    carried_turns: 0,
+                    turn_steps: Some(steps),
+                    ..
+                } => Some((*tail_tokens, *steps)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(unrebuilt_heads(&log, &dir), Vec::<u64>::new());
         reads_whole(&session);
         tidy(&[&tree, &dir]);
+        (between, kept)
+    }
+
+    /// What rides a refill under a turn leaves the turn room to work. Two
+    /// budgets of 15,000 meet a window of 32,768 tokens, whose line is
+    /// 19,440: both are held to 500, and the turn takes as many steps between
+    /// its refills as with the keys off. Unheld, they would fill the context
+    /// to its line, and from the first refill on the turn would refill, and
+    /// ask its interview, at every step.
+    #[test]
+    fn a_small_windows_turn_refills_no_more_often_for_the_keys() {
+        let (without, _) = working_over(32_768, 0, 35);
+        assert_eq!(without, [10, 10]);
+        let (with, kept) = working_over(32_768, 15_000, 35);
+        assert_eq!(with, without);
+        assert_eq!(kept.len(), 3);
+        for (tail_tokens, steps) in kept {
+            assert_eq!((tail_tokens, steps.kept, steps.collapsed), (500, 1, 0));
+        }
+    }
+
+    /// On a larger window the budgets are held and not nothing: at 65,536
+    /// tokens each is 2,824, which holds the last step and three collapsed
+    /// ones, and not the turn before. They cost the turn at most three of the
+    /// 24 steps it takes between its refills with the keys off. The
+    /// meditation line names the tail as held, so every head rebuilds.
+    #[test]
+    fn a_middling_windows_turn_keeps_steps_and_most_of_its_room() {
+        let (without, _) = working_over(65_536, 0, 60);
+        assert_eq!(without, [24]);
+        let (with, kept) = working_over(65_536, 15_000, 60);
+        assert!(with.len() == 1 && with[0] >= 21, "{with:?}");
+        assert_eq!(kept.len(), 2);
+        for (tail_tokens, steps) in kept {
+            assert_eq!((tail_tokens, steps.kept, steps.collapsed), (2_824, 4, 3));
+        }
     }
 
     /// A refill with nothing to drop is not made (#813): the turn's steps
