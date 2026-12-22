@@ -753,6 +753,54 @@ fn a_conversation_too_long_for_the_new_window_is_rebuilt_first() {
     tidy(&[&tree, &dir]);
 }
 
+/// The operator changed the model in the earlier session (#1182), so it is the
+/// last one that the new session goes on with: every head of either log
+/// rebuilds, and the length that the server measured is trusted. A start that
+/// asks the model of the log's first line asks another than the one that
+/// measured it, and trusts nothing.
+#[test]
+fn the_model_that_was_asked_last_is_the_one_that_goes_on() {
+    let (tree, dir) = (scratch("model-tree"), scratch("model-recording"));
+    let acts = vec![says("It is the loader.", 2_000), says("Built.", 31_000)];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("find it", None).expect("accepted");
+    wait_until(&session, "the first turn", settled);
+    change(&session, "another-model", Some(100_000)).expect("changed");
+    session.ask("build it", None).expect("accepted");
+    wait_until(&session, "the second turn", settled);
+    let sent = session.shared.transport.sent();
+    let estimate = estimate_of(sent.last().expect("a request"));
+    for (model, measured) in [
+        ("another-model", Some((31_000, estimate))),
+        ("a-model", None),
+    ] {
+        let second = scratch("model-second");
+        let read = left_by(&session, &dir);
+        assert_eq!(read.model, "another-model");
+        let (mut shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        shape.model = model.to_owned();
+        let next = Session::open_with(
+            Canned::new([says("Yes.", 32_000)]),
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(in_the_starter_library_at("plan")),
+        )
+        .going_on_from(read)
+        .expect("it goes on");
+        next.keep_recording_in(second.clone());
+        assert_eq!(next.shared.lock().measured_prompt, measured, "{model}");
+        next.ask("is it so?", None).expect("accepted");
+        let log = wait_until(&next, "the turn", settled);
+        assert_eq!(asked_models(&next), [model]);
+        projects(&log, &second);
+        reads_whole(&next);
+        tidy(&[&second]);
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A rebuild asked for before the first message, and a question to the side:
 /// neither has a request of this log to be cut at. The rebuild is made with
 /// what working memory holds, and the note is told with the message after it.

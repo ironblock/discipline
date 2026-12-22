@@ -135,6 +135,13 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it stands at its place in the turn, or it is the next turn's ask. Until
   then `take back` puts it back in the box. A turn that is cancelled or
   fails puts it back too. Esc twice cancels the turn.
+- **The model's name** stands in the header. Where the session runs on a
+  person's own server and that server lists other models, the name opens the
+  list, by the mouse or the keyboard. Typing narrows it. The next message goes
+  to the model that is taken. The page marks where the model was changed. Until
+  a message has gone, it says that the new model reads the conversation from the
+  start. While a turn runs the list says when a model can be taken. On any other
+  session, and on a replay, the name is only a name.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation

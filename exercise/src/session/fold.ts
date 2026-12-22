@@ -298,7 +298,19 @@ export interface SettledNode extends Provenance {
   readonly endedAt: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode>;
+/** Where the operator changed the model (#1182): every request after it asks another of the server's models. */
+export interface ModelNode extends Provenance {
+  readonly kind: 'model';
+  readonly id: string;
+  readonly to: string;
+  /** The context window in force from here, in tokens. */
+  readonly window: number;
+  /** The conversation before it has not gone to this model yet, so the next message is read from the start. */
+  readonly unread?: true;
+  readonly endedAt: number;
+}
+
+export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -328,6 +340,8 @@ export interface BranchNode extends Provenance, Partial<Generation> {
   readonly question: string;
   /** The line it was sent before its question (log v49's `imperative`, audit 9): an operator's fork under v6. */
   readonly imperative?: string;
+  /** The model it asked (#1182), when that is not the session's. */
+  readonly model?: string;
   /** AHEAD (`slots`): prefix tokens shared with the trunk; `diet`'s fork line does not say. */
   readonly prefixTokens?: number;
   /** What triggered it (#620): `turn_end`, or `call:<class>:<id>`. */
@@ -508,7 +522,7 @@ export interface PhaseDocument {
 /**
  * What the operator said that came back unsent, by its line. They said it while a turn ran, and took it back, or the turn
  * was cut short (log v53). Or they said it in the session this one goes on from, whose conversation does not hold it (log
- * v54): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
+ * v55): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
  * they have said something in this session, since what they sent is it, or is what they made of it.
  */
 export interface Returned {
@@ -538,7 +552,10 @@ export interface Session {
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
   readonly opened: number;
   readonly arm: string;
+  /** The model that the next request asks: the start's, or the last one the operator changed to (#1182). */
   readonly model: string;
+  /** The context window in force since the operator changed the model, in tokens. Before that, the levers name it. */
+  readonly window?: number;
   /** The lever states the session ran under, as its `session.start` declares them (#573); absent when undeclared. */
   readonly levers: Levers;
   readonly slots: number;
@@ -810,7 +827,7 @@ export function fold(written: readonly LogLine[]): Session {
   // An id diet aliased to the live entry already holding its content (a restated add), to that entry's id.
   const aliases = new Map<string, string>();
   // The tangent open now (#608), the turns asked inside each, and the turns a close rolled the trunk back over. A session
-  // that goes on from another's end counts on from its tangents, and holds the one still open there (log v54).
+  // that goes on from another's end counts on from its tangents, and holds the one still open there (log v55).
   let openTangent: string | undefined = start.resumed_from?.tangent;
   let tangentsOpened = start.resumed_from?.tangents ?? 0;
   const tangentTurns = new Map<string, number[]>(openTangent !== undefined ? [[openTangent, []]] : []);
@@ -820,6 +837,9 @@ export function fold(written: readonly LogLine[]): Session {
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
   const returned: Returned[] = [];
+  // The operator's last change of model (#1182), and whether the conversation waits to be read by it.
+  let changed: LineOf<'model.changed'> | undefined;
+  let unread = false;
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
@@ -828,7 +848,8 @@ export function fold(written: readonly LogLine[]): Session {
     | { kind: 'user'; turn: number; steer?: number }
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
-    | { kind: 'settled'; line: LineOf<'turn.settled'> };
+    | { kind: 'settled'; line: LineOf<'turn.settled'> }
+    | { kind: 'model'; line: LineOf<'model.changed'> };
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
     {
@@ -924,6 +945,12 @@ export function fold(written: readonly LogLine[]): Session {
         waiting.delete(e.steer);
         break;
       }
+      case 'model.changed':
+        changed = e;
+        // A session that goes on from another's end has a conversation before its first ask.
+        unread = asks.size > 0 || (start.resumed_from?.turns ?? 0) > 0;
+        era().slots.push({ kind: 'model', line: e });
+        break;
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
@@ -940,6 +967,7 @@ export function fold(written: readonly LogLine[]): Session {
         generations.set(e.seq, { request: e, deltas: [], frames: [] });
         if (e.lane === 'trunk') {
           joined = undefined;
+          unread = false;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -1498,6 +1526,16 @@ export function fold(written: readonly LogLine[]): Session {
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
+        case 'model':
+          return brand<ModelNode>({
+            kind: 'model',
+            id: id(slot.line.seq),
+            to: slot.line.to,
+            window: slot.line.window,
+            ...(unread && slot.line === changed ? { unread: true as const } : {}),
+            endedAt: slot.line.t,
+            ...provenance(slot.line),
+          });
       }
     });
     const meditationLine = raw.meditation;
@@ -1573,6 +1611,7 @@ export function fold(written: readonly LogLine[]): Session {
       why: fork.why,
       question: fork.question,
       ...(fork.imperative !== undefined ? { imperative: fork.imperative } : {}),
+      ...(fork.model !== undefined ? { model: fork.model } : {}),
       ...(fork.prefix_tokens !== undefined ? { prefixTokens: fork.prefix_tokens } : {}),
       ...(fork.trigger !== undefined ? { trigger: fork.trigger } : {}),
       // A side call has finished when it settles, after its patches -- not at its response.
@@ -1647,7 +1686,8 @@ export function fold(written: readonly LogLine[]): Session {
     opened: start.opened,
     arm: start.arm ?? '',
     levers: leversOf(start),
-    model: start.model,
+    model: changed?.to ?? start.model,
+    ...(changed ? { window: changed.window } : {}),
     slots,
     trunkSlot,
     phase,

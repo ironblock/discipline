@@ -255,8 +255,13 @@ fn next_step(request: &Value, thinking: &str) -> Answered {
             "completion_tokens": 20, "total_tokens": 1220 + 100 * seen}}),
         );
     }
+    streamed(&events)
+}
+
+/// `events`, as a stream carries them.
+fn streamed(events: &[Value]) -> Answered {
     let mut body = String::new();
-    for event in &events {
+    for event in events {
         let _ = write!(body, "data: {event}\n\n");
     }
     body.push_str("data: [DONE]\n\n");
@@ -332,6 +337,66 @@ fn like_a_hosted_api(asked: &Asked) -> Answered {
         }
     }
     next_step(&request, "reasoning_content")
+}
+
+/// A gateway in front of three models, as far as these tests go. It asks for
+/// a key. `my-model` and `small-model` report their windows, and a request
+/// that is longer than the model's is refused, at four characters a token.
+/// `strict-model` reports none, and refuses the field that `my-model` thinks
+/// in. The question before a rebuild is answered with one row.
+fn like_a_gateway(asked: &Asked) -> Answered {
+    let refused =
+        |status: u16, message: String| answer_json(status, &json!({"error": {"message": message}}));
+    if !asked.head.contains("Authorization: Bearer sk-test-key") {
+        return refused(401, "Incorrect API key provided.".to_owned());
+    }
+    if asked.head.starts_with("GET /v1/models ") {
+        return answer_json(
+            200,
+            &json!({"data": [{"id": "my-model", "max_model_len": 65536},
+                {"id": "small-model", "max_model_len": 16384}, {"id": "strict-model"}]}),
+        );
+    }
+    let request = asked.json();
+    let window = match request["model"].as_str() {
+        Some("my-model" | "strict-model") => 65_536,
+        Some("small-model") => 16_384,
+        _ => return refused(404, "The model does not exist.".to_owned()),
+    };
+    let tokens = asked.body.len() / 4;
+    if tokens > window {
+        return refused(
+            400,
+            format!(
+                "This model's maximum context length is {window} tokens. However, your messages \
+                 resulted in {tokens} tokens."
+            ),
+        );
+    }
+    if request["model"] == "strict-model" && asked.body.contains("\"reasoning\":") {
+        return refused(400, "Unrecognized field: reasoning".to_owned());
+    }
+    let messages = request["messages"].as_array().expect("messages");
+    let last = messages.last().expect("a message")["content"].to_string();
+    let choice = |delta: &Value, stopped: Option<&str>| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": stopped}]});
+    let mut events = if last.contains("found = ") {
+        vec![
+            choice(
+                &json!({"content": "found = the port is 5182\nsee = none\nthen = none"}),
+                None,
+            ),
+            choice(&json!({}), Some("stop")),
+        ]
+    } else {
+        let (_, _, body) = next_step(&request, "reasoning");
+        body.lines()
+            .filter_map(|line| serde_json::from_str(line.strip_prefix("data: ")?).ok())
+            .filter(|event: &Value| event.get("usage").is_none())
+            .collect()
+    };
+    events.push(json!({"choices": [], "usage": {"prompt_tokens": tokens,
+        "completion_tokens": 20, "total_tokens": tokens + 20}}));
+    streamed(&events)
 }
 
 /// A directory of its own, removed when dropped.
@@ -464,6 +529,23 @@ impl Served {
         self.announced["listening"]
             .as_str()
             .unwrap_or_else(|| panic!("it did not start: {}", self.announced))
+    }
+
+    /// `GET` of `path`, with the credential: the reply.
+    fn get(&self, path: &str) -> String {
+        let address = self.address();
+        let mut stream = TcpStream::connect(address).expect("connects");
+        stream
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}Connection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .expect("the request is written");
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply
     }
 
     /// `POST /commands`, with the credential: the reply.
@@ -707,6 +789,239 @@ fn the_record_reads_and_names_the_model(record: &str) {
     let substrate = &started["regime"]["substrates"][0];
     assert_eq!(substrate["id"], "own-server", "{started}");
     assert_eq!(substrate["weights"]["model_id"], "my-model", "{started}");
+}
+
+/// `diet` or `diet-drive` with `args`: what it printed, and its exit code.
+fn ran(program: &str, args: &[&str]) -> (String, Option<i32>) {
+    let out = Command::new(program).args(args).output().expect("it runs");
+    let said = [out.stdout, out.stderr].concat();
+    (
+        String::from_utf8_lossy(&said).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// The model of the record at `record`'s one substrate, and each move of the
+/// model that a row of it names. `diet` reads the record.
+fn models_recorded(record: &str) -> (String, Vec<(String, String)>) {
+    let (said, code) = ran(DIET, &["check-record", record]);
+    assert_eq!(code, Some(0), "{said}");
+    let rows: Vec<Value> = std::fs::read_to_string(record)
+        .expect("the record")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let moved = rows
+        .iter()
+        .filter_map(|row| row["diff"].as_array())
+        .flatten()
+        .filter(|delta| delta["kind"] == "model_changed")
+        .map(|delta| (text(&delta["was"]), text(&delta["now"])))
+        .collect();
+    let named = &rows[0]["regime"]["substrates"][0]["weights"]["model_id"];
+    (text(named), moved)
+}
+
+/// A session behind [`like_a_gateway`], its log and its record on `desk`, with
+/// `more` flags.
+fn behind_the_gateway(desk: &Desk, server: &StandIn, more: &[&str]) -> Served {
+    let key = desk.kept.at("key");
+    std::fs::write(&key, "sk-test-key\n").expect("the key");
+    let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+    let endpoint = format!("http://{}/v1", server.address);
+    let flags = ["--key-file", &key, "--log", &log, "--record", &record];
+    let last = |flag: &str| more.contains(&flag);
+    let flags: Vec<&str> = flags
+        .chunks(2)
+        .filter(|pair| !last(pair[0]))
+        .flatten()
+        .chain(more)
+        .copied()
+        .collect();
+    Served::start(desk, &endpoint, &flags)
+}
+
+/// The operator's change to `model`: the reply.
+fn change(session: &Served, model: &str) -> String {
+    session.command(&json!({"kind": "change-model", "model": model}))
+}
+
+/// A person picks another of their server's models between two messages. The
+/// list is asked with the session's own key, and the page is not shown it. The
+/// next request goes to the new model with the whole conversation, and the
+/// thinking that the new model refuses costs one request. The log says what
+/// changed. A name that the server does not list changes nothing.
+#[test]
+fn a_drive_servers_change_of_model_applies_to_the_next_request_and_is_logged() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_gateway);
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let session = behind_the_gateway(&desk, &server, &[]);
+    session.ask("make the files", &log);
+    let listed = session.get("/models");
+    assert!(
+        listed.ends_with(
+            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536}, \
+             {\"id\": \"small-model\", \"context\": 16384}, {\"id\": \"strict-model\", \
+             \"context\": null}]}"
+        ) && !listed.contains("sk-test-key"),
+        "{listed}"
+    );
+    let refused = change(&session, "strict-mode");
+    assert!(refused.starts_with("HTTP/1.1 409 "), "{refused}");
+    assert!(
+        refused.contains("\"refused\":\"no-such-model\""),
+        "{refused}"
+    );
+    for _ in 0..2 {
+        let reply = change(&session, "strict-model");
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    }
+    let lines = session.ask("are they there?", &log);
+    let changed: Vec<[Value; 4]> = lines
+        .iter()
+        .filter(|line| line["kind"] == "model.changed")
+        .map(|line| ["from", "to", "window", "window_by"].map(|key| line[key].clone()))
+        .collect();
+    let once = [
+        json!("my-model"),
+        json!("strict-model"),
+        json!(65_536),
+        json!("kept"),
+    ];
+    assert_eq!(changed, [once]);
+    let sent = server.chats();
+    let models: Vec<&str> = sent.iter().filter_map(|to| to["model"].as_str()).collect();
+    assert_eq!(models[..3], ["my-model"; 3]);
+    assert_eq!(models[3..], ["strict-model"; 2]);
+    // The refused request held the thinking, and the next one everything else.
+    let without = |request: &Value| {
+        let mut messages = request["messages"].as_array().expect("messages").clone();
+        for message in &mut messages {
+            message.as_object_mut().expect("one").remove("reasoning");
+        }
+        messages
+    };
+    assert_ne!(sent[3]["messages"], json!(without(&sent[3])));
+    assert_eq!(sent[4]["messages"], json!(without(&sent[3])));
+    let before = without(&sent[2]);
+    assert_eq!(without(&sent[4])[..before.len()], before[..]);
+    // What it refused, it is not sent again.
+    let lines = session.ask("and now?", &log);
+    assert_eq!(server.chats().len(), 6);
+    assert!(
+        lines
+            .iter()
+            .filter(|line| line["kind"] == "turn.settled")
+            .all(|line| line["reason"] == "final"),
+        "{lines:#?}"
+    );
+}
+
+/// The record of a session that asked two models names both, and the request
+/// at which the one gave way to the other: as the session writes it at its
+/// end, and as `diet-drive record` writes it from the log. `diet` reads each.
+#[test]
+fn a_drive_servers_record_of_two_models_projects_and_checks() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_gateway);
+    let desk = Desk::new();
+    let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+    let session = behind_the_gateway(&desk, &server, &[]);
+    session.ask("make the files", &log);
+    for model in ["small-model", "strict-model"] {
+        let reply = change(&session, model);
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    }
+    session.ask("are they there?", &log);
+    assert_eq!(session.end(), Some(0));
+    let (said, code) = ran(DIET, &["check-log", &log]);
+    assert_eq!(code, Some(0), "{said}");
+    // Nothing was sent to `small-model`, so neither record names it.
+    let both = (
+        "my-model, strict-model".to_owned(),
+        vec![("my-model".to_owned(), "strict-model".to_owned())],
+    );
+    assert_eq!(models_recorded(&record), both);
+    let offline = desk.kept.at("offline.jsonl");
+    let regimen = concat!(env!("CARGO_MANIFEST_DIR"), "/drive/own-server.toml");
+    let from_the_log = ["record", "--log", &log, "--regimen", regimen];
+    let (said, code) = ran(DRIVE, &[&from_the_log[..], &["--out", &offline]].concat());
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(models_recorded(&offline), both);
+}
+
+/// A conversation that a smaller model cannot hold: the context is rebuilt
+/// before the first request that the model is sent. The model that read the
+/// conversation answers the question before the rebuild, so what it knew is
+/// kept, and no request is longer than the window of the model it asks. A
+/// session carried from there goes on with the model that its start names.
+#[test]
+fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_gateway);
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let session = behind_the_gateway(&desk, &server, &[]);
+    session.ask("run: seq -f %040g 1 1240", &log);
+    let held = server.chats().last().expect("a request").to_string().len() / 4;
+    assert!(
+        held > 16_384 - 4_000,
+        "after {held} tokens the smaller window has room for an answer"
+    );
+    let reply = change(&session, "small-model");
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let before = server.chats().len();
+    let lines = session.ask("which port was it?", &log);
+    let sent = server.chats().split_off(before);
+    let models: Vec<&str> = sent.iter().filter_map(|to| to["model"].as_str()).collect();
+    let [asked, rest @ ..] = models.as_slice() else {
+        panic!("nothing was sent: {lines:#?}");
+    };
+    assert_eq!(*asked, "my-model", "{models:?}");
+    assert!(
+        !rest.is_empty() && rest.iter().all(|model| *model == "small-model"),
+        "{models:?}"
+    );
+    assert!(
+        sent[1].to_string().contains("the port is 5182"),
+        "{}",
+        sent[1]
+    );
+    let kinds = |kind: &str| lines.iter().filter(|line| line["kind"] == kind).count();
+    assert_eq!((kinds("request.retried"), kinds("request.failed")), (0, 0));
+    let fork = lines
+        .iter()
+        .find(|line| line["kind"] == "fork")
+        .unwrap_or_else(|| panic!("no question was asked: {lines:#?}"));
+    assert_eq!(fork["model"], "my-model", "{fork}");
+    let changed = lines
+        .iter()
+        .find(|line| line["kind"] == "model.changed")
+        .expect("the change");
+    assert_eq!(
+        (&changed["window"], &changed["window_by"]),
+        (&json!(16_384), &json!("reported"))
+    );
+    assert_eq!(session.end(), Some(0));
+    let (said, code) = ran(DIET, &["check-log", &log]);
+    assert_eq!(code, Some(0), "{said}");
+    // Carried on, by a session that starts on the first model.
+    let carried = desk.kept.at("carried.log");
+    let session = behind_the_gateway(&desk, &server, &["--log", &carried, "--carry", &log]);
+    let lines = session.ask("and now?", &carried);
+    assert_eq!(lines[0]["model"], "my-model");
+    let last = server.chats().pop().expect("a request");
+    assert_eq!(last["model"], "my-model");
+    assert!(last.to_string().contains("the port is 5182"), "{last}");
 }
 
 /// A server that says it is asked too fast. `kind` carries the header that

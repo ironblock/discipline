@@ -53,11 +53,8 @@ pub struct Resume {
     /// Whether a background command was still running when the log stopped:
     /// its end is not known.
     pub left_running: bool,
-    /// The model it asked for.
+    /// The model that it asked last: its operator may have changed it (#1182).
     pub model: String,
-    /// What its last trunk request came to: the prompt the server measured,
-    /// and the session's own estimate of it.
-    pub measured: Option<(u64, u64)>,
     /// Each fork's change that waited to be told with the next ask, where a
     /// session tells them so: its op, the entry and the entry's text.
     pub undelivered: Vec<(log::PatchOp, String, String)>,
@@ -104,6 +101,10 @@ pub struct Beside {
     pub notices: Vec<String>,
     /// The open tangent, as working memory stood where it began.
     pub tangent: Option<Tangent>,
+    /// What the last trunk request came to: the prompt that the server
+    /// measured, and the session's own estimate of it. It holds for the model
+    /// that was asked, so one that asks another starts with none.
+    pub measured: Option<(u64, u64)>,
     /// The turn of the latest meditation.
     pub meditated_at: u32,
     /// The phase that the last refill was made in, whose ground rules the
@@ -141,6 +142,7 @@ impl Beside {
                 "at_version": tangent.at_version(),
                 "prefix": tangent.prefix_at_open(),
             })),
+            "measured": self.measured.map(|(prompt, estimate)| json!([prompt, estimate])),
             "meditated_at": self.meditated_at,
             "refilled_in": self.refilled_in,
             "calls": self
@@ -213,6 +215,9 @@ impl Beside {
                     tangent["prefix"].as_str()?,
                 )),
             },
+            measured: read["measured"][0]
+                .as_u64()
+                .zip(read["measured"][1].as_u64()),
             meditated_at: number(&read["meditated_at"])?,
             refilled_in: read["refilled_in"].as_str().map(str::to_owned),
             calls: read["calls"].as_array()?.iter().filter_map(call).collect(),
@@ -329,8 +334,7 @@ pub(super) fn left(
         returned: words.returned(recording),
         phase: super::carry::carried_phase(lines, u64::MAX),
         left_running,
-        model: model.clone(),
-        measured: measured(lines),
+        model: asked_last(lines).unwrap_or(model).to_owned(),
         undelivered,
         recorded: recorded(lines),
         worktree_at_start: worktree_start_sha256
@@ -342,6 +346,7 @@ pub(super) fn left(
             changes: pending(lines, before.changes),
             notices,
             tangent,
+            measured: measured(lines, before.measured),
             meditated_at,
             refilled_in,
             calls,
@@ -624,17 +629,27 @@ fn background(lines: &[log::Line], gone: Option<u32>, recording: &Path) -> (Vec<
     )
 }
 
+/// The model that the operator last changed to (#1182), when they changed it.
+fn asked_last(lines: &[log::Line]) -> Option<&str> {
+    lines.iter().rev().find_map(|line| match &line.event {
+        Event::ModelChanged { to, .. } => Some(to.as_str()),
+        _ => None,
+    })
+}
+
 /// What the last trunk request came to, as the server measured it, with the
 /// session's own estimate of it: what the next request is sized from (#588).
-/// A tangent's close goes back to what stood before it opened.
-fn measured(lines: &[log::Line]) -> Option<(u64, u64)> {
+/// `before` is what the session started with. A pre-warm sends the trunk that
+/// the next request will (#504), so its length counts too. A tangent's close
+/// goes back to what stood before it opened.
+fn measured(lines: &[log::Line], before: Option<(u64, u64)>) -> Option<(u64, u64)> {
     let mut sized: Option<(u64, u64)> = None;
-    let mut measured = None;
+    let mut measured = before;
     let mut at_open = None;
     for line in lines {
         match &line.event {
             Event::Request {
-                lane: log::Lane::Trunk,
+                lane: log::Lane::Trunk | log::Lane::Warm,
                 sized_tokens,
                 ..
             } => sized = sized_tokens.map(|tokens| (line.seq, tokens)),

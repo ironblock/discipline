@@ -282,8 +282,8 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.returned.map((back) => back.text)).toEqual(['Never mind that.', 'Stop there.']);
   });
 
-  it('counts the turns of a session that goes on from an earlier one on from there, in the trunk and in the receipt (v54)', () => {
-    const log = logOf('a-v54-session-that-goes-on-from-anothers-end.jsonl');
+  it('counts the turns of a session that goes on from an earlier one on from there, in the trunk and in the receipt (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl');
     const session = fold(log);
     expect([...session.unknown.keys()]).toEqual([]);
     const nodes = session.eras.flatMap((era) => era.nodes).map((n) => (n.kind === 'user' ? [n.kind, n.turn] : [n.kind]));
@@ -293,8 +293,8 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(fold(log.filter((line) => line.seq <= 6))).toMatchObject({ state: 'turn', openTurn: 13 });
   });
 
-  it('folds what came along from the earlier session: its entries as nothing new, and the tangent still open (v54)', () => {
-    const log = logOf('a-v54-session-that-goes-on-from-anothers-end.jsonl').filter((line) => line.seq < 5);
+  it('folds what came along from the earlier session: its entries as nothing new, and the tangent still open (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl').filter((line) => line.seq < 5);
     const session = fold(log);
     expect(session.state).toBe('awaiting');
     expect(session.memory.map((e) => [e.id, e.state, e.fresh, e.pinned])).toEqual([
@@ -302,13 +302,16 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
       ['row-00000001', 'live', false, undefined],
     ]);
     expect(session).toMatchObject({ tangentsOpened: 2, tangent: { id: 't/2', entries: ['row-00000001'] } });
+    // The conversation is there before the first ask, so another model reads it from the start.
+    const changed = { seq: 5, t: 25, kind: 'model.changed', from: 'a-model', to: 'another', window: 65_536, window_by: 'reported' } as LogLine;
+    expect(fold([...log, changed]).eras[0]?.nodes).toMatchObject([{ kind: 'model', unread: true }]);
     // An entry that this session changes is new.
     const parked = { seq: 5, t: 25, kind: 'patch', lane: 'operator', op: 'park', entry: { id: 'row-00000001', text: '' } } as unknown as LogLine;
     expect(fold([...log, parked]).memory.filter((e) => e.fresh).map((e) => e.id)).toEqual(['row-00000001']);
   });
 
-  it('gives back what the earlier session never sent, with its pictures, until something is said here (v54)', () => {
-    const log = logOf('a-v54-session-that-goes-on-from-anothers-end.jsonl');
+  it('gives back what the earlier session never sent, with its pictures, until something is said here (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl');
     const { returned } = fold(log.filter((line) => line.seq < 5));
     expect(returned.map(({ text, given }) => [text, given?.session, given?.files.length])).toEqual([
       ['Now make it look like this.', 1790000000000, 1],
@@ -531,5 +534,42 @@ describe('the shadows offered as suggestions, as the fold names their answers (#
     const chips = logOf('a-v34-shadow-suggestions.jsonl').map((line) => (line.kind === 'session.start' ? { ...line, levers: { interview_shadow_offer: 'chips' } } : line));
     const offered = fold(chips).eras.flatMap((era) => era.nodes).flatMap((n) => (n.kind === 'assistant' ? (n.shadowed ?? []) : []));
     expect(offered.map((shadow) => shadow.offered)).toEqual([true, true, true]);
+  });
+});
+
+describe('a change of model, as the fold names it (#1182)', () => {
+  const log = logOf('a-change-of-model-and-back.jsonl');
+  const changes = log.flatMap((line, at) => (line.kind === 'model.changed' ? [at] : []));
+  /** The session as it stood after the line at AT. */
+  const after = (at: number) => fold(log.slice(0, at + 1));
+  const nodes = (at: number) => after(at).eras.flatMap((era) => era.nodes);
+
+  it('names the model and the window of the last change, and the start’s model before one', () => {
+    const named = [0, ...changes].map((at) => [after(at).model, after(at).window]);
+    expect(named).toEqual([
+      ['my-model', undefined],
+      ['small-model', 16_384],
+      ['my-model', 65_536],
+    ]);
+  });
+
+  it('stands where it was made, and says that the next message is read from the start until a request has gone', () => {
+    const [first] = changes as [number];
+    expect(nodes(first).at(-1)).toMatchObject({ kind: 'model', to: 'small-model', window: 16_384, unread: true });
+    // The question before a rebuild goes to the model that read the conversation, so the new one has read nothing yet.
+    const asked = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'interview');
+    expect(nodes(asked).find((node) => node.kind === 'model')).toMatchObject({ unread: true });
+    const sent = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'trunk');
+    expect(nodes(sent).find((node) => node.kind === 'model')).not.toHaveProperty('unread');
+  });
+
+  it('has nothing to read again when nothing was said before it', () => {
+    const early = [log[0]!, { ...log[changes[0]!]!, seq: 1 }] as LogLine[];
+    expect(fold(early).eras[0]?.nodes[0]).not.toHaveProperty('unread');
+  });
+
+  it('names the model that a side call asked, when it is not the session’s', () => {
+    const [branch] = [...fold(log).branches.values()].flat();
+    expect(branch?.model).toBe('my-model');
   });
 });

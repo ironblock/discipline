@@ -1,0 +1,2 @@
+{"compaction_persists":true,"fork_delivery":"meditation","head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tool_output":"capped","tool_output_max_bytes":51200,"tool_output_max_lines":2000,"tools":["bash"],"version":54}
+{"carried":true,"entry":{"authority":"operator","id":"user-pin-9","pinned":true,"text":"The port is 5182."},"kind":"patch","lane":"operator","op":"add","seq":1,"t":5}

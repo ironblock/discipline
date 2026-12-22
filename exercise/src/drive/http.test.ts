@@ -359,6 +359,23 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('asks serve for its server’s models, each once, and has none where serve has no list (#1182)', async () => {
+    const listed = [{ id: 'my-model', context: 65_536 }, { id: 'other', context: null }];
+    const answered = (body: unknown, status = 200) => stand({ commands: () => new Response(JSON.stringify(body), { status }) });
+    const { transport, fetched } = answered({ ok: true, models: [...listed, listed[0]] });
+    await expect(transport.models()).resolves.toEqual(listed);
+    expect(fetched.at(-1)).toEqual({ url: 'models' });
+    await expect(answered({}, 404).transport.models()).resolves.toEqual([]);
+    await expect(answered({ ok: false, error: 'It did not answer.', kind: 'unreachable' }).transport.models()).resolves.toEqual([]);
+  });
+
+  it('posts a change of model as serve takes it, and reads its refusal (#1182)', async () => {
+    const bodies: unknown[] = [];
+    const { transport } = stand({ commands: (body) => (bodies.push(body), new Response('{"refused":"no-such-model","why":"The server lists no model named other."}', { status: 409 })) });
+    await expect(transport.dispatch({ kind: 'change-model', model: 'other' })).resolves.toEqual({ ok: false, refused: 'no-such-model' });
+    expect(bodies).toEqual([{ kind: 'change-model', model: 'other' }]);
+  });
+
   it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"entry":"user-pin-3"}', { status: 200 })) });

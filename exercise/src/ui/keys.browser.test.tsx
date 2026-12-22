@@ -6,7 +6,7 @@ import { afterEach, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
-import goesOn from '../../../diet/formats/log/fixtures/valid/a-v54-session-that-goes-on-from-anothers-end.jsonl?raw';
+import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
 import { sha256 } from '../drive/files.ts';
 import type { LogLine } from '../drive/log.ts';
 import { respelled } from '../drive/spelling.ts';

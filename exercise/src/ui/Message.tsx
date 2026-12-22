@@ -1,8 +1,8 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
-import { tokens, took } from './format.ts';
+import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures.tsx';
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
@@ -305,6 +305,27 @@ function AssistantBody({
         </p>
       ) : null}
     </>
+  );
+}
+
+/**
+ * Where the operator changed the model (#1182), drawn across the trunk. Until a message has gone to it, what the change
+ * costs is said under it, once.
+ */
+export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
+  return (
+    <div className="ex-model-change" role="note" id={node.id} data-id={node.id} data-from={node.from.join(' ')} data-needs={node.needs.join(' ')}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        <span>
+          the model is <strong>{node.to}</strong> from here on · it can take {count(node.window)} tokens
+        </span>
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      {node.unread ? (
+        <p className="ex-model-change__cost">The next message is read from the start by {node.to}, because the server has nothing of the conversation ready for it.</p>
+      ) : null}
+    </div>
   );
 }
 
