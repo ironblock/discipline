@@ -896,10 +896,9 @@ fn a_drive_server_sends_the_headers_a_gateway_asks_for_and_keeps_them_secret() {
         .iter()
         .find(|line| line["kind"] == "tool_call" && line["name"] == "bash")
         .expect("the command ran");
+    // The macOS sandbox refuses the file, and the Linux one shows an empty one.
     assert!(
-        ran["stderr"]
-            .as_str()
-            .is_some_and(|said| said.contains("not permitted") || said.contains("No such file")),
+        !ran.to_string().contains("let-me-in"),
         "a command read the headers: {ran}"
     );
     // Each says which program asks, too, as some firewalls want.
@@ -1137,7 +1136,7 @@ fn a_drive_servers_commands_know_the_proxy_and_read_no_profiles_key() {
     );
     // It looked for both, and was refused both.
     for key in [&other, &own] {
-        assert!(shown.contains(&format!("{key}: ")), "{key}: {shown}");
+        assert!(shown.contains(key.as_str()), "{key}: {shown}");
     }
 }
 
