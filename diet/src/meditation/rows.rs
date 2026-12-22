@@ -395,15 +395,26 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
     out
 }
 
+/// What a rebuilt context's changed files are, all the model's.
+pub const CHANGED_BY_YOU: &str = "the files you changed";
+
+/// The same, where some had changed before the session began.
+pub const CHANGED: &str = "the files that changed";
+
 /// The sentence a rebuilt context opens with: whose record the summary is,
 /// what it holds, and that nothing has changed since. It names only the
 /// parts the summary does hold: the rows `object` holds, its plan, or both;
-/// `changed`, the line of the files the model changed; `said`, the user's
-/// messages, verbatim. Where the files may have changed since, as in a
+/// `changed`, what the lines of changed files name ([`CHANGED_BY_YOU`] or
+/// [`CHANGED`]); `said`, the user's messages, verbatim. Where the files may have changed since, as in a
 /// session that has just gone on from another's end, it does not say that
 /// nothing has: `sure` is false.
 #[must_use]
-pub fn standing(object: &WorkingObject, changed: bool, said: bool, sure: bool) -> String {
+pub fn standing(
+    object: &WorkingObject,
+    changed: Option<&'static str>,
+    said: bool,
+    sure: bool,
+) -> String {
     let kept = match (rows(object).next().is_some(), plan(object).is_some()) {
         (true, true) => Some("the lines and the plan you wrote for yourself at pauses"),
         (true, false) => Some("the lines you wrote for yourself at pauses"),
@@ -412,7 +423,7 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool, sure: bool) -
     };
     let parts: Vec<&str> = [
         kept,
-        changed.then_some("the files you changed"),
+        changed,
         said.then_some("what the user said to you, word for word"),
     ]
     .into_iter()
@@ -437,8 +448,8 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool, sure: bool) -
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Unwritten, ask, folded, numbered,
-        rows, standing,
+        CHANGED_BY_YOU, FIELD_CHARS, FOUND_CHARS, Folded, MAX_ROWS, PLAN_CHARS, Unwritten, ask,
+        folded, numbered, rows, standing,
     };
     use crate::dogma::Template;
     use crate::meditation::render::{Budget, OverBudget, render, rendered};
@@ -1032,11 +1043,11 @@ mod tests {
                             check what it says.";
         let mut both = object();
         assert_eq!(
-            standing(&both, false, false, true),
+            standing(&both, None, false, true),
             format!("{OPENS}.{ENDS}")
         );
         assert_eq!(
-            standing(&both, true, true, true),
+            standing(&both, Some(CHANGED_BY_YOU), true, true),
             format!(
                 "{OPENS}: the files you changed, and what the user said to you, word for \
                  word.{ENDS}"
@@ -1044,12 +1055,12 @@ mod tests {
         );
         answered(&mut both, 10, "NONE\n\nPLAN\nthe plan\n");
         assert_eq!(
-            standing(&both, false, false, true),
+            standing(&both, None, false, true),
             format!("{OPENS}: the plan you wrote for yourself at pauses.{ENDS}")
         );
         answered(&mut both, 20, "found = a\n");
         assert_eq!(
-            standing(&both, true, true, true),
+            standing(&both, Some(CHANGED_BY_YOU), true, true),
             format!(
                 "{OPENS}: the lines and the plan you wrote for yourself at pauses, the files \
                  you changed, and what the user said to you, word for word.{ENDS}"
@@ -1058,7 +1069,7 @@ mod tests {
         let mut rows_alone = object();
         answered(&mut rows_alone, 10, "found = a\n");
         assert_eq!(
-            standing(&rows_alone, false, false, true),
+            standing(&rows_alone, None, false, true),
             format!("{OPENS}: the lines you wrote for yourself at pauses.{ENDS}")
         );
     }

@@ -125,14 +125,36 @@ fn unnumbered(text: &str) -> String {
     out + rest
 }
 
+/// `text` with the files that it says changed in one line and in order. A
+/// session that goes on from another's end says apart which had changed before
+/// it began.
+fn changed_in_one_line(text: &str) -> String {
+    use crate::meditation::{changed, rows};
+    let lines = [changed::SENTENCE, changed::EARLIER];
+    let mut names = std::collections::BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for paragraph in text.split("\n\n") {
+        let listed = lines
+            .iter()
+            .find_map(|line| paragraph.trim().strip_prefix(line)?.strip_suffix('.'));
+        match listed {
+            Some(listed) => names.extend(listed.split(',').map(|name| name.trim().to_owned())),
+            None => out.push(paragraph.replace(rows::CHANGED, rows::CHANGED_BY_YOU)),
+        }
+    }
+    out.push(format!("{names:?}"));
+    out.join("\n\n")
+}
+
 /// What `sent` sent, message by message, but for the one note that a session
-/// going on from another's end adds, and the operator's ids' numbers.
+/// going on from another's end adds, the operator's ids' numbers, and when a
+/// file that changed had changed.
 fn sent_but_for_the_note(sent: &RequestShape) -> Vec<Message> {
     sent.messages
         .iter()
         .cloned()
         .map(|mut message| {
-            message.content = unnumbered(&message.content);
+            message.content = changed_in_one_line(&unnumbered(&message.content));
             message.notes.retain(|note| note != GOES_ON);
             message
         })
@@ -322,7 +344,7 @@ fn emptied(tree: &Path) {
 /// A session of five turns with rebuilds of its context in it, run once in
 /// one piece, and once cut and gone on with at each turn, and twice: every
 /// request of the sessions is the request that the one piece sent, but for
-/// the one note. So the turns count on, a rebuild lists what the person said
+/// the one note, and for which files had changed before. So the turns count on, a rebuild lists what the person said
 /// in every session, once each and in order, their edit carries its mark, a
 /// pin is told once, and the model edits a file that it read before the cut.
 /// And every head of each session's log rebuilds from it and from what is
@@ -786,6 +808,54 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
     reads_whole(&next);
     session.end(None).expect("ended");
     tidy(&[&tree, &dir, &second]);
+}
+
+/// A rebuild lists the files that changed. The ones that had changed before
+/// this session began are not said to be the model's: the person may have
+/// changed them, or anybody else.
+#[test]
+fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
+    let (tree, dir) = (scratch("changed-tree"), scratch("changed-recording"));
+    let (second, third) = (scratch("changed-second"), scratch("changed-third"));
+    std::fs::write(tree.join("notes.md"), "a note\n").expect("a file");
+    let makes = |name: &str| {
+        let touched = vec![bash("call-1", &format!("touch {name}")), measured(1_000)];
+        vec![touched, says("Made.", 1_100)]
+    };
+    let session = at_work(&tree, &dir, makes("first.txt"), None);
+    session.ask("make it", None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    std::fs::write(tree.join("notes.md"), "another note\n").expect("the person's change");
+    let mut acts = makes("second.txt");
+    acts.push(deltas(&[ROWS]));
+    let next = at_work(&tree, &second, acts, Some(left_by(&session, &dir)));
+    next.ask("and another", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    next.declare_meditation(None).expect("admitted");
+    let log = wait_until(&next, "the rebuild", meditated);
+    let refill = next.trunk()[1].content.clone();
+    assert!(
+        refill.contains(
+            "\n\nYou changed these files since the session started: second.txt (new).\n\n\
+             These files had changed before the session started: first.txt (new), notes.md.\n\n"
+        ),
+        "{refill}"
+    );
+    assert!(refill.contains("the files that changed"), "{refill}");
+    assert!(!refill.contains("the files you changed"), "{refill}");
+    projects(&log, &second);
+    // One that changes nothing itself says nothing of the model's changes.
+    let from = left_by(&next, &second);
+    let last = at_work(&tree, &third, vec![deltas(&["NONE"])], Some(from));
+    last.declare_meditation(None).expect("admitted");
+    wait_until(&last, "the rebuild", meditated);
+    let refill = last.trunk()[1].content.clone();
+    assert!(!refill.contains("You changed these files"), "{refill}");
+    assert!(
+        refill.contains("started: first.txt (new), notes.md, second.txt (new)."),
+        "{refill}"
+    );
+    tidy(&[&tree, &dir, &second, &third]);
 }
 
 /// A model with a smaller window goes on with a conversation that is too long

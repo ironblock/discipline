@@ -2974,6 +2974,10 @@ struct State {
     /// The worktree's files at the session's start (N5), by path to digest:
     /// what a refill's line of the files the model changed counts from.
     worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The same of when the conversation began, in a session that goes on
+    /// from another's end: what changed by the time this one started is said
+    /// apart, since nothing says who changed it.
+    worktree_earlier: Option<BTreeMap<String, String>>,
     /// Who vouches for the note the latest self-capture call wrote, under a
     /// contract whose `update_record` takes no field kind (#1016): read by
     /// its result and its `patch` lines, and taken.
@@ -3161,6 +3165,7 @@ impl State {
             // to their placeholders (path-free scenario outputs).
             start_cwd: tools.map(|tools| start_cwd_note(&tools.shown_roots.text(&tools.cwd))),
             worktree_at_start: tools.and_then(|tools| super::carry::digests(&tools.worktree).ok()),
+            worktree_earlier: None,
             vouched: None,
             confirmed: None,
             jobs: BTreeMap::new(),
@@ -3468,7 +3473,8 @@ impl State {
     /// that goes on from this one's end. `None` where nothing is recorded.
     fn keep_worktree_start(&mut self) -> Option<String> {
         self.recording.as_ref()?;
-        let text = serde_json::to_string(self.worktree_at_start.as_ref()?).ok()?;
+        let begun = self.worktree_earlier.as_ref();
+        let text = serde_json::to_string(begun.or(self.worktree_at_start.as_ref())?).ok()?;
         let sha256 = crate::digest::sha256_hex(text.as_bytes());
         self.kept_at_start.push(kept_json(text));
         Some(sha256)
@@ -4451,15 +4457,15 @@ impl<S: Streaming + 'static> Session<S> {
             }
             state.resumed_notes.extend(elsewhere.map(str::to_owned));
             state.resumed_at = state.trunk.len();
-            // The files the model changed are counted from when the
-            // conversation began, where it was in this same worktree.
+            // What changed in this worktree since the conversation began is
+            // counted from then, for this session and for the next.
             let mut counted_from = None;
             if let Some(files) = other
                 .worktree_at_start
                 .filter(|_| elsewhere.is_none() && state.worktree_at_start.is_some())
             {
                 state.kept_at_start.clear();
-                state.worktree_at_start = Some(files);
+                state.worktree_earlier = Some(files);
                 counted_from = state.keep_worktree_start();
             }
             state.trunk_tokens = None;
@@ -11149,7 +11155,8 @@ fn refill_outputs(
 
 /// `render` as a refill sends it and its meditation line logs it, when the
 /// session has tools: the files the model changed since the session started
-/// (N5), counted from the worktree as it stands, then the working directory
+/// (N5), counted from the worktree as it stands, and the ones that had changed
+/// before, in a session that goes on from another's end; then the working directory
 /// said again, the last of its computed lines (#1112). A `native` refill
 /// carries Pi's own `<modified-files>` list in the changed line's place
 /// (#1012).
@@ -11160,12 +11167,19 @@ fn refill_outputs(
 /// rows, the plan, the changed-files line, and -- `said` -- the user's
 /// messages, which follow the render in the same summary.
 fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
-    let changed = state
+    let (changed, earlier) = state
         .worktree
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+        .map_or((None, None), |(worktree, started)| {
+            super::carry::changed_lines(worktree, started, state.worktree_earlier.as_ref())
+        });
+    let named = match (&changed, &earlier) {
+        (_, Some(_)) => Some(crate::meditation::rows::CHANGED),
+        (Some(_), None) => Some(crate::meditation::rows::CHANGED_BY_YOU),
+        (None, None) => None,
+    };
     // Until the model has been told that the session goes on from another's
     // end, nothing says that the files stand as it knew them.
     let sure = state.resumed_notes_due().is_empty();
@@ -11173,17 +11187,15 @@ fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> St
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
-        .map(|interview| {
-            crate::meditation::rows::standing(&interview.object, changed.is_some(), said, sure)
-        });
-    let render = match standing {
+        .map(|interview| crate::meditation::rows::standing(&interview.object, named, said, sure));
+    let mut render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
         None => render,
     };
-    let render = match changed {
-        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
-        None => render,
-    };
+    for line in changed.iter().chain(&earlier) {
+        render.push_str("\n\n");
+        render.push_str(&state.shown_roots.text(line));
+    }
     match state.start_cwd.as_deref() {
         Some(cwd) => format!("{render}\n\n{cwd}"),
         None => render,
