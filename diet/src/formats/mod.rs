@@ -28,6 +28,7 @@ pub mod operating_points;
 pub mod phase;
 pub mod record;
 pub mod regimen;
+pub mod rows;
 pub mod shell;
 pub mod spelling;
 
@@ -110,6 +111,12 @@ pub const FORMATS: &[Format] = &[
         name: "regimen",
         case_extension: "toml",
         project: regimen::project,
+        decode: std::str::from_utf8,
+    },
+    Format {
+        name: "rows",
+        case_extension: "txt",
+        project: rows::project,
         decode: std::str::from_utf8,
     },
     Format {

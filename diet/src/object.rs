@@ -867,7 +867,8 @@ impl WorkingObject {
                 // with a correction but a new fact about a new file. A fresh
                 // entry under a fresh id; the retired one left as it was.
                 // Only the lane that retired it, and only a retire: every
-                // other restatement of an inactive entry stays refused.
+                // other restatement of an inactive entry stays refused, but
+                // for the one below.
                 let mechanical = crate::capture::mechanical::LANE;
                 if entry.state == EntryState::Retired
                     && provenance.lane == mechanical
@@ -877,6 +878,12 @@ impl WorkingObject {
                         .is_some_and(|retired| retired.lane == mechanical)
                     && self.canonical(id).is_none()
                 {
+                    return Ok(Applied::Created(self.create(id, content, key, provenance)));
+                }
+                // A row or the plan a meditation's interview keeps, written
+                // again after it stopped being live ([`written_again`]):
+                // the model said it again, so it stands again.
+                if written_again(id, provenance) && self.canonical(id).is_none() {
                     return Ok(Applied::Created(self.create(id, content, key, provenance)));
                 }
                 return Err(ObjectError::RestatesInactive {
@@ -998,14 +1005,24 @@ impl WorkingObject {
         let key = normalise(content);
         self.check_admissible(id, &key)?;
         if let Some(already) = self.by_content.get(&key).cloned() {
-            return Err(if already == *voids {
-                ObjectError::SelfSupersede(voids.clone())
-            } else {
-                ObjectError::SupersedeRestates {
-                    id: id.clone(),
-                    held: already,
-                }
-            });
+            // The plan written again in the words of one no longer live
+            // ([`written_again`]): a fresh entry, as `add` makes one.
+            let again = written_again(id, provenance)
+                && self.canonical(id).is_none()
+                && self
+                    .entries
+                    .get(&already)
+                    .is_some_and(|held| !held.state.is_live());
+            if !again {
+                return Err(if already == *voids {
+                    ObjectError::SelfSupersede(voids.clone())
+                } else {
+                    ObjectError::SupersedeRestates {
+                        id: id.clone(),
+                        held: already,
+                    }
+                });
+            }
         }
         let added = self.create(id, content, key, provenance);
         // Both directions. A reader arriving at either end can walk to the
@@ -1466,6 +1483,27 @@ fn refutation_of(value: &Value) -> Result<Refutation, String> {
 /// wrapping the same sentence differently said the same thing.
 fn normalise(content: &str) -> String {
     content.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a patch writing `id` from `provenance` writes a row or the plan
+/// a meditation's interview keeps ([`crate::meditation::rows`]), which
+/// working memory keeps again when its words are those of an entry no
+/// longer live: a fresh entry under its fresh id, the inactive one left as
+/// it was.
+///
+/// Every other restatement of an inactive entry is refused, since a lane
+/// asserting a fact that was corrected away is a disagreement worth seeing.
+/// A row or a plan is the model's own record, asked for at each
+/// meditation: a row it dropped, or one the 12-row bound retired, that it
+/// writes again holds again, and a plan it changed and then changes back is
+/// the plan it last wrote. Refused, the older plan stayed shown, and the
+/// row was gone for every later answer.
+fn written_again(id: &EntryId, provenance: &Provenance) -> bool {
+    use crate::meditation::rows::{PLAN_PREFIX, ROW_PREFIX};
+    provenance.lane == crate::formats::log::Lane::Interview.tag()
+        && [ROW_PREFIX, PLAN_PREFIX]
+            .iter()
+            .any(|prefix| id.as_str().starts_with(prefix))
 }
 
 #[cfg(test)]
@@ -2283,6 +2321,77 @@ mod tests {
             object.apply(&add("m/f#2", "files: f", from(2, mechanical, None))),
             Err(ObjectError::RestatesInactive { .. })
         ));
+    }
+
+    /// A row or the plan a meditation's interview keeps, written again on
+    /// the interview lane after it stopped being live, is a fresh entry --
+    /// and only that: another id on that lane, or a row's id on another
+    /// lane, stays refused.
+    #[test]
+    fn only_an_interviews_row_or_plan_is_kept_again() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "row-00000001",
+                "found = a",
+                from(1, "interview", None),
+            ))
+            .expect("the row");
+        object
+            .apply(&Patch::Retire {
+                target: id("row-00000001"),
+                provenance: from(1, "interview", None),
+            })
+            .expect("its drop");
+        object
+            .apply(&add("plan-00000001", "plan A", from(1, "interview", None)))
+            .expect("the plan");
+        object
+            .apply(&Patch::Supersede {
+                id: id("plan-00000002"),
+                content: "plan B".to_owned(),
+                voids: id("plan-00000001"),
+                provenance: from(2, "interview", None),
+                refuted: None,
+            })
+            .expect("the next plan");
+        assert!(matches!(
+            object.apply(&add("e9", "found = a", from(3, "interview", None))),
+            Err(ObjectError::RestatesInactive { .. })
+        ));
+        assert!(matches!(
+            object.apply(&add(
+                "row-00000009",
+                "found = a",
+                from(3, "self-capture", None)
+            )),
+            Err(ObjectError::RestatesInactive { .. })
+        ));
+        assert_eq!(
+            object.apply(&add(
+                "row-00000002",
+                "found = a",
+                from(3, "interview", None)
+            )),
+            Ok(Applied::Created(id("row-00000002")))
+        );
+        assert_eq!(
+            object.apply(&Patch::Supersede {
+                id: id("plan-00000003"),
+                content: "plan A".to_owned(),
+                voids: id("plan-00000002"),
+                provenance: from(3, "interview", None),
+                refuted: None,
+            }),
+            Ok(Applied::Superseded {
+                added: id("plan-00000003"),
+                voided: id("plan-00000002"),
+            })
+        );
+        assert_eq!(
+            object.entry(&id("row-00000001")).expect("held").state,
+            EntryState::Retired
+        );
     }
 
     #[test]

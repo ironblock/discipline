@@ -1,7 +1,7 @@
 #!/bin/bash
 # long-task.sh -- one run of the long task (drafts/long-task.regimen.toml) with nobody in the operator's seat.
 #
-#   long-task.sh HOME_DIR HIDDEN_DIR ENDPOINT ASKS [--window TOKENS] [--stop-after CALLS]
+#   long-task.sh HOME_DIR HIDDEN_DIR ENDPOINT ASKS [--regimen FILE] [--window TOKENS] [--stop-after CALLS]
 #
 # HOME_DIR      the model's home folder: it holds the reference checkout the asks name (git/reference/Babylon), and
 #               `work`, the worktree, where the model's commands run and write.
@@ -11,6 +11,9 @@
 # ENDPOINT      the name of an [endpoints] table in the per-user config (diet/drive/BEGIN.md, "A profile"): its `url`,
 #               and its `key_file` when it has one.
 # ASKS          a JSON list of strings. Each is sent as an ask once the turn before it has settled.
+# --regimen     the regimen the run starts under, in place of drafts/long-task.regimen.toml. Under
+#               drafts/long-task-interview.regimen.toml the harness rebuilds the context before the window fills, and
+#               asks the model first.
 # --window      the declared context window, in tokens, written over the regimen's `context_window` line.
 # --stop-after  `serve`'s own stop: after that many trunk calls, or at its next refill, the session ends.
 #
@@ -27,11 +30,12 @@ usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 [ $# -ge 4 ] || usage
 home=$(cd "$1" && pwd -P) || die "no home at $1"
 hidden=$(cd "$2" && pwd -P) || die "no hidden folder at $2"
-endpoint=$3 asks=$4 window= stop=
+endpoint=$3 asks=$4 regimen= window= stop=
 shift 4
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || usage
   case $1 in
+    --regimen) regimen=$2 ;;
     --window) window=$2 ;;
     --stop-after) stop=$2 ;;
     *) usage ;;
@@ -42,6 +46,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 drive=$repo/target/debug/diet-drive
 [ -x "$drive" ] || die "no $drive: cargo build -p discipline-diet --bin diet-drive"
+regimen=${regimen:-$here/long-task.regimen.toml}
+[ -f "$regimen" ] || die "no regimen at $regimen"
 jq -e 'type == "array" and length > 0 and all(type == "string")' "$asks" > /dev/null || die "$asks is not a JSON list of strings"
 
 # The endpoint's table in the per-user config: its url, and its key file.
@@ -55,9 +61,9 @@ key=${key/#\~/$HOME}
 log=$hidden/log
 mkdir -p "$log" "$home/work"
 if [ -n "$window" ]; then
-  sed "s/^context_window = .*/context_window = $window/" "$here/long-task.regimen.toml" > "$log/regimen.toml"
+  sed "s/^context_window = .*/context_window = $window/" "$regimen" > "$log/regimen.toml"
 else
-  cp "$here/long-task.regimen.toml" "$log/regimen.toml"
+  cp "$regimen" "$log/regimen.toml"
 fi
 
 # What the session's commands are denied, beside the regimen's own secrets: the operator's list, the caller's home,

@@ -710,7 +710,8 @@ pub enum Event {
         /// A cut fork's reservation of the pool, and whether its prefix
         /// was counted as shared with the trunk's (#797).
         reserved: Option<(u64, bool)>,
-        /// A refutation fork's offered notes, by id (#878).
+        /// A refutation fork's offered notes, by id (#878); or the rows a
+        /// meditation's interview showed.
         offered: Option<Vec<String>>,
         /// When the operator posted it, on the log's clock, when it waited
         /// for the turn (N4): posted while a turn ran, it fired at the next
@@ -1777,7 +1778,8 @@ pub enum Timing {
     DuringTurn,
     /// Cut when the operator's message arrives, before the turn's first
     /// trunk request, which waits for it (#904): the refutation interview's
-    /// operator fork. Never a regimen's word.
+    /// operator fork, and the interview of a window meditation due before
+    /// that request. Never a regimen's word.
     Arrival,
 }
 
@@ -2120,7 +2122,8 @@ struct Firing {
     /// `turn_end`, `call:<class>:<id>`, or the step warrant and what fired
     /// it (#783).
     trigger: String,
-    /// The live notes a refutation fork offers, by id (#878).
+    /// The live notes a refutation fork offers, by id (#878); or the rows a
+    /// meditation's interview shows, in the order its ask numbers them.
     offered: Option<Vec<String>>,
     /// Whether it asks the operator's own words (#1038), logged `ask:
     /// operator-text`.
@@ -4439,6 +4442,10 @@ impl<S: Streaming + 'static> Session<S> {
                 None,
             )
         });
+        // The interview a window meditation due before the first request
+        // asks first is cut as the message arrives too, and waited for.
+        let arrival = arrival
+            .or_else(|| interview_on_arrival(&self.shared, &mut state, (turn, seq), &mut shape));
         // Pushed here, under the lock that admits the ask, and never on the
         // turn's thread: a thread that cannot start still settles with a
         // `request.failed` that cites a request that exists (#117, R2c
@@ -6126,7 +6133,10 @@ impl<S: Streaming + 'static> Session<S> {
     /// fit the window it is made in may elide more, one under a native
     /// summary carries the summary in the render's place, and one made
     /// mid-turn also compacts the steps it drops: the preview is the next
-    /// refill between turns. `None` for a session with no working memory.
+    /// refill between turns. Under `meditation_interview` a meditation asks
+    /// its interview first, and what the answer writes is in the render it
+    /// sends and not in the preview, so the two can differ. `None` for a
+    /// session with no working memory.
     #[must_use]
     pub fn refill_preview(&self) -> Option<Value> {
         let state = self.shared.lock();
@@ -6168,7 +6178,12 @@ impl<S: Streaming + 'static> Session<S> {
         let mut jobs: Vec<super::background::Job> = state.jobs.values().cloned().collect();
         let background = super::background::running_at_meditation(jobs.iter_mut())
             .map(|list| state.shown_roots.text(&list));
-        let render = render_as_sent(&state, rendered.text.clone(), carries_native(&state));
+        let render = render_as_sent(
+            &state,
+            rendered.text.clone(),
+            carries_native(&state),
+            asks.is_some(),
+        );
         let sent = refill_sent(&render, outputs.as_ref(), asks.as_deref());
         // With no head, the refill is its one message.
         let refill = crate::meditation::render::refill_with(&[], &sent, background.as_deref())
@@ -7950,20 +7965,7 @@ fn run_calls<S: Streaming + 'static>(
     // next request is sent.
     let mut state = boundary_fork(shared, state, (turn, request, last_line), shape, cancel);
     if cancel.is_asked() {
-        // A stop that reached the fork stops the turn too, before its next
-        // request: the step joins the trunk, as a cancelled step's does.
-        state.flight = None;
-        state.trunk.extend(std::mem::take(exchange));
-        state.trunk_tokens = state.step_tokens.take();
-        state.ran.clear();
-        state.push(Event::TurnSettled {
-            turn,
-            reason: SettleReason::Cancelled,
-        });
-        turn_over(&shared.template, &mut state);
-        pool_after_the_turn(shared, &mut state);
-        drop(state);
-        shared.changed.notify_all();
+        stopped_at_the_boundary(shared, state, exchange, turn);
         return None;
     }
     // The session's stop (#1151): its Nth trunk call made, so the next is
@@ -7978,6 +7980,28 @@ fn run_calls<S: Streaming + 'static>(
     // The operator's wraps (#1030), at this boundary: the request in flight
     // stood as sent; the next one carries them.
     apply_wraps(&mut state, shape, Some(exchange), turn);
+    // The interview a meditation due at this boundary asks before it
+    // rebuilds the context: cut as the conversation stands after the step's
+    // results, and answered before the context is rebuilt. Once it is asked
+    // the meditation is made, whatever its answer did to the window's line.
+    let mut asked = None;
+    if let Some((reason, firing)) = meditation_due(&shared.template, &state, shape)
+        .and_then(|reason| Some((reason, interview_firing(&state, reason)?)))
+    {
+        state = waited_at_the_boundary(
+            shared,
+            state,
+            (turn, request, last_line),
+            shape,
+            cancel,
+            (firing, None),
+        );
+        if cancel.is_asked() {
+            stopped_at_the_boundary(shared, state, exchange, turn);
+            return None;
+        }
+        asked = Some(reason);
+    }
     // A move the model accepted to meditate into (N2 (b)), made here, at the
     // turn's next request boundary, rather than after the turn.
     if let Some(to) = state.move_after_turn.clone()
@@ -7995,7 +8019,8 @@ fn run_calls<S: Streaming + 'static>(
         shared.changed.notify_all();
         return None;
     };
-    if window_meditation(&shared.template, &mut state, shape, false, summary.as_ref()) {
+    let asked = asked == Some(crate::meditation::Reason::Window);
+    if window_meditation(&shared.template, &mut state, shape, asked, summary.as_ref()) {
         compacted_out(&mut state, shape, exchange);
     }
     // A refill made at this boundary is the stop's too (#1151): the request
@@ -8882,9 +8907,12 @@ fn trunk_opening(
     apply_wraps(state, shape, None, turn);
     // Under a native summary a due meditation was made on the turn's
     // thread before this (#936); here it refills with none. A resumed
-    // turn's first request was sent after a refill, never before one.
+    // turn's first request was sent after a refill, never before one. Its
+    // interview asked on arrival, the meditation is made whatever the
+    // answer did to the window's line.
     if state.resuming != Some(turn) {
-        window_meditation(template, state, shape, false, None);
+        let asked = asked_on_arrival(&state.log, turn);
+        window_meditation(template, state, shape, asked, None);
     }
     // A refill just made is the stop's too.
     if state.stop_due() {
@@ -8990,7 +9018,8 @@ fn spawn_turn<S: Streaming + 'static>(
 }
 
 /// The operator's arrival fork `forked` (#904), streamed and settled on the
-/// turn's thread; then the turn's first trunk request, which waited for it.
+/// turn's thread; then the fork that follows it there, when one does
+/// ([`after_on_arrival`]); then the turn's first trunk request, which waited.
 /// A stop meanwhile ends the turn there, cancelled, the ask on the trunk with
 /// no answer, as a stopped trunk call leaves it.
 fn on_arrival<S: Streaming>(
@@ -9016,12 +9045,42 @@ fn on_arrival<S: Streaming>(
         });
         state.move_to(Settlement::Awaiting);
         None
+    } else if let Some(next) = after_on_arrival(shared, &mut state, forked, shape) {
+        drop(state);
+        shared.changed.notify_all();
+        return on_arrival(shared, &next, turn, opening, shape);
     } else {
         trunk_opening(&shared.template, &mut state, turn, shape)
     };
     drop(state);
     shared.changed.notify_all();
     first
+}
+
+/// The fork the turn's first request waits for after the arrival fork
+/// `forked` settled: when that was a refutation's, the interview a window
+/// meditation due before the request asks first ([`interview_on_arrival`]),
+/// cut at the same `ask`. None after the interview itself.
+fn after_on_arrival<S>(
+    shared: &Shared<S>,
+    state: &mut State,
+    forked: &Fired,
+    shape: &mut RequestShape,
+) -> Option<Fired> {
+    let asked = state
+        .log
+        .iter()
+        .rev()
+        .take_while(|logged| logged.seq >= forked.fork)
+        .find_map(|logged| match &logged.event {
+            Event::Forked { at, why, .. }
+                if logged.seq == forked.fork && *why != log::Warrant::Meditation =>
+            {
+                Some(*at)
+            }
+            _ => None,
+        })?;
+    interview_on_arrival(shared, state, (forked.turn, asked), shape)
 }
 
 /// One call, to its line and what the model is shown of it (`None` when
@@ -10069,7 +10128,7 @@ fn refilled(
     // The files the model changed (N5), then the working directory, said
     // again: the first ask's note is gone with the trunk this replaces. In
     // the render, so the meditation's line logs them and a log rebuilds them.
-    let render = render_as_sent(state, render, native.is_some());
+    let render = render_as_sent(state, render, native.is_some(), asks.is_some());
     if native.is_some() {
         render_budget = None;
     }
@@ -10206,13 +10265,30 @@ fn refill_outputs(
 /// said again, the last of its computed lines (#1112). A `native` refill
 /// carries Pi's own `<modified-files>` list in the changed line's place
 /// (#1012).
-fn render_as_sent(state: &State, render: String, native: bool) -> String {
+///
+/// Where the meditation asks its interview first, the render opens with one
+/// sentence saying whose record the summary is
+/// ([`crate::meditation::rows::standing`]), naming the parts it holds: the
+/// rows, the plan, the changed-files line, and -- `said` -- the user's
+/// messages, which follow the render in the same summary.
+fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
     let changed = state
         .worktree
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
         .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+    let standing = state
+        .interview
+        .as_ref()
+        .filter(|interview| interview.meditations.asks_first())
+        .map(|interview| {
+            crate::meditation::rows::standing(&interview.object, changed.is_some(), said)
+        });
+    let render = match standing {
+        Some(standing) => format!("{standing}\n\n{render}"),
+        None => render,
+    };
     let render = match changed {
         Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
         None => render,
@@ -10408,13 +10484,23 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// interview forks on, a fork's room on top -- the longest ask its ask set
 /// holds and its output cap. The maintainer (#931): "we _need_ to reserve
 /// more to create room for interview forks". The second belongs to the
-/// interview lever, so a session with interviews off reserves exactly the
-/// native room.
+/// interview lever. A meditation's interview
+/// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) is a fork too, and
+/// its room is held the same way: its ask as it stands, over the rows kept,
+/// and its output cap. With both on, the larger room is held; with neither,
+/// none, and a session reserves exactly the native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
     interview: Option<&Interview>,
 ) -> (u64, Option<u64>) {
+    let tokens = |text: &str| u64::try_from(text.chars().count().div_ceil(4)).unwrap_or(u64::MAX);
+    let with_its_cap = |ask: u64, interview: &Interview| {
+        ask.saturating_add(u64::from(fork_ceiling(
+            interview.fork_tail,
+            template.limits.max_output_tokens,
+        )))
+    };
     let fork_room = interview
         .filter(|interview| !interview.rules.is_empty() || interview.refutation.is_some())
         .map(|interview| {
@@ -10422,17 +10508,21 @@ fn reserve_of(
                 .asks
                 .files()
                 .iter()
-                .map(|(_, text)| {
-                    u64::try_from(text.chars().count().div_ceil(4)).unwrap_or(u64::MAX)
-                })
+                .map(|(_, text)| tokens(text))
                 .max()
                 .unwrap_or(0);
-            ask.saturating_add(u64::from(fork_ceiling(
-                interview.fork_tail,
-                template.limits.max_output_tokens,
-            )))
+            with_its_cap(ask, interview)
         });
-    (crate::meditation::policy::native_reserve(window), fork_room)
+    let asked_first = interview
+        .filter(|interview| interview.meditations.asks_first())
+        .and_then(|interview| {
+            let (_, ask, _) = crate::meditation::rows::ask(&interview.object).ok()?;
+            Some(with_its_cap(tokens(&ask), interview))
+        });
+    (
+        crate::meditation::policy::native_reserve(window),
+        fork_room.max(asked_first),
+    )
 }
 
 /// The window's line (#617, #814): the window less its reserve
@@ -10657,13 +10747,13 @@ pub const OPERATOR_TEXT_ASK: &str = "operator-text";
 
 /// The firing the operator's `ask` makes (#1021), or why it is refused.
 fn operator_firing(ask: &OperatorAsk) -> Result<Firing, Refusal> {
-    use crate::dogma::{Site, Template};
+    use crate::dogma::Template;
     let (pinned, question) = match ask {
         OperatorAsk::Text(text) if text.trim().is_empty() => return Err(Refusal::Empty),
         OperatorAsk::Text(text) => (None, text.clone()),
         OperatorAsk::Pinned(name) => {
             let template = Template::from_name(name)
-                .filter(|template| template.site() == Site::Fork && template.holes().is_empty())
+                .filter(|template| template.operator_may_ask())
                 .ok_or(Refusal::NotAPinnedAsk)?;
             let question = template.fill(&[]).map_err(|_| Refusal::NotAPinnedAsk)?;
             (Some(template), question)
@@ -10888,6 +10978,31 @@ fn boundary_fork<'a, S: Streaming + 'static>(
     let Some(QueuedFork { firing, posted_at }) = state.queued_fork.take() else {
         return state;
     };
+    waited_at_the_boundary(
+        shared,
+        state,
+        (turn, request, cut),
+        shape,
+        cancel,
+        (firing, Some(posted_at)),
+    )
+}
+
+/// `firing` at the boundary after the step the turn's request at `request`
+/// was answered with: cut at the step's last `tool_call` `cut`, the
+/// conversation as `shape` holds it now, the step and its results included,
+/// on the turn's own thread, which waits for it. The turn's stop reaches
+/// it; its answer settles as its kind's does, and the turn's flight is
+/// restored. `queued_at` is when the operator posted it, for a fork of
+/// theirs.
+fn waited_at_the_boundary<'a, S: Streaming + 'static>(
+    shared: &'a Arc<Shared<S>>,
+    mut state: MutexGuard<'a, State>,
+    (turn, request, cut): (u32, u64, u64),
+    shape: &RequestShape,
+    cancel: &Cancel,
+    (firing, queued_at): (Firing, Option<u64>),
+) -> MutexGuard<'a, State> {
     let flight = state.flight.take();
     let fired = fire_on(
         shared,
@@ -10895,7 +11010,7 @@ fn boundary_fork<'a, S: Streaming + 'static>(
         (turn, request),
         firing,
         (Some(shape.messages.clone()), Timing::DuringTurn, Some(cut)),
-        Some(posted_at),
+        queued_at,
     );
     let Some(mut fired) = fired else {
         // Refused unsent for the pool: settled already.
@@ -10917,6 +11032,29 @@ fn boundary_fork<'a, S: Streaming + 'static>(
     drop(state);
     shared.changed.notify_all();
     shared.lock()
+}
+
+/// A stop that reached a fork the turn waited for at a step's boundary
+/// stops the turn too, before its next request: the step joins the trunk,
+/// as a cancelled step's does.
+fn stopped_at_the_boundary<S: Streaming + 'static>(
+    shared: &Arc<Shared<S>>,
+    mut state: MutexGuard<'_, State>,
+    exchange: &mut Vec<Message>,
+    turn: u32,
+) {
+    state.flight = None;
+    state.trunk.extend(std::mem::take(exchange));
+    state.trunk_tokens = state.step_tokens.take();
+    state.ran.clear();
+    state.push(Event::TurnSettled {
+        turn,
+        reason: SettleReason::Cancelled,
+    });
+    turn_over(&shared.template, &mut state);
+    pool_after_the_turn(shared, &mut state);
+    drop(state);
+    shared.changed.notify_all();
 }
 
 /// The operator's fork queued while a turn ran (N4), the turn over before
@@ -11612,7 +11750,8 @@ fn guard_refuses<'a>(
 }
 
 /// A meditation `reason` fired (#504): refilled now; or, when the regimen asks
-/// for its audit (and the dogma pins one for `reason`) or its pre-warm,
+/// for its audit (and the dogma pins one for `reason`), its interview (and
+/// there is a turn to cut it from, [`interview_cut`]) or its pre-warm,
 /// queued for [`meditation_work`], which makes those calls on a thread that can
 /// wait for them, the session in `capture` until it is done. `true` when it
 /// was queued.
@@ -11645,8 +11784,9 @@ fn meditation(
                 interview.meditations.warm && reason != crate::meditation::Reason::Window,
             )
         });
-    // A native summary (#936) is a request too: queued, as an audit is.
-    if !audit && !warm && !carries_native(state) {
+    // A native summary (#936) is a request too: queued, as an audit is; and
+    // so is the interview the meditation asks first.
+    if !audit && !warm && !carries_native(state) && interview_cut(state).is_none() {
         refill_trunk(template, state, (reason, None), to);
         return false;
     }
@@ -11665,7 +11805,8 @@ fn meditation(
 /// for one and there is a settled `final` turn to cut it from -- a side
 /// call off the warm trunk, the dogma's pinned ask after it, its answer read
 /// by `diet::formats::audit` and folded into working memory, logged as a
-/// fork on the `audit` lane; then the refill; then its pre-warm, when asked
+/// fork on the `audit` lane; then its interview, when the regimen asks for
+/// one ([`interviewed`]); then the refill; then its pre-warm, when asked
 /// for -- the refilled trunk sent once with an output cap of one, which an
 /// ask cancels, its own request warming the same prefix; then the meditation's
 /// line, with the warm's timings when it finished; then back to `awaiting`.
@@ -11676,6 +11817,10 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
         return;
     };
     state.meditating = Some(reason);
+    // The trunk's own sizing, before an audit's request moves it: what the
+    // interview, sent on the trunk and not on the audit's prompt, is sized
+    // from.
+    let trunk_sizing = state.sizing();
     if !anyway {
         state = audit_and_gate(shared, state, reason);
         if let Some(left) = left_unaddressed(&state)
@@ -11704,6 +11849,23 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
             shared.changed.notify_all();
             return;
         }
+    }
+    // The interview the meditation asks before it rebuilds the context. An
+    // `end` admitted while it was in flight ends the session there, with no
+    // rebuild.
+    let audited = state.sizing();
+    state.set_sizing(trunk_sizing);
+    let (again, ended) = interviewed(shared, state, reason);
+    state = again;
+    state.set_sizing(audited);
+    if ended {
+        state.meditating = None;
+        state.move_to(Settlement::Awaiting);
+        state.ending = false;
+        state.move_to(Settlement::Ended);
+        drop(state);
+        shared.changed.notify_all();
+        return;
     }
     // Under a native summary (#936), the summary of the trunk first. One
     // that fails is no meditation: the request's line says why, and the
@@ -11805,7 +11967,9 @@ fn summary_failed(state: &mut State, turn: u32) {
 /// session keeps no working memory, or -- carrying the render -- it holds no
 /// entry, so a refill would drop every turn and carry nothing in their
 /// place. A native summary (#936) is written from the trunk itself, so it
-/// needs only a turn.
+/// needs only a turn; and so does a meditation that asks its interview
+/// first ([`interview_cut`]), where an empty working memory stops no
+/// meditation. One under the key that will not ask keeps the rule.
 fn nothing_to_refill(state: &State) -> bool {
     // A session that never meditates (#932) refills nothing either way: an
     // empty working memory does not refuse what it would only skip.
@@ -11816,6 +11980,9 @@ fn nothing_to_refill(state: &State) -> bool {
                     && interview.object.live().next().is_none()
                     // An experiment refills anyway, carrying nothing (#942).
                     && !interview.meditations.refill_empty
+                    // And so does a meditation that asks first: the
+                    // interview is what fills working memory.
+                    && interview_cut(state).is_none()
             }))
 }
 
@@ -12906,9 +13073,11 @@ fn window_split(
 ) -> Option<WindowSplit> {
     let window = shape.limits.context_window?;
     let interview = state.interview.as_ref()?;
-    // A native summary needs no working memory to refill from (#936).
+    // A native summary needs no working memory to refill from (#936), nor
+    // does a meditation that asks its interview first.
     let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
-        && interview.object.live().next().is_none();
+        && interview.object.live().next().is_none()
+        && !interview.meditations.interview;
     if interview.meditations.meditating.window_off()
         || state.tangent.is_some()
         || nothing_held
@@ -13004,23 +13173,15 @@ fn window_meditation(
 /// A move the model accepted to meditate into (#788, N2 (b)), made at this
 /// request boundary as a window refill is: the trunk refilled into the
 /// phase `to`, and the turn's own messages so far riding after the render.
-/// `false` when it cannot be made here -- no working memory to render, a
-/// tangent open, a native summary not in hand, or a shape that does not
-/// start with the trunk -- and the move waits for the turn's end, as before.
+/// `false` when it cannot be made here ([`phase_meditates_here`]), and the
+/// move waits for the turn's end, as before.
 fn phase_meditation(
     template: &RequestShape,
     state: &mut State,
     shape: &mut RequestShape,
     to: &str,
 ) -> bool {
-    let Some(interview) = state.interview.as_ref() else {
-        return false;
-    };
-    if state.tangent.is_some()
-        || carries_native(state)
-        || interview.object.live().next().is_none()
-        || !shape.messages.starts_with(&state.trunk)
-    {
+    if !phase_meditates_here(state, shape) {
         return false;
     }
     let split = split_turn(&shape.messages[state.trunk.len()..]);
@@ -13036,6 +13197,36 @@ fn phase_meditation(
         None,
     );
     true
+}
+
+/// Whether a move the model accepted to meditate into can be made at the
+/// request boundary on `shape`: not with no working memory to render --
+/// unless the meditation asks its interview first -- a tangent open, a
+/// native summary not in hand, or a shape that does not start with the
+/// trunk.
+fn phase_meditates_here(state: &State, shape: &RequestShape) -> bool {
+    let Some(interview) = state.interview.as_ref() else {
+        return false;
+    };
+    let nothing_held = interview.object.live().next().is_none() && !interview.meditations.interview;
+    !(state.tangent.is_some()
+        || carries_native(state)
+        || nothing_held
+        || !shape.messages.starts_with(&state.trunk))
+}
+
+/// The meditation due at the request boundary on `shape`, when one is: a
+/// move the model accepted to meditate into that can be made here, else the
+/// window's ([`window_split`]).
+fn meditation_due(
+    template: &RequestShape,
+    state: &State,
+    shape: &RequestShape,
+) -> Option<crate::meditation::Reason> {
+    if state.move_after_turn.is_some() && phase_meditates_here(state, shape) {
+        return Some(crate::meditation::Reason::Phase);
+    }
+    window_split(template, state, shape, false).map(|_| crate::meditation::Reason::Window)
 }
 
 /// The refill a meditation makes between a turn's steps (#617, and a move's,
@@ -13140,9 +13331,16 @@ fn retried(
     summary: Option<&crate::meditation::native::Summary>,
 ) -> Option<u64> {
     // The session's stop (#1151) sends no retry, and makes no refill for one
-    // once its Nth call is made.
+    // once its Nth call is made. The retry's meditation asks no interview,
+    // so an empty working memory stops it under `meditation_interview` too:
+    // there is nothing to refill from.
+    let nothing_held = state.interview.as_ref().is_some_and(|interview| {
+        interview.meditations.carry == log::MeditationCarry::Render
+            && interview.object.live().next().is_none()
+    });
     if state.stop_due()
         || state.overflow_retried == Some(turn)
+        || nothing_held
         || !window_meditation(template, state, shape, true, summary)
         || state.stop_due()
     {
@@ -15051,6 +15249,179 @@ fn refutation_arrival(state: &mut State, seq: u64, text: &str) -> Option<Firing>
     refutation_asked(state, &due, candidates)
 }
 
+/// The interview a meditation `reason` fired asks before it rebuilds the
+/// context ([`crate::meditation::policy::MEDITATION_INTERVIEW`]): the pinned
+/// ask over the rows working memory keeps, its line naming them in the
+/// order the ask numbers them, which is what a `drop N` in the answer
+/// names. Its `why` is the meditation's, on the interview lane. `None`
+/// where the regimen asks for none.
+fn interview_firing(state: &State, reason: crate::meditation::Reason) -> Option<Firing> {
+    let interview = state
+        .interview
+        .as_ref()
+        .filter(|interview| interview.meditations.asks_first())?;
+    let (template, question, shown) = crate::meditation::rows::ask(&interview.object).ok()?;
+    Some(Firing {
+        why: log::Warrant::Meditation,
+        ask: AskKind::Generic,
+        pinned: Some(template),
+        question,
+        trigger: format!("meditation:{}", reason.tag()),
+        offered: Some(shown),
+        own_words: false,
+    })
+}
+
+/// The rows the interview fork logged at `fork` showed, by entry id in the
+/// order its ask numbered them; `None` for any other fork.
+fn interview_shown(log: &[Logged], fork: u64) -> Option<Vec<String>> {
+    log.iter()
+        .rev()
+        .take_while(|logged| logged.seq >= fork)
+        .find_map(|logged| match &logged.event {
+            Event::Forked {
+                why: log::Warrant::Meditation,
+                offered,
+                ..
+            } if logged.seq == fork => Some(offered.clone().unwrap_or_default()),
+            _ => None,
+        })
+}
+
+/// Where the interview of a meditation made between turns is cut: the
+/// latest turn, and the last request of its own, whose answer ends the
+/// conversation the fork is asked on. `None` where the regimen asks for no
+/// interview; where the latest turn did not settle `final`, since a fork
+/// follows a turn that did; and where a meditation has rebuilt the context
+/// since that request, so nothing stands in the conversation that the
+/// rebuilt context does not hold.
+fn interview_cut(state: &State) -> Option<(u32, u64)> {
+    state
+        .interview
+        .as_ref()
+        .filter(|interview| interview.meditations.asks_first())?;
+    let turn = state.turns;
+    let mut settled_final = false;
+    for logged in state.log.iter().rev() {
+        match &logged.event {
+            Event::Meditated { .. } => return None,
+            Event::TurnSettled {
+                turn: settled,
+                reason,
+            } if *settled == turn => {
+                if *reason != SettleReason::Final {
+                    return None;
+                }
+                settled_final = true;
+            }
+            Event::Requested {
+                turn: asked,
+                lane: Lane::Trunk,
+                ..
+            } if *asked == turn => return settled_final.then_some((turn, logged.seq)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The interview a meditation `reason` fired between turns asks before it
+/// rebuilds the context ([`interview_cut`]): one fork on the conversation
+/// as it stands, whatever the regimen's fork view, streamed and settled on
+/// this thread, which waits for it, the lock let go meanwhile and taken
+/// back. A fork that is refused unsent, stopped or failed folds nothing,
+/// and the meditation goes on; but an `end` admitted while it was in
+/// flight ends the session with no rebuild, as it ends a gap fork's: the
+/// `bool` says one was. None is sent once an `end` is admitted.
+fn interviewed<'a, S: Streaming>(
+    shared: &'a Shared<S>,
+    mut state: MutexGuard<'a, State>,
+    reason: crate::meditation::Reason,
+) -> (MutexGuard<'a, State>, bool) {
+    let Some(((turn, at), firing)) = interview_cut(&state)
+        .zip(interview_firing(&state, reason))
+        .filter(|_| !state.ending)
+    else {
+        return (state, false);
+    };
+    let conversation = state.trunk.clone();
+    let Some(fired) = fire_on(
+        shared,
+        &mut state,
+        (turn, at),
+        firing,
+        (Some(conversation), Timing::Gap, None),
+        None,
+    ) else {
+        return (state, false);
+    };
+    drop(state);
+    shared.changed.notify_all();
+    let run = stream_fork(shared, &fired);
+    let mut state = shared.lock();
+    state.flight = None;
+    state.forking = None;
+    state.aside_sizing(|state| settle_fork(state, &fired, run));
+    let ended = state.ending;
+    (state, ended)
+}
+
+/// Whether the interview of a window meditation was asked as turn `turn`'s
+/// message arrived ([`interview_on_arrival`]) and no meditation has been
+/// made since: the meditation it was asked for is still to be made.
+fn asked_on_arrival(log: &[Logged], turn: u32) -> bool {
+    for logged in log.iter().rev() {
+        match &logged.event {
+            Event::Meditated { .. } => return false,
+            Event::Forked {
+                of_turn,
+                why: log::Warrant::Meditation,
+                timing: Timing::Arrival,
+                ..
+            } if *of_turn == turn => return true,
+            Event::Asked { turn: asked, .. } if *asked == turn => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The interview a window meditation due before turn `turn`'s first request
+/// asks before it rebuilds the context: cut as the user's message, logged
+/// at `asked`, arrives -- the conversation and the message, as `shape`
+/// holds them -- and the turn's first request waits for it, as it waits for
+/// a refutation's (#904). The operator's wraps waiting for that request
+/// (#1030) are applied to `shape` first, so the interview is decided and
+/// cut on the conversation the request carries. `None` where no meditation
+/// is due on `shape`, the session's stop has come, or the regimen asks for
+/// no interview.
+fn interview_on_arrival<S>(
+    shared: &Shared<S>,
+    state: &mut State,
+    (turn, asked): (u32, u64),
+    shape: &mut RequestShape,
+) -> Option<Fired> {
+    if state.stop_due()
+        || !state
+            .interview
+            .as_ref()
+            .is_some_and(|interview| interview.meditations.asks_first())
+    {
+        return None;
+    }
+    apply_wraps(state, shape, None, turn);
+    window_split(&shared.template, state, shape, false)?;
+    let firing = interview_firing(state, crate::meditation::Reason::Window)?;
+    fire_on(
+        shared,
+        state,
+        (turn, asked),
+        firing,
+        (Some(shape.messages.clone()), Timing::Arrival, None),
+        None,
+    )
+}
+
 /// The refutation fork `due` asks (#878): `REFUTE_Q` over the live notes most
 /// like what it is asked about, by id, at most `candidates` of them.
 fn refutation_asked(state: &State, due: &RefuteDue, candidates: u64) -> Option<Firing> {
@@ -15969,6 +16340,14 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
                 log::ForkOutcome::Cancelled
             } else if cut {
                 log::ForkOutcome::Truncated
+            } else if let Some(shown) = interview_shown(&state.log, fork) {
+                // A meditation's interview, on either route: its rows, its
+                // drops and its plan folded, and what else it wrote
+                // recorded as written.
+                let (outcome, lines, regions) = rows_folded(state, &text, &shown, (turn, fork));
+                patches = lines;
+                passed_over = regions;
+                outcome
             } else if operator_fork(&state.log, fork) {
                 // The operator's fork writes nothing (#1021): its answer is
                 // logged and shown, and the operator keeps what they want.
@@ -16063,6 +16442,68 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
         state.push(patch);
     }
     outcome
+}
+
+/// The answer to a meditation's interview, read by `diet::formats::rows`
+/// and folded ([`crate::meditation::rows::folded`]) into working memory,
+/// for the fork at `fork` whose ask showed the rows `shown`: `value`, and
+/// one [`Event::Patched`] for each row added, row retired and plan written;
+/// `decline` when it wrote nothing new -- `NONE`, or a plan that stands as
+/// it is; `unparseable` when it holds no row, drop, `NONE` or plan. Each
+/// part of it that wrote nothing is recorded as written: text `untagged`,
+/// as a drop that names no row shown is; `NONE` `declined`; a row or a plan
+/// working memory would not take, `refused`.
+fn rows_folded(
+    state: &mut State,
+    text: &str,
+    shown: &[String],
+    (turn, fork): (u32, u64),
+) -> (log::ForkOutcome, Vec<Event>, Vec<log::PassedOver>) {
+    use crate::formats::rows::Part;
+    use crate::meditation::rows::Unwritten;
+    let region = |why: &str, text: &str| log::PassedOver {
+        why: why.to_owned(),
+        tag: None,
+        text: text.to_owned(),
+    };
+    let Ok(answer) = crate::formats::rows::parse(text) else {
+        return (
+            log::ForkOutcome::Unparseable,
+            Vec::new(),
+            vec![region("refused", text)],
+        );
+    };
+    let Some(interview) = state.interview.as_ref() else {
+        return (log::ForkOutcome::Unparseable, Vec::new(), Vec::new());
+    };
+    let folded = crate::meditation::rows::folded(&interview.object, &answer, shown, (turn, fork));
+    let passed_over = folded
+        .unwritten
+        .iter()
+        .map(|(why, text)| {
+            let why = match why {
+                Unwritten::Text | Unwritten::NoSuchRow => "untagged",
+                Unwritten::None => "declined",
+                Unwritten::Refused => "refused",
+            };
+            region(why, text)
+        })
+        .collect();
+    if folded.patches.is_empty() {
+        let answered = answer.plan.is_some()
+            || answer
+                .parts
+                .iter()
+                .any(|part| !matches!(part, Part::Text(_)));
+        let outcome = if answered {
+            log::ForkOutcome::Decline
+        } else {
+            log::ForkOutcome::Unparseable
+        };
+        return (outcome, Vec::new(), passed_over);
+    }
+    let (outcome, lines) = applied(state, &folded.patches, fork);
+    (outcome, lines, passed_over)
 }
 
 /// A fork's answer through the capture tools (#610): each capture call run
@@ -31642,6 +32083,16 @@ pub(in crate::drive) mod tests {
             session.fork(Some(called), &OperatorAsk::Pinned("NO_SUCH_ASK".to_owned())),
             Err(Rejected::Refused(Refusal::NotAPinnedAsk))
         ));
+        // The interview a meditation asks is the meditation's alone.
+        for name in ["MEDITATION_INTERVIEW", "MEDITATION_INTERVIEW_KEPT"] {
+            assert!(
+                matches!(
+                    session.fork(Some(called), &OperatorAsk::Pinned(name.to_owned())),
+                    Err(Rejected::Refused(Refusal::NotAPinnedAsk))
+                ),
+                "{name}"
+            );
+        }
         let trunk = session.trunk();
         let result = trunk
             .iter()
@@ -34497,6 +34948,1197 @@ pub(in crate::drive) mod tests {
         let log = turn_two(&empty);
         assert_eq!(settled_as(&log), SettleReason::Failed);
         assert!(window_meditations(&log).is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // the interview a meditation asks before it rebuilds the context
+    // -----------------------------------------------------------------------
+
+    /// What an interview's answer may say: one row, and a plan.
+    const ROWS: &str = "found = the loader reads config.toml\n\
+                        see = grep -n config.toml src/loader.rs\n\
+                        then = keep the path relative\n\n\
+                        PLAN\n1. write the cache\n2. run the tests\n";
+
+    /// [`ROWS`], as a rebuilt context shows it after the working set.
+    const ROWS_KEPT: &str = "\nYour own lines, kept at pauses, newest last:\n\
+                             1. found = the loader reads config.toml\n   \
+                             see = grep -n config.toml src/loader.rs\n   \
+                             then = keep the path relative\n\n\
+                             Your plan as you last wrote it:\n1. write the cache\n2. run the tests\n";
+
+    /// A session that runs `bash` in `tree` over a `window`-token context,
+    /// its working memory empty and its meditations asking their interview
+    /// first, when `asking`; playing `acts`.
+    fn rebuilding(tree: &Path, asking: bool, acts: Vec<Vec<Step>>) -> Session<Canned> {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = asking;
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        Session::open_with(
+            Canned::new(acts),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                tree,
+                &["true"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        )
+    }
+
+    /// What the server measures a reply's prompt at.
+    fn measured(prompt: u64) -> Step {
+        Step::Timings(Timings {
+            prompt_n: Some(prompt),
+            cache_n: Some(0),
+            ..Timings::default()
+        })
+    }
+
+    /// A step that runs `true`, its prompt measured at `prompt` tokens.
+    fn step_measured(id: &str, prompt: u64) -> Vec<Step> {
+        vec![bash(id, "true"), measured(prompt)]
+    }
+
+    /// One interview fork's line: its `seq`, the line it is at, what fired
+    /// it, when it ran, the `tool_call` it was cut at, the ask it put and
+    /// the rows it showed.
+    type InterviewFork = (
+        u64,
+        u64,
+        String,
+        Timing,
+        Option<u64>,
+        Option<crate::dogma::Template>,
+        Option<Vec<String>>,
+    );
+
+    /// The interview forks `log` holds, in order.
+    fn interview_forks(log: &[Logged]) -> Vec<InterviewFork> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Forked {
+                    why: log::Warrant::Meditation,
+                    at,
+                    trigger,
+                    timing,
+                    cut,
+                    pinned,
+                    offered,
+                    ..
+                } => Some((
+                    logged.seq,
+                    *at,
+                    trigger.clone(),
+                    *timing,
+                    *cut,
+                    *pinned,
+                    offered.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every meditation `log` holds: its `seq`, what fired it, its render,
+    /// and whether it carried nothing.
+    fn rebuilds(log: &[Logged]) -> Vec<(u64, crate::meditation::Reason, String, Option<bool>)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Meditated {
+                    reason,
+                    render,
+                    empty,
+                    ..
+                } => Some((logged.seq, *reason, render.clone(), *empty)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The requests turn `turn` made of its own, by `seq`.
+    fn own_requests(log: &[Logged], turn: u32) -> Vec<u64> {
+        log.iter()
+            .filter(|logged| {
+                matches!(
+                    logged.event,
+                    Event::Requested {
+                        turn: asked,
+                        lane: Lane::Trunk,
+                        ..
+                    } if asked == turn
+                )
+            })
+            .map(|logged| logged.seq)
+            .collect()
+    }
+
+    /// Before a window meditation under a turn, the session asks the model
+    /// what stands only in its thinking: one fork, cut at the step's last
+    /// `tool_call`, on the conversation as it stands -- the turn's ask, its
+    /// steps and their results -- and waited for. Its rows and its plan are
+    /// working memory's before the context is rebuilt, and the rebuilt
+    /// context opens with the sentence saying whose record the summary is,
+    /// and shows them as written. Working memory was empty, and the
+    /// meditation was made.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one turn, then each thing the interview left
+    fn a_window_meditation_under_a_turn_asks_its_interview_first() {
+        let tree = scratch("interview-under-a-turn");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let forks = interview_forks(&log);
+        let [(fork, at, trigger, timing, cut, pinned, shown)] = forks.as_slice() else {
+            panic!("one interview: {forks:?}");
+        };
+        let requests = own_requests(&log, 1);
+        let called = log
+            .iter()
+            .find_map(|logged| match &logged.event {
+                Event::ToolCalled(line) if line.id == "call-2" => Some(logged.seq),
+                _ => None,
+            })
+            .expect("the second step's call");
+        assert_eq!(
+            (*at, trigger.as_str(), *timing, *cut),
+            (
+                requests[1],
+                "meditation:window",
+                Timing::DuringTurn,
+                Some(called)
+            )
+        );
+        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationInterview));
+        assert_eq!(shown.as_deref(), Some(&[][..]));
+        let rebuilt = rebuilds(&log);
+        let [(meditated, reason, render, empty)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert_eq!(*reason, crate::meditation::Reason::Window);
+        assert!(fork < meditated && *meditated < requests[2], "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        // The fork's request: the conversation as it stood, both steps and
+        // their results, then the pinned ask.
+        let sent = session.shared.transport.sent();
+        let asked = &sent[2].messages;
+        assert_eq!(
+            asked.last().map(|message| message.content.as_str()),
+            Some(crate::dogma::Template::MeditationInterview.text())
+        );
+        assert_eq!(asked[1].content, "build the cache");
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|message| message.role == Role::Tool)
+                .count(),
+            2,
+            "{asked:#?}"
+        );
+        // Working memory holds the row and the plan, the first of each.
+        assert_eq!(
+            live_entries(&session),
+            [
+                (
+                    "plan-00000001".to_owned(),
+                    "1. write the cache\n2. run the tests".to_owned()
+                ),
+                (
+                    "row-00000001".to_owned(),
+                    "found = the loader reads config.toml\nsee = grep -n config.toml \
+                     src/loader.rs\nthen = keep the path relative"
+                        .to_owned()
+                ),
+            ]
+        );
+        // The rebuilt context opens with the sentence, naming what it holds,
+        // and shows the row and the plan after the working set.
+        assert_eq!(*empty, None);
+        assert!(
+            render.starts_with(
+                "The lines under <summary> are your own record from a moment ago: the lines \
+                 and the plan you wrote for yourself at pauses. Nothing has changed since, so \
+                 you don't need to re-read files to check what it says.\n\n# regime\n"
+            ),
+            "{render}"
+        );
+        assert!(
+            render.contains(&format!("\n# working set\n{ROWS_KEPT}")),
+            "{render}"
+        );
+        // The request after it: the summary, the turn's ask, then its last
+        // step alone.
+        let after = &sent[3].messages;
+        assert_eq!(after[1].content, format!("<summary>\n{render}\n</summary>"));
+        assert_eq!(after[2].content, "build the cache");
+        assert_eq!(
+            after
+                .iter()
+                .filter(|message| message.role == Role::Tool)
+                .count(),
+            1,
+            "{after:#?}"
+        );
+        // And the preview of the next rebuilt context opens the same way.
+        let Some(Value::Object(preview)) = session.refill_preview() else {
+            panic!("a session that keeps working memory previews its summary");
+        };
+        assert!(
+            matches!(
+                preview.get("render"),
+                Some(Value::String(render))
+                    if render.starts_with("The lines under <summary> are your own record")
+            ),
+            "{preview:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A move the model accepted to meditate into is made at the turn's next
+    /// request boundary, and asks its interview first there too: the fork is
+    /// cut at the step that accepted, working memory was empty before it,
+    /// and the meditation into the new phase follows it.
+    #[test]
+    fn a_phase_move_under_a_turn_asks_its_interview_first() {
+        let mut interview = Interview {
+            operator_unilateral: true,
+            ..phased()
+        };
+        interview.rules = Vec::new();
+        interview.meditations.interview = true;
+        let tree = scratch("interview-before-a-move");
+        let mut shape = looping();
+        declare_phase_tool(&mut shape, Some(&interview));
+        let session = Session::open_with(
+            Canned::new(vec![
+                vec![
+                    Step::Delta("The plan has three steps.".to_owned()),
+                    Step::call(
+                        0,
+                        "call-a",
+                        PHASE_TOOL,
+                        &serde_json::json!({"to": "build", "accept": true, "reason": "planned"})
+                            .to_string(),
+                    ),
+                ],
+                deltas(&[ROWS]),
+                deltas(&["Building."]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &[],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        );
+        session.propose_phase("build", true).expect("proposed");
+        session.ask("plan it", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let forks = interview_forks(&log);
+        let [(fork, _, trigger, timing, cut, ..)] = forks.as_slice() else {
+            panic!("one interview: {forks:?}");
+        };
+        assert_eq!(
+            (trigger.as_str(), *timing),
+            ("meditation:phase", Timing::DuringTurn)
+        );
+        assert!(cut.is_some());
+        let rebuilt = rebuilds(&log);
+        let [(meditated, reason, render, _)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert_eq!(*reason, crate::meditation::Reason::Phase);
+        assert!(fork < meditated, "{log:#?}");
+        assert!(render.contains(ROWS_KEPT), "{render}");
+        assert_eq!(session.shared.lock().phase.as_deref(), Some("build"));
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// With the key off, the same turn asks nothing: an empty working memory
+    /// leaves nothing to rebuild the context from, and the request goes as it
+    /// is.
+    #[test]
+    fn with_the_interview_off_a_window_meditation_asks_nothing() {
+        let tree = scratch("interview-off");
+        let session = rebuilding(
+            &tree,
+            false,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert!(interview_forks(&log).is_empty());
+        assert!(rebuilds(&log).is_empty());
+        tidy(&[&tree]);
+    }
+
+    /// A turn's first request past the window's line asks on arrival: the
+    /// fork is cut at the turn's `ask`, on the conversation and the message
+    /// that arrived, before the meditation and the turn's first request,
+    /// which waits for it. The summary holds the earlier ask word
+    /// for word, and its sentence says so.
+    #[test]
+    fn a_first_request_past_the_line_asks_its_interview_on_arrival() {
+        let tree = scratch("interview-on-arrival");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(90_000),
+                ],
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        let forks = interview_forks(&log);
+        let [(fork, at, trigger, timing, cut, pinned, _)] = forks.as_slice() else {
+            panic!("one interview: {forks:?}");
+        };
+        let asked = log
+            .iter()
+            .find_map(|logged| match &logged.event {
+                Event::Asked { turn: 2, .. } => Some(logged.seq),
+                _ => None,
+            })
+            .expect("turn two's ask");
+        assert_eq!(
+            (*at, trigger.as_str(), *timing, *cut),
+            (asked, "meditation:window", Timing::Arrival, None)
+        );
+        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationInterview));
+        let rebuilt = rebuilds(&log);
+        let [(meditated, reason, render, _)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert_eq!(*reason, crate::meditation::Reason::Window);
+        let requests = own_requests(&log, 2);
+        assert_eq!(requests.len(), 1);
+        assert!(fork < meditated && *meditated < requests[0], "{log:#?}");
+        // The fork's request: turn one, the message that arrived, the ask.
+        let sent = session.shared.transport.sent();
+        let contents: Vec<&str> = sent[1].messages[1..]
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(
+            contents,
+            [
+                "where is the cache?",
+                "the cache is in src/cache.rs",
+                "now build it",
+                crate::dogma::Template::MeditationInterview.text()
+            ]
+        );
+        assert!(
+            render.starts_with(
+                "The lines under <summary> are your own record from a moment ago: the lines \
+                 and the plan you wrote for yourself at pauses, and what the user said to you, \
+                 word for word. Nothing has changed since"
+            ),
+            "{render}"
+        );
+        // Turn two's request: the summary, with turn one's ask in it, then
+        // turn two's own.
+        let after = &sent[2].messages;
+        assert!(after[1].content.contains(ROWS_KEPT), "{after:#?}");
+        assert!(
+            after[1].content.contains("\n# user messages\n")
+                && after[1]
+                    .content
+                    .contains("\n## turn 1\nwhere is the cache?\n"),
+            "{after:#?}"
+        );
+        assert_eq!(after[2].content, "now build it");
+        assert_eq!(after.len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Where the user's message also asks a refutation interview on arrival
+    /// (#904), the meditation's interview follows it, each waited for, and
+    /// the turn's first request follows both.
+    #[test]
+    fn an_interview_on_arrival_follows_the_refutation_fork() {
+        let tree = scratch("interview-after-refutation");
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.refutation = Some((1, 1, 8));
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        declare_self_capture(&mut shape, Some(&interview));
+        let nothing_refuted = |id: &str| {
+            vec![Step::call(
+                0,
+                id,
+                crate::dogma::refutation::NAME,
+                r#"{"refuted":[]}"#,
+            )]
+        };
+        let session = Session::open_with(
+            Canned::new([
+                nothing_refuted("r-1"),
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(90_000),
+                ],
+                nothing_refuted("r-2"),
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["true"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        let on_arrival: Vec<log::Warrant> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Forked {
+                    of_turn: 2,
+                    why,
+                    timing: Timing::Arrival,
+                    ..
+                } => Some(*why),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            on_arrival,
+            [log::Warrant::Refutation, log::Warrant::Meditation],
+            "{log:#?}"
+        );
+        let forks = interview_forks(&log);
+        assert_eq!(forks.len(), 1);
+        assert!(forks[0].0 < rebuilds(&log)[0].0);
+        assert!(rebuilds(&log)[0].0 < own_requests(&log, 2)[0]);
+        assert_eq!(
+            live_entries(&session).len(),
+            2,
+            "the row and the plan: {:?}",
+            live_entries(&session)
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A meditation declared after a turn that settled `final` asks first,
+    /// in the gap, on the whole conversation. Declared again with no turn
+    /// between, it asks nothing: the conversation is the context it just
+    /// rebuilt. And after a turn that failed it asks nothing either, since a
+    /// fork follows a turn that settled `final`; the meditation is made all
+    /// the same.
+    #[test]
+    fn a_declared_meditation_asks_its_interview_only_after_a_final_turn() {
+        let tree = scratch("interview-declared");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                deltas(&[ROWS]),
+                vec![Step::Fail(TransportFailure::Connect(
+                    "nobody answered".to_owned(),
+                ))],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let before = session.trunk();
+        session
+            .declare_meditation(None)
+            .expect("admitted, though working memory is empty");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = interview_forks(&log);
+        let [(fork, at, trigger, timing, cut, _, _)] = forks.as_slice() else {
+            panic!("one interview: {forks:?}");
+        };
+        assert_eq!(
+            (*at, trigger.as_str(), *timing, *cut),
+            (
+                own_requests(&log, 1)[0],
+                "meditation:operator",
+                Timing::Gap,
+                None
+            )
+        );
+        let rebuilt = rebuilds(&log);
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt[0].1, crate::meditation::Reason::Operator);
+        assert!(*fork < rebuilt[0].0);
+        assert!(rebuilt[0].2.contains(ROWS_KEPT), "{}", rebuilt[0].2);
+        // Its request: the conversation as the turn left it, then the ask.
+        let sent = session.shared.transport.sent();
+        assert_eq!(
+            sent[1].messages[..before.len()],
+            before[..],
+            "{:#?}",
+            sent[1].messages
+        );
+        assert_eq!(sent[1].messages.len(), before.len() + 1);
+        // Declared again over the context just rebuilt: nothing is asked.
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the second meditation", meditations_logged(2));
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        // And after a turn that failed.
+        session.ask("now build it", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the third meditation", meditations_logged(3));
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A session that asks before it rebuilds the context, over a
+    /// 100,000-token window, its working memory holding twelve long rows:
+    /// shown in the ask, they hold the window's line near 62,000 tokens, and
+    /// with none kept it is 66,716.
+    fn rebuilding_over_rows(tree: &Path, acts: Vec<Vec<Step>>) -> Session<Canned> {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        for n in 1..=12 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("row-{n:08}")).expect("an id"),
+                    content: format!("found = {n} {}\nsee = none\nthen = none", "x".repeat(1_600)),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a row");
+        }
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        assert!(window_line(&shape, Some(&interview)) < Some(63_000));
+        Session::open_with(
+            Canned::new(acts),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                tree,
+                &["true"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        )
+    }
+
+    /// Once its interview is asked, the meditation it was asked for is
+    /// made, whatever the answer does to the window's line: here it drops
+    /// every row, so the ask, and the reserve that holds its room, shrink,
+    /// and the prompt of 64,000 tokens is under the line again. Under a
+    /// turn, and on arrival.
+    #[test]
+    fn the_meditation_an_interview_was_asked_for_is_made() {
+        let tree = scratch("interview-then-the-meditation");
+        let session = rebuilding_over_rows(
+            &tree,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 64_000),
+                deltas(&["drop 1-12\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+
+        let tree = scratch("interview-on-arrival-then-the-meditation");
+        let session = rebuilding_over_rows(
+            &tree,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(64_000),
+                ],
+                deltas(&["drop 1-12\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// At a turn's first request the operator's pending wraps (#1030) are
+    /// applied before its interview is decided, so the decision, the fork
+    /// and the request see one conversation: here a wrap clears a result
+    /// that held the prompt past the window's line, and nothing is asked
+    /// and nothing rebuilt.
+    #[test]
+    fn a_wrap_is_applied_before_the_interview_on_arrival_is_decided() {
+        let tree = scratch("interview-after-a-wrap");
+        std::fs::write(tree.join("big.txt"), "x".repeat(40_000)).expect("a file");
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        let session = Session::open_with(
+            Canned::new(vec![
+                vec![bash("call-1", "cat big.txt")],
+                vec![Step::Delta("Read it.".to_owned()), measured(70_000)],
+                deltas(&["Next."]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        );
+        session.ask("look", None).expect("accepted");
+        let log = wait_until(&session, "turn one", settled);
+        let called = seq_of(&log, |event| matches!(event, Event::ToolCalled(_)));
+        session.wrap_without_span(called).expect("wrapped");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Between turns an audit's request moves the measurement the trunk's
+    /// next request is sized from, and the interview after it is sent on
+    /// the trunk, not on the audit's prompt: it is sized from the trunk's
+    /// own measurement. Sized from the audit's, a prompt estimated under the
+    /// audit's fell back to its estimate padded by 20,000 tokens: in a
+    /// window of 32,768 it was refused unsent.
+    #[test]
+    fn the_interview_after_an_audit_is_sized_from_the_trunk() {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.audit = true;
+        for n in 0..10 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("note-{n}")).expect("an id"),
+                    content: format!("note {n}: {}", "y".repeat(200)),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "self-capture".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a note");
+        }
+        let mut shape = template();
+        shape.limits.context_window = Some(32_768);
+        shape.limits.max_output_tokens = 8_192;
+        let audit: String = (1..=10).fold(String::new(), |mut audit, n| {
+            use std::fmt::Write as _;
+            let _ = writeln!(audit, "{n}. KEEP");
+            audit
+        });
+        let session = Session::open_with(
+            Canned::new(vec![
+                vec![Step::Delta("read".to_owned()), measured(12_000)],
+                vec![Step::Delta(audit), measured(12_900)],
+                deltas(&[ROWS]),
+            ]),
+            shape,
+            None,
+            None,
+            None,
+            Some(interview),
+        );
+        session.ask(&"z".repeat(48_000), None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let lanes: Vec<(Lane, u32)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Requested {
+                    lane: lane @ (Lane::Audit | Lane::Interview),
+                    max_tokens,
+                    ..
+                } => Some((*lane, *max_tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lanes.first().map(|(lane, _)| *lane), Some(Lane::Audit));
+        assert_eq!(lanes.last(), Some(&(Lane::Interview, 8_192)), "{log:#?}");
+        reads_whole(&session);
+    }
+
+    /// An `end` admitted while a meditation's interview is in flight between
+    /// turns ends the session there, as it ends a gap fork's: the interview
+    /// settles `cancelled`, and the context is not rebuilt.
+    #[test]
+    fn an_end_during_the_interview_ends_the_session_with_no_rebuild() {
+        let tree = scratch("interview-ended");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let before = session.trunk();
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        assert_eq!(session.end(None), Ok(()));
+        gate.open();
+        let log = wait_until(&session, "the end", |log| {
+            log.iter()
+                .any(|logged| matches!(logged.event, Event::ForkSettled { .. }))
+                && log.last().is_some_and(|logged| {
+                    matches!(
+                        logged.event,
+                        Event::Settled {
+                            to: Settlement::Ended,
+                            ..
+                        }
+                    )
+                })
+        });
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        assert_eq!(session.settlement(), Settlement::Ended);
+        assert_eq!(session.trunk(), before);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A rebuild that asks no interview keeps the rule an empty working
+    /// memory stops a rebuild by, as with the key absent: a meditation
+    /// declared after a turn that did not settle `final` is refused, and a
+    /// request that overflowed is not retried on a refill that carries
+    /// nothing.
+    #[test]
+    fn a_rebuild_that_asks_nothing_keeps_the_empty_memory_rule() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let tree = scratch("interview-none-after-a-failed-turn");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![vec![Step::Fail(TransportFailure::Connect(
+                "nobody answered".to_owned(),
+            ))]],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        let log = wait_until(&session, "turn one", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Failed), "{log:#?}");
+        assert!(matches!(
+            session.declare_meditation(None),
+            Err(Rejected::Refused(Refusal::NothingToMeditate))
+        ));
+        tidy(&[&tree]);
+
+        let mut acts = two_turns_measuring(1_000);
+        acts.truncate(2);
+        acts[0][1] = record(
+            "call-1",
+            "fact",
+            "The cache is flushed every ninety seconds.",
+        );
+        acts.push(vec![Step::Reject(400, TYPED.to_owned())]);
+        acts.push(deltas(&["after a refill"]));
+        let session = windowed(
+            acts,
+            1_000_000,
+            crate::meditation::policy::Served {
+                interview: true,
+                ..crate::meditation::policy::Served::default()
+            },
+        );
+        session
+            .ask("how are blank lines treated?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("second", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        assert!(
+            log.iter().any(|logged| matches!(
+                logged.event,
+                Event::TurnSettled {
+                    turn: 2,
+                    reason: SettleReason::Failed
+                }
+            )),
+            "{log:#?}"
+        );
+        reads_whole(&session);
+    }
+
+    /// An answer of `NONE` and a plan keeps the plan and no row, and the
+    /// sentence the rebuilt context opens with names the plan alone.
+    #[test]
+    fn after_none_and_a_plan_the_sentence_names_the_plan_alone() {
+        let tree = scratch("interview-plan-alone");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&["NONE\n\nPLAN\n1. write the cache\n"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let rebuilt = rebuilds(&log);
+        let [(_, _, render, _)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert!(
+            render.starts_with(
+                "The lines under <summary> are your own record from a moment ago: the plan \
+                 you wrote for yourself at pauses. Nothing has changed since"
+            ),
+            "{render}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// An interview that fails folds nothing, and the meditation it came
+    /// before is made: under a turn, the context is rebuilt carrying
+    /// nothing, its line says `empty`, its sentence names no part, and the
+    /// turn goes on to its answer.
+    #[test]
+    fn a_failed_interview_folds_nothing_and_the_meditation_goes_on() {
+        let tree = scratch("interview-failed");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                vec![Step::Fail(TransportFailure::Connect(
+                    "nobody answered".to_owned(),
+                ))],
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Failed]);
+        assert!(live_entries(&session).is_empty());
+        let rebuilt = rebuilds(&log);
+        let [(_, reason, render, empty)] = rebuilt.as_slice() else {
+            panic!("one meditation: {rebuilt:?}");
+        };
+        assert_eq!(*reason, crate::meditation::Reason::Window);
+        assert_eq!(*empty, Some(true));
+        assert!(
+            render.starts_with(
+                "The lines under <summary> are your own record from a moment ago. Nothing has \
+                 changed since, so you don't need to re-read files to check what it \
+                 says.\n\n# regime\n"
+            ),
+            "{render}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A stop reaches an interview. Between turns, it settles `cancelled`,
+    /// folds nothing, and the declared meditation is made. Under a turn, it
+    /// stops the turn too, as a stop reaching any fork the turn waits for
+    /// does: no meditation is made and no request follows.
+    #[test]
+    fn a_stopped_interview_folds_nothing() {
+        let tree = scratch("interview-stopped-between-turns");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        session.cancel(1, None).expect("stop asked");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert!(live_entries(&session).is_empty());
+        assert_eq!(rebuilds(&log).len(), 1);
+        reads_whole(&session);
+        tidy(&[&tree]);
+
+        let tree = scratch("interview-stopped-under-a-turn");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+                deltas(&["never sent"]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        session.cancel(1, None).expect("stop asked");
+        gate.open();
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
+        assert!(rebuilds(&log).is_empty());
+        assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Two interviews in one session write a log that reads back, and a
+    /// record that projects from it. The second ask shows the row the first
+    /// kept, numbered; its answer drops that row, keeps another and writes a
+    /// new plan; and the context rebuilt after it shows only what stands.
+    /// What an answer wrote that became no entry is on its fork's settle, as
+    /// written.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one session, then each thing its second interview left
+    fn two_interviews_write_a_log_that_reads_back() {
+        const SECOND: &str = "Rows since those lines:\n\n\
+                              drop 1 (the loader is gone)\ndrop 4\n\n\
+                              found = the cache is keyed by path\nsee = none\n\n\
+                              PLAN\n1. key the cache by path\n";
+        let tree = scratch("interview-twice");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+                deltas(&[SECOND]),
+            ],
+        );
+        session.ask("build the cache", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the second meditation", meditations_logged(2));
+        let forks = interview_forks(&log);
+        let [_, (second, _, _, _, _, pinned, shown)] = forks.as_slice() else {
+            panic!("two interviews: {forks:?}");
+        };
+        assert_eq!(
+            *pinned,
+            Some(crate::dogma::Template::MeditationInterviewKept)
+        );
+        assert_eq!(shown.as_deref(), Some(&["row-00000001".to_owned()][..]));
+        let sent = session.shared.transport.sent();
+        let asked = &sent[4].messages.last().expect("its ask").content;
+        assert!(
+            asked.contains(
+                "These are the lines you have kept so far:\n\
+                 1. found = the loader reads config.toml\n   \
+                 see = grep -n config.toml src/loader.rs\n   \
+                 then = keep the path relative\nFirst: "
+            ),
+            "{asked}"
+        );
+        assert_eq!(
+            fork_outcomes(&log),
+            [log::ForkOutcome::Value, log::ForkOutcome::Value]
+        );
+        assert_eq!(
+            live_entries(&session),
+            [
+                (
+                    "plan-00000002".to_owned(),
+                    "1. key the cache by path".to_owned()
+                ),
+                (
+                    "row-00000002".to_owned(),
+                    "found = the cache is keyed by path\nsee = none\nthen = none".to_owned()
+                ),
+            ]
+        );
+        // The second fork's patches: the row retired, the row added, the
+        // plan superseding the plan before it.
+        let written: Vec<(log::PatchOp, String, Option<String>)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Patched {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    supersedes,
+                    ..
+                } if of == second => Some((*op, entry.id.clone(), supersedes.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (log::PatchOp::Retire, "row-00000001".to_owned(), None),
+                (log::PatchOp::Add, "row-00000002".to_owned(), None),
+                (
+                    log::PatchOp::Supersede,
+                    "plan-00000002".to_owned(),
+                    Some("plan-00000001".to_owned())
+                ),
+            ]
+        );
+        // What wrote nothing, as written.
+        let passed: Vec<(String, String)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ForkSettled {
+                    fork, passed_over, ..
+                } if fork == second => Some(passed_over.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|region| (region.why, region.text))
+            .collect();
+        assert_eq!(
+            passed,
+            [
+                ("untagged".to_owned(), "Rows since those lines:".to_owned()),
+                ("untagged".to_owned(), "drop 4".to_owned()),
+            ]
+        );
+        let render = &rebuilds(&log)[1].2;
+        assert!(
+            render.contains(
+                "\nYour own lines, kept at pauses, newest last:\n\
+                 1. found = the cache is keyed by path\n   see = none\n   then = none\n\n\
+                 Your plan as you last wrote it:\n1. key the cache by path\n"
+            ) && !render.contains("the loader reads config.toml"),
+            "{render}"
+        );
+        reads_whole(&session);
+        let lines: Vec<log::Line> = session.events_from(0).iter().map(line_of).collect();
+        let projected = super::super::projection::project(
+            &lines,
+            &regime(),
+            Some(super::super::projection::Engine::Commit("e7051ef")),
+        )
+        .expect("the log projects");
+        let record = crate::formats::record::render(&crate::formats::record::Record {
+            events: projected.events.clone(),
+        });
+        crate::formats::record::parse(&record)
+            .unwrap_or_else(|why| panic!("the record does not read: {why:?}\n{record}"));
+        tidy(&[&tree]);
+    }
+
+    /// The window's reserve holds the interview's room: its ask as it
+    /// stands and its output cap, on top of the native reserve. With the
+    /// key off it holds none.
+    #[test]
+    fn the_reserve_holds_the_interviews_room() {
+        let mut shape = template();
+        shape.limits.context_window = Some(100_000);
+        let mut interview = interviewing(&[]);
+        assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
+        interview.meditations.interview = true;
+        let ask = crate::dogma::Template::MeditationInterview
+            .text()
+            .chars()
+            .count()
+            .div_ceil(4) as u64;
+        assert_eq!(ask, 220);
+        assert_eq!(
+            window_line(&shape, Some(&interview)),
+            Some(100_000 - 33_000 - ask - 64),
+            "the ask, and the session's output cap of 64 where it is under a fork's 8,192"
+        );
+        // Under a native summary nothing is asked, and nothing is held.
+        interview.meditations.carry = log::MeditationCarry::NativeSummary;
+        assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
     }
 
     /// #617: with room in the window no meditation fires; turned off by the
@@ -39402,6 +41044,7 @@ pub(in crate::drive) mod tests {
                     carry: crate::formats::log::MeditationCarry::Render,
                     render_budget: None,
                     meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                    interview: false,
                     warm: false,
                     audit: false,
                     audit_chunk_notes: None,
@@ -39749,6 +41392,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -39823,6 +41467,7 @@ pub(in crate::drive) mod tests {
                     carry: crate::formats::log::MeditationCarry::Render,
                     render_budget: None,
                     meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                    interview: false,
                     warm: false,
                     audit: false,
                     audit_chunk_notes: None,
@@ -39929,6 +41574,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -39971,6 +41617,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -40025,6 +41672,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -40081,6 +41729,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,
@@ -40126,6 +41775,7 @@ pub(in crate::drive) mod tests {
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
                 meditating: crate::meditation::policy::Meditating::WithTheWindow,
+                interview: false,
                 warm: false,
                 audit: false,
                 audit_chunk_notes: None,

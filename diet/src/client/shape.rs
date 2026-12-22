@@ -127,6 +127,17 @@ pub const IMAGE_MIN_TOKENS: u64 = 1_024;
 /// `longest_edge`), in patches.
 pub const IMAGE_UNSIZED_TOKENS: u64 = 16_384;
 
+/// The longest side, in pixels, of an image the harness sends: one larger is
+/// scaled down to it as it is attached ([`attach`]), whatever its source --
+/// a `read`, the operator's attachment. No substrate's entry says how large
+/// an image its server takes, so one bound holds for every substrate, well
+/// under the smallest measured: Inkling 2 Mini on vLLM refused the live
+/// run's 2400x2950 screenshot, 4,440 embedding tokens, past its encoder
+/// cache of 2,704 -- one token a 40x40 patch -- and took the same screenshot
+/// at 1301x1600 for 1,321 (2026-12-15). At 1,600 a square costs it 1,601,
+/// and the vision lines' 32x32 patches 2,500.
+pub const IMAGE_LONGEST_SIDE: u32 = 1_600;
+
 impl Image {
     /// An image as a carried trunk kept it (#948): its media type, bytes
     /// and pixels as [`messages_json`] wrote them. Only a carry builds one
@@ -255,7 +266,9 @@ impl std::error::Error for Mismatch {}
 
 /// `message` with `bytes` attached as one more image, after checking that
 /// they are the bytes `file` names: its sha256 and its byte count (#372, the
-/// contract with track one). The image's media type is `file`'s.
+/// contract with track one). The image's media type is `file`'s; one larger
+/// than [`IMAGE_LONGEST_SIDE`] is attached scaled down ([`fitted`]), and
+/// `file` still names the bytes as they came.
 ///
 /// One way in, for the loop that attaches the operator's PNG and for the
 /// projection that rebuilds the message from the log's reference, so the
@@ -284,13 +297,56 @@ pub(crate) fn attach(
             got,
         });
     }
+    let image = match fitted(&file.media_type, bytes) {
+        Some((media_type, bytes, pixels)) => Image {
+            media_type,
+            base64: crate::drive::serve::base64(&bytes),
+            pixels: Some(pixels),
+        },
+        None => Image {
+            media_type: file.media_type.clone(),
+            base64: crate::drive::serve::base64(bytes),
+            pixels: dimensions(bytes),
+        },
+    };
     let mut message = message;
-    message.images.push(Image {
-        media_type: file.media_type.clone(),
-        base64: crate::drive::serve::base64(bytes),
-        pixels: dimensions(bytes),
-    });
+    message.images.push(image);
     Ok(message)
+}
+
+/// `bytes`, an image of `media_type`, scaled down to [`IMAGE_LONGEST_SIDE`]
+/// on its longest side, its aspect kept: its media type, its bytes and its
+/// pixels as it is sent, a JPEG encoded again as a JPEG and anything else as
+/// a PNG. `None` when it is no larger, or cannot be decoded, and is sent as
+/// it came.
+fn fitted(media_type: &str, bytes: &[u8]) -> Option<(String, Vec<u8>, (u32, u32))> {
+    if dimensions(bytes).is_some_and(|(width, height)| width.max(height) <= IMAGE_LONGEST_SIDE) {
+        return None;
+    }
+    let picture = image::load_from_memory(bytes).ok()?;
+    let longest = picture.width().max(picture.height());
+    if longest <= IMAGE_LONGEST_SIDE {
+        return None;
+    }
+    // Each side in proportion, rounded, and never none.
+    let scaled = |side: u32| {
+        let side = (u64::from(side) * u64::from(IMAGE_LONGEST_SIDE) + u64::from(longest) / 2)
+            / u64::from(longest);
+        u32::try_from(side).unwrap_or(IMAGE_LONGEST_SIDE).max(1)
+    };
+    let picture = picture.thumbnail_exact(scaled(picture.width()), scaled(picture.height()));
+    let (format, sent) = if media_type == "image/jpeg" {
+        (image::ImageFormat::Jpeg, "image/jpeg")
+    } else {
+        (image::ImageFormat::Png, "image/png")
+    };
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut encoded, format).ok()?;
+    Some((
+        sent.to_owned(),
+        encoded.into_inner(),
+        (picture.width(), picture.height()),
+    ))
 }
 
 impl Message {
@@ -1002,6 +1058,81 @@ mod tests {
             assert_eq!(image.pixels(), pixels);
             assert_eq!(image.estimated_tokens(), tokens, "{pixels:?}");
         }
+    }
+
+    /// An image of `width` by `height` pixels, encoded as `format`.
+    fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([
+                u8::try_from(x % 256).expect("under 256"),
+                u8::try_from(y % 256).expect("under 256"),
+                128,
+            ])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).expect("encoded");
+        bytes.into_inner()
+    }
+
+    /// The live run's screenshot was 2400x2950 pixels, past what the
+    /// model's vision encoder takes. An image larger than
+    /// [`super::IMAGE_LONGEST_SIDE`] on its longest side is sent scaled
+    /// down to it, its aspect kept, a JPEG as a JPEG and anything else as a
+    /// PNG; one that fits, or that cannot be decoded, is sent as it came.
+    #[test]
+    fn an_image_past_the_longest_side_is_sent_scaled_down() {
+        for (format, media_type, (width, height), fitted) in [
+            (
+                image::ImageFormat::Png,
+                "image/png",
+                (100, 2_950),
+                (54, 1_600),
+            ),
+            (
+                image::ImageFormat::Jpeg,
+                "image/jpeg",
+                (3_200, 160),
+                (1_600, 80),
+            ),
+            (
+                image::ImageFormat::Gif,
+                "image/gif",
+                (2_400, 29),
+                (1_600, 19),
+            ),
+        ] {
+            let bytes = encoded(width, height, format);
+            let image = attached(media_type, &bytes);
+            assert_eq!(image.pixels(), Some(fitted), "{media_type}");
+            let sent = if format == image::ImageFormat::Jpeg {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            assert_eq!(image.media_type(), sent);
+            let (_, again, pixels) = super::fitted(media_type, &bytes).expect("scaled down");
+            let read = image::load_from_memory(&again).expect("it decodes");
+            assert_eq!((read.width(), read.height()), pixels);
+            assert_eq!(image.base64(), crate::drive::serve::base64(&again));
+        }
+        let fits = encoded(1_000, 800, image::ImageFormat::Png);
+        let image = attached("image/png", &fits);
+        assert_eq!(
+            (image.pixels(), image.base64()),
+            (
+                Some((1_000, 800)),
+                crate::drive::serve::base64(&fits).as_str()
+            )
+        );
+        let header = png(2_400, 2_950);
+        let image = attached("image/png", &header);
+        assert_eq!(
+            (image.pixels(), image.base64()),
+            (
+                Some((2_400, 2_950)),
+                crate::drive::serve::base64(&header).as_str()
+            )
+        );
     }
 
     /// A JPEG's size from its start-of-frame, past the segments before it;

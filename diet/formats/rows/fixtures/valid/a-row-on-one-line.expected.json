@@ -1,0 +1,11 @@
+{
+  "parts": [
+    {
+      "row": {
+        "found": "the tests run with cargo test --workspace",
+        "see": "cargo test --workspace",
+        "then": "run them before each commit"
+      }
+    }
+  ]
+}
