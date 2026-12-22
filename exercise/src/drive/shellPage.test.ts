@@ -21,4 +21,11 @@ describe('shellPage: what the shell shows while it has no drive', () => {
     expect(shellPage('?shell=failed&why=it+stopped&again=no')).toEqual({ kind: 'failed', why: 'it stopped', again: false });
     expect(shellPage('?shell=failed')).toEqual({ kind: 'failed', why: 'the shell could not start its drive', again: true });
   });
+
+  it('is the list of the kept sessions, then the one that a person opens from it', () => {
+    expect(shellPage('?shell=sessions')).toEqual({ kind: 'sessions', from: null });
+    expect(shellPage('?shell=old&began=1790998444960&folder=%2Fprojects%2Fmy-app&titlebar=78')).toEqual({ kind: 'old', folder: '/projects/my-app', began: 1790998444960 });
+    expect(shellPage('?shell=old&began=1790998444960')).toEqual({ kind: 'old', folder: null, began: 1790998444960 });
+    expect(shellPage('?shell=sessions&from=one')).toEqual({ kind: 'sessions', from: 'one' });
+  });
 });

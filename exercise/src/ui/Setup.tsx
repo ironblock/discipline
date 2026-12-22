@@ -173,7 +173,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
           {starting ? 'Starting…' : isWhole(fields) && fields.asked.state === 'failed' ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
         </button>
         {kept.back ? (
-          <button type="button" onClick={() => void shell.closeSettings()}>
+          <button type="button" onClick={() => void shell.goBack()}>
             Cancel
           </button>
         ) : null}

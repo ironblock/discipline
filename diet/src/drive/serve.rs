@@ -188,7 +188,9 @@ impl Emptied {
 /// stack, which the desktop app reads through, may hold a write back when it
 /// comes within a millisecond of the one before it, until more comes. A turn's
 /// last lines come that close together, so the page got them a heartbeat late
-/// and showed the turn as running until then.
+/// and showed the turn as running until then. A long session's history is still
+/// on its way when this comment comes, and may be held back with it. So each
+/// comment after it waits twice as long as the one before, up to a heartbeat.
 const AFTER_A_LINE: Duration = Duration::from_millis(50);
 
 /// How a server behaves at its edges.
@@ -699,7 +701,7 @@ impl<S: Streaming + 'static> Serving<S> {
             }
             if batch.is_empty() && !fresh && answered.is_none() {
                 out.push_str(":\n\n");
-                patience = self.config.heartbeat;
+                patience = patience.saturating_mul(2).min(self.config.heartbeat);
             } else {
                 patience = AFTER_A_LINE.min(self.config.heartbeat);
             }
@@ -4094,8 +4096,9 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_follows_the_last_line_at_once_and_then_only_heartbeats_do() {
-        // What a client's network stack holds back comes out with it.
+    fn a_comment_follows_the_last_line_at_once_and_the_next_ones_at_growing_waits() {
+        // What a client's network stack holds back comes out with one of them,
+        // however long the history was that they follow.
         let config = Config {
             heartbeat: Duration::from_secs(30),
             ..quick()
@@ -4109,8 +4112,10 @@ mod tests {
             "{}",
             reader.read
         );
+        // After 50, 150 and 350 ms, where one wait for all would make eleven.
         reader.read_until(Duration::from_millis(500), |_| false);
-        assert_eq!(reader.read.matches("\n:\n").count(), 1, "{}", reader.read);
+        let comments = reader.read.matches("\n:\n").count();
+        assert!((2..=4).contains(&comments), "{comments}: {}", reader.read);
     }
 
     #[test]

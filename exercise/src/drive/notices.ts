@@ -7,6 +7,8 @@
  */
 
 import type { Session } from '../session/fold.ts';
+import { asking } from './ipc.ts';
+import type { Scope } from './ipc.ts';
 import type { Prompt } from './transport.ts';
 
 /** What the session waits on the operator for, now. */
@@ -47,15 +49,10 @@ export function notices(was: Waits, now: Waits): Notice[] {
   return told;
 }
 
-/** What the native shell exposes to its page: Tauri's IPC. Absent in a browser. */
-interface Shell {
-  readonly __TAURI_INTERNALS__?: { readonly invoke: (command: string, args?: unknown) => Promise<unknown> };
-}
-
 /** Ask the shell to tell `notice`; whether there was a shell to ask. */
-export async function shellNotify(notice: Notice, scope: Shell = globalThis as Shell): Promise<boolean> {
-  const invoke = scope.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return false;
-  await invoke('notify', { title: notice.title, body: notice.body });
+export async function shellNotify(notice: Notice, scope?: Scope): Promise<boolean> {
+  const ask = asking(scope);
+  if (!ask) return false;
+  await ask('notify', { title: notice.title, body: notice.body });
   return true;
 }

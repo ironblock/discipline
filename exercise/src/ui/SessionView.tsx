@@ -49,7 +49,8 @@ export interface SessionViewProps {
   readonly onReconnect?: () => void;
   readonly surface: Surface;
   readonly onSurface?: (next: Surface) => void;
-  readonly composer: Omit<ComposerProps, 'state' | 'phase'>;
+  /** The box to ask in, and where commands go. Absent: a session to read, which takes none. */
+  readonly composer?: Omit<ComposerProps, 'state' | 'phase'>;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
   readonly follow?: boolean;
   /** The call waiting on the operator, and how to answer it (#389). Absent: nothing waits. */
@@ -550,7 +551,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
       <ClockContext.Provider value={now}>
       <TargetContext.Provider value={target}>
       {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
-      <GestureContext.Provider value={composer.tangents && composer.dispatch ? composer.dispatch : undefined}>
+      <GestureContext.Provider value={composer?.tangents && composer.dispatch ? composer.dispatch : undefined}>
       <GestureMomentContext.Provider value={moment}>
       <HotEntriesContext.Provider value={hot.entries}>
       <div
@@ -681,7 +682,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                             <WaitingMessage
                               node={said}
                               inTurn={session.state === 'turn'}
-                              {...(composer.tangents && composer.dispatch
+                              over={session.state === 'ended'}
+                              {...(composer?.tangents && composer.dispatch
                                 ? {
                                     onTakeBack: () => {
                                       hold(said.steer, said.text);
@@ -728,6 +730,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
               ))}
             </div>
             {/* The composer: its own width from the trunk's left edge, whatever the lanes (--composer-width). */}
+            {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
               {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
               {/* The fork the operator queued during the turn (N4), until it fires. */}
@@ -772,6 +775,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 {...composer}
               />
             </div>
+            ) : null}
           </div>
           <aside className="ex-session__memory" data-open={drawer && drawerOpen ? '' : undefined}>
             {drawer ? (
@@ -793,7 +797,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 seenThrough={seenThrough}
                 onSeen={() => setSeenThrough(session.events - 1)}
                 // The served drive takes the operator's edits and flags (#150); the canned script and a replay do not.
-                {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
                 pinnable={session.keepsMemory && session.state !== 'ended'}
               />
               <Receipt receipt={session.receipt} />

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The page's own window: the core defaults, the drive's credential (drive_authorization) and its notifications (notify), the shell's own pages (kept_setup to try_again: read what is kept without the key, open the system's folder panel, list a server's models, start a session, open and close the setup page, start again), granted to it alone, and the start of a window drag, for the overlay title bar's drag region (the header); none of the notification or dialog plugins' own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
+  "description": "The page's own window: the core defaults, the drive's credential (drive_authorization) and its notifications (notify), the shell's own pages (kept_setup to go_back: read what is kept without the key, open the system's folder panel, list a server's models, start a session, open the setup page, start again, go one page back), the kept sessions (list_sessions to show_session: list them, open one to read, open its folder; old_log and old_file: the log and the pictures of the one that is open), granted to it alone, and the start of a window drag, for the overlay title bar's drag region (the header); none of the notification or dialog plugins' own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -12,8 +12,13 @@
     "allow-list-models",
     "allow-start-session",
     "allow-open-settings",
-    "allow-close-settings",
     "allow-try-again",
+    "allow-go-back",
+    "allow-list-sessions",
+    "allow-read-session",
+    "allow-show-session",
+    "allow-old-log",
+    "allow-old-file",
     "core:window:allow-start-dragging"
   ]
 }
