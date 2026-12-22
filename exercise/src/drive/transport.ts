@@ -215,6 +215,22 @@ export type Uploaded = { readonly ok: true; readonly sha256: string; readonly by
  */
 export type Paths = { readonly paths: readonly string[]; readonly missing?: 'reading' | 'cut' } | { readonly why: string };
 
+/** A slash command of a person's own, as `serve` read it from its file (`diet/src/drive/slash.rs`). */
+export interface SlashCommand {
+  readonly name: string;
+  readonly description?: string;
+  /** What it puts in the ask box, its places for the words typed after its name as they are written. */
+  readonly text: string;
+  /** Who holds the file: the person's own folder, or the project, which whoever wrote it wrote. */
+  readonly from: 'person' | 'project';
+}
+
+/** The slash commands a person has in this session, and the files that did not read, each with why. */
+export interface SlashCommands {
+  readonly commands: readonly SlashCommand[];
+  readonly left_out: readonly { readonly file: string; readonly reason: string }[];
+}
+
 /**
  * The connection to the drive, which the log cannot carry: while it is down,
  * nothing reaches the log at all. `live` is the only state a transport that
@@ -253,6 +269,11 @@ export interface DriveTransport {
    * Absent: this transport lists none.
    */
   readonly paths?: (typed: string, signal?: AbortSignal) => Promise<Paths | undefined>;
+  /**
+   * The person's own slash commands, read from their files now: `serve`'s `GET /slash-commands`. Nothing when the drive
+   * does not answer before SIGNAL says that nobody waits. Absent: this transport takes no commands.
+   */
+  readonly slashCommands?: (signal?: AbortSignal) => Promise<SlashCommands | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
   /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */

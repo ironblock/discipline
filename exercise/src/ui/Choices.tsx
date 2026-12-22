@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 
+import type { Found } from './completion.ts';
 import './choices.css';
 
 /** The space between the box and the list, in px (`choices.css`). */
@@ -18,16 +19,13 @@ function place(list: HTMLElement | null) {
 }
 
 /**
- * The list at the ask box (`useCompletion.ts`): what is like the word being typed, and the one that Enter takes; or, with
- * none, the line NONE that says so. BESIDE stands under either. The focus stays in the box, which names this list and the
- * marked choice to a screen reader (`aria-activedescendant`).
+ * The list at the ask box (`useCompletion.ts`): what is like the word being typed, and the one that Enter takes; or,
+ * with none, the line that says so. The focus stays in the box, which names this list and the marked choice to a screen
+ * reader (`aria-activedescendant`).
  */
-export function Choices({ id, label, choices, none, beside, active, onPick }: {
+export function Choices({ id, found, active, onPick }: {
   readonly id: string;
-  readonly label: string;
-  readonly choices: readonly string[];
-  readonly none: string;
-  readonly beside?: string | undefined;
+  readonly found: Found;
   readonly active: number;
   readonly onPick: (index: number) => void;
 }) {
@@ -35,26 +33,28 @@ export function Choices({ id, label, choices, none, beside, active, onPick }: {
   useLayoutEffect(() => {
     // Its answer is no clean-up: a newer browser gives a promise.
     void marked.current?.scrollIntoView({ block: 'nearest' });
-  }, [active, choices]);
+  }, [active, found]);
   return (
     // A press on the list leaves the focus in the box.
     <div ref={place} className="ex-choices" onMouseDown={(e) => e.preventDefault()}>
-      {choices.length === 0 ? (
-        <p role="status">{none}</p>
+      {found.choices.length === 0 ? (
+        <p role="status">{found.none}</p>
       ) : (
-        <ul id={id} role="listbox" aria-label={label}>
-          {choices.map((path, index) => {
-            const name = path.lastIndexOf('/', path.length - 2) + 1;
-            return (
-              <li key={path} id={`${id}-${index}`} ref={index === active ? marked : undefined} className="ex-choices__choice" role="option" aria-selected={index === active} onClick={() => onPick(index)}>
-                <span className="ex-choices__folder">{path.slice(0, name)}</span>
-                {path.slice(name)}
-              </li>
-            );
-          })}
+        <ul id={id} role="listbox" aria-label={found.label}>
+          {found.choices.map(({ folder = '', name, about }, index) => (
+            <li key={folder + name} id={`${id}-${index}`} ref={index === active ? marked : undefined} className="ex-choices__choice" role="option" aria-selected={index === active} onClick={() => onPick(index)}>
+              <span className="ex-choices__folder">{folder}</span>
+              {name}
+              {about === undefined ? null : <span className="ex-choices__about"> {about}</span>}
+            </li>
+          ))}
         </ul>
       )}
-      {beside === undefined ? null : <p className="ex-choices__beside">{beside}</p>}
+      {found.beside?.map((line) => (
+        <p key={line} className="ex-choices__beside">
+          {line}
+        </p>
+      ))}
     </div>
   );
 }

@@ -17,6 +17,7 @@
   width: 100%;
   resize: vertical;
   min-height: 3rem;
+  max-height: 60vh;
   padding: 0;
   border: 0;
   background: none;

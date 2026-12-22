@@ -129,6 +129,7 @@ pub mod sessions;
 pub mod shell_gate;
 pub mod shown;
 pub mod shown_files;
+pub mod slash;
 pub mod standard;
 pub mod table;
 pub mod tool_loop;

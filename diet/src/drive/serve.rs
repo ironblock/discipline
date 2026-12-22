@@ -40,8 +40,15 @@
 //!   folder, a folder with a slash at its end. `like` may be given again,
 //!   with the same text in another normal form. `missing` says why files may
 //!   be missing: `reading` while the project is read for the first time, and
-//!   `cut` when it was too large to read whole. `404` when the session has
-//!   no project folder. It logs nothing.
+//!   `cut` when it was too large to read whole. A file whose name holds a
+//!   character that does not show is not among them. `404` when the session
+//!   has no project folder. It logs nothing.
+//! * `GET /slash-commands` answers the person's own commands and the
+//!   project's, read from their files now ([`super::slash`]), as
+//!   `{"commands": [{"name", "description"?, "text", "from"}], "left_out":
+//!   [{"file", "reason"}]}`: `from` is `person` or `project`, and
+//!   `left_out` names each file or folder that was left out. It logs
+//!   nothing.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
 //!   with its tag, and the session has logged it (D8). A malformed command
 //!   is `400`, logging nothing; one carrying keys its kind does not take
@@ -221,6 +228,9 @@ pub struct Config {
     /// The operator's own server, whose models they may change between
     /// (#1182). `None` for a session that keeps the model it started with.
     pub own_server: Option<super::own_server::Own>,
+    /// The folder of the person's own slash commands ([`super::slash`]).
+    /// `None` reads the project's alone.
+    pub slash: Option<std::path::PathBuf>,
     /// The PNGs of what an earlier session gives back, which an ask of this
     /// one may name as it names an upload.
     pub uploads: Vec<Upload>,
@@ -304,6 +314,7 @@ impl Default for Config {
             attaching: Attaching::default(),
             ui: None,
             own_server: None,
+            slash: None,
             uploads: Vec::new(),
         }
     }
@@ -496,7 +507,7 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 12] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 13] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
@@ -505,6 +516,7 @@ fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>)
         ("GET", "/wait", Serving::<S>::wait),
         ("GET", "/memory", Serving::<S>::memory),
         ("GET", "/paths", Serving::<S>::paths),
+        ("GET", "/slash-commands", Serving::<S>::slash_commands),
         ("POST", "/commands", Serving::<S>::command),
         ("POST", "/approve", Serving::<S>::approve),
         ("POST", "/files", Serving::<S>::upload),
@@ -819,6 +831,42 @@ impl<S: Streaming + 'static> Serving<S> {
                 respond(stream, 500, &Value::Object(why));
             }
         }
+    }
+
+    /// `GET /slash-commands`: what the person's own folder and the project's
+    /// hold now ([`super::slash::read`]).
+    fn slash_commands(&self, stream: &mut TcpStream, _request: &Request) {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let held = super::slash::read(
+            self.config.slash.as_deref(),
+            self.session.project(),
+            home.as_deref(),
+        );
+        let object = |fields: Vec<(&str, String)>| {
+            let fields = fields.into_iter();
+            Value::Object(
+                fields
+                    .map(|(key, value)| (key.to_owned(), Value::String(value)))
+                    .collect(),
+            )
+        };
+        let commands = held.commands.into_iter().map(|(name, command)| {
+            let from = if command.project { "project" } else { "person" };
+            let mut fields = vec![
+                ("name", name),
+                ("text", command.text),
+                ("from", from.to_owned()),
+            ];
+            fields.extend(command.description.map(|text| ("description", text)));
+            object(fields)
+        });
+        let left_out = held.left_out.into_iter();
+        let left_out = left_out.map(|(file, why)| object(vec![("file", file), ("reason", why)]));
+        let held = BTreeMap::from([
+            ("commands".to_owned(), Value::Array(commands.collect())),
+            ("left_out".to_owned(), Value::Array(left_out.collect())),
+        ]);
+        respond(stream, 200, &Value::Object(held));
     }
 
     /// `GET /wait?until=idle|<kind>&after=<seq>&timeout=<s>` (#756): the
@@ -5153,6 +5201,66 @@ mod tests {
         let (_session, folderless) = serve(Canned::new([]), quick());
         assert_eq!(get_json(&folderless, "/paths?like=main").0, 404);
         let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// `GET /slash-commands` answers a person's own commands and the
+    /// project's as their files say now, and names the files left out. With
+    /// no project folder there are the person's alone. It logs nothing.
+    #[test]
+    fn slash_commands_answers_what_the_files_say_now() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let (tree, own) = (scratch("serve-slash"), scratch("serve-slash-own"));
+        let write = |at: std::path::PathBuf, text: &str| {
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, text).expect("written");
+        };
+        let ship = tree.join(".opencode/commands/ship.md");
+        write(ship.clone(), "---\ndescription: Ship it\n---\nShip $1.");
+        write(own.join("commands/commit.md"), "Commit it.");
+        write(tree.join(".opencode/commands/bad.md"), "---\n");
+        let config = || Config {
+            slash: Some(own.clone()),
+            ..quick()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), config(), render)
+            .expect("the server starts");
+        let logged = session.events_from(0).len();
+        let commit = serde_json::json!({"name": "commit", "text": "Commit it.", "from": "person"});
+        let (code, held) = get_json(&server, "/slash-commands");
+        assert_eq!(code, 200);
+        assert_eq!(
+            held["commands"],
+            serde_json::json!([commit, {
+                "name": "ship",
+                "description": "Ship it",
+                "text": "Ship $1.",
+                "from": "project",
+            }])
+        );
+        assert_eq!(held["left_out"][0]["file"], ".opencode/commands/bad.md");
+        assert_eq!(held["left_out"].as_array().map(Vec::len), Some(1));
+        write(ship, "Ship all of it.");
+        let (_, held) = get_json(&server, "/slash-commands");
+        assert_eq!(held["commands"][1]["text"], "Ship all of it.");
+        assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
+        let (_session, folderless) = serve(Canned::new([]), config());
+        let (code, held) = get_json(&folderless, "/slash-commands");
+        assert_eq!(
+            (code, &held["commands"]),
+            (200, &serde_json::json!([commit]))
+        );
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_dir_all(&own);
     }
 
     /// #756: `GET /memory` is working memory as serve holds it, in the

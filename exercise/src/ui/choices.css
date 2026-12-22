@@ -49,7 +49,11 @@
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink-user) 45%, transparent);
 }
 
+.ex-choices__about {
+  margin-left: 0.6rem;
+}
+
 .ex-choices > .ex-choices__beside,
-.ex-choices__choice:not([aria-selected='true']) > .ex-choices__folder {
+.ex-choices__choice:not([aria-selected='true']) > :is(.ex-choices__folder, .ex-choices__about) {
   color: var(--ink-muted);
 }
