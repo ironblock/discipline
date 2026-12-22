@@ -73,7 +73,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       <span className="ex-tool__path" title={filework.path}>
         {filework.path}
       </span>
-      {changed ? (
+      {changed && landed !== 'failed' ? (
         <span className="ex-tool__delta" aria-label={`${changed.added} lines added, ${changed.removed} lines taken out`}>
           {' · '}
           <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
@@ -200,7 +200,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {/* What the gate read, re-derived from the logged argv: the live prompt's rows, in a replay (#389). */}
       {node.argv && !prompt && (node.approval?.why !== undefined || node.refusal === 'denylist' || node.refusal === 'declined') ? <JudgedSegments argv={node.argv} /> : null}
       {edit ? (
-        <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} />
+        <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(landed === 'failed' ? { notApplied: true } : {})} />
       ) : write ? (
         <Written lines={written} shown={open ? Infinity : FILE_PEEK} path={write.path} />
       ) : (

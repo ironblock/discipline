@@ -12,9 +12,9 @@ const SAID = { '+': 'added: ', '-': 'removed: ', ' ': '' } as const;
  * An `edit` call as a diff: the lines it took out and put in, each with a sign as well as a colour, and a few
  * unchanged lines around them where the call's own strings hold them. Rows past `shown` are not drawn.
  */
-export function Diff({ rows, shown, path }: { readonly rows: readonly Row[]; readonly shown: number; readonly path: string }) {
+export function Diff({ rows, shown, path, notApplied = false }: { readonly rows: readonly Row[]; readonly shown: number; readonly path: string; readonly notApplied?: boolean }) {
   return (
-    <div className="ex-diff" role="group" aria-label={`changes to ${path}`}>
+    <div className="ex-diff" role="group" aria-label={notApplied ? `changes to ${path} that were not made` : `changes to ${path}`} data-applied={notApplied ? 'no' : undefined}>
       {rows.slice(0, shown).map((row, i) =>
         row.sign === '…' ? (
           <div key={i} className="ex-diff__skip">

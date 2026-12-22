@@ -25,6 +25,7 @@
 .ex-diff__sign {
   display: inline-block;
   width: 1.6ch;
+  margin-right: 1ch;
   padding-left: 0.4rem;
   text-align: center;
   color: var(--ink-faint);
@@ -79,3 +80,9 @@
 .ex-tool__added { color: var(--ok); }
 .ex-tool__removed { color: var(--bad); }
 .ex-tool__delta { color: var(--ink-faint); }
+
+/* What a failed edit tried: still drawn, but as what was not done. */
+.ex-diff[data-applied='no'] {
+  opacity: 0.6;
+}
+.ex-tool__delta { white-space: nowrap; }
