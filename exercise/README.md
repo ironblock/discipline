@@ -142,6 +142,17 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   a message has gone, it says that the new model reads the conversation from the
   start. While a turn runs the list says when a model can be taken. On any other
   session, and on a replay, the name is only a name.
+- **`@` in the box completes the name of a project file.** Typed at the start
+  of the text or after a space, it opens a list of the project's files and
+  folders, and the letters after it narrow the list. Enter or Tab takes the
+  marked entry, a click takes any entry, and Esc closes the list. The message
+  then holds the path from the project's folder, without the `@`. The model
+  gets the path and not the text of the file, and reads the file with its own
+  tools. The list holds what the model's `glob` tool finds. Where the machine
+  has ripgrep, that leaves out what the project's ignore rules name. The list
+  says so when files may be missing from it: while a large project is read for
+  the first time, and when it was too large to read whole. A replay lists
+  nothing, and neither does a session with no project folder.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation

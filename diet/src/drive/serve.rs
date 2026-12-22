@@ -34,6 +34,14 @@
 //!   next request on. Any session but one on the operator's own server keeps the
 //!   model that it started with: there the route is `404`, and the command is
 //!   refused in a sentence.
+//! * `GET /paths?like=<text>` answers the project's files and folders whose
+//!   path is like the text a person typed after `@` ([`super::paths`]), the
+//!   best first, as `{"paths": [<path>, ...]}`: each from the project's
+//!   folder, a folder with a slash at its end. `like` may be given again,
+//!   with the same text in another normal form. `missing` says why files may
+//!   be missing: `reading` while the project is read for the first time, and
+//!   `cut` when it was too large to read whole. `404` when the session has
+//!   no project folder. It logs nothing.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
 //!   with its tag, and the session has logged it (D8). A malformed command
 //!   is `400`, logging nothing; one carrying keys its kind does not take
@@ -99,6 +107,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::attach::{self, Attaching, Unattachable, Upload};
+use super::paths::Paths;
 use super::session::{
     CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
 };
@@ -343,6 +352,7 @@ impl Server {
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
             uploads: Arc::new(Mutex::new(BTreeMap::new())),
+            paths: Arc::default(),
         };
         let accept = thread::Builder::new()
             .name("diet-serve".to_owned())
@@ -413,6 +423,8 @@ struct Serving<S: Streaming + 'static> {
     live: Arc<AtomicUsize>,
     /// What `/files` was posted this session, by digest (#513).
     uploads: Arc<Mutex<BTreeMap<String, Upload>>>,
+    /// The project's files, as `/paths` last read them.
+    paths: Arc<Paths>,
 }
 
 impl<S: Streaming + 'static> Clone for Serving<S> {
@@ -426,6 +438,7 @@ impl<S: Streaming + 'static> Clone for Serving<S> {
             stopping: Arc::clone(&self.stopping),
             live: Arc::clone(&self.live),
             uploads: Arc::clone(&self.uploads),
+            paths: Arc::clone(&self.paths),
         }
     }
 }
@@ -473,7 +486,7 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 11] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 12] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
@@ -481,6 +494,7 @@ fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>)
         ("GET", "/state", Serving::<S>::state),
         ("GET", "/wait", Serving::<S>::wait),
         ("GET", "/memory", Serving::<S>::memory),
+        ("GET", "/paths", Serving::<S>::paths),
         ("POST", "/commands", Serving::<S>::command),
         ("POST", "/approve", Serving::<S>::approve),
         ("POST", "/files", Serving::<S>::upload),
@@ -759,6 +773,42 @@ impl<S: Streaming + 'static> Serving<S> {
             _ => return respond(stream, 400, &empty()),
         };
         respond(stream, 200, &self.session.memory(all));
+    }
+
+    /// `GET /paths?like=<text>`: the project's files and folders whose path
+    /// is like the text, as [`Paths::like`] orders them. `400` for any other
+    /// query, `404` with no project folder, and `500` with the `reason` when
+    /// the files could not be listed.
+    fn paths(&self, stream: &mut TcpStream, request: &Request) {
+        let typed = request.query.split('&');
+        let typed = typed.map(|form| form.strip_prefix("like=").and_then(unescaped));
+        let Some(typed) = typed.collect::<Option<Vec<String>>>() else {
+            return respond(stream, 400, &empty());
+        };
+        if self.session.project().is_none() {
+            return respond(stream, 404, &empty());
+        }
+        let (session, stopping) = (Arc::clone(&self.session), Arc::clone(&self.stopping));
+        let found = self.paths.like(&typed, move || {
+            let begun = Instant::now();
+            session
+                .project_files(&|| begun.elapsed() >= LISTED_FOR || stopping.load(Ordering::SeqCst))
+        });
+        match found {
+            Ok(found) => {
+                let paths = found.paths.into_iter().map(Value::String).collect();
+                let mut answer = BTreeMap::from([("paths".to_owned(), Value::Array(paths))]);
+                if let Some(missing) = found.missing {
+                    let missing = Value::String(missing.tag().to_owned());
+                    answer.insert("missing".to_owned(), missing);
+                }
+                respond(stream, 200, &Value::Object(answer));
+            }
+            Err(why) => {
+                let why = BTreeMap::from([("reason".to_owned(), Value::String(why))]);
+                respond(stream, 500, &Value::Object(why));
+            }
+        }
     }
 
     /// `GET /wait?until=idle|<kind>&after=<seq>&timeout=<s>` (#756): the
@@ -1902,6 +1952,24 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
     let process: u64 = process.parse().map_err(|_| 400_u16)?;
     let seq: u64 = seq.parse().map_err(|_| 400_u16)?;
     if process == opened { Ok(seq) } else { Err(410) }
+}
+
+/// How long the project's files are read for, at most: no answer waits for
+/// all of it, and a folder that takes longer, such as the root of a disk, is
+/// searched as far as it was read.
+const LISTED_FOR: Duration = Duration::from_secs(30);
+
+/// A query's value as it was before a browser escaped it: each `%XX` its
+/// byte. `None` when an escape is not one, or the bytes are not text.
+fn unescaped(value: &str) -> Option<String> {
+    let mut parts = value.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (byte, rest) = part.split_at_checked(2)?;
+        bytes.push(u8::from_str_radix(byte, 16).ok()?);
+        bytes.extend_from_slice(rest.as_bytes());
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// The `from` a first connection asks to start at: `0` when it names none,
@@ -4999,6 +5067,63 @@ mod tests {
         let (_, waited) = get_json(&server, "/wait?until=idle&timeout=30");
         assert_eq!(waited["idle"], true, "{waited}");
         assert!(waited.get("approval").is_none(), "{waited}");
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// `GET /paths` answers the project's files and folders whose path is
+    /// like what was typed, as a browser escapes it, best first, and logs
+    /// nothing. Any other query is `400`, and a session with no project
+    /// folder answers `404`.
+    #[test]
+    fn paths_answers_the_projects_files_like_what_was_typed() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-paths");
+        for file in ["src/main.rs", "src/été.md", "my notes/a b.md"] {
+            let at = tree.join(file);
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, "").expect("written");
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        let logged = session.events_from(0).len();
+        let found = |typed: &str| {
+            let (code, found) = get_json(&server, &format!("/paths?like={typed}"));
+            assert_eq!(code, 200, "{typed}: {found}");
+            found["paths"].clone()
+        };
+        assert_eq!(found("main"), serde_json::json!(["src/main.rs"]));
+        assert_eq!(found("%C3%A9t%C3%A9"), serde_json::json!(["src/été.md"]));
+        // The same letters as the page sends them, in both their forms.
+        assert_eq!(
+            found("E%CC%81t&like=%C3%89t"),
+            serde_json::json!(["src/été.md"])
+        );
+        assert_eq!(found("a%20b"), serde_json::json!(["my notes/a b.md"]));
+        assert_eq!(found("src%2F").as_array().map(Vec::len), Some(3));
+        assert_eq!(found("zzz"), serde_json::json!([]));
+        for bad in [
+            "",
+            "?like",
+            "?of=main",
+            "?like=%C3",
+            "?like=%2",
+            "?like=%zz",
+        ] {
+            assert_eq!(get_json(&server, &format!("/paths{bad}")).0, 400, "{bad}");
+        }
+        assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
+        let (_session, folderless) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&folderless, "/paths?like=main").0, 404);
         let _ = std::fs::remove_dir_all(&tree);
     }
 

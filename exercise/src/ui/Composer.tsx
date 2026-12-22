@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
-import type { Ack, Command, Disposition, Link, PhaseChoice, Uploaded } from '../drive/transport.ts';
+import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, Uploaded } from '../drive/transport.ts';
+import { Choices } from './Choices.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
+import { fileWord, pathFor, putIn } from './completion.ts';
+import type { Word } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import { composes, sends } from './typing.ts';
+import { useCompletion } from './useCompletion.ts';
 import './panel.css';
 import './composer.css';
 
@@ -27,6 +32,8 @@ export interface ComposerProps {
   readonly hint?: string | undefined;
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
   readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
+  /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
+  readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
   readonly tangents?: boolean;
   /** The tangent open now and the live entries born in it, with their text; and the id the next one opens as. */
@@ -78,6 +85,16 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
 /** The same line for a turn whose drive takes what is said while it works. */
 const STEER_LINE = 'working · enter sends after this step · esc cancels';
 
+/** The same line while the list of files is open: whose keys Enter and Esc are now. */
+const LIST_LINE = 'enter takes the path · esc closes the list';
+
+/** What the list says when it can offer nothing, and why files may be missing from it. */
+function saidOf(found: Paths): { readonly none: string; readonly beside?: string } {
+  if ('why' in found) return { none: `the project’s files could not be listed: ${found.why}` };
+  if (found.missing === 'reading') return { none: 'the project’s files are still being read' };
+  return { none: 'no file or folder is like that', ...(found.missing === 'cut' ? { beside: 'the project was too large to read whole, so files are missing here' } : {}) };
+}
+
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
 
@@ -109,7 +126,7 @@ const CANCEL_ARMED_MS = 3_000;
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -257,8 +274,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     answer(ack);
     if (ack.ok) {
-      // What was typed while it was out stays.
-      setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
+      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
+      // would be read off a box that still held the message, and bring it back.
+      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
@@ -272,8 +290,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
   };
 
+  // `@` begins a file's name (`useCompletion.ts`): the path taken stands in the message, and the caret goes after it.
+  const input = useRef<HTMLTextAreaElement>(null);
+  const typeable = state !== 'ended' && state !== 'connecting';
+  const list = useCompletion({
+    input,
+    wordAt: fileWord,
+    find: typeable && link === 'live' ? paths : undefined,
+    take: (path: string, word: Word) => {
+      if (!input.current) return;
+      const put = pathFor(input.current.value, word, path);
+      putIn(input.current, word.from, put.to, put.text);
+    },
+    send: () => void send(),
+  });
+  const listId = useId();
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (sends(e)) void send(e);
+    if (list.key(e) || !sends(e)) return;
+    // A held Enter repeats: the press that took a path sends nothing after it.
+    if (e.repeat) return e.preventDefault();
+    void send(e);
   };
 
   // Esc, from anywhere on the page, arms a cancel of the running turn, and a second one sends it (the app audit's page
@@ -318,7 +355,6 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   });
 
   // "/" outside a text field takes the focus to the ask box (F18): in a long session it is hundreds of tab stops away.
-  const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const slash = (e: globalThis.KeyboardEvent) => {
       if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
@@ -420,17 +456,36 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
           ))}
         </ul>
       ) : null}
+      {list.found ? (
+        <Choices
+          id={listId}
+          label="files of the project"
+          choices={list.choices}
+          {...saidOf(list.found)}
+          active={list.active}
+          onPick={list.pick}
+        />
+      ) : null}
       <textarea
         ref={input}
         className="ex-composer__input"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          list.typed();
+        }}
+        onSelect={list.moved}
+        onBlur={list.left}
         onKeyDown={onKey}
         onPaste={onPaste}
         placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
-        disabled={state === 'ended' || state === 'connecting'}
+        disabled={!typeable}
         rows={2}
         aria-label="your ask"
+        // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
+        {...(list.choices.length > 0
+          ? { role: 'combobox', 'aria-expanded': true, 'aria-haspopup': 'listbox', 'aria-autocomplete': 'list', 'aria-controls': listId, 'aria-activedescendant': `${listId}-${list.active}` }
+          : {})}
       />
       <div className="ex-composer__bar">
         <span className="ex-composer__state" role="status">
@@ -440,7 +495,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
               ? 'the connection to the drive is lost · your draft is kept'
               : cancelling
                 ? 'cancel the turn? esc again'
-                : (refusal ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+                : list.choices.length > 0
+                  ? LIST_LINE
+                  : (refusal ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
         </span>
         <span className="ex-composer__spacer" />
         {/* As `diet` takes it: only while awaiting. Leaving the button, or the composer leaving idle, disarms it. */}
