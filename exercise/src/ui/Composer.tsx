@@ -10,6 +10,7 @@ import { refusalOf } from './sets.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
+import { composes, sends } from './typing.ts';
 import './panel.css';
 import './composer.css';
 
@@ -272,8 +273,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Not while an input method is composing: that Enter picks a candidate.
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void send(e);
+    if (sends(e)) void send(e);
   };
 
   // Esc, from anywhere on the page, arms a cancel of the running turn, and a second one sends it (the app audit's page
@@ -304,7 +304,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!running || !dispatch) return;
     const escape = (e: globalThis.KeyboardEvent) => {
       // An open dialog's Esc closes the dialog, and is no answer here.
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (e.key !== 'Escape' || composes(e) || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (!cancelling) {
         cancelArmedAt.current = performance.now();
         return setCancelling(true);

@@ -67,3 +67,18 @@ test('an edit of a pin keeps its line breaks, and Enter saves it', async () => {
   await userEvent.keyboard('{End}{Shift>}{Enter}{/Shift}Nor yarn.{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'edit-entry', id: 'user-pin-1', content: 'Use pnpm.\nNever npm.\nNor yarn.' }]);
 });
+
+test('the Enter that picks a word from an input method pins nothing, as WebKit sends it too', async () => {
+  const sent: Command[] = [];
+  await pinning(sent);
+  const field = page.getByRole('textbox', { name: 'Pin a fact' });
+  await userEvent.fill(field, 'にほん');
+  // WebKit ends the composition first: its key says so by its code alone.
+  const picks = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+  await act(async () => void field.element().dispatchEvent(picks));
+  expect(sent).toEqual([]);
+  await expect.element(field).toHaveValue('にほん');
+  await userEvent.click(field);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'pin', text: 'にほん' }]);
+});

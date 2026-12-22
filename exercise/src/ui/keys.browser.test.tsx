@@ -208,3 +208,15 @@ test('what another page sent, and what an earlier page got back, stay out of thi
   await settle();
   await expect.element(box).toHaveValue('');
 });
+
+test('the Enter that picks a word from an input method sends nothing, as WebKit sends it too', async () => {
+  const { sent, box } = await steering();
+  await userEvent.fill(box, 'にほん');
+  // WebKit ends the composition first: its key says so by its code alone.
+  const picks = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+  await act(async () => void box.element().dispatchEvent(picks));
+  expect(sent).toEqual([]);
+  await userEvent.click(box);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'steer', text: 'にほん' }]);
+});

@@ -509,6 +509,8 @@ export interface Session {
   readonly state: SessionState;
   /** The `seq` of the latest `turn.settled`: the gap a person's next command ends opened there. */
   readonly lastSettled?: number;
+  /** The turn that runs, by its number: asked, and not settled. `state` says `turn` until the line after its `turn.settled`. */
+  readonly openTurn?: number;
   /**
    * The operator's fork queued while the turn runs (v48, audit 7): its question and its line's `t`, read off the log so
    * a page reloaded, or a second one, shows it. Gone once the fork that names it fires, it is refused at the gap, or the
@@ -1619,6 +1621,7 @@ export function fold(written: readonly LogLine[]): Session {
   return {
     state,
     ...(lastSettled !== undefined ? { lastSettled } : {}),
+    ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned,

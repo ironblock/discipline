@@ -72,9 +72,10 @@ export function useIdleGap(session: Session): IdleGapCarrier {
 
   // A turn runs: the gap before it is over, whoever began the turn -- this page's ask, which carried the gap, a message
   // held since the last turn (log v53), or another client. No later command carries it.
+  // By the turn itself: a page drawn between its `turn.settled` and the `settlement` after it still says `turn`.
   useEffect(() => {
-    if (session.state === 'turn') meter.current = undefined;
-  }, [session.state, session.lastSettled]);
+    if (session.openTurn !== undefined) meter.current = undefined;
+  }, [session.openTurn, session.lastSettled]);
 
   // What the person does, page-wide.
   useEffect(() => {

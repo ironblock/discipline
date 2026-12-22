@@ -4,6 +4,7 @@ import type { Ack, Command } from '../drive/transport.ts';
 import type { Folded, MemoryEntry } from '../session/fold.ts';
 import { authorityOf, opOf, refusalOf } from './sets.ts';
 import { useHotEntries, useTarget } from './surface.tsx';
+import { sends } from './typing.ts';
 import './panel.css';
 import './memory.css';
 
@@ -158,10 +159,10 @@ function sourceTitle(source: string): string {
   }
 }
 
-/** Enter submits a form of the operator's words, and Shift+Enter is a new line. Not while an input method composes. */
+/** Enter submits a form of the operator's words, and Shift+Enter is a new line. */
 function onEnter(submit: () => void) {
   return (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (!sends(e)) return;
     e.preventDefault();
     submit();
   };
