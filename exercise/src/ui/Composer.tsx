@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
 import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
@@ -277,8 +278,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     answer(ack);
     if (ack.ok) {
-      // What was typed while it was out stays.
-      setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
+      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
+      // would be read off a box that still held the message, and bring it back.
+      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
