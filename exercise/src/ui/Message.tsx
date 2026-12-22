@@ -204,7 +204,7 @@ export function AssistantMessage({ node, calls = [] }: { readonly node: Folded<A
           }
         : {})}
     >
-      {bare ? readLine : <AssistantBody node={node} live={live} long={long} showReasoning={showReasoning} thinking={thinking} setThinking={setThinking} streamingInto={streamingInto} />}
+      {bare ? readLine : <AssistantBody node={node} live={live} long={long} showReasoning={showReasoning} thinking={thinking} setThinking={setThinking} streamingInto={streamingInto} now={now} />}
       <ShadowMarks shadowed={node.shadowed} />
       {/* The model's refused changes to the operator's entries at this step (#1050), each a chip. */}
       <CorrectionChips corrections={node.corrections} />
@@ -220,6 +220,7 @@ function AssistantBody({
   thinking,
   setThinking,
   streamingInto,
+  now,
 }: {
   readonly node: Folded<AssistantNode>;
   readonly live: boolean;
@@ -228,6 +229,7 @@ function AssistantBody({
   readonly thinking: boolean;
   readonly setThinking: (next: boolean) => void;
   readonly streamingInto: 'reasoning' | 'answer' | undefined;
+  readonly now: number;
 }) {
   return (
     <>
@@ -251,6 +253,12 @@ function AssistantBody({
         // What it reads is the header's; here is only where its first token will land.
         <p className="ex-waiting">
           <span className="ex-caret" aria-hidden="true" />
+        </p>
+      ) : null}
+      {/* Once the wait is over the retry is on its way, and nothing waits. */}
+      {node.heldBack && now < node.heldBack.until ? (
+        <p className="ex-heldback">
+          {`The model server limits how fast it is asked (HTTP ${node.heldBack.status}). Retry ${node.heldBack.attempt} goes out in ${Math.ceil((node.heldBack.until - now) / 1000)} s.`}
         </p>
       ) : null}
       {node.text !== '' ? <Prose text={node.text} kind="answer" caret={streamingInto === 'answer'} /> : null}
