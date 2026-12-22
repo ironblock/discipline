@@ -958,7 +958,8 @@ fn a_drive_servers_record_of_two_models_projects_and_checks() {
 /// A conversation that a smaller model cannot hold: the context is rebuilt
 /// before the first request that the model is sent. The model that read the
 /// conversation answers the question before the rebuild, so what it knew is
-/// kept, and no request is longer than the window of the model it asks. A
+/// kept, and no request is longer than the window of the model it asks. While
+/// a tangent is open nothing is rebuilt, so the change waits for its end. A
 /// session carried from there goes on with the model that its start names.
 #[test]
 fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
@@ -975,6 +976,17 @@ fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
         held > 16_384 - 4_000,
         "after {held} tokens the smaller window has room for an answer"
     );
+    let reply = session.command(&json!({"kind": "open-tangent", "id": "t/1"}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let reply = change(&session, "small-model");
+    assert!(
+        reply.starts_with("HTTP/1.1 409 ")
+            && reply.contains("\"refused\":\"tangent-open\"")
+            && reply.contains("End the tangent first, then change the model."),
+        "{reply}"
+    );
+    let reply = session.command(&json!({"kind": "close-tangent", "dispositions": {}}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let reply = change(&session, "small-model");
     assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let before = server.chats().len();

@@ -191,9 +191,11 @@ export type Refusal = Open<
   | 'wrapped-already'
   /** `diet`'s answer to a keep by anchors whose start or end anchor is in its line more than once (#1038). */
   | 'anchor-not-unique'
-  /** `diet`'s answers to a change of model (#1182): the session keeps the one it started with; the server lists no such one. */
+  /** `diet`'s answers to a change of model (#1182): the session keeps the one it started with; the server lists no such one;
+   * the conversation is longer than it can take, in a session that does not rebuild it for another model. */
   | 'model-fixed'
   | 'no-such-model'
+  | 'too-long'
 >;
 
 /**

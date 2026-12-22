@@ -276,15 +276,17 @@
 //! so: `reported`, the server for that model; `flag` or `regimen`, the
 //! session's own upper bound; `kept`, the server says none for it, so the one
 //! that the conversation was last read in stands. Where `from` is `to`, the
-//! operator picked the same model again, and its window is another now. A `fork` of a meditation's interview carries
-//! `model` when it asks a model that the session changed from: one whose
-//! window still holds the conversation where the present one's does not. Such
-//! a fork, cut on `arrival`, may follow the turn's first `request` where that
-//! was refused as longer than the window. The command `change-model` arrives,
-//! with the refusals `model-fixed`, for a session on any other server, and
-//! `no-such-model`. Each is refused in a log that declares an earlier version.
-//! For a reader of earlier logs, the migration is nothing: the model stood for
-//! the session.
+//! operator picked the model in use again, and its window is another now. A
+//! `fork` of a meditation's interview carries `model` when it asks a model
+//! that the session changed from: one whose window still holds the
+//! conversation where the present one's does not. Such a fork, cut on
+//! `arrival`, may follow the turn's first `request` where that was refused as
+//! longer than the window. The command `change-model` arrives, with three
+//! refusals: `model-fixed`, for a session on any other server;
+//! `no-such-model`; and `too-long`, for a conversation that the model has no
+//! room for, in a session that makes no rebuild with it. Each is refused in a
+//! log that declares an earlier version. For a reader of earlier logs, the
+//! migration is nothing: the model stood for the session.
 //!
 //! v53 carries what the operator says while a turn runs. A `steer` line is
 //! their message as it was taken, its `turn` the latest, its `text` and its
@@ -1119,6 +1121,9 @@ vocabulary! {
         ModelFixed => "model-fixed",
         /// A model that the server's list does not name (v54, #1182).
         NoSuchModel => "no-such-model",
+        /// A model with no room for the conversation, in a session that makes
+        /// no rebuild with it (v54, #1182).
+        TooLong => "too-long",
     }
 }
 
@@ -8022,7 +8027,7 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         || (tags == Tags::Refusal
             && matches!(
                 Refusal::from_tag(tag),
-                Some(Refusal::ModelFixed | Refusal::NoSuchModel)
+                Some(Refusal::ModelFixed | Refusal::NoSuchModel | Refusal::TooLong)
             ))
     {
         return CHANGED_MODEL;
@@ -14281,7 +14286,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),

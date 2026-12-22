@@ -31,9 +31,9 @@
 //!   `diet-drive models` prints, asked with the session's own key, headers,
 //!   proxy and certificates, and holding none of them. It logs nothing.
 //!   `{"kind": "change-model", "model": <name>}` asks another of them from the
-//!   next request on. Any session but one on the operator's own server keeps the
-//!   model that it started with: there the route is `404`, and the command is
-//!   refused in a sentence.
+//!   next request on, or reads the window of the one in use again. Any session
+//!   but one on the operator's own server keeps the model that it started with:
+//!   there the route is `404`, and the command is refused in a sentence.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -1031,6 +1031,15 @@ impl<S: Streaming + 'static> Serving<S> {
                 ),
                 Rejected::Refused(Refusal::NoSuchModel) => Some(format!(
                     "The server lists no model named {model}, so the model was not changed."
+                )),
+                Rejected::Refused(Refusal::TangentOpen) => Some(format!(
+                    "The conversation is longer than {model} can take, and it is not rebuilt \
+                     while a tangent is open. End the tangent first, then change the model."
+                )),
+                Rejected::Refused(Refusal::TooLong) => Some(format!(
+                    "The conversation is longer than {model} can take, and this session does not \
+                     rebuild it for another model. Refill the context first, or take a model with \
+                     a larger window."
                 )),
                 _ => None,
             };
@@ -3856,13 +3865,15 @@ mod tests {
     /// A session on a server that nobody registered answers with what that
     /// server lists, and changes to a model of the list. A name that is not in
     /// it is refused in a sentence that repeats the name. A list that fails
-    /// leaves the last one standing, and the window that it gave.
+    /// leaves the last one standing, and the window that it gave. This session
+    /// keeps no working memory to rebuild its context from, so a model that has
+    /// no room for the conversation is refused too.
     #[test]
     fn a_session_on_an_own_server_lists_its_models_and_changes_to_one() {
         use crate::client::stub::{Act, Stub};
         let listed = || {
             Act::Answer(
-                r#"{"data":[{"id":"a-model"},{"id":"small-model","max_model_len":16384}]}"#
+                r#"{"data":[{"id":"a-model"},{"id":"small-model","max_model_len":16384},{"id":"tiny-model","max_model_len":1}]}"#
                     .to_owned(),
             )
         };
@@ -3871,6 +3882,7 @@ mod tests {
             listed(),
             listed(),
             Act::Status(503, "busy".to_owned()),
+            Act::Hangup,
             Act::Hangup,
         ])
         .expect("loopback");
@@ -3889,6 +3901,7 @@ mod tests {
                 serde_json::json!({"ok": true, "models": [
                     {"id": "a-model", "context": null},
                     {"id": "small-model", "context": 16384},
+                    {"id": "tiny-model", "context": 1},
                 ]})
             )
         );
@@ -3908,6 +3921,14 @@ mod tests {
         );
         assert_eq!(change("a-model"), (200, "{}".to_owned()));
         assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("tiny-model"),
+            (
+                409,
+                r#"{"refused":"too-long","why":"The conversation is longer than tiny-model can take, and this session does not rebuild it for another model. Refill the context first, or take a model with a larger window."}"#
+                    .to_owned()
+            )
+        );
         let changed: Vec<(String, u64, &str)> = session
             .events_from(0)
             .into_iter()

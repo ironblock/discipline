@@ -252,6 +252,9 @@ vocabulary! {
         ModelFixed => "model-fixed",
         /// A model that the server's list does not name (#1182).
         NoSuchModel => "no-such-model",
+        /// A model with no room for the conversation, in a session that makes
+        /// no rebuild with it (#1182).
+        TooLong => "too-long",
     }
 }
 
@@ -4707,7 +4710,9 @@ impl<S: Streaming + 'static> Session<S> {
     ///
     /// Refused, and logged unless the session has ended: [`Refusal::Ended`];
     /// [`Refusal::InFlight`] while a turn, a side call or a rebuild runs, or
-    /// while a message is held for the next turn; and what `reported` refuses.
+    /// while a message is held for the next turn; what `reported` refuses; and
+    /// a smaller window that the conversation does not fit in, where it would
+    /// not be rebuilt ([`no_room_for`]).
     pub fn change_model(
         &self,
         model: &str,
@@ -4737,7 +4742,14 @@ impl<S: Streaming + 'static> Session<S> {
             (kept, "kept")
         });
         shape.limits.context_window = Some(window);
-        state.estimate_pad = super::own_server::estimate_pad(window);
+        // Sized for the new window, as the next request is.
+        let pad = super::own_server::estimate_pad(window);
+        let pad = std::mem::replace(&mut state.estimate_pad, pad);
+        let smaller = in_force.is_none_or(|in_force| window < in_force);
+        if let Some(because) = no_room_for(&state, &shape).filter(|_| smaller) {
+            state.estimate_pad = pad;
+            return Err(self.refused(state, CommandKind::ChangeModel, because));
+        }
         state.admit_within_the_gap();
         state.push(Event::ModelChanged {
             from,
@@ -7751,6 +7763,7 @@ fn refusal_of(refusal: Refusal) -> log::Refusal {
         Refusal::AnchorNotUnique => log::Refusal::AnchorNotUnique,
         Refusal::ModelFixed => log::Refusal::ModelFixed,
         Refusal::NoSuchModel => log::Refusal::NoSuchModel,
+        Refusal::TooLong => log::Refusal::TooLong,
     }
 }
 
@@ -13847,6 +13860,40 @@ struct WindowSplit {
     prompt: u64,
 }
 
+/// What a session whose window can rebuild its context rebuilds it with. None
+/// where the regimen turns that off, while a tangent is open, and where there
+/// is nothing to refill from: a native summary needs no working memory (#936),
+/// nor does a meditation that asks its interview first.
+fn rebuilt_by_the_window(state: &State) -> Option<&Interview> {
+    let interview = state.interview.as_ref()?;
+    let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
+        && interview.object.live().next().is_none()
+        && !interview.meditations.interview;
+    (!interview.meditations.meditating.window_off() && state.tangent.is_none() && !nothing_held)
+        .then_some(interview)
+}
+
+/// Why the operator cannot change to the model that `shape` asks (#1182): the
+/// conversation as it stands is past that model's line, and nothing would
+/// rebuild it before the next request, so every message would be refused as
+/// too long. Nothing does while a tangent is open, nor where
+/// [`rebuilt_by_the_window`] says so. A native summary is written by the model
+/// that the session asks, which has no room for what it would sum up.
+fn no_room_for(state: &State, shape: &RequestShape) -> Option<Refusal> {
+    let window = shape.limits.context_window?;
+    let mut next = shape.clone();
+    next.messages.clone_from(&state.trunk);
+    let (native, fork_room) = reserve_of(window, shape, state.interview.as_ref());
+    let reserve = native.saturating_add(fork_room.unwrap_or(0));
+    if state.prompt_of(&next) <= window.saturating_sub(reserve) {
+        return None;
+    }
+    if state.tangent.is_some() {
+        return Some(Refusal::TangentOpen);
+    }
+    (rebuilt_by_the_window(state).is_none() || carries_native(state)).then_some(Refusal::TooLong)
+}
+
 /// The window meditation due on `shape`, when one is ([`window_meditation`]'s
 /// conditions): `None` when it is not.
 fn window_split(
@@ -13856,17 +13903,8 @@ fn window_split(
     forced: Forced,
 ) -> Option<WindowSplit> {
     let window = shape.limits.context_window?;
-    let interview = state.interview.as_ref()?;
-    // A native summary needs no working memory to refill from (#936), nor
-    // does a meditation that asks its interview first.
-    let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
-        && interview.object.live().next().is_none()
-        && !interview.meditations.interview;
-    if interview.meditations.meditating.window_off()
-        || state.tangent.is_some()
-        || nothing_held
-        || !shape.messages.starts_with(&state.trunk)
-    {
+    let interview = rebuilt_by_the_window(state)?;
+    if !shape.messages.starts_with(&state.trunk) {
         return None;
     }
     let turns = state
@@ -23218,7 +23256,7 @@ pub(in crate::drive) mod tests {
         assert_eq!(
             tags(&Refusal::ALL.iter().map(|it| it.tag()).collect::<Vec<_>>()),
             "in-flight ended nothing-in-flight nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
         );
         assert_eq!(
             tags(
@@ -39506,6 +39544,65 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
         every_head_rebuilds(&session.events_from(0));
         tidy(&[&tree]);
+    }
+
+    /// A model that has no room for the conversation, in a session that would
+    /// not rebuild it: while a tangent is open, where the regimen turns the
+    /// rebuild off, and where the new model would have to write the summary.
+    /// Each message would be refused as too long, so the change is. A model with
+    /// room is taken, and so is a larger one than the one in use.
+    #[test]
+    fn a_model_with_no_room_is_refused_where_nothing_would_rebuild_the_context() {
+        use crate::meditation::policy::{Meditating, Served};
+        type Lay = fn(&Session<Canned>);
+        fn meditates(session: &Session<Canned>, how: fn(&mut Served)) {
+            let mut state = session.shared.lock();
+            how(&mut state.interview.as_mut().expect("it keeps some").meditations);
+        }
+        let cases: [(&str, Lay, Option<Refusal>); 4] = [
+            ("rebuilt", |_| {}, None),
+            (
+                "tangent",
+                |session| session.open_tangent("t/1").expect("opened"),
+                Some(Refusal::TangentOpen),
+            ),
+            (
+                "window-off",
+                |session| meditates(session, |asks| asks.meditating = Meditating::WindowOff),
+                Some(Refusal::TooLong),
+            ),
+            (
+                "native",
+                |session| {
+                    meditates(session, |asks| {
+                        asks.carry = log::MeditationCarry::NativeSummary;
+                    });
+                },
+                Some(Refusal::TooLong),
+            ),
+        ];
+        for (name, lay, refused) in cases {
+            let tree = scratch(&format!("model-no-room-{name}"));
+            let long = vec![
+                Step::Delta("the cache is in src/cache.rs".to_owned()),
+                measured(60_000),
+            ];
+            let session = rebuilding(&tree, true, vec![long]);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            lay(&session);
+            let small = change(&session, "small-model", Some(32_768));
+            assert_eq!(
+                small,
+                refused.map_or(Ok(()), |why| Err(Rejected::Refused(why))),
+                "{name}"
+            );
+            for (model, window) in [("large-model", 200_000), ("less-large", 110_000)] {
+                assert_eq!(change(&session, model, Some(window)), Ok(()), "{name}");
+            }
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
     }
 
     /// A conversation past the new window's line, whose question that window
