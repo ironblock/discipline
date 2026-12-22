@@ -125,14 +125,36 @@ fn unnumbered(text: &str) -> String {
     out + rest
 }
 
+/// `text` with the files that it says changed in one line and in order. A
+/// session that goes on from another's end says apart which had changed before
+/// it began.
+fn changed_in_one_line(text: &str) -> String {
+    use crate::meditation::{changed, rows};
+    let lines = [changed::SENTENCE, changed::EARLIER];
+    let mut names = std::collections::BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for paragraph in text.split("\n\n") {
+        let listed = lines
+            .iter()
+            .find_map(|line| paragraph.trim().strip_prefix(line)?.strip_suffix('.'));
+        match listed {
+            Some(listed) => names.extend(listed.split(',').map(|name| name.trim().to_owned())),
+            None => out.push(paragraph.replace(rows::CHANGED, rows::CHANGED_BY_YOU)),
+        }
+    }
+    out.push(format!("{names:?}"));
+    out.join("\n\n")
+}
+
 /// What `sent` sent, message by message, but for the one note that a session
-/// going on from another's end adds, and the operator's ids' numbers.
+/// going on from another's end adds, the operator's ids' numbers, and when a
+/// file that changed had changed.
 fn sent_but_for_the_note(sent: &RequestShape) -> Vec<Message> {
     sent.messages
         .iter()
         .cloned()
         .map(|mut message| {
-            message.content = unnumbered(&message.content);
+            message.content = changed_in_one_line(&unnumbered(&message.content));
             message.notes.retain(|note| note != GOES_ON);
             message
         })
@@ -322,7 +344,7 @@ fn emptied(tree: &Path) {
 /// A session of five turns with rebuilds of its context in it, run once in
 /// one piece, and once cut and gone on with at each turn, and twice: every
 /// request of the sessions is the request that the one piece sent, but for
-/// the one note. So the turns count on, a rebuild lists what the person said
+/// the one note, and for which files had changed before. So the turns count on, a rebuild lists what the person said
 /// in every session, once each and in order, their edit carries its mark, a
 /// pin is told once, and the model edits a file that it read before the cut.
 /// And every head of each session's log rebuilds from it and from what is
@@ -620,6 +642,81 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A server may send a call's later pieces under an empty id and name, or
+/// under others: the call is the one that the first pieces name, as the
+/// session ran it. So where the log stops in the request after it, it goes on
+/// once, with its result.
+#[test]
+fn a_call_goes_on_once_whatever_its_later_pieces_name() {
+    let (tree, dir) = (scratch("pieces-tree"), scratch("pieces-recording"));
+    std::fs::write(tree.join("notes.md"), "a note\n").expect("a file");
+    let piece = |name: &str, tool: &str, arguments: &str| Step::ToolCall {
+        index: 0,
+        id: Some(name.to_owned()),
+        name: Some(tool.to_owned()),
+        arguments: arguments.to_owned(),
+    };
+    for (id, tool) in [("", ""), ("call-2", "read")] {
+        let gate = Gate::new();
+        let whole = vec![
+            piece("call-1", "bash", r#"{"command":"#),
+            piece(id, tool, r#""cat notes.md"}"#),
+        ];
+        let acts = vec![whole, vec![Step::Hold(gate.clone())]];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("read the note", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+        let read = left_by(&session, &dir);
+        gate.open();
+        wait_until(&session, "the turn", settled);
+        let messages = &read.standing.messages;
+        is_whole(messages);
+        let calls: Vec<(&str, &str)> = messages
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .map(|call| (&*call.id, &*call.name))
+            .collect();
+        assert_eq!(calls, [("call-1", "bash")], "{id:?}");
+        assert_eq!(messages[2].content, "a note\n", "{id:?}");
+    }
+    tidy(&[&tree, &dir]);
+}
+
+/// Where no command asks first, one runs as soon as the model has asked for
+/// it. So a log that stops while a turn's first command runs leaves the
+/// message and the command in the conversation, with no result recorded: the
+/// command may have done its work, as this one has, and a message that came
+/// back would have it done again.
+#[test]
+fn a_first_command_that_was_running_goes_on() {
+    let (tree, dir) = (scratch("running-tree"), scratch("running-recording"));
+    let acts = vec![vec![bash("call-1", "touch made.txt")], deltas(&["Made."])];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("make it", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    let over = log
+        .iter()
+        .position(|logged| matches!(logged.event, Event::ToolCalled(_)))
+        .expect("the command's line");
+    assert!(tree.join("made.txt").exists());
+    let read = read_as(&text_of(&log[..over]), &dir).expect("it goes on");
+    assert_eq!((read.standing.gone, read.standing.cut_short), (None, true));
+    assert_eq!(read.returned, []);
+    let messages = &read.standing.messages;
+    is_whole(messages);
+    assert_eq!(messages[0].content, "make it");
+    assert_eq!(messages[1].tool_calls[0].id, "call-1");
+    assert_eq!(messages[2].content, UNRECORDED_CALL);
+    // Before the model had asked for it whole, nothing had run.
+    let answered = log
+        .iter()
+        .position(|logged| matches!(logged.event, Event::Called { .. }))
+        .expect("the answer that asked for it");
+    let read = read_as(&text_of(&log[..answered]), &dir).expect("it goes on");
+    assert_eq!((read.standing.gone, read.returned.len()), (Some(1), 1));
+    tidy(&[&tree, &dir]);
+}
+
 /// A turn that had run nothing where the log stops comes back whole and
 /// unsent, its picture with it: a call of it waited for the operator, and what
 /// they said meanwhile comes back behind it. None of it is in the
@@ -773,7 +870,7 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
         turns_settled(log) == 1 && ended_jobs(log).len() == 1
     });
     let read = left_by(&session, &dir);
-    assert!(read.left_running);
+    assert!(read.beside.left_running);
     let second = scratch("background-second");
     let next = Session::open(
         Canned::new([deltas(&["ok"]), deltas(&["ok again"])]),
@@ -809,6 +906,209 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
     reads_whole(&next);
     session.end(None).expect("ended");
     tidy(&[&tree, &dir, &second]);
+}
+
+/// What is to be told of the earlier session's end is told by the first
+/// session after it that takes a message: one that was started and asked
+/// nothing, or whose only message never joined the conversation, hands it on.
+/// Once it was told, no later session tells it again.
+#[test]
+fn what_no_session_has_told_yet_is_handed_on() {
+    let (tree, dir) = (scratch("handed-tree"), scratch("handed-recording"));
+    let gate = Gate::new();
+    let acts = vec![
+        vec![in_the_background("call-1", "sleep 600")],
+        vec![Step::Hold(gate.clone())],
+    ];
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.keep_recording_in(dir.clone());
+    session.ask("start it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    let mut from = left_by(&session, &dir);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+    session.end(None).expect("ended");
+
+    let mut kept = Vec::new();
+    let mut go_on = |from: Resume, act: Vec<Step>, ask: Option<&str>| -> (Vec<String>, Resume) {
+        let dir = scratch(&format!("handed-{}", kept.len()));
+        let next = Session::open(Canned::new([act]), looping())
+            .going_on_from(from)
+            .expect("it goes on");
+        next.keep_recording_in(dir.clone());
+        if let Some(ask) = ask {
+            next.ask(ask, None).expect("accepted");
+            wait_until(&next, "the turn", settled);
+        }
+        reads_whole(&next);
+        let told = next.shared.transport.sent().last().map(|sent| {
+            let asked = sent.messages.last().expect("the ask");
+            asked.notes.clone()
+        });
+        let left = left_by(&next, &dir);
+        kept.push(dir);
+        (told.unwrap_or_default(), left)
+    };
+    let note = "This session goes on from an earlier one, whose last turn was cut short. Files may \
+                have changed since then, and commands that ran in the background may have stopped.";
+    let unanswered = TransportFailure::Connect("nobody answered".to_owned());
+    // Asked nothing; then a message that nobody answered; then one that was.
+    for (act, ask) in [
+        (Vec::new(), None),
+        (vec![Step::Fail(unanswered)], Some("hello?")),
+        (deltas(&["ok"]), Some("go on")),
+    ] {
+        let (told, left) = go_on(from, act, ask);
+        assert_eq!(
+            told,
+            ask.map(|_| note.to_owned()).into_iter().collect::<Vec<_>>()
+        );
+        from = left;
+    }
+    let (told, _) = go_on(from, deltas(&["ok"]), Some("and now?"));
+    assert_eq!(told, [GOES_ON]);
+    tidy(&[&tree, &dir]);
+    tidy(&kept.iter().collect::<Vec<_>>());
+}
+
+/// Told in a tangent, it is told again once the tangent is closed, by that
+/// session or by the next: the conversation went back to before it was told.
+#[test]
+fn what_was_told_in_a_tangent_that_was_closed_is_told_again() {
+    let tree = scratch("untold-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("untold-{name}")));
+    let gate = Gate::new();
+    let acts = vec![vec![bash("call-1", "true")], vec![Step::Hold(gate.clone())]];
+    let session = at_work(&tree, &dirs[0], acts, None);
+    session.ask("find it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    let from = left_by(&session, &dirs[0]);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+
+    let next = at_work(&tree, &dirs[1], vec![says("No.", 1_000)], Some(from));
+    next.open_tangent("t/1").expect("opened");
+    next.ask("is it that?", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    assert!(!left_by(&next, &dirs[1]).beside.cut_short, "it was told");
+    next.close_tangent(&BTreeMap::new()).expect("closed");
+    reads_whole(&next);
+    let from = left_by(&next, &dirs[1]);
+    let last = at_work(&tree, &dirs[2], vec![says("Found.", 1_000)], Some(from));
+    last.ask("go on", None).expect("accepted");
+    wait_until(&last, "the turn", settled);
+    let sent = last.shared.transport.sent();
+    let asked = sent[0].messages.last().expect("the ask");
+    assert_eq!(asked.notes, [CUT_SHORT]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// A rebuild lists the files that changed. The ones that had changed before
+/// this session began are not said to be the model's: the person may have
+/// changed them, or anybody else.
+#[test]
+fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
+    let (tree, dir) = (scratch("changed-tree"), scratch("changed-recording"));
+    let (second, third) = (scratch("changed-second"), scratch("changed-third"));
+    std::fs::write(tree.join("notes.md"), "a note\n").expect("a file");
+    let makes = |name: &str| {
+        let touched = vec![bash("call-1", &format!("touch {name}")), measured(1_000)];
+        vec![touched, says("Made.", 1_100)]
+    };
+    let session = at_work(&tree, &dir, makes("first.txt"), None);
+    session.ask("make it", None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    std::fs::write(tree.join("notes.md"), "another note\n").expect("the person's change");
+    let mut acts = makes("second.txt");
+    acts.push(deltas(&[ROWS]));
+    let next = at_work(&tree, &second, acts, Some(left_by(&session, &dir)));
+    next.ask("and another", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    next.declare_meditation(None).expect("admitted");
+    let log = wait_until(&next, "the rebuild", meditated);
+    let refill = next.trunk()[1].content.clone();
+    assert!(
+        refill.contains(
+            "\n\nYou changed these files since the session started: second.txt (new).\n\n\
+             These files had changed before the session started: first.txt (new), notes.md.\n\n"
+        ),
+        "{refill}"
+    );
+    assert!(refill.contains("the files that changed"), "{refill}");
+    assert!(!refill.contains("the files you changed"), "{refill}");
+    projects(&log, &second);
+    // One that changes nothing itself says nothing of the model's changes.
+    let from = left_by(&next, &second);
+    let last = at_work(&tree, &third, vec![deltas(&["NONE"])], Some(from));
+    last.declare_meditation(None).expect("admitted");
+    wait_until(&last, "the rebuild", meditated);
+    let refill = last.trunk()[1].content.clone();
+    assert!(!refill.contains("You changed these files"), "{refill}");
+    assert!(
+        refill.contains("started: first.txt (new), notes.md, second.txt (new)."),
+        "{refill}"
+    );
+    tidy(&[&tree, &dir, &second, &third]);
+}
+
+/// The model's own note is kept in a session that goes on, though its server
+/// gives a call the id that it gave one before, in a request that has the
+/// number of the earlier one: each log counts its lines from 0.
+#[test]
+fn a_note_under_an_id_that_came_along_is_kept() {
+    let dir = scratch("noted-recording");
+    let note = |text: &str| {
+        let noted = vec![Step::Delta(text.to_owned()), record("call_0", "fact", text)];
+        vec![noted, deltas(&["Noted."])]
+    };
+    let asked_at = |log: &[Logged]| seq_of(log, |event| matches!(event, Event::Requested { .. }));
+    let notes = |log: &[Logged]| -> Vec<String> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Captured { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = "The parser drops blank lines before it tokenizes.";
+    let session = self_capturing(note(first), 3);
+    let pinned = ["use pnpm", "The port is 5182."].map(|text| session.pin(text).expect("pinned"));
+    session.retire_entry(&pinned[0]).expect("retired");
+    session.ask("how does it parse?", None).expect("accepted");
+    let earlier = wait_until(&session, "the turn", settled);
+    assert_eq!(notes(&earlier), ["recorded"]);
+
+    let second = "The tokenizer reads one line at a time.";
+    let mut interview = interviewing(&[]);
+    interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
+    let mut shape = template();
+    declare_self_capture(&mut shape, Some(&interview));
+    let next = Session::open_with(
+        Canned::new(note(second)),
+        shape,
+        None,
+        None,
+        None,
+        Some(interview),
+    )
+    .going_on_from(left_by(&session, &dir))
+    .expect("it goes on");
+    // A line more, a refused one, and the requests have the same number.
+    let _ = next.refuse_another_model();
+    next.ask("and then?", None).expect("accepted");
+    let log = wait_until(&next, "the turn", settled);
+    assert_eq!(asked_at(&log), asked_at(&earlier), "the same number");
+    assert_eq!(notes(&log), ["recorded"], "{log:#?}");
+    let held: Vec<String> = live_entries(&next)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    for text in [first, second] {
+        assert!(held.iter().any(|held| held.contains(text)), "{held:?}");
+    }
+    reads_whole(&next);
+    tidy(&[&dir]);
 }
 
 /// A model with a smaller window goes on with a conversation that is too long

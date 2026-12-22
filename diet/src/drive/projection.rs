@@ -737,12 +737,12 @@ pub struct Standing {
     pub tangent: Option<usize>,
     /// The last turn, when nothing of it stands in the conversation: it was
     /// cancelled before the model said a word, or it failed or the log stops
-    /// before a call of it had a result.
+    /// before a call of it had run.
     pub gone: Option<u32>,
     /// Whether the last turn stands there with no answer: it was cancelled or
     /// it failed, or the log stops in the middle of it once a call of it had
-    /// a result. Then its ask, and every step whose answer the log holds,
-    /// stand there as a turn that failed leaves them.
+    /// run. Then its ask, and every step whose answer the log holds, stand
+    /// there as a turn that failed leaves them.
     pub cut_short: bool,
 }
 
@@ -2829,7 +2829,10 @@ impl<'a> Walk<'a> {
     /// in the conversation, and whether it was cut short ([`Standing`]). One
     /// that never settled joins the trunk here, as a turn that failed leaves
     /// it but for its last step: the one the log stopped under rides too, each
-    /// call with no result answered as one a cancel reached before it ran.
+    /// call with no result answered as one a cancel reached before it ran. It
+    /// joins once a call of it had run, by its line; or, in a session that
+    /// asked nobody before a call, once an answer had called for one, since
+    /// that call was run at once.
     fn last_turn(&mut self, lines: &[log::Line]) -> (Option<u32>, bool) {
         let Some(turn) = self.asks.keys().next_back().copied() else {
             return (None, false);
@@ -2858,6 +2861,12 @@ impl<'a> Walk<'a> {
                 Line::ToolCall {
                     turn: of, request, ..
                 } => ran |= of == turn && !capped.contains(&request),
+                // No call of its waited for the operator: each ran as soon as
+                // the answer that made it was there.
+                Line::SessionStart {
+                    approvals_off: Some(true),
+                    ..
+                } => ran = self.steps.get(&turn).is_some_and(|steps| !steps.is_empty()),
                 _ => {}
             }
         }
@@ -2876,13 +2885,9 @@ impl<'a> Walk<'a> {
         let (sent, _) = self.request_messages(turn);
         if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
             // Each call's line is written before the next call begins.
-            let begun = streamed_calls(lines, step.request, &sent);
-            step.calls.extend(
-                begun
-                    .into_iter()
-                    .skip(step.calls.len())
-                    .map(|call| (call, None)),
-            );
+            let begun = streamed_calls(lines, step.request, &sent).into_iter();
+            step.calls
+                .extend(begun.skip(step.calls.len()).map(|call| (call, None)));
             for (call, result) in &mut step.calls {
                 result.get_or_insert_with(|| {
                     Message::tool_result(call.id.clone(), super::session::UNRECORDED_CALL)

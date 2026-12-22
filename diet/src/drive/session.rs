@@ -2974,6 +2974,10 @@ struct State {
     /// The worktree's files at the session's start (N5), by path to digest:
     /// what a refill's line of the files the model changed counts from.
     worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The same of when the conversation began, in a session that goes on
+    /// from another's end: what changed by the time this one started is said
+    /// apart, since nothing says who changed it.
+    worktree_earlier: Option<BTreeMap<String, String>>,
     /// Who vouches for the note the latest self-capture call wrote, under a
     /// contract whose `update_record` takes no field kind (#1016): read by
     /// its result and its `patch` lines, and taken.
@@ -3161,6 +3165,7 @@ impl State {
             // to their placeholders (path-free scenario outputs).
             start_cwd: tools.map(|tools| start_cwd_note(&tools.shown_roots.text(&tools.cwd))),
             worktree_at_start: tools.and_then(|tools| super::carry::digests(&tools.worktree).ok()),
+            worktree_earlier: None,
             vouched: None,
             confirmed: None,
             jobs: BTreeMap::new(),
@@ -3468,7 +3473,8 @@ impl State {
     /// that goes on from this one's end. `None` where nothing is recorded.
     fn keep_worktree_start(&mut self) -> Option<String> {
         self.recording.as_ref()?;
-        let text = serde_json::to_string(self.worktree_at_start.as_ref()?).ok()?;
+        let begun = self.worktree_earlier.as_ref();
+        let text = serde_json::to_string(begun.or(self.worktree_at_start.as_ref())?).ok()?;
         let sha256 = crate::digest::sha256_hex(text.as_bytes());
         self.kept_at_start.push(kept_json(text));
         Some(sha256)
@@ -4447,19 +4453,19 @@ impl<S: Streaming + 'static> Session<S> {
             if state.trunk.len() > from_head {
                 state
                     .resumed_notes
-                    .push(resumed_note(standing.cut_short, other.left_running));
+                    .push(resumed_note(beside.cut_short, beside.left_running));
             }
             state.resumed_notes.extend(elsewhere.map(str::to_owned));
             state.resumed_at = state.trunk.len();
-            // The files the model changed are counted from when the
-            // conversation began, where it was in this same worktree.
+            // What changed in this worktree since the conversation began is
+            // counted from then, for this session and for the next.
             let mut counted_from = None;
             if let Some(files) = other
                 .worktree_at_start
                 .filter(|_| elsewhere.is_none() && state.worktree_at_start.is_some())
             {
                 state.kept_at_start.clear();
-                state.worktree_at_start = Some(files);
+                state.worktree_earlier = Some(files);
                 counted_from = state.keep_worktree_start();
             }
             state.trunk_tokens = None;
@@ -9298,6 +9304,27 @@ fn mechanically_captured<S>(
     lines
 }
 
+/// What the entries that `call` of `request` writes are named by. A served
+/// call's id is the model's, and the model may reuse one across turns; the
+/// request's sequence number makes the entry's id the record's. A session that
+/// goes on from another's end holds entries that were named by another log's
+/// numbers: where one has this name, the call takes the first that is free.
+fn call_named(state: &State, request: u64, call: &Call) -> String {
+    let object = state.interview.as_ref().map(|interview| &interview.object);
+    let taken = |name: &str| {
+        let mut entries = object.into_iter().flat_map(WorkingObject::entries);
+        entries.any(|entry| {
+            let after = entry.id.as_str().strip_prefix(name);
+            after.is_some_and(|after| after.starts_with(['/', '.']))
+        })
+    };
+    let name = format!("r{request}/{}", call.id);
+    std::iter::once(name.clone())
+        .chain((2..=u32::MAX).map(|n| format!("{name}-{n}")))
+        .find(|name| !taken(name))
+        .unwrap_or(name)
+}
+
 /// A self-capture call's patches (#609): its arguments through the contract
 /// and, for `update_record`, the groundedness gate against what the model
 /// saw by turn `turn` (`capture::tools::apply_call`), each stamped with an
@@ -9310,9 +9337,7 @@ fn capture_patches(
     let index = state.captures_this_turn;
     state.captures_this_turn += 1;
     let seen = seen_by(&state.log, turn);
-    // A served call's id is the model's, and the model may reuse one across
-    // turns; the request's sequence number makes the entry's id the record's.
-    let id = format!("r{request}/{}", call.id);
+    let id = call_named(state, request, call);
     // Under the contract set the session offered (#1016): its parameters
     // admit the call, and its `update_record` says what is grounded.
     let set = state
@@ -11175,7 +11200,8 @@ fn refill_outputs(
 
 /// `render` as a refill sends it and its meditation line logs it, when the
 /// session has tools: the files the model changed since the session started
-/// (N5), counted from the worktree as it stands, then the working directory
+/// (N5), counted from the worktree as it stands, and the ones that had changed
+/// before, in a session that goes on from another's end; then the working directory
 /// said again, the last of its computed lines (#1112). A `native` refill
 /// carries Pi's own `<modified-files>` list in the changed line's place
 /// (#1012).
@@ -11186,12 +11212,19 @@ fn refill_outputs(
 /// rows, the plan, the changed-files line, and -- `said` -- the user's
 /// messages, which follow the render in the same summary.
 fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
-    let changed = state
+    let (changed, earlier) = state
         .worktree
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+        .map_or((None, None), |(worktree, started)| {
+            super::carry::changed_lines(worktree, started, state.worktree_earlier.as_ref())
+        });
+    let named = match (&changed, &earlier) {
+        (_, Some(_)) => Some(crate::meditation::rows::CHANGED),
+        (Some(_), None) => Some(crate::meditation::rows::CHANGED_BY_YOU),
+        (None, None) => None,
+    };
     // Until the model has been told that the session goes on from another's
     // end, nothing says that the files stand as it knew them.
     let sure = state.resumed_notes_due().is_empty();
@@ -11199,17 +11232,15 @@ fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> St
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
-        .map(|interview| {
-            crate::meditation::rows::standing(&interview.object, changed.is_some(), said, sure)
-        });
-    let render = match standing {
+        .map(|interview| crate::meditation::rows::standing(&interview.object, named, said, sure));
+    let mut render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
         None => render,
     };
-    let render = match changed {
-        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
-        None => render,
-    };
+    for line in changed.iter().chain(&earlier) {
+        render.push_str("\n\n");
+        render.push_str(&state.shown_roots.text(line));
+    }
     match state.start_cwd.as_deref() {
         Some(cwd) => format!("{render}\n\n{cwd}"),
         None => render,
@@ -18456,17 +18487,16 @@ fn refute_patches(
             .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
+    let named = call_named(state, request, call);
     let mut patches = Vec::new();
     let mut refused = Vec::new();
     let mut voided = Vec::new();
     for (at, item) in items.iter().enumerate() {
         let n = at + 1;
         let read = match item {
-            Value::Object(item) => {
-                crate::object::EntryId::new(&format!("r{request}/{}.{n}", call.id))
-                    .map_err(|why| why.to_string())
-                    .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided))
-            }
+            Value::Object(item) => crate::object::EntryId::new(&format!("{named}.{n}"))
+                .map_err(|why| why.to_string())
+                .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided)),
             _ => Err("not an object".to_owned()),
         };
         match read {
@@ -20424,6 +20454,30 @@ pub(in crate::drive) mod tests {
             Ok((Vec::new(), Vec::new())),
             "`[]` asks for nothing"
         );
+    }
+
+    /// A session that goes on from another's end may hold entries under the
+    /// name that a call's own would have. They stand, and the call's take the
+    /// next name that is free.
+    #[test]
+    fn a_refute_calls_entries_take_a_name_that_is_free() {
+        let session = refuting(&["the loader reads ./config.toml"], 1);
+        let mut state = session.shared.lock();
+        let mut named = Vec::new();
+        for port in [8080, 8081] {
+            let asks = refute(&format!(
+                r#"{{"refuted":[{{"claim":"the port is {port}","confidence":3,"because":"it did not answer","now":"{port} is free"}}]}}"#
+            ));
+            let read = refute_patches(&state, (2, 9), &asks, ("call c", "interview"));
+            let object = &mut state.interview.as_mut().expect("memory").object;
+            for patch in read.expect("it reads").0 {
+                object.apply(&patch).expect("it is written");
+                if let Patch::Supersede { id, .. } = patch {
+                    named.push(id.as_str().to_owned());
+                }
+            }
+        }
+        assert_eq!(named, ["r9/c.1", "r9/c-2.1"]);
     }
 
     /// #878: each item is checked on its own. A confidence of 0 or 11, or
@@ -24678,6 +24732,17 @@ pub(in crate::drive) mod tests {
             .collect();
         assert_eq!(left.beside.said, said, "what the operator said");
         assert_eq!(left.beside.changes, state.operator_pending, "their changes");
+        // What no message of it has told of where the session before stopped.
+        let due = state.resumed_notes_due().concat();
+        assert_eq!(
+            left.beside.cut_short,
+            left.standing.cut_short || due.contains("cut short"),
+            "{due}"
+        );
+        assert!(
+            left.beside.left_running || !due.contains("background"),
+            "{due}"
+        );
         holds_the_same(left.object.as_ref(), &state, &lines);
     }
 

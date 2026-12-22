@@ -520,24 +520,35 @@ pub fn digests(worktree: &Path) -> Result<std::collections::BTreeMap<String, Str
     Ok(files)
 }
 
-/// A refill's changed-files line (N5) for `worktree`, counted from `before`,
-/// its [`digests`] when the session started; `None` when nothing changed or
-/// the worktree cannot be read. A file that left the listing and is still on
-/// disk became ignored, and is not named as deleted.
+/// A refill's changed-files lines (N5) for `worktree`: what changed since
+/// `started`, its [`digests`] when the session started, and what had changed by
+/// then since `earlier`, the same of when the conversation began, for a session
+/// that goes on from another's end. Each is `None` when nothing changed, and
+/// both when the worktree cannot be read. A file that left the listing and is
+/// still on disk became ignored, and is not named as deleted.
 #[must_use]
-pub fn changed_line(
+pub fn changed_lines(
     worktree: &Path,
-    before: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    let after = digests(worktree).ok()?;
-    let before = before
-        .iter()
-        .filter(|(path, _)| {
-            after.contains_key(*path) || worktree.join(path).symlink_metadata().is_err()
-        })
-        .map(|(path, stands)| (path.clone(), stands.clone()))
-        .collect();
-    crate::meditation::changed::line(&before, &after)
+    started: &std::collections::BTreeMap<String, String>,
+    earlier: Option<&std::collections::BTreeMap<String, String>>,
+) -> (Option<String>, Option<String>) {
+    use crate::meditation::changed::{EARLIER, SENTENCE, line};
+    let Ok(now) = digests(worktree) else {
+        return (None, None);
+    };
+    let still = |files: &std::collections::BTreeMap<String, String>| {
+        let named = files.iter().filter(|(path, _)| {
+            now.contains_key(*path) || worktree.join(path).symlink_metadata().is_err()
+        });
+        named
+            .map(|(path, stands)| (path.clone(), stands.clone()))
+            .collect()
+    };
+    let started = still(started);
+    (
+        line(SENTENCE, &started, &now),
+        earlier.and_then(|earlier| line(EARLIER, &still(earlier), &started)),
+    )
 }
 
 /// The worktree snapshot `manifest_sha256` names, restored into `into` from
@@ -678,12 +689,12 @@ mod tests {
         write("dist/out.js", "built again\n");
         write("npm-debug.log", "noise\n");
         assert_eq!(
-            changed_line(&tree, &before).as_deref(),
+            changed_lines(&tree, &before, None).0.as_deref(),
             Some("You changed these files since the session started: app.py.")
         );
         write(".gitignore", "dist/\n*.log\nnotes.md\n");
         assert_eq!(
-            changed_line(&tree, &before).as_deref(),
+            changed_lines(&tree, &before, None).0.as_deref(),
             Some("You changed these files since the session started: .gitignore, app.py.")
         );
         let _ = std::fs::remove_dir_all(&tree);
