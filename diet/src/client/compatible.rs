@@ -18,9 +18,9 @@
 //!   refuses it. It is sent until this server refuses it.
 //! * **The output cap** is `max_tokens`, which "some OpenAI-compatible
 //!   providers only accept" (Pi, the same file, line 844). `OpenAI`'s own
-//!   newer models take only `max_completion_tokens`. The first is sent; a
-//!   server that refuses it is sent the second, and one that refuses both,
-//!   or the number, is sent none and caps the answer itself.
+//!   newer models take only `max_completion_tokens`. The first is sent. A
+//!   server whose refusal names the second is sent that. One that refuses
+//!   the cap in any other words is sent none, and caps the answer itself.
 //! * **A message's texts** go as one string, and as parts only beside an
 //!   image, since some servers take no parts.
 //! * **Thinking sent back** goes in the field it came in, as Pi sends it
@@ -356,8 +356,8 @@ pub fn refusal(
     let words = complaint(body).to_lowercase();
     let sentence = if overflowed(status, body) {
         "The conversation is longer than the model server accepts. If the session does not \
-         rebuild its context by itself, declare a meditation. Start the next one with \
-         --context-window and the number of tokens that the server takes."
+         rebuild its context by itself, declare a meditation (`refill` on the page). Start the \
+         next session with --context-window and the number of tokens that the server takes."
             .to_owned()
     } else {
         match status {

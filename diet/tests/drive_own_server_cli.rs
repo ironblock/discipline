@@ -931,9 +931,80 @@ fn a_drive_server_over_https_goes_through_the_proxy_the_environment_names() {
     );
 }
 
-/// The window: `--context-window` first, then the server's report.
+/// A proxy that an http server is not reached through may hold a password.
+/// The session runs, and what its commands could read of its environment
+/// holds none.
 #[test]
-fn a_drive_servers_window_is_the_flag_then_the_servers_report() {
+fn a_drive_servers_environment_never_holds_a_proxys_password() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let desk = Desk::new();
+    let host = "proxy.test:3128";
+    let session = Served::start_with(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &[],
+        &[("HTTPS_PROXY", &format!("http://me:s3cret@{host}"))],
+    );
+    assert_eq!(session.announced["context_window_from"], "reported");
+    let seen = Command::new("ps")
+        .args(["eww", "-o", "command=", "-p"])
+        .arg(session.child.id().to_string())
+        .output()
+        .expect("ps runs");
+    let seen = String::from_utf8_lossy(&seen.stdout).into_owned();
+    assert!(
+        seen.contains("HTTPS_PROXY=http://@") && !seen.contains("s3cret"),
+        "{seen}"
+    );
+}
+
+/// `diet-drive check` on a server nobody registered: it is reached as
+/// `serve` reaches it, on the system's authorities too, and a key that the
+/// server refuses fails the endpoint, though the server answered.
+#[test]
+fn a_drive_check_reaches_the_operators_own_server_and_a_refused_key_fails_it() {
+    let (tls, pem) = certified("localhost");
+    let server = StandIn::answering_under(Some(tls), like_a_hosted_api);
+    let endpoint = format!("https://localhost:{}/api/v1", server.address.port());
+    let desk = Desk::new();
+    let store = desk.kept.at("store.pem");
+    std::fs::write(&store, &pem).expect("a store");
+    let checked = |key: &str| {
+        let file = desk.kept.at("key");
+        std::fs::write(&file, key).expect("a key");
+        let mut args = desk.flags(&endpoint, &["--key-file", &file]);
+        "check".clone_into(&mut args[0]);
+        let out = desk
+            .command(&args)
+            .env("SSL_CERT_FILE", &store)
+            .output()
+            .expect("diet-drive runs");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        (said, out.status.code())
+    };
+    let (said, _) = checked("sk-test-key");
+    for line in [
+        format!("endpoint ok       {endpoint} answered GET /api/v1/models 200"),
+        "model    ok       `my-model` is listed".to_owned(),
+        "engine   ok       `own-server`: undeclared (the operator's own server)".to_owned(),
+    ] {
+        assert!(said.lines().any(|written| written == line), "{said}");
+    }
+    let (said, code) = checked("sk-another");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.starts_with("endpoint failed   The model server refused the key (HTTP 401)"),
+        "{said}"
+    );
+}
+
+/// The window: `--context-window` first, then the regimen's, then the
+/// server's report.
+#[test]
+fn a_drive_servers_window_is_the_flag_then_the_regimens_then_the_servers_report() {
     if !sandboxed() {
         return;
     }
@@ -952,6 +1023,29 @@ fn a_drive_servers_window_is_the_flag_then_the_servers_report() {
             session.announced
         );
         assert_eq!(session.announced["context_window_from"], from);
+    }
+    // A copy of the built-in regimen that names a window of its own.
+    let desk = Desk::new();
+    let (copy, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.md"));
+    let mine = format!(
+        "context_window = 40000\n{}",
+        diet::drive::own_server::regimen()
+    );
+    std::fs::write(&copy, mine).expect("the copy");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    let named = ["--regimen", copy.as_str(), "--head", &head];
+    for (more, in_force, from) in [
+        (&[][..], 40_000, "regimen"),
+        (&["--context-window", "32768"], 32_768, "flag"),
+    ] {
+        let session = Served::start(&desk, &endpoint, &[&named, more].concat());
+        assert_eq!(
+            session.announced["context_window"], in_force,
+            "{}",
+            session.announced
+        );
+        assert_eq!(session.announced["context_window_from"], from);
+        assert_eq!(session.announced["server_facts"], "undeclared");
     }
     for bad in ["0", "many", "-1"] {
         let desk = Desk::new();

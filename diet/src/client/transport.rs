@@ -664,6 +664,22 @@ pub(super) fn status_of(headers: &str) -> Result<u16, TransportFailure> {
 mod tests {
     use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing};
 
+    /// A gateway that routes by the `Host` it knows itself under is sent no
+    /// port that the scheme implies, and any other port.
+    #[test]
+    fn an_authority_names_a_port_only_where_the_scheme_does_not() {
+        for (given, authority) in [
+            ("https://HOST/v1", "HOST"),
+            ("https://HOST:443/v1", "HOST"),
+            ("http://HOST", "HOST"),
+            ("http://HOST:8000/v1", "HOST:8000"),
+            ("https://HOST:80/v1", "HOST:80"),
+        ] {
+            let endpoint = Endpoint::parse(given).expect(given);
+            assert_eq!(endpoint.authority(), authority, "{given}");
+        }
+    }
+
     /// A base URL as each provider writes it reaches its chat requests and
     /// its model list, under one base; any other path is used as written.
     #[test]

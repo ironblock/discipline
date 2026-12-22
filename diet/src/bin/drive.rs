@@ -4298,6 +4298,7 @@ fn check_usage() -> String {
     String::from(
         "usage: diet-drive check --profile NAME [--config FILE]\n\
          \x20      diet-drive check --endpoint URL --model NAME --head FILE [serve's flags]\n\
+         \x20      diet-drive check --endpoint URL --model NAME --worktree DIR [serve's flags]\n\
          The first-run check (#717), on one screen: whether the endpoint answers,\n\
          whether it lists the model, whether the regimen's engine check passes,\n\
          and whether the sandbox is available on this host. Exit 0 when none\n\

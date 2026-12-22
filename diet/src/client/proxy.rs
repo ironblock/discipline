@@ -202,8 +202,11 @@ mod tests {
         let host = "proxy.test:3128";
         let after = |name: &str| format!("{name}@{host}");
         let with_a_password = after("http://me:s3cret");
-        let refused = of("https://api.test/v1", &[("HTTPS_PROXY", with_a_password.as_str())])
-            .expect_err("a password");
+        let refused = of(
+            "https://api.test/v1",
+            &[("HTTPS_PROXY", with_a_password.as_str())],
+        )
+        .expect_err("a password");
         assert!(!refused.contains("s3cret"), "{refused}");
         // What crosses to the program that runs the model's commands.
         for (held, kept) in [
@@ -214,7 +217,10 @@ mod tests {
             assert_eq!(redacted(&held), kept);
         }
         assert_eq!(
-            of("https://api.test/v1", &[("HTTPS_PROXY", after("http://").as_str())]),
+            of(
+                "https://api.test/v1",
+                &[("HTTPS_PROXY", after("http://").as_str())]
+            ),
             Err(refused)
         );
         for other in ["socks5://proxy.test:1080", "https://proxy.test:443"] {

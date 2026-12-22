@@ -43,7 +43,7 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 
 - **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), the key file, the header file and the password file. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
 - **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
-- **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer and from what you kept.
+- **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer, from what you kept and from the list of files that it changed.
 
 **The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt.
 
