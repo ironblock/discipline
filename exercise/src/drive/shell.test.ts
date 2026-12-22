@@ -6,7 +6,7 @@ import { nativeShell, sentenceOf } from './shell.ts';
 describe('nativeShell: the commands of the shell’s own pages', () => {
   it('asks each by the name the shell grants it under, and answers what the shell answers', async () => {
     const asked: unknown[][] = [];
-    const shell = nativeShell({ __TAURI_INTERNALS__: { invoke: async (...ask) => (asked.push(ask.filter((part) => part !== undefined)), 'answer') } });
+    const shell = nativeShell({ __TAURI_INTERNALS__: { invoke: async (command, args) => (asked.push(args === undefined ? [command] : [command, args]), 'answer') } });
     expect(await shell.kept()).toBe('answer');
     await shell.chooseFolder();
     await shell.listModels('http://localhost:8000/v1', null);

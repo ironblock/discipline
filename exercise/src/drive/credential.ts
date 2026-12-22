@@ -9,6 +9,8 @@
  */
 
 import type { EventSourceLike, Web } from './http.ts';
+import { asking } from './ipc.ts';
+import type { Scope } from './ipc.ts';
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -113,16 +115,11 @@ export class StreamedSource implements EventSourceLike {
   }
 }
 
-/** What the native shell exposes to its page: Tauri's IPC. Absent in a browser. */
-interface Shell {
-  readonly __TAURI_INTERNALS__?: { readonly invoke: (command: string) => Promise<unknown> };
-}
-
 /** The `Authorization` value the native shell holds for its drive, or none: in a browser, or a drive that asks none. */
-export async function shellAuthorization(scope: Shell = globalThis as Shell): Promise<string | undefined> {
-  const invoke = scope.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return undefined;
-  const answer = await invoke('drive_authorization');
+export async function shellAuthorization(scope?: Scope): Promise<string | undefined> {
+  const ask = asking(scope);
+  if (!ask) return undefined;
+  const answer = await ask('drive_authorization');
   return typeof answer === 'string' && answer !== '' ? answer : undefined;
 }
 
@@ -130,7 +127,7 @@ export async function shellAuthorization(scope: Shell = globalThis as Shell): Pr
  * What the page starts with in the shell (the app audit, finding 6): the credential, none, or why the shell would not
  * hand it over -- a capability not granted, say -- for the page to show rather than a blank window.
  */
-export async function shellCredential(scope: Shell = globalThis as Shell): Promise<{ readonly authorization?: string } | { readonly why: string }> {
+export async function shellCredential(scope?: Scope): Promise<{ readonly authorization?: string } | { readonly why: string }> {
   try {
     const authorization = await shellAuthorization(scope);
     return authorization !== undefined ? { authorization } : {};

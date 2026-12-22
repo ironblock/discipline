@@ -1,3 +1,6 @@
+import { asking } from './ipc.ts';
+import type { Scope } from './ipc.ts';
+
 /**
  * What the native shell's own pages ask of it (`src-tauri/src/main.rs`), each a command granted to the `main` window
  * alone. A page names no path: the shell opens the system's folder panel, holds the folder that was picked, and decides
@@ -75,17 +78,12 @@ export interface Shell {
   readonly oldFile: (sha256: string) => Promise<ArrayBuffer>;
 }
 
-/** What the native shell exposes to its page: Tauri's IPC. Absent in a browser. */
-interface Scope {
-  readonly __TAURI_INTERNALS__?: { readonly invoke: (command: string, args?: unknown) => Promise<unknown> };
-}
-
 /** The shell that this page is in. In a browser there is none, and each of its commands fails with a sentence. */
 export function nativeShell(scope: Scope = globalThis as Scope): Shell {
   const ask = async <T>(command: string, args?: unknown): Promise<T> => {
-    const invoke = scope.__TAURI_INTERNALS__?.invoke;
-    if (!invoke) throw new Error('This page works in the desktop app alone.');
-    return (await invoke(command, args)) as T;
+    const shell = asking(scope);
+    if (!shell) throw new Error('This page works in the desktop app alone.');
+    return (await shell(command, args)) as T;
   };
   return {
     kept: () => ask('kept_setup'),

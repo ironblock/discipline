@@ -31,6 +31,13 @@
 //! in the system's own panel, which the shell opens, and every file that the
 //! shell writes is where the shell puts it.
 //!
+//! What a page may ask for depends on which page the shell shows ([`Now`]). The
+//! page before it goes on running for a moment after the shell has sent the
+//! window on, and for longer when it stops the load. So each page has a token of
+//! its own in its address (`?token=`), new each time the shell shows a page, and
+//! a command counts only with the token of the page that is shown now
+//! ([`Now::address`], [`from_shown_page`]).
+//!
 //! A drive that asks for a credential (`serve --auth-file`, which a regimen
 //! that runs commands requires) is given one by the auth file the shell is
 //! started with: `EXERCISE_AUTH_FILE`, or settings.json's `auth_file`. The
@@ -75,9 +82,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 use tauri::async_runtime::{Receiver, spawn_blocking};
-use tauri::ipc::Response;
+use tauri::ipc::{Invoke, Response};
 use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
@@ -88,6 +95,10 @@ use setup::{KEY_FILE, Key, Setup};
 
 /// The webview's origin on macOS and Linux, which the sidecar admits.
 const ORIGIN: &str = "tauri://localhost";
+
+/// The header in which a page gives its token with each command
+/// (`src/drive/ipc.ts`).
+const PAGE_HEADER: &str = "Exercise-Page";
 
 /// Where the drive is.
 enum Drive {
@@ -138,9 +149,26 @@ struct Now {
     picked: Option<String>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
     titlebar: Option<f64>,
+    /// What the page that the window shows gives with each command
+    /// ([`Now::address`]).
+    token: Option<String>,
 }
 
 impl Now {
+    /// The address of PAGE, which the shell shows now, with a token that no page
+    /// before it has. That page's own is worth nothing from here on, so this comes
+    /// with whatever PAGE may ask for, and before the window is sent there.
+    fn address(&mut self, page: &str) -> String {
+        self.token = setup::token().ok();
+        let token = self.token.as_deref().unwrap_or_default();
+        format!("{page}&token={token}")
+    }
+
+    /// Whether a command with TOKEN comes from the page that the shell shows now.
+    fn shows(&self, token: Option<&str>) -> bool {
+        token.is_some() && token == self.token.as_deref()
+    }
+
     /// Another start, from SETUP: its number. The window is on the start.
     fn begin(&mut self, setup: Option<Setup>) -> u64 {
         self.start += 1;
@@ -195,15 +223,20 @@ impl Now {
         }
     }
 
-    /// Nothing, when there is no session: the page that says so has a way to the
-    /// setup page.
+    /// Whether the window shows the page that says why there is no session.
+    fn on_failure(&self) -> bool {
+        self.failed && self.over.is_none()
+    }
+
+    /// Nothing, on the page that says why there is no session, which has a way to
+    /// the setup page.
     ///
     /// # Errors
     ///
-    /// The other way there, for a page that the shell did not send the window to:
-    /// a session's, which could not get its credential.
+    /// The other way there, for any other page: a session's, which could not get
+    /// its credential.
     fn may_open_settings(&self) -> Result<(), String> {
-        if self.failed {
+        if self.on_failure() {
             Ok(())
         } else {
             Err("Open Settings… from the menu.".to_owned())
@@ -624,7 +657,7 @@ async fn bytes_of(path: PathBuf) -> Result<Response, String> {
 fn try_again(app: AppHandle) {
     let (again, setup) = {
         let now = now(&app);
-        (now.again, now.setup.clone())
+        (now.again && now.on_failure(), now.setup.clone())
     };
     if again {
         begin(&app, setup);
@@ -682,7 +715,7 @@ fn main() {
         .manage(Shell::default())
         .menu(menu)
         .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(from_shown_page(tauri::generate_handler![
             drive_authorization,
             notify,
             kept_setup,
@@ -697,7 +730,7 @@ fn main() {
             show_session,
             old_log,
             old_file
-        ])
+        ]))
         .setup(|app| {
             // A window that cannot open says why and exits, as a refused flag
             // does, rather than panicking.
@@ -723,6 +756,26 @@ fn main() {
             }
         }
     });
+}
+
+/// COMMANDS, for the page that the shell shows now alone. One from any other page
+/// is refused here, whatever it asks for ([`Now::address`]).
+fn from_shown_page<R: Runtime>(
+    commands: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let message = &invoke.message;
+        let token = message.headers().get(PAGE_HEADER);
+        let token = token.and_then(|token| token.to_str().ok());
+        let shell = message.webview_ref().state::<Shell>();
+        if locked(&shell.inner().now).shows(token) {
+            return commands(invoke);
+        }
+        invoke.resolver.reject(
+            "The app does not show this page any more. Choose what to do next from its menu.",
+        );
+        true
+    }
 }
 
 /// The sidecar, taken from the shell's state by the one who ends it.
@@ -928,11 +981,11 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     // The window opens at once (the app audit, finding 6), on the shell's own
     // page saying the start; then it shows the drive's page, or why there is
     // none, rather than a stderr no one launched from Finder sees.
-    let first = if asks { "setup" } else { "starting" };
-    let window =
-        WebviewWindowBuilder::new(app, "main", WebviewUrl::App(shell_page(first, &[])?.into()))
-            .title("exercise")
-            .inner_size(1280.0, 860.0);
+    let first = shell_page(if asks { "setup" } else { "starting" }, &[])?;
+    let first = now(&handle).address(&first);
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(first.into()))
+        .title("exercise")
+        .inner_size(1280.0, 860.0);
     // On macOS the page draws to the top edge, the traffic lights over its
     // header's left end, which the page insets by their measured edge.
     #[cfg(target_os = "macos")]
@@ -972,9 +1025,12 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// settings.json name, in place of the one that runs. The window says so at
 /// once.
 fn begin(app: &AppHandle, setup: Option<Setup>) {
-    let mine = now(app).begin(setup.clone());
+    let mut mine = 0;
+    show(app, |now| {
+        mine = now.begin(setup.clone());
+        now.page.clone()
+    });
     refresh_menu(app);
-    show(app, |now| now.page.clone().filter(|_| now.start == mine));
     drive(app, mine, setup);
 }
 
@@ -1123,17 +1179,19 @@ fn titlebar_inset(_window: &tauri::WebviewWindow) -> Option<f64> {
 }
 
 /// Show the page of the bundle's that WHICH names from the shell's state, in the
-/// main window; none leaves the window as it is. Both are done under the
-/// state's lock, so that of two pages the later one is what the window is on.
+/// main window; none leaves the window as it is. All of it is done under the
+/// state's lock, so that of two pages the later one is what the window is on, and
+/// so that the page before never has a moment with what the new one may ask for.
 fn show(app: &AppHandle, which: impl FnOnce(&mut Now) -> Option<String>) {
     // The main thread answers with the window's address, so it is asked first.
     let aimed = app
         .get_webview_window("main")
         .and_then(|window| Some((window.url().ok()?, window)));
     let mut now = now(app);
-    if let Some(relative) = which(&mut now)
-        && let Some((base, window)) = aimed
-        && let Ok(url) = base.join(&relative)
+    let Some(page) = which(&mut now) else { return };
+    let address = now.address(&page);
+    if let Some((base, window)) = aimed
+        && let Ok(url) = base.join(&address)
     {
         let _ = window.navigate(url);
     }
@@ -1634,10 +1692,12 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::time::{Duration, Instant};
 
+    use tauri::Manager as _;
+
     use super::{
-        Auth, Drive, Now, Setup, basic, chosen_auth, command_request, csp_admits, end, kept_drive,
-        openable, page, profile_args, remote, running_turn, sessions, shell_page, status_of,
-        stopped, turn_of,
+        Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request,
+        csp_admits, end, from_shown_page, kept_drive, locked, openable, page, profile_args, remote,
+        running_turn, sessions, shell_page, status_of, stopped, turn_of,
     };
 
     fn setup() -> Setup {
@@ -1717,6 +1777,13 @@ mod tests {
         assert!(now.fail(start, "it stopped", true).is_some());
         assert!(now.failed && now.again, "its log is its own");
 
+        // The page of an old session that is open over it may do neither.
+        now.sessions = vec![sessions::of_a_test("one")];
+        now.open_sessions();
+        now.open_old("one").expect("opened");
+        assert!(now.failed && !now.on_failure());
+        assert!(now.may_open_settings().is_err());
+
         let profile = now.begin(None);
         assert!(now.fail(profile, "refused", false).is_some());
         assert!(now.again, "a refused start has emptied nothing");
@@ -1743,6 +1810,95 @@ mod tests {
         assert!(now.chosen().is_err());
         now.open_sessions();
         assert!(now.chosen().is_err());
+    }
+
+    /// The token in the address of a page.
+    fn token(address: &str) -> Option<&str> {
+        address.rsplit_once("&token=").map(|(_, token)| token)
+    }
+
+    /// The shell answers the page that it shows now. Any page that it sent away
+    /// before, a session's or one of its own, has an older token, also when the
+    /// window is sent back to the same page.
+    #[test]
+    fn a_page_that_the_shell_has_sent_away_may_ask_for_nothing() {
+        let mut now = Now::default();
+        assert!(!now.shows(None) && !now.shows(Some("")), "before any page");
+        with_sessions(&mut now);
+        let start = now.begin(Some(setup()));
+        let session = now.come_to(start, "index.html?drive=x".to_owned());
+        let mut shown = vec![now.address(&session.expect("a page"))];
+        assert!(shown[0].starts_with("index.html?drive=x&token="));
+        let moves: [fn(&mut Now) -> Option<String>; 6] = [
+            Now::open_sessions,
+            |now| now.open_old("one").ok(),
+            Now::go_back,
+            Now::go_back,
+            |now| now.open_settings(None),
+            Now::go_back,
+        ];
+        for go in moves {
+            let page = go(&mut now).expect("a page");
+            let address = now.address(&page);
+            assert!(now.shows(token(&address)), "{address}");
+            assert!(!now.shows(None) && !now.shows(Some("")));
+            for before in &shown {
+                assert!(!now.shows(token(before)), "{before} after {address}");
+            }
+            shown.push(address);
+        }
+        // Back on the session's page, whose first token is an old one.
+        assert_eq!(
+            shown[0].split("&token=").next(),
+            shown[4].split("&token=").next()
+        );
+    }
+
+    #[tauri::command]
+    fn ask() -> &'static str {
+        "answered"
+    }
+
+    /// The rule through Tauri's own IPC, whatever the command is: the page that is
+    /// shown is answered, and a page that was sent away is not.
+    #[test]
+    fn a_command_counts_from_the_page_that_is_shown_alone() {
+        use tauri::ipc::{CallbackFn, InvokeBody};
+        use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .manage(Shell::default())
+            .invoke_handler(from_shown_page(tauri::generate_handler![ask]))
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
+        let window = window.build().expect("a window");
+        let answered = |token: Option<&str>| {
+            let mut headers = tauri::http::HeaderMap::new();
+            if let Some(token) = token {
+                headers.insert(PAGE_HEADER, token.parse().expect("a header"));
+            }
+            let asked = tauri::webview::InvokeRequest {
+                cmd: "ask".to_owned(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: tauri::Url::parse("tauri://localhost").expect("a URL"),
+                body: InvokeBody::default(),
+                headers,
+                invoke_key: INVOKE_KEY.to_owned(),
+            };
+            get_ipc_response(&window, asked).is_ok()
+        };
+        let shown = |page| {
+            let shell = app.state::<Shell>();
+            locked(&shell.inner().now).address(page)
+        };
+        assert!(!answered(None));
+        let old = shown("index.html?shell=old");
+        assert!(answered(token(&old)));
+        let list = shown("index.html?shell=sessions");
+        assert!(!answered(token(&old)), "the page before");
+        assert!(!answered(None) && !answered(Some("")));
+        assert!(answered(token(&list)));
     }
 
     /// The list of the kept sessions, as the page last had it.

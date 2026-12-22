@@ -129,6 +129,8 @@ When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the
 
 The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell starts nothing for another page: the page that draws the model's output can neither start a session nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
 
+A command counts only from the page that the shell shows now. A page goes on running for a moment after the shell has sent the window to another one, and a script in it can stop that load. So the shell gives each page a token of its own, 32 random bytes in the page's address, and a new one each time that it shows a page. The page gives its token with each command (`src/drive/ipc.ts`), and the shell refuses every command with an older token, before it looks at what the command asks for. The page that was sent away never learns the new address.
+
 The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs.
 
 ## Notifications
