@@ -2,8 +2,21 @@
 
 The reference coding harness: it implements `diet`'s dogma perfectly, is
 inspectable if you choose, and is otherwise a conventional, minimal harness.
-Its charter and its definition of done are on #31. The loop it drives is
-#117.
+The loop it drives is #117.
+
+The author's charter for it, of 2026-09-24 (#31):
+
+> Very basically, my goal is this: a reference implementation of an agentic coding harness that implements the dogma of `diet` *perfectly*, and allows deep inspection of the exact behaviors of the entire system *if the user so chooses*, while otherwise functioning like a conventional (if minimal) coding harness. It should be attractive, but with an "as much design as is necessary, as little design as possible" aesthetic. The purpose of lanes/slots/rows/sidings should be functional, and should map to *why* those things exist, and they should be visually distinct from "the primary session".
+>
+> A successful implementation of `exercise` could look almost exactly like the Claude app I'm using to talk to you right now, just with extra optional "click here to peek behind the curtain" functionality that a user could very reasonably never need to see.
+
+And on its shape:
+
+> The *primary* session is the canonical trunk, the "`main`" from which all interviews "branch" like commits in a git graph. It can and should look different, and the forks should be optional "extra" detail that *can* be viewed.
+>
+> I wanted to have interviews literally branch off of the message node that originated them and occupy space in the literal slot that was serving their interview.
+>
+> I imagined every message node having its stats as a header or footer — everything relevant to the turn (pp/tg, wall clock, concurrency, latency, ratio of CoT to output; the list could go on). I intended for these to be monospaced and low contrast so that they were unobtrusive.
 
 `exercise` is the vehicle that exercises `diet`. `diet` meets the UX and
 workflow requirements this application expresses, not the other way round.

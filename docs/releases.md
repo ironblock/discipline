@@ -145,7 +145,7 @@ The second initiative's first milestone. Every run committed so far is a histori
 | piece | shown when | evidence |
 | --- | --- | --- |
 | Operator script | every operator move a log records becomes a script: asks and their files, scoping marks, meditations, flags, edits, rulings, cancels, the end. It is derived from the log by a tool and played by `serve` against a live substrate. The script fixes the inputs, not what comes back | — |
-| Today's runs as scripts | each committed run under `runs/` has its script, and one of them is re-fired on the floor | — |
+| Today's runs as scripts | withdrawn: the committed runs left the tree on 2026-12-09 ([`removed.md`](removed.md)), and #909 is closed | — |
 | Repeats | one script re-fired *N* times under one regimen. The receipts are a distribution, and the record names the script's digest and the repeat | — |
 | Reproducible kind | a re-fired run's README reads reproducible, not historical: its script, regimen and substrate are enough to fire it again | — |
 
