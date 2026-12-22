@@ -171,6 +171,8 @@ struct Now {
     over: Option<Over>,
     /// The kept sessions as the list last had them. The page names one by its id.
     sessions: Vec<Old>,
+    /// The session has ended as it should. Its own page still shows it, and says so.
+    ended: bool,
     /// There is no session, and the window says why. Its page may then ask for
     /// the settings, which the page that draws a session's output may not.
     failed: bool,
@@ -270,6 +272,7 @@ impl Now {
         self.folder = None;
         self.page = shell_page("starting", &[]).ok();
         self.over = None;
+        self.ended = false;
         self.failed = false;
         self.again = false;
         self.start
@@ -303,6 +306,17 @@ impl Now {
         self.come_to(start, page)
     }
 
+    /// The program of START's session has stopped with CODE, and gave WHY when it
+    /// had a reason to: the page that says so. None for a session that ended as it
+    /// should (0), whose own page still shows it.
+    fn stopped(&mut self, start: u64, code: Option<i32>, why: Option<String>) -> Option<String> {
+        if code == Some(0) {
+            self.ended |= self.start == start;
+            return None;
+        }
+        self.fail(start, &why.unwrap_or_else(|| stopped(code)), true)
+    }
+
     /// Nothing, when the window is on the setup page.
     ///
     /// # Errors
@@ -331,10 +345,11 @@ impl Now {
         self.failed && self.over.is_none()
     }
 
-    /// The folder of the session that runs, when one does. One that has stopped is
-    /// a kept session like the others.
+    /// The folder of the session that runs, when one does. One that has ended or
+    /// has stopped is a kept session like the others.
     fn running(&self) -> Option<&PathBuf> {
-        self.folder.as_ref().filter(|_| !self.failed)
+        let over = self.ended || self.failed;
+        self.folder.as_ref().filter(|_| !over)
     }
 
     /// Nothing, on the page that says why there is no session, which has a way to
@@ -432,6 +447,10 @@ impl Now {
             Over::Sessions if self.page.is_none() => self.open_settings(self.picked.clone()),
             _ => {
                 self.over = None;
+                // The page of a session that has ended would look for its program.
+                if self.ended {
+                    return self.fail(self.start, "The session has ended.", true);
+                }
                 self.page.clone()
             }
         }
@@ -1673,8 +1692,7 @@ fn listening(events: &mut Receiver<CommandEvent>) -> Result<String, String> {
 
 /// What the sidecar of start MINE says after its first line goes to the shell's
 /// own stderr, so the channel never fills. Its exit is told to a quit waiting on
-/// it, and the window says that the drive is gone and why; a session that ended
-/// as it should (0) is still on the page, which says so itself.
+/// it, and to the window ([`Now::stopped`]).
 async fn hear(
     app: AppHandle,
     mine: u64,
@@ -1695,13 +1713,8 @@ async fn hear(
                 eprintln!("serve: exited ({:?})", ended.code);
                 *locked(&exited.0) = true;
                 exited.1.notify_all();
-                // Not of a session that is over: the app may be quitting, and
-                // its main thread waiting for this one.
-                if ended.code != Some(0) && now(&app).start == mine {
-                    let why = why.take().unwrap_or_else(|| stopped(ended.code));
-                    eprintln!("exercise: {why}");
-                    show(&app, move |now| now.fail(mine, &why, true));
-                }
+                let why = why.take();
+                show(&app, move |now| now.stopped(mine, ended.code, why));
             }
             _ => {}
         }
@@ -2429,9 +2442,47 @@ mod tests {
         now.folder = Some("/data/sessions/one".into());
         now.come_to(start, "the session".to_owned());
         assert_eq!(now.running(), now.folder.as_ref());
-        now.fail(start, "it stopped", true);
+        let page = now.stopped(start, Some(3), None).expect("a page");
+        assert!(page.contains("exit+code+3"), "{page}");
         assert_eq!(now.running(), None);
         assert!(now.folder.is_some(), "Show Session Folder still opens it");
+        let page = now.stopped(start, None, Some("The disk is full.".to_owned()));
+        assert_eq!(
+            page.as_deref(),
+            Some("index.html?shell=failed&why=The+disk+is+full.")
+        );
+    }
+
+    /// A session that the person ended is over too, though `serve` stopped as it
+    /// should. Its own page goes on showing it, and may no more than it could. That
+    /// page is gone once another has been opened over it, so the way back says that
+    /// there is no session.
+    #[test]
+    fn a_session_that_has_ended_is_not_the_one_that_runs() {
+        let mut now = Now::default();
+        let before = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()));
+        now.folder = Some("/data/sessions/one".into());
+        now.come_to(start, "the session".to_owned());
+        assert_eq!(now.stopped(before, Some(0), None), None);
+        assert_eq!(now.running(), now.folder.as_ref(), "it was another one");
+
+        assert_eq!(now.stopped(start, Some(0), None), None, "its page stays");
+        assert_eq!(now.running(), None);
+        assert!(!now.failed && now.may_open_settings().is_err());
+        assert!(now.folder.is_some(), "Show Session Folder still opens it");
+        for open in [Now::open_sessions, |now: &mut Now| now.open_settings(None)] {
+            assert!(open(&mut now).is_some());
+            assert_eq!(now.running(), None);
+            assert_eq!(
+                now.go_back().as_deref(),
+                Some("index.html?shell=failed&why=The+session+has+ended.")
+            );
+            assert!(now.on_failure() && now.again, "another can be started");
+        }
+        now.begin(Some(setup()));
+        now.folder = Some("/data/sessions/two".into());
+        assert_eq!(now.running(), now.folder.as_ref());
     }
 
     /// Two starts in a row: what the first one comes to is not shown, whichever
