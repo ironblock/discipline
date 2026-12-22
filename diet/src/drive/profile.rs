@@ -84,7 +84,7 @@ pub fn default_path(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
 }
 
 /// `path` with a leading `~` or `~/` as `home`.
-fn expanded(path: &str, home: Option<&Path>) -> String {
+pub(super) fn expanded(path: &str, home: Option<&Path>) -> String {
     match (path, home) {
         ("~", Some(home)) => home.to_string_lossy().into_owned(),
         (path, Some(home)) if path.starts_with("~/") => {
