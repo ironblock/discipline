@@ -509,6 +509,29 @@ describe('HttpTransport: a tool call’s file, by digest (#372)', () => {
   });
 });
 
+describe('HttpTransport: the project’s files like what was typed', () => {
+  const answered = (reply: () => Response) => {
+    const asked: string[] = [];
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    return { transport, asked };
+  };
+
+  it('asks serve for them as typed, and answers them in its order', async () => {
+    const { transport, asked } = answered(() => Response.json({ paths: ['src/été b.md', 'src/'] }));
+    expect(await transport.paths('src/é b')).toEqual({ paths: ['src/été b.md', 'src/'] });
+    expect(asked).toEqual(['paths?like=src%2F%C3%A9%20b']);
+  });
+
+  it('answers why they could not be listed, and nothing where there is no project or no drive', async () => {
+    expect(await answered(() => Response.json({ reason: 'the folder is gone' }, { status: 500 })).transport.paths('')).toEqual({ why: 'the folder is gone' });
+    expect(await answered(() => new Response('{}', { status: 404 })).transport.paths('')).toBeUndefined();
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await answered(down).transport.paths('')).toBeUndefined();
+  });
+});
+
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
   const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
   const watched = (transport: HttpTransport) => {

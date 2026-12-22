@@ -201,6 +201,9 @@ export type Ack =
 /** What an upload came to: the digest an ask names it by, and its size; or why it was not kept. */
 export type Uploaded = { readonly ok: true; readonly sha256: string; readonly bytes: number } | { readonly ok: false; readonly refused: Refusal };
 
+/** The project's files and folders like what a person typed after `@`, the best first; or why they could not be listed. */
+export type Paths = { readonly paths: readonly string[] } | { readonly why: string };
+
 /**
  * The connection to the drive, which the log cannot carry: while it is down,
  * nothing reaches the log at all. `live` is the only state a transport that
@@ -228,6 +231,11 @@ export interface DriveTransport {
    * transport takes no attachments (a replay).
    */
   upload?(bytes: Uint8Array): Promise<Uploaded>;
+  /**
+   * The project's files and folders whose path is like TYPED, each from the project's folder: `serve`'s `GET /paths`.
+   * Nothing when the session has no project folder, or the drive does not answer. Absent: this transport lists none.
+   */
+  readonly paths?: (typed: string) => Promise<Paths | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
   /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */

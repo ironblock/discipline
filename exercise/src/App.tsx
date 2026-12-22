@@ -103,6 +103,7 @@ export function App({
         // Tangents are the served drive's (#608): the canned script plays none.
         tangents: drive === true,
         ...(uploader ? { upload: (bytes: Uint8Array) => uploader.call(transport, bytes) } : {}),
+        ...((transport as DriveTransport).paths ? { paths: (transport as DriveTransport).paths } : {}),
         hint: drive
           ? // A drive the page was pointed at -- `?drive=<url>`, or a meta -- is named, so the operator sees where it talks (#733).
             `driving: diet's session${base !== '' ? ` at ${base}` : ''}, over HTTP`
