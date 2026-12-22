@@ -87,6 +87,9 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
 /** The same line for a turn whose drive takes what is said while it works. */
 const STEER_LINE = 'working · enter sends after this step · esc cancels';
 
+/** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
+const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
+
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
 
@@ -307,12 +310,12 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!field) return;
     if (field.style.height === height.current) field.style.height = height.current = '';
     if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
-    setHides(field.scrollHeight > field.clientHeight + 1);
+    setHides(holdsMore(field));
   }, [draft]);
   useEffect(() => {
     const field = input.current;
     if (!field) return;
-    const watch = new ResizeObserver(() => setHides(field.scrollHeight > field.clientHeight + 1));
+    const watch = new ResizeObserver(() => setHides(holdsMore(field)));
     watch.observe(field);
     return () => watch.disconnect();
   }, []);
