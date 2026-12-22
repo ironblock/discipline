@@ -16,6 +16,9 @@ export interface Picking {
   readonly change: (model: string) => Promise<Ack>;
 }
 
+/** Whether MODELS holds one that is not IN USE. */
+const another = (models: readonly Model[], inUse: string) => models.some(({ id }) => id !== inUse);
+
 /**
  * The model's name, in the header (#1182). Where another of the server's models can be taken it is a button that opens the
  * list. Everywhere else -- a server of one model, a registered one, a script, a replay -- it is a name.
@@ -29,28 +32,35 @@ export function ModelName({ session, picking }: { readonly session: Pick<Session
   const box = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const others = another(models, session.model);
+  // Asked for as the page opens. Where that leaves nothing to choose from, it is asked for again as each turn begins and
+  // ends: a list that failed can be had by then, and a server that was started again can hold another model.
   useEffect(() => {
-    if (!picking || session.opened === 0) return;
+    if (!picking || session.opened === 0 || session.state === 'ended' || others) return;
     let over = false;
-    void picking.list().then((listed) => {
-      if (!over) setModels(listed);
-    });
+    // A page that opens reads every turn of the log at once: only the state it comes to rest in asks.
+    const soon = setTimeout(() => {
+      void picking.list().then((listed) => {
+        if (!over) setModels(listed);
+      });
+    }, 100);
     return () => {
       over = true;
+      clearTimeout(soon);
     };
-  }, [picking, session.opened]);
-  // Asked for again each time the list is opened, since a server loads and lets go of models. An answer that leaves
-  // nothing to choose from is not taken: it would close the list under the person's hands.
+  }, [picking, session.opened, session.state, others]);
+  // And each time the list is opened, since a server loads and lets go of models. An answer that leaves nothing to choose
+  // from is not taken: it would close the list under the person's hands.
   useEffect(() => {
     if (!picking || !open) return;
     let over = false;
     void picking.list().then((listed) => {
-      if (!over && listed.length > 1) setModels(listed);
+      if (!over && another(listed, session.model)) setModels(listed);
     });
     return () => {
       over = true;
     };
-  }, [picking, open]);
+  }, [picking, open, session.model]);
   useEffect(() => {
     if (!open || asked !== undefined) return;
     const away = (e: PointerEvent) => {
@@ -59,7 +69,7 @@ export function ModelName({ session, picking }: { readonly session: Pick<Session
     document.addEventListener('pointerdown', away);
     return () => document.removeEventListener('pointerdown', away);
   }, [open, asked]);
-  if (!picking || models.length < 2 || session.state === 'ended') return <span className="ex-header__item ex-header__model">{session.model}</span>;
+  if (!picking || !others || session.state === 'ended') return <span className="ex-header__item ex-header__model">{session.model}</span>;
   return (
     <span
       className="ex-header__item ex-header__model"
@@ -96,7 +106,8 @@ export function ModelName({ session, picking }: { readonly session: Pick<Session
 
 /**
  * The server's models, narrowed by typing: a text field that keeps the focus, and the list under it. The arrows move in
- * the list, Enter or a press takes a model, and Escape closes it. While something runs the list only reads.
+ * the list, Enter or a press takes a model, and Escape closes it. The one in use can be taken again: the drive then reads
+ * its window again. While something runs the list only reads.
  */
 function Picker({
   id,
@@ -127,7 +138,6 @@ function Picker({
   }, [active]);
   const take = async (model: Model | undefined) => {
     if (!model || !idle || asked !== undefined) return;
-    if (model.id === session.model) return onDone();
     setRefused(undefined);
     const ack = await change(model.id);
     if (ack.ok) return onDone();
@@ -147,7 +157,9 @@ function Picker({
   };
   const said =
     asked !== undefined
-      ? `Changing to ${asked}…`
+      ? asked === session.model
+        ? `Asking the server about ${asked}…`
+        : `Changing to ${asked}…`
       : (refused ?? (!idle ? 'You can change the model when it is your turn again.' : shown.length === 0 ? 'The server lists no model with that in its name.' : undefined));
   return (
     <div className="ex-models">
@@ -188,7 +200,7 @@ function Picker({
             onClick={() => void take(model)}
           >
             <span className="ex-models__name">{model.id}</span>
-            {model.id === session.model ? <span className="ex-models__mark">in use</span> : null}
+            {model.id === session.model ? <span className="ex-models__mark" title="take it again to read again how much it can take">in use</span> : null}
             {model.context !== null ? <span className="ex-models__window" title="how many tokens it can take">{count(model.context)}</span> : null}
           </li>
         ))}

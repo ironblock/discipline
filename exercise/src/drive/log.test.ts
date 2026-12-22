@@ -512,6 +512,16 @@ describe('a change of model, as the fold names it (#1182)', () => {
       ['my-model', undefined],
       ['small-model', 16_384],
       ['my-model', 65_536],
+      ['my-model', 32_768],
+    ]);
+  });
+
+  it('says who gave the window, and that the model in use was taken again', () => {
+    const marks = nodes(changes.at(-1)!).filter((node) => node.kind === 'model');
+    expect(marks.map(({ windowBy, again }) => [windowBy, again])).toEqual([
+      ['reported', undefined],
+      ['flag', undefined],
+      ['reported', true],
     ]);
   });
 
@@ -525,9 +535,13 @@ describe('a change of model, as the fold names it (#1182)', () => {
     expect(nodes(sent).find((node) => node.kind === 'model')).not.toHaveProperty('unread');
   });
 
-  it('has nothing to read again when nothing was said before it', () => {
+  it('has nothing to read again when nothing was said before it, or when the model read it last', () => {
     const early = [log[0]!, { ...log[changes[0]!]!, seq: 1 }] as LogLine[];
     expect(fold(early).eras[0]?.nodes[0]).not.toHaveProperty('unread');
+    const [first] = changes as [number];
+    const back = { ...log[changes[1]!]!, seq: first + 1 } as LogLine;
+    const there = fold([...log.slice(0, first + 1), back]).eras.flatMap((era) => era.nodes);
+    expect(there.filter((node) => node.kind === 'model').map((node) => node.unread)).toEqual([undefined, undefined]);
   });
 
   it('names the model that a side call asked, when it is not the session’s', () => {

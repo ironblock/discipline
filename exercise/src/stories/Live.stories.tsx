@@ -1383,7 +1383,12 @@ export const ServedChangeOfModel: Story = {
     // The next message has gone, so the cost is no longer said. The page is at the model that the log changed to last.
     await waitFor(async () => expect(canvasElement.textContent).not.toContain(cost), slow);
     await waitFor(async () => expect(canvasElement.querySelector('.ex-header__model')?.textContent).toBe('my-model'), slow);
-    await expect(canvasElement.querySelectorAll('.ex-model-change')).toHaveLength(2);
+    // The bound of `--context-window` is this session's, and the server gives the window that is read again.
+    const marks = [...canvasElement.querySelectorAll('.ex-model-change .ex-turnend')].map((mark) => mark.textContent);
+    await expect(marks.slice(1)).toEqual([
+      'the model is my-model from here on · this session sends it 65,536 tokens at most',
+      'the model is still my-model · it can take 32,768 tokens',
+    ]);
     // The question before the rebuild went to the model that had read the conversation, and says so.
     await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
   },

@@ -19,4 +19,5 @@
 {"kind":"turn.settled","reason":"final","seq":18,"t":90,"turn":2}
 {"from":"turn","kind":"settlement","seq":19,"t":95,"to":"awaiting"}
 {"from":"small-model","kind":"model.changed","seq":20,"t":100,"to":"my-model","window":65536,"window_by":"flag"}
-{"from":"awaiting","kind":"settlement","seq":21,"t":105,"to":"ended"}
+{"from":"my-model","kind":"model.changed","seq":21,"t":105,"to":"my-model","window":32768,"window_by":"reported"}
+{"from":"awaiting","kind":"settlement","seq":22,"t":110,"to":"ended"}

@@ -46,6 +46,7 @@ const active = () => {
 test('by the keyboard: Enter opens the list, typing narrows it, the arrows move, and Enter takes a model once', async () => {
   let answered: (ack: Ack) => void = () => {};
   const taken = await mount(MANY, 'awaiting', () => new Promise((resolve) => (answered = resolve)));
+  await expect.element(name()).toBeVisible();
   await userEvent.tab();
   expect(focused()).toBe('vendor-0/model-0: change the model');
   await userEvent.keyboard('{Enter}');
@@ -104,11 +105,12 @@ test('by the mouse: a press takes a model, and a press outside closes the list a
   expect(taken).toHaveLength(1);
 });
 
-test('the model in use is taken by no command, and Escape or leaving by Tab closes the list', async () => {
+test('the model in use can be taken again, and Escape or leaving by Tab closes the list and takes none', async () => {
   const taken = await mount();
   await userEvent.click(name());
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => document.querySelector('[role="listbox"]')).toBe(null);
+  expect(taken).toEqual(['vendor-0/model-0']);
   await userEvent.click(name());
   await userEvent.keyboard('{Escape}');
   await expect.poll(() => document.querySelector('[role="listbox"]')).toBe(null);
@@ -119,7 +121,7 @@ test('the model in use is taken by no command, and Escape or leaving by Tab clos
   await userEvent.tab();
   await expect.poll(() => document.querySelector('[role="listbox"]')).toBe(null);
   expect(focused()).toBe('after it');
-  expect(taken).toEqual([]);
+  expect(taken).toHaveLength(1);
 });
 
 test('a model in use that the server does not list leaves Enter nothing to take until a person moves', async () => {
@@ -183,8 +185,34 @@ test('the list is asked for as the page opens and again as it is opened, and sta
   expect(listed()).toBe(3);
 });
 
-test('with one model, or none to be told of, the model is only a name', async () => {
-  await mount([{ id: 'served/model-0', context: 8192 }]);
+test('with no model but the one in use, the model is only a name', async () => {
+  await mount(MANY.slice(0, 1));
   await expect.element(page.getByText('vendor-0/model-0')).toBeVisible();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   expect(document.querySelector('button')).toBe(null);
+});
+
+test('one listed model that is not in use is offered', async () => {
+  const taken = await mount(MANY.slice(1, 2));
+  await userEvent.click(name());
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.poll(() => taken).toEqual(['vendor-1/model-1']);
+});
+
+test('a list that failed as the page opened is asked for again after a turn, and once for a log read all at once', async () => {
+  const answers: (readonly Model[])[] = [[], MANY.slice(0, 2)];
+  let asked = 0;
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const picking = { list: async () => answers[asked++] ?? [], change: async (): Promise<Ack> => ({ ok: true }) };
+  const stands = async (...states: SessionState[]) => {
+    for (const state of states) await act(async () => root!.render(<ModelName session={{ model: 'vendor-0/model-0', state, opened: 1 }} picking={picking} />));
+  };
+  await stands('awaiting', 'turn', 'awaiting', 'turn', 'awaiting');
+  await expect.poll(() => asked).toBe(1);
+  expect(document.querySelector('button')).toBe(null);
+  await stands('turn', 'awaiting');
+  await expect.element(name()).toBeVisible();
+  expect(asked).toBe(2);
 });

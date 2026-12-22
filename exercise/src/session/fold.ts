@@ -303,8 +303,11 @@ export interface ModelNode extends Provenance {
   readonly kind: 'model';
   readonly id: string;
   readonly to: string;
-  /** The context window in force from here, in tokens. */
+  /** They took the model in use again, and its window is another now. */
+  readonly again?: true;
+  /** The context window in force from here, in tokens, and who gave it: under `kept` the server gives none for this model. */
   readonly window: number;
+  readonly windowBy: string;
   /** The conversation before it has not gone to this model yet, so the next message is read from the start. */
   readonly unread?: true;
   readonly endedAt: number;
@@ -824,9 +827,9 @@ export function fold(written: readonly LogLine[]): Session {
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
   const returned: { steer: number; text: string }[] = [];
-  // The operator's last change of model (#1182), and whether the conversation waits to be read by it.
+  // The operator's last change of model (#1182), and the model that the conversation last went to.
   let changed: LineOf<'model.changed'> | undefined;
-  let unread = false;
+  let readBy: string | undefined;
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
@@ -934,7 +937,6 @@ export function fold(written: readonly LogLine[]): Session {
       }
       case 'model.changed':
         changed = e;
-        unread = asks.size > 0;
         era().slots.push({ kind: 'model', line: e });
         break;
       case 'ask':
@@ -950,7 +952,7 @@ export function fold(written: readonly LogLine[]): Session {
         generations.set(e.seq, { request: e, deltas: [], frames: [] });
         if (e.lane === 'trunk') {
           joined = undefined;
-          unread = false;
+          readBy = changed?.to ?? start.model;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -1513,8 +1515,10 @@ export function fold(written: readonly LogLine[]): Session {
             kind: 'model',
             id: id(slot.line.seq),
             to: slot.line.to,
+            ...(slot.line.from === slot.line.to ? { again: true as const } : {}),
             window: slot.line.window,
-            ...(unread && slot.line === changed ? { unread: true as const } : {}),
+            windowBy: slot.line.window_by,
+            ...(slot.line === changed && readBy !== undefined && readBy !== changed.to ? { unread: true as const } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
