@@ -4,29 +4,80 @@
 //!
 //! The files are the ones the project's own ignore rules leave
 //! ([`super::standard::project_files`]), and the folders are the ones that
-//! hold them. The whole project is read once and kept for [`KEPT`], since
-//! each letter asks again.
+//! hold them. The whole project is read at once and kept, since each letter
+//! asks again. It is read on a thread of its own, since a large one on a slow
+//! disk takes longer than a person waits for a letter: an answer waits a
+//! moment for the reading, and then holds what the one before it read, or
+//! says that there is none yet.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use crate::client::vocabulary;
 
 /// The most paths one answer holds.
 pub const MOST: usize = 50;
 
-/// How long the project's files are kept after they were read: over the
+/// How long a reading is kept before a letter begins the next one: over the
 /// letters of one name, and not much longer, since a session writes files.
 const KEPT: Duration = Duration::from_secs(5);
+
+/// How long an answer waits for a reading.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// What a reading listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// The project's files, each by its path from the project's folder.
+    pub files: Vec<String>,
+    /// Whether it did not list them all.
+    pub cut: bool,
+}
+
+/// What one answer holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The paths, best first.
+    pub paths: Vec<String>,
+    /// Why files may be missing from them.
+    pub missing: Option<Missing>,
+}
+
+vocabulary! {
+    /// Why files may be missing from an answer.
+    Missing {
+        /// The first reading still goes on.
+        Reading => "reading",
+        /// The last reading did not list every file.
+        Cut => "cut",
+    }
+}
 
 /// The project's files and folders, as last read.
 #[derive(Debug, Default)]
 pub struct Paths {
-    held: Option<(Instant, Vec<Named>)>,
+    held: Mutex<Held>,
+    read: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    paths: Vec<Named>,
+    cut: bool,
+    /// When the last reading ended; `None` before the first, and after one
+    /// that failed.
+    at: Option<Instant>,
+    failed: Option<String>,
+    /// Whether one goes on now.
+    reading: bool,
 }
 
 /// One path from the project's folder, a folder's with a slash at its end.
 #[derive(Debug)]
 struct Named {
+    /// As it is on the disk.
     path: String,
     /// The same in lower case, as it is matched.
     lowered: String,
@@ -76,37 +127,92 @@ fn in_order(text: &str, typed: &str) -> bool {
 }
 
 impl Paths {
-    /// The paths like `typed`, the best [`MOST`] of them, best first: by how
-    /// well they are like it, then the shorter one. `read` lists the
-    /// project's files, and is asked only when none are held.
+    /// The paths like what a person `typed`, the best [`MOST`] of them, best
+    /// first: by how well they are like it, then the shorter one. `typed` is
+    /// one text in each form that a name may be stored in: a file that a Mac
+    /// app named holds an accent as a letter of its own.
+    ///
+    /// `read` lists the project's files. It runs on a thread of its own when
+    /// none were read yet, or a while ago. The letter that begins a reading
+    /// waits for it, for [`PATIENCE`], and so does each one before the first
+    /// reading ends. Any other is answered from the reading before.
     ///
     /// # Errors
     ///
     /// What `read` said when it could not. Nothing is kept then.
     pub fn like(
-        &mut self,
-        typed: &str,
-        read: impl FnOnce() -> Result<Vec<String>, String>,
-    ) -> Result<Vec<String>, String> {
-        let fresh = |(read, _): &(Instant, _)| read.elapsed() < KEPT;
-        if !self.held.as_ref().is_some_and(fresh) {
-            self.held = None;
-            let files = read()?;
-            self.held = Some((Instant::now(), with_folders(&files)));
+        self: &Arc<Self>,
+        typed: &[String],
+        read: impl FnOnce() -> Result<Listed, String> + Send + 'static,
+    ) -> Result<Found, String> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = !held.reading && held.at.is_none_or(|at| at.elapsed() >= KEPT);
+        if due {
+            held.reading = true;
+            let paths = Arc::clone(self);
+            let begun = std::thread::Builder::new()
+                .name("diet-paths".to_owned())
+                .spawn(move || paths.hold(read()));
+            if let Err(why) = begun {
+                held.reading = false;
+                held.failed = Some(why.to_string());
+            }
         }
-        let held = self.held.as_ref().map_or(&[][..], |(_, paths)| paths);
-        let typed = typed.to_lowercase();
-        let mut found: Vec<_> = held
-            .iter()
-            .filter_map(|path| Some((Reverse(path.like(&typed)?), path.path.len(), &path.path)))
-            .collect();
-        if found.len() > MOST {
-            found.select_nth_unstable(MOST);
-            found.truncate(MOST);
+        if due || held.at.is_none() {
+            let goes_on = |held: &mut Held| held.reading;
+            let waited = self.read.wait_timeout_while(held, PATIENCE, goes_on);
+            held = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
-        found.sort_unstable();
-        Ok(found.into_iter().map(|(.., path)| path.clone()).collect())
+        if let Some(why) = &held.failed {
+            return Err(why.clone());
+        }
+        Ok(Found {
+            paths: best(&held.paths, typed),
+            missing: match (held.at, held.cut) {
+                (None, _) => Some(Missing::Reading),
+                (Some(_), true) => Some(Missing::Cut),
+                (Some(_), false) => None,
+            },
+        })
     }
+
+    /// Hold what a reading came to, in place of the one before.
+    fn hold(&self, read: Result<Listed, String>) {
+        let read = read.map(|listed| (with_folders(&listed.files), listed.cut));
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = match read {
+            Ok((paths, cut)) => Held {
+                paths,
+                cut,
+                at: Some(Instant::now()),
+                ..Held::default()
+            },
+            Err(why) => Held {
+                failed: Some(why),
+                ..Held::default()
+            },
+        };
+        drop(held);
+        self.read.notify_all();
+    }
+}
+
+/// The best [`MOST`] of `paths` for what was `typed`, best first.
+fn best(paths: &[Named], typed: &[String]) -> Vec<String> {
+    let typed: Vec<String> = typed.iter().map(|form| form.to_lowercase()).collect();
+    let mut found: Vec<_> = paths
+        .iter()
+        .filter_map(|path| {
+            let like = typed.iter().filter_map(|form| path.like(form)).max()?;
+            Some((Reverse(like), path.path.len(), &path.path))
+        })
+        .collect();
+    if found.len() > MOST {
+        found.select_nth_unstable(MOST);
+        found.truncate(MOST);
+    }
+    found.sort_unstable();
+    found.into_iter().map(|(.., path)| path.clone()).collect()
 }
 
 /// `files`, and every folder that holds one of them.
@@ -132,15 +238,28 @@ fn with_folders(files: &[String]) -> Vec<Named> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MOST, Paths};
+    use super::{Found, Listed, MOST, Missing, Paths};
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
 
-    /// What `typed` finds among `files`.
-    fn found(files: &[&str], typed: &str) -> Vec<String> {
-        Paths::default()
-            .like(typed, || {
-                Ok(files.iter().map(|file| (*file).to_owned()).collect())
-            })
-            .expect("the files are read")
+    fn listed(files: &[&str]) -> Listed {
+        Listed {
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            cut: false,
+        }
+    }
+
+    /// `typed`, as the page sends it.
+    fn typed(text: &str) -> Vec<String> {
+        vec![text.to_owned()]
+    }
+
+    /// What `text` finds among `files`.
+    fn found(files: &[&str], text: &str) -> Vec<String> {
+        let files = listed(files);
+        let found = Arc::new(Paths::default()).like(&typed(text), move || Ok(files));
+        found.expect("the files are read").paths
     }
 
     /// Letters match in their order, whatever stands between them and in
@@ -196,23 +315,113 @@ mod tests {
         assert_eq!(best[49], "notes/49/of-day-49.md");
     }
 
+    /// An accent finds the file however its name is stored: as one letter, or
+    /// as a letter and a mark, as a Mac app stores it. The path is answered
+    /// as it is on the disk.
+    #[test]
+    fn an_accent_finds_a_file_however_its_name_is_stored() {
+        let (one, two) = ("caf\u{e9}.md", "cafe\u{301}.txt");
+        let paths = Arc::new(Paths::default());
+        let forms = ["Caf\u{e9}".to_owned(), "Cafe\u{301}".to_owned()];
+        let files = listed(&[one, two, "cave.md"]);
+        let found = paths.like(&forms, move || Ok(files));
+        assert_eq!(found.expect("read").paths, [one, two]);
+    }
+
     /// The project is read once for the letters of one name. A read that
     /// failed is not kept, so the next letter reads again.
     #[test]
     fn the_project_is_read_once_for_several_letters() {
-        let mut paths = Paths::default();
-        let mut reads = 0;
+        let paths = Arc::new(Paths::default());
         assert_eq!(
-            paths.like("m", || Err("no such folder".to_owned())),
+            paths.like(&typed("m"), || Err("no such folder".to_owned())),
             Err("no such folder".to_owned())
         );
-        for typed in ["m", "ma", "mai", "main"] {
-            let found = paths.like(typed, || {
-                reads += 1;
-                Ok(vec!["src/main.rs".to_owned()])
+        let (read, reads) = channel();
+        for text in ["m", "ma", "mai", "main"] {
+            let read = read.clone();
+            let found = paths.like(&typed(text), move || {
+                read.send(()).expect("counted");
+                Ok(listed(&["src/main.rs"]))
             });
-            assert_eq!(found, Ok(vec!["src/main.rs".to_owned()]));
+            let paths = vec!["src/main.rs".to_owned()];
+            let missing = None;
+            assert_eq!(found, Ok(Found { paths, missing }));
         }
-        assert_eq!(reads, 1);
+        assert_eq!(reads.try_iter().count(), 1);
+    }
+
+    /// A reading that takes longer than a person waits goes on behind the
+    /// answers, which say so, and none of them begins it again. Once it has
+    /// ended, the next letter finds what it read.
+    #[test]
+    fn a_slow_reading_goes_on_behind_the_answers_that_say_so() {
+        let paths = Arc::new(Paths::default());
+        let (go, wait) = channel::<()>();
+        let begun = Instant::now();
+        let found = paths.like(&typed("main"), move || {
+            wait.recv().expect("the go");
+            Ok(listed(&["src/main.rs"]))
+        });
+        assert!(begun.elapsed() < Duration::from_secs(10), "it waited");
+        let reading = Ok(Found {
+            paths: Vec::new(),
+            missing: Some(Missing::Reading),
+        });
+        assert_eq!(found, reading);
+        let again = || -> Result<Listed, String> { panic!("read twice at once") };
+        assert_eq!(paths.like(&typed("main"), again), reading);
+        go.send(()).expect("it still reads");
+        let found = paths.like(&typed("main"), again).expect("it is read");
+        assert_eq!(found.paths, ["src/main.rs"]);
+        assert_eq!(found.missing, None);
+    }
+
+    /// A reading that was stopped before its end says so in each answer,
+    /// whether it finds a path or none.
+    #[test]
+    fn a_reading_that_was_cut_says_that_files_are_missing() {
+        let paths = Arc::new(Paths::default());
+        for (text, found) in [("main", 1), ("serve", 0)] {
+            let answer = paths.like(&typed(text), || {
+                Ok(Listed {
+                    cut: true,
+                    ..listed(&["src/main.rs"])
+                })
+            });
+            let answer = answer.expect("it is read");
+            assert_eq!(answer.paths.len(), found);
+            assert_eq!(answer.missing, Some(Missing::Cut));
+        }
+    }
+
+    /// Files are read again after a while. The letter that begins the next
+    /// reading waits for it, so it finds a new file; and when that reading is
+    /// slow, the answers hold what the one before it read.
+    #[test]
+    fn an_older_reading_answers_while_the_next_one_goes_on() {
+        let paths = Arc::new(Paths::default());
+        let read = |files: &[&str]| {
+            let files = listed(files);
+            move || Ok(files)
+        };
+        let age = |paths: &Paths| {
+            let mut held = paths.held.lock().expect("held");
+            held.at = held.at.and_then(|at| at.checked_sub(super::KEPT));
+        };
+        let old = paths.like(&typed(""), read(&["old.rs"])).expect("read");
+        assert_eq!(old.paths, ["old.rs"]);
+        age(&paths);
+        let new = paths.like(&typed("new"), read(&["old.rs", "new.rs"]));
+        assert_eq!(new.expect("read").paths, ["new.rs"]);
+        age(&paths);
+        let (go, wait) = channel::<()>();
+        let slow = paths.like(&typed("rs"), move || {
+            wait.recv().expect("the go");
+            Ok(listed(&["newest.rs"]))
+        });
+        let slow = slow.expect("the older reading");
+        assert_eq!((slow.paths.len(), slow.missing), (2, None));
+        go.send(()).expect("it still reads");
     }
 }

@@ -29,8 +29,11 @@
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
-//!   folder, a folder with a slash at its end. `404` when the session has no
-//!   project folder. It logs nothing.
+//!   folder, a folder with a slash at its end. `like` may be given again,
+//!   with the same text in another normal form. `missing` says why files may
+//!   be missing: `reading` while the project is read for the first time, and
+//!   `cut` when it was too large to read whole. `404` when the session has
+//!   no project folder. It logs nothing.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
 //!   with its tag, and the session has logged it (D8). A malformed command
 //!   is `400`, logging nothing; one carrying keys its kind does not take
@@ -409,7 +412,7 @@ struct Serving<S: Streaming + 'static> {
     /// What `/files` was posted this session, by digest (#513).
     uploads: Arc<Mutex<BTreeMap<String, Upload>>>,
     /// The project's files, as `/paths` last read them.
-    paths: Arc<Mutex<Paths>>,
+    paths: Arc<Paths>,
 }
 
 impl<S: Streaming + 'static> Clone for Serving<S> {
@@ -764,29 +767,30 @@ impl<S: Streaming + 'static> Serving<S> {
     /// query, `404` with no project folder, and `500` with the `reason` when
     /// the files could not be listed.
     fn paths(&self, stream: &mut TcpStream, request: &Request) {
-        let Some(typed) = request.query.strip_prefix("like=").and_then(unescaped) else {
+        let typed = request.query.split('&');
+        let typed = typed.map(|form| form.strip_prefix("like=").and_then(unescaped));
+        let Some(typed) = typed.collect::<Option<Vec<String>>>() else {
             return respond(stream, 400, &empty());
         };
-        // One reader at a time: a letter that comes while the project is
-        // read waits for that reading, and finds it kept.
-        let mut paths = self.paths.lock().unwrap_or_else(PoisonError::into_inner);
-        let begun = Instant::now();
-        let stop = || begun.elapsed() >= LISTED_FOR || self.stopping.load(Ordering::SeqCst);
-        let mut project = true;
-        let found = paths.like(&typed, || {
-            self.session.project_files(&stop).unwrap_or_else(|| {
-                project = false;
-                Err(String::new())
-            })
+        if self.session.project().is_none() {
+            return respond(stream, 404, &empty());
+        }
+        let (session, stopping) = (Arc::clone(&self.session), Arc::clone(&self.stopping));
+        let found = self.paths.like(&typed, move || {
+            let begun = Instant::now();
+            session
+                .project_files(&|| begun.elapsed() >= LISTED_FOR || stopping.load(Ordering::SeqCst))
         });
-        drop(paths);
         match found {
-            Ok(paths) => {
-                let paths = paths.into_iter().map(Value::String).collect();
-                let paths = BTreeMap::from([("paths".to_owned(), Value::Array(paths))]);
-                respond(stream, 200, &Value::Object(paths));
+            Ok(found) => {
+                let paths = found.paths.into_iter().map(Value::String).collect();
+                let mut answer = BTreeMap::from([("paths".to_owned(), Value::Array(paths))]);
+                if let Some(missing) = found.missing {
+                    let missing = Value::String(missing.tag().to_owned());
+                    answer.insert("missing".to_owned(), missing);
+                }
+                respond(stream, 200, &Value::Object(answer));
             }
-            Err(_) if !project => respond(stream, 404, &empty()),
             Err(why) => {
                 let why = BTreeMap::from([("reason".to_owned(), Value::String(why))]);
                 respond(stream, 500, &Value::Object(why));
@@ -1883,9 +1887,10 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
     if process == opened { Ok(seq) } else { Err(410) }
 }
 
-/// How long the project's files are read for, at most: what was listed by
-/// then is the answer, for a folder too large to read while a person types.
-const LISTED_FOR: Duration = Duration::from_secs(5);
+/// How long the project's files are read for, at most: no answer waits for
+/// all of it, and a folder that takes longer, such as the root of a disk, is
+/// searched as far as it was read.
+const LISTED_FOR: Duration = Duration::from_secs(30);
 
 /// A query's value as it was before a browser escaped it: each `%XX` its
 /// byte. `None` when an escape is not one, or the bytes are not text.
@@ -4900,6 +4905,11 @@ mod tests {
         };
         assert_eq!(found("main"), serde_json::json!(["src/main.rs"]));
         assert_eq!(found("%C3%A9t%C3%A9"), serde_json::json!(["src/été.md"]));
+        // The same letters as the page sends them, in both their forms.
+        assert_eq!(
+            found("E%CC%81t&like=%C3%89t"),
+            serde_json::json!(["src/été.md"])
+        );
         assert_eq!(found("a%20b"), serde_json::json!(["my notes/a b.md"]));
         assert_eq!(found("src%2F").as_array().map(Vec::len), Some(3));
         assert_eq!(found("zzz"), serde_json::json!([]));
