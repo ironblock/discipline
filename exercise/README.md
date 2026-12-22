@@ -167,6 +167,16 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   - **A new session and the settings have no command.** They stay in the
     desktop app's menu (Cmd-N and Cmd-,). This page draws what a model wrote,
     so it must not be able to start a session on another server.
+- **A text that begins with `!` is a command for the shell,** and not a
+  message. The box says so and changes its look, and its button says `run`.
+  Enter runs the command in the project folder, in the sandbox that the
+  model's own commands run in. It runs at once, also while a turn runs, and
+  nothing asks to approve it. It stands in the conversation under `you ran`,
+  apart from the model's calls, with its output and its exit code, and `stop`
+  ends it. The model knows nothing of it until the person's next message,
+  which tells it the command, the exit code and the output. A session with no
+  project folder runs no commands and says so. `@` lists files here too, and
+  Tab takes one. Enter always runs the command as it is typed.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation

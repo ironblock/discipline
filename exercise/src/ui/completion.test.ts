@@ -46,6 +46,21 @@ describe('the word that `@` begins', () => {
     expect(taken('read @no|', '`a b`')).toBe('read `` `a b` `` |');
     expect(taken('read @no|', 'a`b.md')).toBe('read a`b.md |');
   });
+
+  it('gives way to a path that makes no command of the message, whatever its name is', () => {
+    expect(taken('@ev|', '!sh<evil')).toBe(' !sh<evil |');
+    expect(taken('read @ev|', '!sh<evil')).toBe('read !sh<evil |');
+  });
+});
+
+describe('a path in a command for the shell', () => {
+  it('is one word there, whatever a file is called', () => {
+    expect(taken('!cat @ma|', 'src/main.rs')).toBe('!cat src/main.rs |');
+    expect(taken('!cat @no|', 'my notes/a b.md')).toBe("!cat 'my notes/a b.md' |");
+    expect(taken('!cat @x|', 'x;rm -rf $(pwd)`id`')).toBe("!cat 'x;rm -rf $(pwd)`id`' |");
+    expect(taken('!cat @it|', "it's.md")).toBe("!cat 'it'\\''s.md' |");
+    expect(taken('!cat @n|', '-n')).toBe('!cat ./-n |');
+  });
 });
 
 describe('the word that `/` begins', () => {

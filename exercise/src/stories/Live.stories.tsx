@@ -1526,6 +1526,22 @@ export const ServedRefillCommand: Story = {
 /** The fixture of a person's own commands, up to the line at SEQ. */
 const commandedTo = (seq: number) => ownCommands.trimEnd().split('\n').slice(0, seq + 1).join('\n');
 
+/** `?drive`: a text that begins with `!` is a command for the shell. The box looks and says so, and Enter runs it. */
+export const ServedCommandTyped: Story = {
+  name: '?drive: a text that begins with ! is a command, and Enter runs it',
+  args: { drive: true, web: posting(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '!npm test');
+    await expect(says(canvasElement)).toBe('a command for the shell · enter runs it in the project folder');
+    await expect(canvasElement.querySelector('.ex-composer')?.hasAttribute('data-shell')).toBe(true);
+    await expect(contrast(box)).toBeGreaterThanOrEqual(4.5);
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'shell', command: 'npm test' }]));
+    await waitFor(async () => expect(box).toHaveValue(''));
+  },
+};
+
 /** `?drive`: a command that runs is drawn where it was run, under the person's own name, and can be stopped. Until they
  * say something, the model knows nothing of it. */
 export const ServedCommandRuns: Story = {
