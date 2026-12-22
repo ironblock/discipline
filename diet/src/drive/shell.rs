@@ -22,6 +22,7 @@
 //! one that joined a turn which had already taken steps is taken out of the
 //! message that carried it ([`withhold`]), whose words stay.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::client::shape::Message;
@@ -209,6 +210,49 @@ pub fn withhold(trunk: &mut [Message], tells: impl Fn(&String) -> bool) {
     for message in joined {
         message.notes.retain(|note| !tells(note));
     }
+}
+
+/// What a session that goes on from another one's `lines` tells the model
+/// first: a note for each command that had ended in them and that no message
+/// told of, in the order they were run.
+pub fn untold<'a>(lines: impl IntoIterator<Item = &'a log::Line>) -> Vec<String> {
+    let mut commands: BTreeMap<u64, (&str, Option<String>)> = BTreeMap::new();
+    for line in lines {
+        match &line.event {
+            log::Event::Shell { command, .. } => {
+                commands.insert(line.seq, (command, None));
+            }
+            log::Event::ShellEnded {
+                shell,
+                outcome,
+                exit,
+                timeout_ms,
+                shown,
+                ..
+            } => {
+                if let Some((command, told)) = commands.get_mut(shell) {
+                    let ended = Ended {
+                        outcome: *outcome,
+                        exit: *exit,
+                        timeout_ms: *timeout_ms,
+                        shown: shown.clone(),
+                        files: Vec::new(),
+                    };
+                    *told = Some(note(command, &ended));
+                }
+            }
+            log::Event::Notice {
+                shell: Some(shell), ..
+            } => {
+                commands.remove(shell);
+            }
+            _ => {}
+        }
+    }
+    commands
+        .into_values()
+        .filter_map(|(_, note)| note)
+        .collect()
 }
 
 /// Whether a message of `sent` carries `note`.

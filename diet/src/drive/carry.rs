@@ -143,6 +143,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         riding_steps,
         recorded_cwd,
         calls,
+        untold: super::shell::untold(lines.iter().filter(|line| line.seq < seq)),
     })
 }
 
@@ -310,7 +311,8 @@ pub fn carried_phase(lines: &[log::Line], seq: u64) -> Option<String> {
 /// message's content, reasoning, notes and call arguments, and so of what
 /// rode after it (#1151) -- and the working
 /// object's dump, so the native summary and the interview notes alike name
-/// the worktree the session runs in. No other byte changes. A root followed
+/// the worktree the session runs in, and what its first message tells of the
+/// operator's own commands. No other byte changes. A root followed
 /// by a character a name goes on with (a letter, a digit, `_`, `-`) is another
 /// path and is left. Reasoning a server signed is left too: it goes back
 /// byte for byte or not at all. Given any root, `carried_from` names how many
@@ -361,6 +363,7 @@ pub fn reroot(carry: &mut Carry, roots: &[(String, String)]) -> u64 {
     if let Some(object) = carry.object.as_mut() {
         swap(object);
     }
+    carry.untold.iter_mut().for_each(&mut swap);
     // Not text the model is sent: rerooted alike, counted apart.
     if let Some(cwd) = carry.recorded_cwd.as_mut() {
         for (from, to) in &roots {
@@ -750,6 +753,7 @@ mod tests {
                 )
                 .expect("a read"),
             ],
+            untold: Vec::new(),
         };
         let replaced = reroot(&mut carry, &[(old.to_owned(), new.to_owned())]);
         assert_eq!(replaced, 0, "no message carries a call");
@@ -815,6 +819,7 @@ mod tests {
             riding_steps: 0,
             recorded_cwd: None,
             calls: Vec::new(),
+            untold: vec![format!("It printed {old}/t3.")],
         };
         let roots = [
             (format!("/private{old}"), format!("/private{new}")),
@@ -823,7 +828,8 @@ mod tests {
         let replaced = reroot(&mut carry, &roots);
         let sent = crate::client::shape::messages_json(&carry.trunk);
         let object = carry.object.clone().expect("the object");
-        assert_eq!(replaced, 6, "{sent}\n{object}");
+        assert_eq!(replaced, 7, "{sent}\n{object}");
+        assert_eq!(carry.untold, [format!("It printed {new}/t3.")]);
         assert!(
             sent.contains(&format!("/private{new}/t2")),
             "the resolved form, rerooted to its own: {sent}"
@@ -849,7 +855,7 @@ mod tests {
         assert_eq!(
             carry.from.rerooted,
             Some(Box::new(log::Rerooted {
-                replaced: 6,
+                replaced: 7,
                 trunk_sha256: crate::digest::sha256_hex(sent.as_bytes()),
                 object_sha256: Some(crate::digest::sha256_hex(object.as_bytes())),
             }))

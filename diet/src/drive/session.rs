@@ -3901,6 +3901,9 @@ pub struct Carry {
     /// a file (#1149, #1150): what the carried session's shown rule pairs
     /// those results with, since its own log holds none of their calls.
     pub calls: Vec<super::shown_files::Showing>,
+    /// What the next message tells the model of the operator's own commands
+    /// that had ended before the meditation ([`super::shell::untold`]).
+    pub untold: Vec<String>,
 }
 
 /// An interactive session on one trunk.
@@ -4213,6 +4216,7 @@ impl<S: Streaming + 'static> Session<S> {
             state.riding_steps = carry.riding_steps;
             state.carried_json = Some(crate::client::shape::messages_json(&state.trunk));
             state.carried_calls = carry.calls;
+            state.notices.extend(carry.untold);
             // The phase the carried session was in (#1071), when the graph
             // has it: its rules ride in the carried refill, so no note is due
             // unless that refill has no system prompt to hold them. With none
@@ -35092,6 +35096,56 @@ pub(in crate::drive) mod tests {
         }
     }
 
+    /// A session carried from a rebuild tells the model, with its first
+    /// message, of each command that had ended by then and that no message
+    /// had told of. What was told is not told again, and a later command is
+    /// not known to it.
+    #[test]
+    fn a_session_carried_from_a_rebuild_tells_of_what_was_not_told_by_then() {
+        let (tree, dir) = (scratch("shell-carry"), scratch("shell-carry-rec"));
+        let first = in_project(&tree, vec![deltas(&["One."])], |_| {});
+        first.keep_recording_in(dir.clone());
+        first.pin("use pnpm").expect("pinned");
+        let _ = shelled(&first, "echo told-before");
+        first.ask("look", None).expect("accepted");
+        wait_until(&first, "turn one", settled);
+        let _ = shelled(&first, "echo not-told-yet");
+        first.declare_meditation(None).expect("declared");
+        wait_until(&first, "the refill", meditated);
+        let _ = shelled(&first, "echo after-it");
+        first.end(None).expect("it ends");
+        let log = first.events_from(0);
+        let lines: String = log.iter().map(|logged| render(logged) + "\n").collect();
+        std::fs::write(dir.join("session.log"), lines).expect("the log");
+        let carry = crate::drive::carry::read(&dir.join("session.log"), &[]).expect("it reads");
+        let session = in_project(
+            &tree,
+            ["Two.", "Three."].map(|text| deltas(&[text])).to_vec(),
+            |_| {},
+        )
+        .with_carry(carry)
+        .expect("it carries");
+        session.ask("go on", None).expect("accepted");
+        wait_until(&session, "its first turn", settled);
+        session.ask("and?", None).expect("accepted");
+        wait_until(&session, "its second", |log| turns_settled(log) == 2);
+        let told = |turn| -> Vec<String> {
+            let notes = notes_sent(&session, turn).into_iter();
+            notes.filter(|note| note.contains("The user ran")).collect()
+        };
+        let [note] = &told(0)[..] else {
+            panic!("one note: {:?}", told(0));
+        };
+        assert!(
+            note.contains("not-told-yet") && !note.contains("told-before"),
+            "{note}"
+        );
+        assert!(!note.contains("after-it"), "{note}");
+        assert_eq!(told(1), Vec::<String>::new());
+        reads_whole(&session);
+        tidy(&[&tree, &dir]);
+    }
+
     /// A tangent's close leaves behind what was told in it, and what the
     /// trunk held before it stays told.
     #[test]
@@ -41867,6 +41921,7 @@ pub(in crate::drive) mod tests {
                 riding_steps: 0,
                 recorded_cwd: None,
                 calls: Vec::new(),
+                untold: Vec::new(),
             })
             .expect("it carries");
         let state = session.shared.lock();
@@ -41927,6 +41982,7 @@ pub(in crate::drive) mod tests {
                     riding_steps: 0,
                     recorded_cwd: None,
                     calls: Vec::new(),
+                    untold: Vec::new(),
                 })
                 .expect("it carries")
         };
@@ -42959,6 +43015,7 @@ pub(in crate::drive) mod tests {
             riding_steps: 0,
             recorded_cwd: None,
             calls: Vec::new(),
+            untold: Vec::new(),
         })
         .expect("it carries");
         assert_eq!(
@@ -43132,6 +43189,7 @@ pub(in crate::drive) mod tests {
             riding_steps: 0,
             recorded_cwd: None,
             calls: Vec::new(),
+            untold: Vec::new(),
         };
         let (interview, shape) = capturing_under(in_the_starter_library_at("orient"));
         let Err(refused) = Session::open_with(
@@ -43212,6 +43270,7 @@ pub(in crate::drive) mod tests {
             riding_steps: 0,
             recorded_cwd: None,
             calls: Vec::new(),
+            untold: Vec::new(),
         })
         .expect("it carries");
         assert_eq!(
@@ -43744,6 +43803,7 @@ pub(in crate::drive) mod tests {
             riding_steps: 0,
             recorded_cwd: None,
             calls: Vec::new(),
+            untold: Vec::new(),
         }
     }
 
