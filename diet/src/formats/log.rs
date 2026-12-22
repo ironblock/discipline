@@ -4560,6 +4560,8 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     // Each command the operator ran, by its `shell` line's `seq`, and whether
     // it has ended.
     let mut shells: BTreeMap<u64, bool> = BTreeMap::new();
+    // Each turn that told of one, with it.
+    let mut shells_told: BTreeSet<(u32, u64)> = BTreeSet::new();
     // Each entry a patch wrote, and whether it is the operator's pin (v52).
     let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
     let mut claimed = false;
@@ -5033,6 +5035,12 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     format!("`fork.skipped` cites `{call}`, which no earlier `capture` line names"),
                 ));
             }
+            Event::Shell { .. } if state == State::Ended => {
+                return Err(at(
+                    index,
+                    "a `shell` line after the session ended".to_owned(),
+                ));
+            }
             Event::Shell { .. } => {
                 shells.insert(line.seq, false);
             }
@@ -5054,6 +5062,18 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 return Err(at(
                     index,
                     format!("a `notice` tells of seq {shell}, which is no command that has ended"),
+                ));
+            }
+            // A turn whose request never reached the model may be followed by
+            // one that tells it again.
+            Event::Notice {
+                turn,
+                shell: Some(shell),
+                ..
+            } if !shells_told.insert((*turn, *shell)) => {
+                return Err(at(
+                    index,
+                    format!("turn {turn} tells of the command at seq {shell} twice"),
                 ));
             }
             Event::BackgroundEnded { job, .. } => match jobs.get_mut(job) {
