@@ -468,19 +468,25 @@ impl Served {
 
     /// `POST /commands`, with the credential: the reply.
     fn command(&self, command: &Value) -> String {
-        let body = command.to_string();
+        self.post(
+            "commands",
+            "application/json",
+            command.to_string().as_bytes(),
+        )
+    }
+
+    /// `POST` to `route`, with the credential: the reply.
+    fn post(&self, route: &str, kind: &str, body: &[u8]) -> String {
         let address = self.address();
         let mut stream = TcpStream::connect(address).expect("connects");
+        let head = format!(
+            "POST /{route} HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\
+             Content-Type: {kind}\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n",
+            body.len()
+        );
         stream
-            .write_all(
-                format!(
-                    "POST /commands HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\
-                     Content-Type: application/json\r\nConnection: close\r\n\
-                     Content-Length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
+            .write_all(&[head.as_bytes(), body].concat())
             .expect("the request is written");
         let mut reply = String::new();
         let _ = stream.read_to_string(&mut reply);
@@ -1537,5 +1543,261 @@ fn a_drive_server_with_a_regimen_or_with_no_worktree_still_needs_its_head() {
             String::from_utf8_lossy(&out.stderr).starts_with("usage: diet-drive serve"),
             "{args:?}"
         );
+    }
+}
+
+/// The messages of a chat request, earlier thinking under one name: which
+/// name a server gives it is known only once it has answered.
+fn messages(request: &Value) -> Vec<Value> {
+    let mut messages = request["messages"].as_array().expect("messages").clone();
+    for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(thinking) = message.remove("reasoning") {
+            message.insert("reasoning_content".to_owned(), thinking);
+        }
+    }
+    messages
+}
+
+/// What `diet-drive ARGS` prints, a line of JSON each; it exits 0.
+fn printed(desk: &Desk, args: &[&str]) -> Vec<Value> {
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let out = desk.command(&args).output().expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+    said.lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|why| panic!("{line}: {why}")))
+        .collect()
+}
+
+/// Under the built-in regimen, `--resume` goes on with an earlier session in
+/// a new one: the next request carries what the earlier one's next would
+/// have, and one note that files may have changed. The project folder stays
+/// as it is on the disk, the earlier log is only read, and the new log and
+/// its record read back.
+#[test]
+fn a_drive_server_goes_on_with_an_earlier_session_from_where_it_stopped() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let folder = |name: &str| {
+        std::fs::create_dir_all(desk.kept.0.join(name)).expect("a folder");
+        (
+            desk.kept.at(&format!("{name}/session.log")),
+            desk.kept.at(&format!("{name}/record.jsonl")),
+        )
+    };
+    let ((first, _), (second, record)) = (folder("1"), folder("2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &first]);
+    session.ask("make the files", &first);
+    assert_eq!(session.end(), Some(0));
+    let earlier = std::fs::read(&first).expect("the log");
+    std::fs::write(desk.tree.0.join("made/by-write.txt"), "theirs\n").expect("a change");
+
+    let session = Served::start(
+        &desk,
+        &endpoint,
+        &["--resume", &first, "--log", &second, "--record", &record],
+    );
+    let lines = session.ask("what is there?", &second);
+    assert_eq!(session.end(), Some(0));
+    let from = &lines[0]["resumed_from"];
+    assert_eq!(from["log_sha256"], diet::digest::sha256_hex(&earlier));
+    assert_eq!(from["turns"], 1, "{from}");
+    let asks: Vec<&Value> = lines.iter().filter(|line| line["kind"] == "ask").collect();
+    assert_eq!((asks.len(), &asks[0]["turn"]), (1, &json!(2)));
+    assert_eq!(std::fs::read(&first).expect("the log"), earlier);
+    assert_eq!(made(&desk.tree.0).0.as_deref(), Some("theirs\n"));
+
+    let sent = server.chats();
+    assert_eq!(sent.len(), 4, "{sent:#?}");
+    let (last, next) = (messages(&sent[2]), messages(&sent[3]));
+    assert_eq!(next[..last.len()], last, "the head and turn one's steps");
+    assert_eq!(next.len(), last.len() + 2, "{next:#?}");
+    assert_eq!(next[last.len()]["content"], "Both files are there.");
+    let ask = next[last.len() + 1]["content"].to_string();
+    assert!(ask.contains("what is there?"), "{ask}");
+    assert_eq!(
+        ask.matches("This session goes on from an earlier one. Files may have changed since then.")
+            .count(),
+        1,
+        "{ask}"
+    );
+
+    for (check, file) in [("check-log", &second), ("check-record", &record)] {
+        let checked = Command::new(DIET)
+            .args([check, file])
+            .output()
+            .expect("diet runs");
+        let said = String::from_utf8_lossy(&checked.stdout);
+        assert_eq!(checked.status.code(), Some(0), "{check}: {said}");
+    }
+    // Both are listed, the newest first, and it says where it goes on from.
+    let listed = printed(&desk, &["sessions", &desk.kept.0.to_string_lossy()]);
+    let facts: Vec<Value> = listed
+        .iter()
+        .map(|line| json!([line["ask"], line["turns"], line["resumes"]]))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            json!(["what is there?", 2, true]),
+            json!(["make the files", 1, true])
+        ]
+    );
+    assert_eq!(listed[0]["from"], listed[1]["opened"]);
+    assert_eq!(listed[0]["worktree"], listed[1]["worktree"]);
+}
+
+/// A session whose process was killed goes on too. Where a turn had run a
+/// step, its message and that step stand in the conversation, and the model
+/// is told that the turn was cut short. Where it had run nothing, its message
+/// comes back unsent with its picture, and the next message can name the
+/// picture as it was named before.
+#[test]
+fn a_drive_server_goes_on_with_a_session_that_was_killed_in_a_turn() {
+    if !sandboxed() {
+        return;
+    }
+    // It answers a request that shows `held` tool results only when it is let
+    // go.
+    let held = Arc::new(AtomicUsize::new(1));
+    let holding = Arc::clone(&held);
+    let server = StandIn::answering(move |asked| {
+        let request = asked.json();
+        let shown = request["messages"]
+            .as_array()
+            .map(|all| all.iter().filter(|m| m["role"] == "tool").count());
+        while shown == Some(holding.load(Ordering::Relaxed)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        like_vllm(asked)
+    });
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let requests = |lines: &[Value]| {
+        lines
+            .iter()
+            .filter(|line| line["kind"] == "request")
+            .count()
+    };
+    let log = |name: &str| {
+        std::fs::create_dir_all(desk.kept.0.join(name)).expect("a folder");
+        desk.kept.at(&format!("{name}/session.log"))
+    };
+    let (first, second, third) = (log("1"), log("2"), log("3"));
+
+    // Killed once it had written a file, its second request unanswered.
+    let session = Served::start(&desk, &endpoint, &["--log", &first]);
+    session.command(&json!({"kind": "ask", "text": "make the files"}));
+    logged_once(&first, |lines| requests(lines) == 2);
+    drop(session);
+    held.store(0, Ordering::Relaxed);
+    let session = Served::start(&desk, &endpoint, &["--resume", &first, "--log", &second]);
+    let lines = session.ask("go on", &second);
+    assert!(
+        !lines.iter().any(|line| line["kind"] == "ask.returned"),
+        "it stands in the conversation: {lines:#?}"
+    );
+    let sent = server.chats();
+    let resumed = messages(&sent[2]);
+    let roles: Vec<&str> = resumed.iter().filter_map(|m| m["role"].as_str()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
+    assert!(
+        resumed[4].to_string().contains(
+            "This session goes on from an earlier one, whose last turn was cut short. Files may \
+             have changed since then."
+        ),
+        "{}",
+        resumed[4]
+    );
+    assert_eq!(calls(&lines), [("bash".to_owned(), "ran".to_owned())]);
+
+    // Killed before the answer to a message with a picture had begun.
+    let png = b"\x89PNG\r\n\x1a\na picture".to_vec();
+    let sha256 = diet::digest::sha256_hex(&png);
+    assert!(session.post("files", "image/png", &png).contains(&sha256));
+    held.store(2, Ordering::Relaxed);
+    let ask = json!({"kind": "ask", "text": "like this", "files": [sha256]});
+    session.command(&ask);
+    let before = requests(&lines);
+    logged_once(&second, |lines| requests(lines) == before + 1);
+    drop(session);
+    held.store(9, Ordering::Relaxed);
+    let session = Served::start(&desk, &endpoint, &["--resume", &second, "--log", &third]);
+    let lines = logged_once(&third, |lines| lines.len() > 1);
+    let back: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "ask.returned")
+        .collect();
+    assert_eq!(back.len(), 1, "{lines:#?}");
+    assert_eq!(back[0]["text"], "like this");
+    assert_eq!(back[0]["files"][0]["sha256"], sha256.as_str());
+    let reply = session.command(&ask);
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    logged_once(&third, |lines| {
+        lines.iter().any(|line| line["kind"] == "turn.settled")
+    });
+    let sent = server.chats();
+    let last = messages(sent.last().expect("a request"));
+    assert!(
+        last.last()
+            .expect("the ask")
+            .to_string()
+            .contains("data:image/png;base64,"),
+        "{last:#?}"
+    );
+}
+
+/// What a session cannot go on from, it says in a sentence before anything
+/// starts; and it writes over no log that it reads.
+#[test]
+fn a_drive_server_says_why_it_cannot_go_on_with_a_session() {
+    let desk = Desk::new();
+    let refusing = |more: &[&str]| refused(&desk, &desk.flags("http://127.0.0.1:9/v1", more));
+    let start = |version: i64| {
+        json!({"seq": 0, "t": 0, "kind": "session.start", "version": version, "opened": 7,
+               "model": "my-model", "head": [{"role": "system", "content": "You help."}]})
+        .to_string()
+            + "\n"
+    };
+    let now = diet::formats::log::VERSION;
+    let log = |name: &str, text: &str| {
+        let at = desk.kept.at(name);
+        std::fs::write(&at, text).expect("a log");
+        at
+    };
+    let quiet = log("quiet.log", &start(now));
+    let cannot = |at: &str| format!("This session cannot go on from where {at} stops: ");
+    let (code, why) = refusing(&["--resume", &quiet]);
+    assert_eq!(code, Some(1));
+    assert_eq!(why, format!("{}nothing was asked in it.", cannot(&quiet)));
+
+    let newer = log("newer.log", &start(now + 1));
+    let (_, why) = refusing(&["--resume", &newer]);
+    assert_eq!(
+        why,
+        format!(
+            "{newer} cannot be gone on from. A newer version of the program wrote this session."
+        )
+    );
+    let (_, why) = refusing(&["--resume", &log("notes.log", "some words\n")]);
+    assert!(why.contains("does not read as a log"), "{why}");
+    let (_, why) = refusing(&["--resume", &desk.kept.at("none.log")]);
+    assert!(why.contains("cannot be read"), "{why}");
+
+    let (code, why) = refusing(&["--resume", &quiet, "--carry", &quiet]);
+    assert_eq!(code, Some(2), "{why}");
+    assert!(why.contains("--resume") && why.contains("--carry"), "{why}");
+    for flag in ["--log", "--record"] {
+        let (code, why) = refusing(&["--resume", &quiet, flag, &quiet]);
+        assert_eq!(code, Some(1), "{why}");
+        assert!(
+            why.contains(flag) && why.contains("name another file"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_to_string(&quiet).expect("it"), start(now));
     }
 }

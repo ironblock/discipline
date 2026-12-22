@@ -1,0 +1,3 @@
+A start's `resumed_from` arrived in version 9. A version 8 record was written
+by a program that had no session going on from another's end, so its turns
+begin at 1.
