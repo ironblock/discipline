@@ -1,8 +1,8 @@
 /**
  * How a page asks the native shell for something: over Tauri's IPC, with the token in this page's own address
  * (`?token=`). The shell puts a new one there each time it shows a page, and it answers the page that it shows now. A
- * page that it has sent the window on from still runs for a moment, or for longer when it stops the load, and all that it
- * has is an older token.
+ * page that it has sent the window on from still runs for a moment, or for longer when it stops the load. Its token
+ * counts no more, and the next page's counts only once that page has begun.
  */
 
 /** What the native shell exposes to its page, and this page's address. In a browser there is no shell. */

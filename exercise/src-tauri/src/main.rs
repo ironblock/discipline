@@ -36,7 +36,8 @@
 //! window on, and for longer when it stops the load. So each page has a token of
 //! its own in its address (`?token=`), new each time the shell shows a page, and
 //! a command counts only with the token of the page that is shown now
-//! ([`Now::address`], [`counted`]).
+//! ([`Now::address`], [`counted`]). The page that is sent away hears that address
+//! as it goes, so the token counts once its page has begun ([`Now::arrives`]).
 //!
 //! A drive that asks for a credential (`serve --auth-file`, which a regimen
 //! that runs commands requires) is given one by the auth file the shell is
@@ -84,6 +85,7 @@ use base64::Engine as _;
 use tauri::async_runtime::{Receiver, spawn_blocking};
 use tauri::ipc::{Invoke, Response};
 use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
@@ -130,6 +132,19 @@ enum Over {
     Old(Old),
 }
 
+/// How far the window is on its way to the page that the shell shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    /// The shell has sent it there. What the page before began to load may still
+    /// come first.
+    #[default]
+    Sent,
+    /// The webview loads that page now, and it is the next to begin.
+    Loading,
+    /// That page has begun, and the page before it has stopped.
+    There,
+}
+
 /// What the window is on, and what the next session starts from.
 #[derive(Default)]
 struct Now {
@@ -158,9 +173,14 @@ struct Now {
     picked: Option<String>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
     titlebar: Option<f64>,
-    /// What the page that the window shows gives with each command
-    /// ([`Now::address`]).
+    /// The page that the shell shows now ([`Now::address`]).
+    shown: Option<String>,
+    /// What that page gives with each command. It counts once the window is there.
     token: Option<String>,
+    way: Way,
+    /// The first address that the window came to. The shell's pages are all beside
+    /// it, wherever a page has gone by itself.
+    home: Option<Url>,
 }
 
 impl Now {
@@ -168,14 +188,52 @@ impl Now {
     /// before it has. That page's own is worth nothing from here on, so this comes
     /// with whatever PAGE may ask for, and before the window is sent there.
     fn address(&mut self, page: &str) -> String {
+        self.shown = Some(page.to_owned());
         self.token = setup::token().ok();
+        self.way = Way::Sent;
         let token = self.token.as_deref().unwrap_or_default();
         format!("{page}&token={token}")
     }
 
+    /// The webview is about to load URL, which it asks about before each load. What
+    /// begins next in the window is what it asked about last. The address that it
+    /// reports when a page begins says less: that can be the address of a page that
+    /// it was only asked for, while another one begins.
+    fn sets_out(&mut self, url: &Url) {
+        if self.way == Way::There {
+            return; // A link inside the page, or a load that `arrives` hears of.
+        }
+        let sent = self.shown.as_deref().zip(self.token.as_deref());
+        let sent = sent.map(|(page, token)| format!("/{page}&token={token}"));
+        let asked = url.query().map(|query| format!("{}?{query}", url.path()));
+        self.way = if asked.is_some() && asked == sent {
+            self.home.get_or_insert_with(|| url.clone());
+            Way::Loading
+        } else {
+            Way::Sent
+        };
+    }
+
+    /// A page begins in the window. When it is the one that the shell shows, its
+    /// token counts from here on, and not before: the page that leaves hears the
+    /// next page's address as it goes.
+    ///
+    /// A token is good for one load. The page that left can have put the next
+    /// page's address in the place of its own, and a step back then brings it to
+    /// life there. So when the window has moved by itself, as it does for Reload
+    /// and for Back, this gives the page that the shell shows, to be shown again
+    /// with another token.
+    fn arrives(&mut self) -> Option<String> {
+        let was = std::mem::take(&mut self.way);
+        if was == Way::Loading {
+            self.way = Way::There;
+        }
+        self.shown.clone().filter(|_| was == Way::There)
+    }
+
     /// Whether a command with TOKEN comes from the page that the shell shows now.
     fn shows(&self, token: Option<&str>) -> bool {
-        token.is_some() && token == self.token.as_deref()
+        self.way == Way::There && token.is_some() && token == self.token.as_deref()
     }
 
     /// Nothing, when COMMAND, which came with TOKEN, counts.
@@ -1047,7 +1105,19 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     let window = window
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
+    let handed = handle.clone();
     let window = window
+        // How far the window is, and whether it has moved by itself. Every load may
+        // go on: a link that opens in the browser is asked about here too.
+        .on_navigation(move |url| {
+            now(&handed).sets_out(url);
+            true
+        })
+        .on_page_load(|window, load| {
+            if load.event() == PageLoadEvent::Started {
+                show(window.app_handle(), Now::arrives);
+            }
+        })
         // A link in model output opens in the system's browser when it is the
         // web's or mail's (the app audit, finding 19); no window ever opens here.
         .on_new_window(|url, _| {
@@ -1237,9 +1307,9 @@ fn titlebar_inset(_window: &tauri::WebviewWindow) -> Option<f64> {
 ///
 /// All of it is done on the main thread, at once when the caller is on it. The
 /// window moves there. A move that another thread asked for would wait in line,
-/// and one that a menu choice made in the meantime would be undone by it. All of
-/// it is also done under the state's lock, so that the page before never has a
-/// moment with what the new one may ask for.
+/// and one that a menu choice made in the meantime would be undone by it. What it
+/// changes in the state, it changes under one lock, so that the page before never
+/// has a moment with what the new one may ask for.
 fn show<R: Runtime>(
     app: &AppHandle<R>,
     which: impl FnOnce(&mut Now) -> Option<String> + Send + 'static,
@@ -1252,8 +1322,10 @@ fn show<R: Runtime>(
         let mut now = now(&shell);
         let Some(page) = which(&mut now) else { return };
         let address = now.address(&page);
-        if let Some((base, window)) = aimed
-            && let Ok(url) = base.join(&address)
+        let home = now.home.clone();
+        drop(now);
+        if let Some((here, window)) = aimed
+            && let Ok(url) = home.unwrap_or(here).join(&address)
         {
             let _ = window.navigate(url);
         }
@@ -1891,6 +1963,98 @@ mod tests {
         address.rsplit_once("&token=").map(|(_, token)| token)
     }
 
+    /// The webview is about to load what is at ADDRESS.
+    fn sets_out(now: &mut Now, address: &str) {
+        let url = format!("tauri://localhost/{address}");
+        now.sets_out(&tauri::Url::parse(&url).expect("a URL"));
+    }
+
+    /// The window comes to ADDRESS, where the shell sent it.
+    fn arrive(now: &mut Now, address: &str) {
+        sets_out(now, address);
+        assert_eq!(now.arrives(), None, "{address}");
+    }
+
+    /// The page that leaves hears the next page's address as it goes (WebKit's
+    /// `pageswap`), and could use the token in it at once. It counts for nobody until
+    /// that page has begun.
+    #[test]
+    fn a_token_counts_once_its_page_has_begun() {
+        let mut now = Now::default();
+        let list = now.address("index.html?shell=sessions");
+        assert!(!now.shows(token(&list)), "it was only sent there");
+        sets_out(&mut now, &list);
+        assert!(!now.shows(token(&list)), "the page before still runs");
+        assert_eq!(now.arrives(), None);
+        assert!(now.shows(token(&list)));
+
+        let setup = now.address("index.html?shell=setup");
+        assert!(!now.shows(token(&setup)) && !now.shows(token(&list)));
+        // What the page before had begun to load comes first, and the webview reports
+        // it under the address that it was asked for since.
+        assert_eq!(now.arrives(), None);
+        assert!(!now.shows(token(&setup)), "another page has begun");
+        // That page moves the window, to an address of its own making.
+        let theirs = setup.replace("shell=setup", "drive=https%3A%2F%2Fdrive.example");
+        for elsewhere in [&list, &theirs, "", "index.html"] {
+            sets_out(&mut now, &setup);
+            sets_out(&mut now, elsewhere);
+            assert_eq!(now.arrives(), None);
+            assert!(!now.shows(token(&setup)), "at {elsewhere}");
+        }
+        arrive(&mut now, &setup);
+        assert!(now.shows(token(&setup)));
+    }
+
+    /// The page that left can have taken the next address for its own, and Back
+    /// brings it to life there. So a second load at an address counts for nothing,
+    /// and the page that the shell shows is shown again. The same is done for a
+    /// reload, and for a page that moved the window somewhere else.
+    #[test]
+    fn a_token_is_good_for_one_load() {
+        let mut now = Now::default();
+        let mut address = now.address("index.html?shell=setup");
+        arrive(&mut now, &address);
+        for moved_to in [None, Some("index.html?shell=sessions&token="), Some("")] {
+            let first = address.clone();
+            // A link inside the page is asked about like a load, and nothing begins.
+            sets_out(&mut now, &format!("{first}#here"));
+            assert!(now.shows(token(&first)), "it is on the same page");
+            sets_out(&mut now, moved_to.unwrap_or(&first));
+            let page = now.arrives().expect("a page to show again");
+            assert_eq!(page, "index.html?shell=setup");
+            assert!(!now.shows(token(&first)), "at {moved_to:?}");
+            address = now.address(&page);
+            assert_ne!(address, first);
+            arrive(&mut now, &address);
+            assert!(now.shows(token(&address)) && !now.shows(token(&first)));
+        }
+    }
+
+    /// The shell's pages are its own, also when a page has taken the window to
+    /// another site.
+    #[test]
+    fn a_page_is_shown_at_the_shells_own_address() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
+        let window = window.build().expect("a window");
+        {
+            let mut now = locked(&app.state::<Shell>().inner().now);
+            let first = now.address("index.html?shell=setup");
+            arrive(&mut now, &first);
+        }
+        let theirs = tauri::Url::parse("https://drive.example/index.html").expect("a URL");
+        window.navigate(theirs).expect("moved");
+        show(app.handle(), Now::open_sessions);
+        let shown = window.url().expect("an address").to_string();
+        let list = "tauri://localhost/index.html?shell=sessions&token=";
+        assert!(shown.starts_with(list), "{shown}");
+    }
+
     /// The shell answers the page that it shows now. Any page that it sent away
     /// before, a session's or one of its own, has an older token, also when the
     /// window is sent back to the same page.
@@ -1902,6 +2066,7 @@ mod tests {
         let start = now.begin(Some(setup()));
         let session = now.come_to(start, "index.html?drive=x".to_owned());
         let mut shown = vec![now.address(&session.expect("a page"))];
+        arrive(&mut now, &shown[0]);
         assert!(shown[0].starts_with("index.html?drive=x&token="));
         let moves: [fn(&mut Now) -> Option<String>; 6] = [
             Now::open_sessions,
@@ -1914,6 +2079,7 @@ mod tests {
         for go in moves {
             let page = go(&mut now).expect("a page");
             let address = now.address(&page);
+            arrive(&mut now, &address);
             assert!(now.shows(token(&address)), "{address}");
             assert!(!now.shows(None) && !now.shows(Some("")));
             for before in &shown {
@@ -1972,7 +2138,10 @@ mod tests {
         let answered = |token| answers("ask", token);
         let shown = |page| {
             let shell = app.state::<Shell>();
-            locked(&shell.inner().now).address(page)
+            let mut now = locked(&shell.inner().now);
+            let address = now.address(page);
+            arrive(&mut now, &address);
+            address
         };
         assert!(!answered(None));
         let old = shown("index.html?shell=old");
