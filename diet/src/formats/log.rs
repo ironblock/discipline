@@ -274,8 +274,8 @@
 //! `to`: a reader rebuilds every later head with that name. Its `window` is
 //! the context window in force from there, in tokens, and `window_by` who said
 //! so: `reported`, the server for that model; `flag` or `regimen`, the
-//! session's own upper bound; `kept`, the server says none for it, so the
-//! number before it stands. A `fork` of a meditation's interview carries
+//! session's own upper bound; `kept`, the server says none for it, so the one
+//! that the conversation was last read in stands. A `fork` of a meditation's interview carries
 //! `model` when it asks a model that the session changed from: one whose
 //! window still holds the conversation where the present one's does not. Such
 //! a fork, cut on `arrival`, may follow the turn's first `request` where that

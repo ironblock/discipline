@@ -26,6 +26,14 @@
 //!   logs anything. `GET /memory` answers working memory as the session
 //!   holds it ([`Session::memory`]): the live entries, or every one with
 //!   `?all`, in the object's own dump shape.
+//! * `GET /models` answers the models that the session's server lists, each
+//!   with its context window when the server gives one (#1182): the line that
+//!   `diet-drive models` prints, asked with the session's own key, headers,
+//!   proxy and certificates, and holding none of them. It logs nothing.
+//!   `{"kind": "change-model", "model": <name>}` asks another of them from the
+//!   next request on. Any session but one on the operator's own server keeps the
+//!   model that it started with: there the route is `404`, and the command is
+//!   refused in a sentence.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
 //!   with its tag, and the session has logged it (D8). A malformed command
 //!   is `400`, logging nothing; one carrying keys its kind does not take
@@ -201,6 +209,9 @@ pub struct Config {
     /// route answers is a file under it. The page then drives the session
     /// same-origin, with no proxy. `None` serves no page.
     pub ui: Option<std::path::PathBuf>,
+    /// The operator's own server, whose models they may change between
+    /// (#1182). `None` for a session that keeps the model it started with.
+    pub own_server: Option<super::own_server::Own>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -280,6 +291,7 @@ impl Default for Config {
             credential: None,
             attaching: Attaching::default(),
             ui: None,
+            own_server: None,
         }
     }
 }
@@ -461,7 +473,7 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 10] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 11] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
@@ -473,6 +485,7 @@ fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>)
         ("POST", "/approve", Serving::<S>::approve),
         ("POST", "/files", Serving::<S>::upload),
         ("GET", "/files/", Serving::<S>::file),
+        ("GET", "/models", Serving::<S>::models),
     ]
 }
 
@@ -942,6 +955,42 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// `GET /models`: the models that the session's server lists, or why it
+    /// lists none ([`super::own_server::Own::listing`]); `404` for a session
+    /// that keeps the model it started with.
+    fn models(&self, stream: &mut TcpStream, _request: &Request) {
+        match &self.config.own_server {
+            Some(own) => respond_bytes(stream, "application/json", own.listing().as_bytes()),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// The operator's change of model (#1182), answered `409` with a sentence
+    /// beside the tag where the model itself is why it is refused.
+    fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let changed = match &self.config.own_server {
+            Some(own) => {
+                self.session
+                    .change_model(model, || own.window(model), |window| own.due(window))
+            }
+            None => Err(self.session.refuse_another_model()),
+        };
+        changed.map_err(|rejection| {
+            let why = match rejection {
+                Rejected::Refused(Refusal::ModelFixed) => Some(
+                    "This session keeps the model that it started with. Only a session on the \
+                     substrate `own-server`, a server that nobody registered, can change it."
+                        .to_owned(),
+                ),
+                Rejected::Refused(Refusal::NoSuchModel) => Some(format!(
+                    "The server lists no model named {model}, so the model was not changed."
+                )),
+                _ => None,
+            };
+            (rejection, why)
+        })
+    }
+
     /// A post's JSON object, or `None` once its refusal is answered: `415`
     /// naming the content type for a body that is not `application/json`,
     /// `400` for a length that is not one or a body that is not one object,
@@ -1180,6 +1229,14 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
+            Command::ChangeModel(model) => match self.model_changed(&model) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err((rejection, why)) => {
+                    let (status, mut body) = rejected(rejection);
+                    body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                    (status, body)
+                }
+            },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -1325,6 +1382,8 @@ enum Command {
     Steer(String, Vec<String>),
     /// Take back what was said at the `steer` line with this seq.
     TakeBack(u64),
+    /// Ask this model of the server's from the next request on (#1182).
+    ChangeModel(String),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1439,6 +1498,12 @@ impl Command {
             }
             CommandKind::TakeBack => match object.get("steer") {
                 Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::TakeBack),
+                _ => None,
+            },
+            CommandKind::ChangeModel => match object.get("model") {
+                Some(Value::String(model)) if !model.trim().is_empty() => {
+                    Some(Self::ChangeModel(model.clone()))
+                }
                 _ => None,
             },
             CommandKind::Cancel => match object.get("turn") {
@@ -1729,6 +1794,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // back.
         CommandKind::Steer => &["kind", "text", "files"],
         CommandKind::TakeBack => &["kind", "steer"],
+        // Nor does a change of model: the next ask ends it.
+        CommandKind::ChangeModel => &["kind", "model"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -2545,6 +2612,28 @@ mod tests {
             r#"{"kind":"take-back"}"#,
             r#"{"kind":"take-back","steer":-1}"#,
             r#"{"kind":"take-back","steer":6,"text":"x"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// A `change-model` takes the model's name, which is not blank, and
+    /// nothing else (#1182).
+    #[test]
+    fn a_change_of_model_reads_a_name_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"change-model","model":"my-model"}"#),
+            Some(Command::ChangeModel(model)) if model == "my-model"
+        ));
+        for refused in [
+            r#"{"kind":"change-model"}"#,
+            r#"{"kind":"change-model","model":" "}"#,
+            r#"{"kind":"change-model","model":7}"#,
+            r#"{"kind":"change-model","model":"my-model","text":"x"}"#,
         ] {
             assert!(read(refused).is_none(), "{refused}");
         }
@@ -3667,6 +3756,115 @@ mod tests {
                 matches!(&logged.event, Event::Answered { text, .. } if text == "With pnpm.")
             })
         });
+    }
+
+    /// A session that is not on the operator's own server has no list of
+    /// models, and a change of model is refused in a sentence and logged
+    /// (#1182).
+    #[test]
+    fn a_session_on_any_other_server_keeps_its_model_and_says_so() {
+        let (session, server) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&server, "/models").0, 404);
+        let refused = post(
+            &server,
+            r#"{"kind":"change-model","model":"another-model"}"#,
+            "",
+        );
+        assert_eq!(status(&refused), 409, "{refused}");
+        let said: serde_json::Value = serde_json::from_str(body(&refused)).expect("an object");
+        assert_eq!(said["refused"], "model-fixed", "{said}");
+        let why = said["why"].as_str().expect("a sentence");
+        assert!(
+            why.starts_with("This session keeps the model that it started with. "),
+            "{why}"
+        );
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Refused {
+                command: CommandKind::ChangeModel,
+                because: Refusal::ModelFixed,
+                ..
+            })
+        ));
+    }
+
+    /// A session on a server that nobody registered answers with what that
+    /// server lists, and changes to a model of the list. A name that is not in
+    /// it is refused in a sentence that repeats the name. A server that lists
+    /// nothing is not asked twice whether it has the model.
+    #[test]
+    fn a_session_on_an_own_server_lists_its_models_and_changes_to_one() {
+        use crate::client::stub::{Act, Stub};
+        let listed = || {
+            Act::Answer(
+                r#"{"data":[{"id":"a-model"},{"id":"small-model","max_model_len":16384}]}"#
+                    .to_owned(),
+            )
+        };
+        let stub = Stub::serving(vec![
+            listed(),
+            listed(),
+            listed(),
+            Act::Status(404, "nf".to_owned()),
+        ])
+        .expect("loopback");
+        let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
+        let own = super::super::own_server::Own {
+            transport: crate::client::stream::HttpStream::new(endpoint),
+            declared: None,
+            regimen: crate::formats::regimen::Regimen::default(),
+        };
+        let config = Config {
+            own_server: Some(own),
+            ..quick()
+        };
+        let (session, server) = serve(Canned::new([]), config);
+        assert_eq!(
+            get_json(&server, "/models"),
+            (
+                200,
+                serde_json::json!({"ok": true, "models": [
+                    {"id": "a-model", "context": null},
+                    {"id": "small-model", "context": 16384},
+                ]})
+            )
+        );
+        let change = |model: &str| {
+            let command = format!(r#"{{"kind":"change-model","model":"{model}"}}"#);
+            let reply = post(&server, &command, "");
+            (status(&reply), body(&reply).to_owned())
+        };
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("no-model"),
+            (
+                409,
+                r#"{"refused":"no-such-model","why":"The server lists no model named no-model, so the model was not changed."}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(change("unlisted-model"), (200, "{}".to_owned()));
+        let changed: Vec<(String, u64, &str)> = session
+            .events_from(0)
+            .into_iter()
+            .filter_map(|logged| match logged.event {
+                Event::ModelChanged {
+                    to,
+                    window,
+                    window_by,
+                    ..
+                } => Some((to, window, window_by)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                ("small-model".to_owned(), 16_384, "reported"),
+                // Nothing was read in the window of the one before it.
+                ("unlisted-model".to_owned(), 128_000, "kept"),
+            ]
+        );
     }
 
     #[test]

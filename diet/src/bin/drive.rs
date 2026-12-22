@@ -1309,10 +1309,11 @@ fn serve(args: &[String]) -> ExitCode {
     let declared = read_at_start
         .as_ref()
         .and_then(|read| read.context_window.as_ref());
+    let declared_window = declared
+        .map(|(tokens, by, _)| (*tokens, *by))
+        .or_else(|| context_window.map(|tokens| (tokens, "flag")));
     let (window, in_force_word) = diet::drive::served::in_force(
-        declared
-            .map(|(tokens, by, _)| (*tokens, *by))
-            .or_else(|| context_window.map(|tokens| (tokens, "flag"))),
+        declared_window,
         confirmed.as_ref().and_then(|confirmed| confirmed.window),
     );
     // The operator's own server, silent on its window: one is assumed, and
@@ -1406,6 +1407,18 @@ fn serve(args: &[String]) -> ExitCode {
                 .is_ok_and(|identity| !diet::drive::served::takes_images(&identity))
         })
         .map(str::to_owned);
+    // The models of a server that nobody registered are asked for with what
+    // the session's own requests carry (#1182).
+    let own = regimen_file
+        .as_deref()
+        .filter(|_| unregistered)
+        .and_then(|path| own_server::read_regimen(path).ok())
+        .and_then(|text| regimen::parse(&text).ok())
+        .map(|regimen| own_server::Own {
+            transport: transport.clone(),
+            declared: declared_window,
+            regimen,
+        });
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1471,6 +1484,7 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         credential,
         ui,
+        own_server: own,
         ..Config::default()
     };
     let running = match started(

@@ -1901,6 +1901,12 @@ impl<'a> Walk<'a> {
         }
         if let Some(model) = model {
             self.asked_elsewhere.insert(seq, model.clone());
+            self.name(
+                seq,
+                "fork",
+                format!("it asked `{model}`, not the session's model, and a fork's row names none"),
+                None,
+            );
         }
         let turned = self
             .events
