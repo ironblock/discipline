@@ -4,6 +4,9 @@ import type { Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
+import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
+import sideCall from '../../../diet/formats/log/fixtures/valid/a-v49-an-operator-fork-naming-its-imperative.jsonl?raw';
+import messages from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import served from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { nativeShell } from '../drive/shell.ts';
 import type { KeptSession, Shell } from '../drive/shell.ts';
@@ -105,4 +108,18 @@ test('a past session opens as a replay, with no drive and no box to ask in', asy
   expect(document.querySelector('.ex-header__state')?.textContent).toBe('ended');
   await userEvent.click(document.querySelector('.ex-old__bar button')!);
   expect(asked).toEqual(['back']);
+});
+
+/** The page of an old session, which the shell opened from the list. */
+const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000 } as const;
+
+test.each([
+  ['a command in the background', background, 13, '.ex-background', ['background bg_0123abcd · the session stopped', 'background bg_4567cdef · the session stopped']],
+  ['a side call', sideCall, 11, '.ex-branch__outcome', ['the session stopped']],
+  ['a message that was held', messages, 7, '.ex-waiting-said', ['never sent']],
+] as const)('%s that a stopped session left open is drawn as over', async (_what, log, lines, where, says) => {
+  const stopped = `${log.split('\n').slice(0, lines).join('\n')}\n`;
+  await mount(OLD, { oldLog: async () => new TextEncoder().encode(stopped).buffer });
+  await expect.poll(() => [...document.querySelectorAll(where)].map((el) => el.textContent)).toEqual(says);
+  expect(document.querySelector('.ex-block--live, .ex-caret, .ex-elapsed, .ex-header__slot[data-busy]')).toBeNull();
 });

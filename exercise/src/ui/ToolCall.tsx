@@ -239,7 +239,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {/* A call run in the background (#614): its job, and how the job ended once it has. */}
       {node.background ? (
         <p className="ex-background" data-status={node.background.status} title="run in the background: the turn went on while it ran">
-          {[`background ${node.background.job}`, ...(node.background.status !== undefined ? [node.background.status] : ['running']), ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : [])].join(' · ')}
+          {[`background ${node.background.job}`, node.background.status !== undefined ? callOutcomeOf(node.background.status).label : 'running', ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : [])].join(' · ')}
         </p>
       ) : null}
       {node.capture ? (
