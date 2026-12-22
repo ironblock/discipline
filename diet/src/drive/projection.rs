@@ -1728,18 +1728,23 @@ impl<'a> Walk<'a> {
             // The operator's change of model (#1182): every later head names
             // it. No row; the first request that asks the new model has a
             // `prefix.changed` row that names both.
-            Line::ModelChanged { from, to, .. } => {
+            Line::ModelChanged {
+                from, to, window, ..
+            } => {
                 self.model.clone_from(to);
-                self.name(
-                    line.seq,
-                    log::Kind::ModelChanged.tag(),
+                let why = if from == to {
+                    format!(
+                        "the record has no row for a context window that was read again: `{to}` is \
+                         asked in {window} tokens from here on"
+                    )
+                } else {
                     format!(
                         "the record has no row for a change of model: from here on `{to}` is asked \
                          and not `{from}`, and a request's row names the substrate, whose \
                          `model_id` names every model that the session asked"
-                    ),
-                    None,
-                );
+                    )
+                };
+                self.name(line.seq, log::Kind::ModelChanged.tag(), why, None);
             }
             // A tool call (v3, #302): its row carries how it ran under the
             // log's own words, so the record says what confined it.

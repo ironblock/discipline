@@ -11,6 +11,7 @@
 //! that it started with, so the operator may change it ([`Own`], #1182).
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -21,8 +22,6 @@ use crate::client::transport::{Endpoint, TransportFailure, printable};
 use crate::drive::session::Refusal;
 use crate::formats::log;
 use crate::formats::record::{Regime, Weights};
-use crate::formats::regimen::Regimen;
-use crate::meditation::policy::Served;
 
 /// What stands where a regimen's path does when `serve` runs under the one
 /// built into this binary, and what its refusals call it.
@@ -156,47 +155,65 @@ pub fn models_asked(lines: &[log::Line]) -> String {
 #[derive(Debug, Clone)]
 pub struct Own {
     /// The session's own transport: its key, headers, proxy and certificates.
-    pub transport: HttpStream,
+    transport: HttpStream,
     /// The context window that the operator declared, and by what: no model is
     /// asked in a larger one.
-    pub declared: Option<(u64, &'static str)>,
-    /// The regimen that the session runs under: a window decides when some of
-    /// its rebuilds are due.
-    pub regimen: Regimen,
+    declared: Option<(u64, &'static str)>,
+    /// The models of the server's last list that held any.
+    known: Arc<Mutex<Vec<Model>>>,
 }
 
 impl Own {
+    /// What a session asks its server about its models through: the session's
+    /// own `transport`, and the context window that the operator `declared`.
+    #[must_use]
+    pub fn new(transport: HttpStream, declared: Option<(u64, &'static str)>) -> Self {
+        Self {
+            transport,
+            declared,
+            known: Arc::default(),
+        }
+    }
+
     /// The models that the server lists, as `diet-drive models` prints them.
     #[must_use]
     pub fn listing(&self) -> String {
-        listing(models(&self.transport)).0
+        listing(self.models()).0
+    }
+
+    /// The models that the server lists, kept for when it lists none.
+    fn models(&self) -> Result<Vec<Model>, (NoList, String)> {
+        let listed = models(&self.transport);
+        if let Ok(models) = &listed
+            && !models.is_empty()
+        {
+            let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+            known.clone_from(models);
+        }
+        listed
     }
 
     /// The context window to ask `model` in, in tokens, and who gives it: the
     /// server's for it (`reported`), held to the operator's own bound. `None`
-    /// when the server gives none, or lists nothing: a server that answers chat
-    /// requests need not list its models, so the operator's word for the name is
-    /// taken.
+    /// when the server gives none. Its last list stands where it answers with
+    /// none now: a request that failed once does not change what it holds. Where
+    /// it never listed any, the operator's word for the name is taken: a server
+    /// that answers chat requests need not list its models.
     ///
     /// # Errors
     ///
     /// [`Refusal::NoSuchModel`] when it lists models, and none of that name.
     pub fn window(&self, model: &str) -> Result<Option<(u64, &'static str)>, Refusal> {
-        let listed = models(&self.transport).unwrap_or_default();
+        let _ = self.models();
+        let listed = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if listed.is_empty() {
             return Ok(None);
         }
-        let named = listed.into_iter().find(|listed| listed.id == model);
+        let named = listed.iter().find(|listed| listed.id == model);
         let Some(tokens) = named.ok_or(Refusal::NoSuchModel)?.context else {
             return Ok(None);
         };
         Ok(super::served::in_force(self.declared, Some((tokens, "reported"))).0)
-    }
-
-    /// When a rebuild of the context is due in a window of `window` tokens.
-    #[must_use]
-    pub fn due(&self, window: u64) -> Option<Served> {
-        Served::from_regimen(&self.regimen, Some(window)).ok()
     }
 }
 
@@ -535,26 +552,19 @@ mod tests {
 
     /// The window for a model that the operator picks (#1182): the one that the
     /// server reports, held to the operator's own bound. None where the list
-    /// gives none, or where there is no list. A name that the list does not hold
-    /// is refused.
+    /// gives none, or where there never was a list. A name that the list does
+    /// not hold is refused.
     #[test]
     fn a_picked_model_has_the_window_its_server_reports_and_no_more_than_the_operators() {
         const LIST: &str = "{\"data\":[{\"id\":\"large\",\"max_model_len\":65536},\
                             {\"id\":\"small\",\"max_model_len\":16384},{\"id\":\"silent\"}]}";
-        let own = |act: Act, declared| {
-            let stub = Stub::serving(vec![act]).expect("loopback");
-            let transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"));
-            let half = "meditation_at_context_fraction = 0.5\n";
-            let regimen = regimen::parse(half).expect("a regimen");
-            let own = Own {
-                transport,
-                declared,
-                regimen,
-            };
-            (own, stub)
+        let own = |acts: Vec<Act>, declared| {
+            let stub = Stub::serving(acts).expect("loopback");
+            let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
+            (Own::new(HttpStream::new(endpoint), declared), stub)
         };
         let said = |act: Act, declared, model: &str| {
-            let (own, _stub) = own(act, declared);
+            let (own, _stub) = own(vec![act], declared);
             own.window(model)
         };
         let listed = |declared, model| said(Act::Answer(LIST.to_owned()), declared, model);
@@ -564,15 +574,27 @@ mod tests {
         assert_eq!(listed(bound, "small"), Ok(Some((16_384, "reported"))));
         assert_eq!(listed(bound, "silent"), Ok(None));
         assert_eq!(listed(bound, "larg"), Err(Refusal::NoSuchModel));
-        // When a rebuild is due is the regimen's word, read for the window.
-        let due = own(Act::Hangup, bound).0.due(32_768).expect("it reads");
-        assert_eq!(due.at_trunk_tokens, Some(16_384));
         for lists_nothing in [
             Act::Status(404, "nf".to_owned()),
+            Act::Status(429, "slow down".to_owned()),
             Act::Answer("{\"data\":[]}".to_owned()),
             Act::Hangup,
         ] {
             assert_eq!(said(lists_nothing.clone(), bound, "any"), Ok(None));
+            // The list that was good last stands in for the one that failed,
+            // and gives way to the next good one.
+            let small = "{\"data\":[{\"id\":\"small\",\"max_model_len\":8192}]}";
+            let acts = [
+                Act::Answer(LIST.to_owned()),
+                lists_nothing.clone(),
+                lists_nothing,
+                Act::Answer(small.to_owned()),
+            ];
+            let (own, _stub) = own(acts.to_vec(), None);
+            assert!(own.listing().contains("\"small\""));
+            assert_eq!(own.window("small"), Ok(Some((16_384, "reported"))));
+            assert_eq!(own.window("larg"), Err(Refusal::NoSuchModel));
+            assert_eq!(own.window("small"), Ok(Some((8_192, "reported"))));
         }
     }
 

@@ -275,7 +275,8 @@
 //! the context window in force from there, in tokens, and `window_by` who said
 //! so: `reported`, the server for that model; `flag` or `regimen`, the
 //! session's own upper bound; `kept`, the server says none for it, so the one
-//! that the conversation was last read in stands. A `fork` of a meditation's interview carries
+//! that the conversation was last read in stands. Where `from` is `to`, the
+//! operator picked the same model again, and its window is another now. A `fork` of a meditation's interview carries
 //! `model` when it asks a model that the session changed from: one whose
 //! window still holds the conversation where the present one's does not. Such
 //! a fork, cut on `arrival`, may follow the turn's first `request` where that
@@ -2545,7 +2546,8 @@ pub enum Event {
         steer: u64,
     },
     /// The operator changed the model (v54, #1182): between turns, on a
-    /// server that nobody registered.
+    /// server that nobody registered. Or they picked the same one again, and
+    /// its context window is another now.
     ModelChanged {
         /// The model asked before this line.
         from: String,
@@ -4625,7 +4627,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                         "a change of model while a turn runs, or while a message waits".to_owned(),
                     ));
                 }
-                if models.last() != Some(&from.as_str()) || from == to {
+                if models.last() != Some(&from.as_str()) {
                     return Err(at(
                         index,
                         format!(

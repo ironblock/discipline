@@ -1167,7 +1167,8 @@ pub enum Event {
         steer: u64,
     },
     /// The operator changed the model (#1182): every later request asks `to`,
-    /// where the ones before it asked `from`.
+    /// where the ones before it asked `from`. The two are one where they picked
+    /// the model in use again, and its window is another now.
     ModelChanged {
         /// The model asked so far.
         from: String,
@@ -4697,10 +4698,10 @@ impl<S: Streaming + 'static> Session<S> {
     /// be made: the context window for it, in tokens, and who gives that
     /// (`reported`, or the operator's own bound, `flag` or `regimen`). `None`
     /// keeps the window that the conversation was last read in, so changes with
-    /// no message between them are one. `due` is when a rebuild is due in the
-    /// window, read again. A context too long for the window is rebuilt before
-    /// the next request, as any is. The model that the session asks already is
-    /// taken, and nothing is logged.
+    /// no message between them are one. A context too long for the window is
+    /// rebuilt before the next request, as any is. The model that the session
+    /// asks already is taken too: its window is read again, and nothing is
+    /// logged where that is the one in force.
     ///
     /// # Errors
     ///
@@ -4711,13 +4712,8 @@ impl<S: Streaming + 'static> Session<S> {
         &self,
         model: &str,
         reported: impl FnOnce() -> Result<Option<(u64, &'static str)>, Refusal>,
-        due: impl FnOnce(u64) -> Option<crate::meditation::policy::Served>,
     ) -> Result<(), Rejected> {
-        let state = self.between_turns()?;
-        if self.shared.template.model == model {
-            return Ok(());
-        }
-        drop(state);
+        drop(self.between_turns()?);
         let reported = reported();
         // Whatever began while the server was asked goes first.
         let mut state = self.between_turns()?;
@@ -4727,7 +4723,8 @@ impl<S: Streaming + 'static> Session<S> {
         };
         let mut shape = self.shared.template.clone();
         let from = std::mem::replace(&mut shape.model, model.to_owned());
-        if from == model {
+        let in_force = shape.limits.context_window;
+        if from == model && reported.is_none_or(|(window, _)| Some(window) == in_force) {
             return Ok(());
         }
         let (window, window_by) = reported.unwrap_or_else(|| {
@@ -4741,9 +4738,6 @@ impl<S: Streaming + 'static> Session<S> {
         });
         shape.limits.context_window = Some(window);
         state.estimate_pad = super::own_server::estimate_pad(window);
-        if let Some((interview, due)) = state.interview.as_mut().zip(due(window)) {
-            interview.meditations = due;
-        }
         state.admit_within_the_gap();
         state.push(Event::ModelChanged {
             from,
@@ -39184,8 +39178,7 @@ pub(in crate::drive) mod tests {
         model: &str,
         window: Option<u64>,
     ) -> Result<(), Rejected> {
-        let reported = || Ok(window.map(|window| (window, "reported")));
-        session.change_model(model, reported, |_| None)
+        session.change_model(model, || Ok(window.map(|window| (window, "reported"))))
     }
 
     /// Each change of model `log` holds: from, to, the window and who said it.
@@ -39222,7 +39215,8 @@ pub(in crate::drive) mod tests {
     /// The next message goes to the model that was picked, with the whole
     /// conversation. The log names both models and the window, every head
     /// after it rebuilds, and the request is sized for the new window: a small
-    /// one is padded by an eighth.
+    /// one is padded by an eighth. The model in use can be picked again: its
+    /// window is read again, and only another one is logged.
     #[test]
     fn the_next_request_asks_the_model_the_operator_changed_to() {
         let session = Session::open(
@@ -39247,13 +39241,23 @@ pub(in crate::drive) mod tests {
         assert_eq!(said, [HEAD, "first", "one", "second"]);
         // A model whose server gives no window keeps the number in force.
         assert_eq!(change(&session, "another-model", None), Ok(()));
+        for (window, logged) in [
+            (None, 2),
+            (Some(16_384), 2),
+            (Some(32_768), 3),
+            (Some(32_768), 3),
+        ] {
+            assert_eq!(change(&session, "another-model", window), Ok(()));
+            assert_eq!(changes(&session.events_from(0)).len(), logged);
+        }
         let log = session.events_from(0);
-        let named = |from: &str, to: &str, by| (from.to_owned(), to.to_owned(), 16_384, by);
+        let named = |from: &str, to: &str, window, by| (from.to_owned(), to.to_owned(), window, by);
         assert_eq!(
             changes(&log),
             [
-                named("a-model", "small-model", "reported"),
-                named("small-model", "another-model", "kept"),
+                named("a-model", "small-model", 16_384, "reported"),
+                named("small-model", "another-model", 16_384, "kept"),
+                named("another-model", "another-model", 32_768, "reported"),
             ]
         );
         session.ask("third", None).expect("accepted");
@@ -39264,6 +39268,8 @@ pub(in crate::drive) mod tests {
             asked_models(&session),
             ["a-model", "small-model", "another-model"]
         );
+        let last = session.shared.transport.sent().pop().expect("a request");
+        assert_eq!(last.limits.context_window, Some(32_768));
         reads_whole(&session);
         let log = session.events_from(0);
         every_head_rebuilds(&log);
@@ -39362,9 +39368,7 @@ pub(in crate::drive) mod tests {
             ]),
             template(),
         );
-        let unasked =
-            |model: &str| session.change_model(model, || panic!("the server was asked"), |_| None);
-        assert_eq!(unasked("a-model"), Ok(()));
+        let unasked = |model: &str| session.change_model(model, || panic!("the server was asked"));
         session.ask("first", None).expect("accepted");
         assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
         assert_eq!(
@@ -39389,7 +39393,7 @@ pub(in crate::drive) mod tests {
         );
         session.shared.lock().steers.clear();
         assert_eq!(
-            session.change_model("no-model", || Err(Refusal::NoSuchModel), |_| None),
+            session.change_model("no-model", || Err(Refusal::NoSuchModel)),
             Err(Rejected::Refused(Refusal::NoSuchModel))
         );
         assert_eq!(
@@ -39442,7 +39446,7 @@ pub(in crate::drive) mod tests {
             session.ask("first", None).expect("accepted");
             Ok(None)
         };
-        let changed = session.change_model("another-model", meanwhile, |_| None);
+        let changed = session.change_model("another-model", meanwhile);
         assert_eq!(changed, Err(Rejected::Refused(Refusal::InFlight)));
         gate.open();
         wait_until(&session, "turn one", settled);
@@ -39723,8 +39727,7 @@ pub(in crate::drive) mod tests {
     }
 
     /// A change cancels the warm request that a rebuild sends ahead, as an
-    /// ask does, and the rebuild stands. When the next rebuild is due is read
-    /// again for the new window.
+    /// ask does, and the rebuild stands.
     #[test]
     fn a_change_of_model_cancels_the_warm() {
         let gate = Gate::new();
@@ -39734,17 +39737,7 @@ pub(in crate::drive) mod tests {
         );
         session.declare_meditation(None).expect("admitted");
         assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
-        let half = |window: u64| crate::meditation::policy::Served {
-            at_trunk_tokens: Some(window / 2),
-            ..crate::meditation::policy::Served::default()
-        };
-        let reported = || Ok(Some((32_768, "reported")));
-        let changed = session.change_model("another-model", reported, |window| Some(half(window)));
-        assert_eq!(changed, Ok(()));
-        let state = session.shared.lock();
-        let read = state.interview.as_ref().map(|asks| asks.meditations);
-        assert_eq!(read, Some(half(32_768)));
-        drop(state);
+        assert_eq!(change(&session, "another-model", Some(32_768)), Ok(()));
         let log = session.events_from(0);
         assert!(
             matches!(

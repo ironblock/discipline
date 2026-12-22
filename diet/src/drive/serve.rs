@@ -1019,10 +1019,7 @@ impl<S: Streaming + 'static> Serving<S> {
     /// beside the tag where the model itself is why it is refused.
     fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
         let changed = match &self.config.own_server {
-            Some(own) => {
-                self.session
-                    .change_model(model, || own.window(model), |window| own.due(window))
-            }
+            Some(own) => self.session.change_model(model, || own.window(model)),
             None => Err(self.session.refuse_another_model()),
         };
         changed.map_err(|rejection| {
@@ -3858,8 +3855,8 @@ mod tests {
 
     /// A session on a server that nobody registered answers with what that
     /// server lists, and changes to a model of the list. A name that is not in
-    /// it is refused in a sentence that repeats the name. A server that lists
-    /// nothing is not asked twice whether it has the model.
+    /// it is refused in a sentence that repeats the name. A list that fails
+    /// leaves the last one standing, and the window that it gave.
     #[test]
     fn a_session_on_an_own_server_lists_its_models_and_changes_to_one() {
         use crate::client::stub::{Act, Stub};
@@ -3873,15 +3870,13 @@ mod tests {
             listed(),
             listed(),
             listed(),
-            Act::Status(404, "nf".to_owned()),
+            Act::Status(503, "busy".to_owned()),
+            Act::Hangup,
         ])
         .expect("loopback");
         let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
-        let own = super::super::own_server::Own {
-            transport: crate::client::stream::HttpStream::new(endpoint),
-            declared: None,
-            regimen: crate::formats::regimen::Regimen::default(),
-        };
+        let transport = crate::client::stream::HttpStream::new(endpoint);
+        let own = super::super::own_server::Own::new(transport, None);
         let config = Config {
             own_server: Some(own),
             ..quick()
@@ -3911,7 +3906,8 @@ mod tests {
                     .to_owned()
             )
         );
-        assert_eq!(change("unlisted-model"), (200, "{}".to_owned()));
+        assert_eq!(change("a-model"), (200, "{}".to_owned()));
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
         let changed: Vec<(String, u64, &str)> = session
             .events_from(0)
             .into_iter()
@@ -3930,7 +3926,8 @@ mod tests {
             [
                 ("small-model".to_owned(), 16_384, "reported"),
                 // Nothing was read in the window of the one before it.
-                ("unlisted-model".to_owned(), 128_000, "kept"),
+                ("a-model".to_owned(), 128_000, "kept"),
+                ("small-model".to_owned(), 16_384, "reported"),
             ]
         );
     }
