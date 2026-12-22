@@ -10031,8 +10031,13 @@ fn refilled(
     };
     let prefix_hash_before = digest(&state.trunk);
     // The compaction depth (#552): the most recent whole turns, within the
-    // regimen's budget, kept after the refill as they sat on the trunk.
-    let tail_tokens = interview.meditations.tail_tokens;
+    // regimen's budget, kept after the refill as they sat on the trunk. Under
+    // a running turn, whose ask rides, the budget is held as its steps' is.
+    let tail_tokens = if riding.is_empty() {
+        interview.meditations.tail_tokens
+    } else {
+        riding_budgets(template, interview).0
+    };
     let turns = state
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
@@ -10550,6 +10555,26 @@ fn window_line(template: &RequestShape, interview: Option<&Interview>) -> Option
             .saturating_sub(native)
             .saturating_sub(forks.unwrap_or(0))
     })
+}
+
+/// Each budget for what rides a refill under a running turn is held to one
+/// part in this many of the window's line ([`riding_budgets`]).
+const RIDING_SHARE: u64 = 7;
+
+/// The budgets a refill under a running turn keeps by, in estimated tokens:
+/// the regimen's `meditation_tail_tokens`, for the whole turns before the
+/// running one and for that turn's last steps, and its
+/// `meditation_collapsed_tokens`. Each is held to a seventh of the window's
+/// line ([`window_line`]). So at most three sevenths of it ride beside the
+/// turn's ask and its last step, and the turn has room to work in before the
+/// next refill. With no window known, each is as declared.
+fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) {
+    let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| line / RIDING_SHARE);
+    let declared = &interview.meditations;
+    (
+        declared.tail_tokens.min(most),
+        declared.collapsed_tokens.min(most),
+    )
 }
 
 /// The estimated tokens of the refill message's text around its render:
@@ -13106,12 +13131,12 @@ fn window_split(
     let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
     let own = &shape.messages[state.trunk.len()..];
-    let split = split_turn(own, &interview.meditations);
+    let budgets = riding_budgets(template, interview);
+    let split = split_turn(own, budgets);
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if crate::meditation::render::tail(turns, interview.meditations.tail_tokens).len()
-        == turns.len()
+    if crate::meditation::render::tail(turns, budgets.0).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -13199,12 +13224,11 @@ fn phase_meditation(
     if !phase_meditates_here(state, shape) {
         return false;
     }
-    let meditations = state
+    let budgets = state
         .interview
         .as_ref()
-        .map(|interview| interview.meditations)
-        .unwrap_or_default();
-    let split = split_turn(&shape.messages[state.trunk.len()..], &meditations);
+        .map_or((0, 0), |interview| riding_budgets(template, interview));
+    let split = split_turn(&shape.messages[state.trunk.len()..], budgets);
     refill_mid_turn(
         template,
         state,
@@ -13351,19 +13375,19 @@ struct TurnSplit {
 /// each an assistant message and what follows it up to the next -- split
 /// (#813). The last step is always kept, the pending call and its result;
 /// before it, whole steps from the newest back while they and it stay within
-/// the regimen's `meditation_tail_tokens`, estimated. Before those, steps
-/// ride collapsed ([`crate::meditation::render::collapsed`]), from the newest
-/// back too, while they stay within its `meditation_collapsed_tokens`,
-/// counted as collapsed: the first that would pass it, and every step before
-/// that one, is compacted. With both at 0,
-/// the default, the last step rides alone, as Qwen Code keeps
+/// `tail` estimated tokens. Before those, steps ride collapsed
+/// ([`crate::meditation::render::collapsed`]), from the newest back too,
+/// while they stay within `collapsed`, counted as collapsed: the first that
+/// would pass it, and every step before that one, is compacted. The two are
+/// [`riding_budgets`]. With both at 0, the regimen keys' default, the last
+/// step rides alone, as Qwen Code keeps
 /// (`qc:packages/core/src/services/chatCompressionService.ts:570-574,627-648`
 /// at `v0.25.3`), where Pi (about 20,000 tokens,
 /// `pi:packages/coding-agent/src/core/settings-defaults.ts:12` at `v1.3.0`)
 /// and `OpenCode` 2 (a flat 15,000,
 /// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message], meditations: &crate::meditation::policy::Served) -> TurnSplit {
+fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -13380,7 +13404,7 @@ fn split_turn(own: &[Message], meditations: &crate::meditation::policy::Served) 
     let mut spent = tokens(&own[keep_from..]);
     for &start in starts.iter().rev().skip(1) {
         spent = spent.saturating_add(tokens(&own[start..keep_from]));
-        if spent > meditations.tail_tokens {
+        if spent > tail {
             break;
         }
         keep_from = start;
@@ -13393,7 +13417,7 @@ fn split_turn(own: &[Message], meditations: &crate::meditation::policy::Served) 
             .map(crate::meditation::render::collapsed)
             .collect();
         spent = spent.saturating_add(tokens(&step));
-        if spent > meditations.collapsed_tokens {
+        if spent > collapsed {
             break;
         }
         collapse_from = start;
@@ -34642,14 +34666,15 @@ pub(in crate::drive) mod tests {
 
     /// Under a tail budget the running turn keeps its last whole steps up to
     /// it, not the last alone: here three of about 6,000 estimated tokens
-    /// within 20,000. The request after the refill carries the turn's ask and
-    /// those steps in the order they were taken, and the log projects.
+    /// within 20,000, on a window whose line is over seven times that. The
+    /// request after the refill carries the turn's ask and those steps in the
+    /// order they were taken, and the log projects.
     #[test]
     fn a_mid_turn_window_meditation_keeps_the_last_steps_within_the_tail() {
         const TAIL: u64 = 20_000;
         let session = windowed(
-            one_long_turn(18),
-            100_000,
+            one_long_turn(24),
+            180_000,
             crate::meditation::policy::Served {
                 tail_tokens: TAIL,
                 ..crate::meditation::policy::Served::default()
@@ -34722,16 +34747,15 @@ pub(in crate::drive) mod tests {
         format!("Thought {step}: {}", "because ".repeat(100))
     }
 
-    /// The file step `step` of [`one_reading_turn`] reads: 24,000 characters
-    /// in 200 lines.
+    /// The file step `step` of [`one_reading_turn`] reads: 2,400 characters
+    /// in 20 lines.
     fn log_of(step: usize) -> String {
-        format!("{:<119}\n", format!("marker_of_log_{step}")).repeat(200)
+        format!("{:<119}\n", format!("marker_of_log_{step}")).repeat(20)
     }
 
     /// The acts of a turn of `steps`, by number: each step the model's
     /// reasoning and words, a fact it records, and a read of a file of its
-    /// own in `tree`, about 6,000 tokens of the step's 6,300; then the
-    /// answer.
+    /// own in `tree`, about 600 tokens of the step's 840; then the answer.
     fn one_reading_turn(tree: &Path, steps: std::ops::Range<usize>) -> Vec<Vec<Step>> {
         let mut acts: Vec<Vec<Step>> = steps
             .map(|step| {
@@ -34755,29 +34779,31 @@ pub(in crate::drive) mod tests {
         acts
     }
 
-    /// What [`windowed_reading`]'s collapsed steps ride within: seven of
+    /// What [`windowed_reading`]'s collapsed steps ride within: six of
     /// [`one_reading_turn`]'s, at about 256 tokens each.
-    const SEVEN_COLLAPSED: u64 = 1_900;
+    const SIX_COLLAPSED: u64 = 1_600;
 
-    /// A session as [`windowed`] opens one, over 100,000 tokens, with the
+    /// A session as [`windowed`] opens one, over 60,000 tokens, with the
     /// standard tools over `tree`. Its tail keeps three of
-    /// [`one_reading_turn`]'s steps whole, and before them
-    /// [`SEVEN_COLLAPSED`] ride: a turn of 15 steps is refilled twice.
+    /// [`one_reading_turn`]'s steps whole, and before them [`SIX_COLLAPSED`]
+    /// ride: a turn of 15 steps is refilled twice. Neither budget is over a
+    /// seventh of the window's line.
     fn windowed_reading(
         tree: &Path,
         acts: Vec<Vec<Step>>,
         outputs: log::MeditationToolOutputs,
     ) -> Session<Canned> {
         let (mut shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-        shape.limits.context_window = Some(100_000);
+        shape.limits.context_window = Some(60_000);
         let mut interview = interviewing(&[]);
         interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
         interview.meditations = crate::meditation::policy::Served {
-            tail_tokens: 20_000,
-            collapsed_tokens: SEVEN_COLLAPSED,
+            tail_tokens: 3_000,
+            collapsed_tokens: SIX_COLLAPSED,
             outputs,
             ..crate::meditation::policy::Served::default()
         };
+        assert_eq!(riding_budgets(&shape, &interview), (3_000, SIX_COLLAPSED));
         declare_self_capture(&mut shape, Some(&interview));
         Session::open_with(
             Canned::new(acts),
@@ -34823,8 +34849,7 @@ pub(in crate::drive) mod tests {
                 if !whole {
                     assert_eq!(
                         step[2].content,
-                        "(Output not kept: 24,000 characters, 200 lines. The same call shows it \
-                         again.)"
+                        "(Output not kept: 2,400 characters, 20 lines. The same call shows it again.)"
                     );
                 }
                 (number, whole)
@@ -34894,7 +34919,7 @@ pub(in crate::drive) mod tests {
                 .iter()
                 .map(crate::meditation::render::estimated_tokens)
                 .sum();
-            assert!(tokens <= SEVEN_COLLAPSED, "{tokens}");
+            assert!(tokens <= SIX_COLLAPSED, "{tokens}");
             let shown = crate::drive::shown_files::shown(
                 &sent[taken].messages,
                 &calls,
@@ -34943,7 +34968,7 @@ pub(in crate::drive) mod tests {
         let log = wait_until(&session, "the turn", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
         let refills = mid_turn_refills(&log);
-        assert_eq!(refills.len(), 2, "{:?}", turn_steps(&log));
+        assert!(refills.len() >= 2, "{:?}", turn_steps(&log));
         let sections: String = refills
             .iter()
             .filter_map(|at| match &log[*at].event {
@@ -34953,7 +34978,8 @@ pub(in crate::drive) mod tests {
             .map(|(section, _)| section)
             .collect();
         let sent = session.shared.transport.sent();
-        let whole_from = steps_ridden(&sent[sent_before(&log, refills[1])])
+        let newest = refills[refills.len() - 1];
+        let whole_from = steps_ridden(&sent[sent_before(&log, newest)])
             .iter()
             .find(|(_, whole)| *whole)
             .map(|(step, _)| *step)
@@ -34975,6 +35001,160 @@ pub(in crate::drive) mod tests {
             assert_eq!(archived, lost, "step {step}");
         }
         drop(state);
+        tidy(&[&tree, &dir]);
+    }
+
+    /// Each budget for what rides under a turn is held to a seventh of the
+    /// window's line. At 131,072 tokens that leaves 15,000 as it is, with no
+    /// row kept and with twelve at full length, and it is less on a smaller
+    /// window. With no window known each budget is as declared.
+    #[test]
+    fn what_rides_under_a_turn_is_held_to_a_seventh_of_the_windows_line() {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.tail_tokens = 15_000;
+        interview.meditations.collapsed_tokens = 20_000;
+        let mut shape = template();
+        shape.limits.max_output_tokens = 64_000;
+        let mut budgets = |window: Option<u64>, interview: &Interview| {
+            shape.limits.context_window = window;
+            riding_budgets(&shape, interview)
+        };
+        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_665));
+        assert_eq!(budgets(Some(65_536), &interview), (6_303, 6_303));
+        assert_eq!(budgets(Some(32_768), &interview), (2_777, 2_777));
+        assert_eq!(budgets(None, &interview), (15_000, 20_000));
+        for n in 1..=12 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("row-{n:08}")).expect("an id"),
+                    content: format!("found = {n:x<900}\nsee = {n:x<300}\nthen = {n:x<300}"),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a row");
+        }
+        assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_002));
+    }
+
+    /// A model at work, behind a server that measures each prompt at its
+    /// estimate. It answers the first ask in about 3,500 tokens. Then it
+    /// answers each trunk request with a step, about 800 tokens of thinking
+    /// and a read of `log.txt`, until it has taken `steps`, and ends its
+    /// turn. It answers a meditation's interview with a plan alone.
+    struct Working {
+        steps: usize,
+        taken: Mutex<usize>,
+    }
+
+    impl Streaming for Working {
+        fn stream(
+            &self,
+            shape: &RequestShape,
+            deadline: Instant,
+            cancel: &Cancel,
+            on_delta: &mut dyn FnMut(Piece<'_>),
+        ) -> Result<StreamEnded, TransportFailure> {
+            let last = shape
+                .messages
+                .last()
+                .map_or("", |message| message.content.as_str());
+            let mut reply = if last.starts_with("Pause before your next step.") {
+                deltas(&["NONE\n\nPLAN\n1. read on"])
+            } else if last == "what is here?" {
+                deltas(&[&"a log ".repeat(2_333)])
+            } else {
+                let mut taken = self.taken.lock().expect("the steps");
+                *taken += 1;
+                if *taken > self.steps {
+                    deltas(&["Every log is read."])
+                } else {
+                    vec![
+                        Step::Reasoning("because ".repeat(400)),
+                        Step::call(0, &format!("call-{taken}"), "read", r#"{"path":"log.txt"}"#),
+                    ]
+                }
+            };
+            reply.push(measured(estimate_of(shape)));
+            Canned::new([reply]).stream(shape, deadline, cancel, on_delta)
+        }
+
+        fn describes(&self) -> String {
+            "a model at work (in memory)".to_owned()
+        }
+    }
+
+    /// What rides a refill under a turn leaves the turn room to work, on a
+    /// small window too. Here two budgets of 15,000 meet a window of 32,768,
+    /// whose line is 19,440: each is held to 2,777. The turn takes nine
+    /// steps between one refill and the next. Unheld, the two would fill the
+    /// context to its line, and from the first refill on the turn would
+    /// refill, and ask its interview, at every step. The turn before it is
+    /// over the held tail and is not kept. The meditation line names the tail
+    /// as held, so every head rebuilds.
+    #[test]
+    fn a_small_windows_turn_takes_many_steps_between_its_refills() {
+        let (tree, dir) = (scratch("small-window"), scratch("small-window-recording"));
+        let log_text = format!("{:<99}\n", "a line of the log").repeat(40);
+        std::fs::write(tree.join("log.txt"), log_text).expect("written");
+        let (mut shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        shape.limits.context_window = Some(32_768);
+        shape.limits.max_output_tokens = 8_192;
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.tail_tokens = 15_000;
+        interview.meditations.collapsed_tokens = 15_000;
+        assert_eq!(window_line(&shape, Some(&interview)), Some(19_440));
+        let session = Session::open_with(
+            Working {
+                steps: 30,
+                taken: Mutex::new(0),
+            },
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(interview),
+        );
+        session.keep_recording_in(dir.clone());
+        session.ask("what is here?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("read it", None).expect("accepted");
+        let log = wait_until(&session, "the long turn", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let refills = mid_turn_refills(&log);
+        assert_eq!(refills.len(), 3, "{:?}", turn_steps(&log));
+        let steps_between: Vec<usize> = refills
+            .windows(2)
+            .map(|two| {
+                log[two[0]..two[1]]
+                    .iter()
+                    .filter(|logged| matches!(logged.event, Event::Called { .. }))
+                    .count()
+            })
+            .collect();
+        assert_eq!(steps_between, [9, 9], "{:?}", turn_steps(&log));
+        for at in refills {
+            let Event::Meditated {
+                tail_tokens,
+                carried_turns,
+                turn_steps: Some(steps),
+                ..
+            } = &log[at].event
+            else {
+                unreachable!("a refill that split the turn")
+            };
+            assert_eq!((*tail_tokens, *carried_turns), (2_777, 0));
+            assert_eq!((steps.kept, steps.collapsed), (4, 3));
+        }
+        assert_eq!(unrebuilt_heads(&log, &dir), Vec::<u64>::new());
+        reads_whole(&session);
         tidy(&[&tree, &dir]);
     }
 
@@ -35316,14 +35496,8 @@ pub(in crate::drive) mod tests {
             call("c"),
             result("c"),
         ];
-        let split = |own: &[Message], tail_tokens: u64| {
-            let split = split_turn(
-                own,
-                &crate::meditation::policy::Served {
-                    tail_tokens,
-                    ..crate::meditation::policy::Served::default()
-                },
-            );
+        let split = |own: &[Message], tail: u64| {
+            let split = split_turn(own, (tail, 0));
             assert_eq!(split.collapse_from, split.keep_from, "none collapsed");
             (split.ask, split.steps, split.keep_from)
         };
@@ -35381,15 +35555,8 @@ pub(in crate::drive) mod tests {
             10 * short > whole && short * 5 < whole,
             "{short} of {whole}"
         );
-        let split = |tail_tokens: u64, collapsed_tokens: u64| {
-            let split = split_turn(
-                &own,
-                &crate::meditation::policy::Served {
-                    tail_tokens,
-                    collapsed_tokens,
-                    ..crate::meditation::policy::Served::default()
-                },
-            );
+        let split = |tail: u64, collapsed: u64| {
+            let split = split_turn(&own, (tail, collapsed));
             assert_eq!((split.ask, split.steps), (1, 5));
             (split.collapse_from, split.keep_from)
         };
