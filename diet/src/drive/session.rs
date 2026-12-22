@@ -10898,9 +10898,15 @@ fn user_texts(messages: &[Message]) -> Vec<&str> {
 /// Everything the operator said, each with its turn, in the order they said
 /// it: `log`'s asks, and what they said while a turn ran. A resumed turn's
 /// ask is followed by `rode`, what they said in that turn before it was
-/// carried, which `log` holds no line of ([`Session::resume`]).
+/// carried, which `log` holds no line of ([`Session::resume`]). What the
+/// server would not take is left out (#1200): the last request of a turn alone
+/// carried it, and a refill that lists it would be refused with every message
+/// after it.
 fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, &'a str)> {
     let mut said = Vec::new();
+    // How many of them the server had taken, and the trunk's latest request,
+    // with whether it was refused.
+    let (mut taken, mut latest, mut refused) = (0, None, false);
     for logged in log {
         match &logged.event {
             Event::Asked {
@@ -10911,10 +10917,33 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
             } => {
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
+                    // Its ask went out before, with the steps that ride on.
+                    taken = said.len();
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
                 }
             }
             Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
+            Event::Requested {
+                lane: Lane::Trunk, ..
+            } => (latest, refused) = (Some(logged.seq), false),
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+                if Some(*request) == latest =>
+            {
+                taken = said.len();
+            }
+            Event::Rejected { request, .. } | Event::Failed { request, .. }
+                if Some(*request) == latest =>
+            {
+                refused = log::not_taken(&line_of(logged).event);
+            }
+            Event::TurnSettled { .. } => {
+                if refused {
+                    said.truncate(taken);
+                }
+                (taken, refused) = (said.len(), false);
+            }
             _ => {}
         }
     }
@@ -37667,6 +37696,138 @@ pub(in crate::drive) mod tests {
             1
         );
         reads_whole(&session);
+    }
+
+    /// #1200: what a turn's refused request alone carried is not listed. What
+    /// was said in a turn that was stopped is, and so is the ask of a resumed
+    /// turn, which went out before with the steps that ride after it.
+    #[test]
+    fn of_what_was_said_only_what_was_refused_by_the_server_is_left_out() {
+        let went_on = log::Resumed {
+            meditation_seq: 9,
+            turn_steps_kept: 1,
+            steps_sha256: "a".repeat(64),
+        };
+        let refused = Event::Rejected {
+            request: 2,
+            status: 400,
+            body: "a filter blocked the content".to_owned(),
+            class: None,
+            partial: String::new(),
+            overflow: None,
+        };
+        let stopped = Event::Cancelled {
+            request: 2,
+            partial: String::new(),
+        };
+        let both: &[&str] = &["look", "use pnpm"];
+        for (resumed, ended, listed) in [
+            (None, &refused, &[][..]),
+            (None, &stopped, &["look"]),
+            (Some(went_on.clone()), &refused, &["look"]),
+            (Some(went_on), &stopped, both),
+        ] {
+            let events = [
+                Event::Asked {
+                    turn: 1,
+                    text: "look".to_owned(),
+                    scoping: false,
+                    files: Vec::new(),
+                    task: None,
+                    resumed,
+                    steer: None,
+                },
+                Event::Requested {
+                    turn: 1,
+                    lane: Lane::Trunk,
+                    head_sha256: "b".repeat(64),
+                    fork: None,
+                    max_tokens: 100,
+                    beside: None,
+                    sized_tokens: 100,
+                },
+                ended.clone(),
+                Event::TurnSettled {
+                    turn: 1,
+                    reason: SettleReason::Failed,
+                },
+            ];
+            let logged = events.into_iter().zip(1..);
+            let log: Vec<Logged> = logged
+                .map(|(event, seq)| Logged { seq, t: 0, event })
+                .collect();
+            let rode = ["use pnpm".to_owned()];
+            let said = said_by_the_operator(&log, &rode);
+            let said: Vec<&str> = said.iter().map(|(_, text)| *text).collect();
+            assert_eq!(said, listed, "{ended:?}");
+        }
+    }
+
+    /// #1200: a message that the server would not take never stood in the
+    /// conversation, so a refill does not list it, or every message after the
+    /// refill would be refused with it. Of what was said in a turn, only what
+    /// its refused request alone carried is left out. One that met a busy
+    /// server is listed as before.
+    #[test]
+    fn a_message_refused_by_the_server_is_not_listed_by_a_refill() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let refuse = |status, body: &str| vec![Step::Reject(status, body.to_owned())];
+        for (status, body, listed) in [
+            (400, "a filter blocked the content", 0),
+            (400, TYPED, 0),
+            (403, "the input was flagged", 0),
+            (413, "the body is too large", 0),
+            (422, "the input is not processable", 0),
+            (503, "busy", 1),
+        ] {
+            let tree = scratch("refused-ask");
+            let gate = Gate::new();
+            let acts = Canned::new([
+                deltas(&["One."]),
+                refuse(status, body),
+                vec![Step::Hold(gate.clone()), bash("call-1", "cat notes.md")],
+                refuse(status, body),
+                deltas(&["Four."]),
+                deltas(&["Five."]),
+            ]);
+            let tools = tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            );
+            let interview = Some(interviewing(&[]));
+            let session = Session::open_with(acts, looping(), None, Some(tools), None, interview);
+            session.pin("use pnpm").expect("pinned");
+            for (turn, text) in [(1, "the first"), (2, "refused alone")] {
+                session.ask(text, None).expect("accepted");
+                wait_until(&session, "the turn", |log| turns_settled(log) == turn);
+            }
+            session.ask("in a turn", None).expect("accepted");
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            let _ = held(&session, "refused in a turn");
+            gate.open();
+            wait_until(&session, "turn three", |log| turns_settled(log) == 3);
+            session.declare_meditation(None).expect("declared");
+            wait_until(&session, "the refill", meditated);
+            for (turn, text) in [(4, "after it"), (5, "and again")] {
+                session.ask(text, None).expect("accepted");
+                wait_until(&session, "the turn", |log| turns_settled(log) == turn);
+            }
+            for sent in &session.shared.transport.sent()[4..] {
+                let holds = |text: &str| {
+                    let holds = |message: &&Message| message.content.contains(text);
+                    sent.messages.iter().filter(holds).count()
+                };
+                assert_eq!((holds("the first"), holds("in a turn")), (1, 1), "{body}");
+                assert_eq!(holds("refused alone"), listed, "{status} {body}");
+                assert_eq!(holds("refused in a turn"), listed, "{status} {body}");
+            }
+            reads_whole(&session);
+            heads_rebuild(&session.events_from(0));
+            tidy(&[&tree]);
+        }
     }
 
     /// N3: the asks on the trunk after a refill are counted by the asks

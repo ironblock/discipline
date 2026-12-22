@@ -7901,6 +7901,24 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
     }
 }
 
+/// Whether `event` says that the server would not take what a request held,
+/// and so would not take it in a later one either: it was longer than the
+/// context window, the model declined it, or a filter, a gateway or the
+/// server refused it by its status. A gateway that moderates answers `403`.
+#[must_use]
+pub fn not_taken(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::RequestFailed {
+            reason: FailReason::ContextOverflow | FailReason::Refusal,
+            ..
+        } | Event::RequestFailed {
+            status: Some(400 | 403 | 413 | 422),
+            ..
+        }
+    )
+}
+
 /// The version a kind arrived in.
 #[must_use]
 pub fn introduced(kind: Kind) -> i64 {
