@@ -23,7 +23,7 @@ const another = (models: readonly Model[], inUse: string) => models.some(({ id }
  * The model's name, in the header (#1182). Where another of the server's models can be taken it is a button that opens the
  * list. Everywhere else -- a server of one model, a registered one, a script, a replay -- it is a name.
  */
-export function ModelName({ session, picking }: { readonly session: Pick<Session, 'model' | 'state' | 'opened'>; readonly picking?: Picking }) {
+export function ModelName({ session, picking }: { readonly session: Pick<Session, 'model' | 'state' | 'opened' | 'lastSettled'>; readonly picking?: Picking }) {
   const [models, setModels] = useState<readonly Model[]>([]);
   const [open, setOpen] = useState(false);
   // The model asked for and not answered yet. The list stays until then, to say how it went: a message sent meanwhile
@@ -48,7 +48,7 @@ export function ModelName({ session, picking }: { readonly session: Pick<Session
       over = true;
       clearTimeout(soon);
     };
-  }, [picking, session.opened, session.state, others]);
+  }, [picking, session.opened, session.state, session.lastSettled, others]);
   // And each time the list is opened, since a server loads and lets go of models. An answer that leaves nothing to choose
   // from is not taken: it would close the list under the person's hands.
   useEffect(() => {
