@@ -8241,7 +8241,7 @@ fn step<S: Streaming + 'static>(
             // had begun leaves its line all the same (#431).
             let cut = calls
                 .iter()
-                .map(|call| cancelled_line(shared, (turn, request), call))
+                .map(|call| cut_off_line(shared, (turn, request), call))
                 .collect();
             if settle_finished(
                 &mut state,
@@ -8807,9 +8807,8 @@ fn network_word(network: crate::isolation::Network) -> log::Network {
     }
 }
 
-/// A call that a stop, or its answer's output cap (#431), left with no
-/// outcome: `cancelled`, with its confinement and, where its command parsed,
-/// its argv.
+/// A call left with no outcome: `cancelled`, with its confinement and, where
+/// its command parsed, its argv.
 fn cancelled_line<S: Streaming>(
     shared: &Shared<S>,
     (turn, request): (u32, u64),
@@ -8825,6 +8824,22 @@ fn cancelled_line<S: Streaming>(
         }
     }
     line
+}
+
+/// The line of a call whose answer the output cap ended (#431): it never ran,
+/// so it has no outcome. Where the session has no tools, a `bash` call has no
+/// confinement to say, and names a tool that nobody declared.
+fn cut_off_line<S: Streaming>(
+    shared: &Shared<S>,
+    (turn, request): (u32, u64),
+    call: &Call,
+) -> ToolLine {
+    if call.name == BASH && shared.tools.is_none() {
+        let mut line = ToolLine::of(request, turn, call, log::ToolOutcome::Refused);
+        line.reason = Some(log::ToolRefusal::UnknownTool);
+        return line;
+    }
+    cancelled_line(shared, (turn, request), call)
 }
 
 /// Wait for the operator's answer to `prompt`, with no timeout: the decision
@@ -23325,6 +23340,70 @@ pub(in crate::drive) mod tests {
                 .chain([user("second")])
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// An answer that its output cap ended inside a call leaves a line for
+    /// each call that it had begun (#431), before the turn's end, in a session
+    /// with tools and in one with none; the log reads, and nothing of the
+    /// answer goes back.
+    #[test]
+    fn each_call_of_a_capped_answer_leaves_its_line_and_none_runs() {
+        let tree = scratch("capped-calls");
+        let half = r#"{"path":"long.txt","content":"half"#;
+        let acts = || {
+            Canned::new([
+                vec![
+                    bash("call-1", "touch made.txt"),
+                    Step::call(1, "call-2", "write", half),
+                    Step::FinishReason("length".to_owned()),
+                ],
+                deltas(&["ok"]),
+            ])
+        };
+        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let cancelled = (log::ToolOutcome::Cancelled, None);
+        let undeclared = (
+            log::ToolOutcome::Refused,
+            Some(log::ToolRefusal::UnknownTool),
+        );
+        for (session, first) in [
+            (Session::open_looping(acts(), shape, None, tools), cancelled),
+            (Session::open(acts(), template()), undeclared),
+        ] {
+            session.ask("write it", None).expect("accepted");
+            let log = wait_until(&session, "the turn", settled);
+            let over = seq_of(&log, |event| matches!(event, Event::TurnSettled { .. }));
+            let lines: Vec<(u64, &ToolLine)> = log
+                .iter()
+                .filter_map(|logged| match &logged.event {
+                    Event::ToolCalled(line) => Some((logged.seq, &**line)),
+                    _ => None,
+                })
+                .collect();
+            let became: Vec<_> = lines.iter().map(|(_, l)| (l.outcome, l.reason)).collect();
+            assert_eq!(became, [first, cancelled]);
+            assert_eq!(lines[1].1.arguments, half);
+            assert!(
+                lines
+                    .iter()
+                    .all(|(seq, l)| *seq < over && l.shown.is_none())
+            );
+            assert_eq!(settled_as(&log), Some(SettleReason::Failed));
+            session.ask("go on", None).expect("accepted");
+            wait_until(&session, "the next turn", two_settled);
+            assert!(calls_sent(&session).is_empty(), "nothing of it goes back");
+            reads_whole(&session);
+        }
+        assert!(!tree.join("made.txt").exists() && !tree.join("long.txt").exists());
+        tidy(&[&tree]);
+    }
+
+    /// The ids of the calls that the last request carried.
+    fn calls_sent(session: &Session<Canned>) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        let messages = &sent.last().expect("a request").messages;
+        let calls = messages.iter().flat_map(|message| &message.tool_calls);
+        calls.map(|call| call.id.clone()).collect()
     }
 
     /// A whole session with one capped turn, as the session logs it, with

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import capped from '../../../diet/drive/fixtures/a-capped-turn.jsonl?raw';
+import cutOff from '../../../diet/formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl?raw';
 import phaseLibrary from '../../../diet/formats/log/fixtures/valid/a-v8-session-in-a-phase-library.jsonl?raw';
 import toolCallFailed from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-failed-under-policy.jsonl?raw';
 import toolCallRefused from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-refused.jsonl?raw';
@@ -301,6 +302,20 @@ export const ServedCapped: Story = {
     await expect(end.dataset['level']).toBe('warn');
     await expect(end.textContent).toContain('hit max tokens, so no answer');
     await expect(end.textContent).not.toContain('a request failed');
+  },
+};
+
+/** `?drive`, an answer that max tokens cut off inside a `write` (#431): neither that call nor the one before it ran, and each says so. */
+export const ServedCutOffInsideACall: Story = {
+  name: '?drive: a call that max tokens cut off wrote nothing',
+  args: { drive: true, web: serving(cutOff) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-turnend')).not.toBeNull());
+    const calls = [...canvasElement.querySelectorAll<HTMLElement>('.ex-trunk [data-tone="tool"]')];
+    await expect(calls.map((call) => call.querySelector('.ex-call-outcome')?.textContent ?? null)).toEqual([null, null, 'cut off at max tokens', 'cut off at max tokens']);
+    await expect(calls[2]!.textContent).toContain('did not run');
+    await expect(calls[3]!.textContent).toContain('nothing was written');
+    await expect(canvasElement.querySelector('.ex-trunk')!.textContent).not.toContain('running ·');
   },
 };
 

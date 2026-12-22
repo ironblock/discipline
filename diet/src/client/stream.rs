@@ -1286,7 +1286,7 @@ struct Reading {
     /// was asked: told which field its thinking comes in.
     compatible: Option<(Arc<Compatible>, String)>,
     /// The ids of the calls that such a server has begun without numbering
-    /// them, in order.
+    /// them, in order. Empty where it sent none.
     unindexed: Vec<String>,
 }
 
@@ -1489,7 +1489,8 @@ impl Reading {
                 let index = match call.get("index").and_then(Value::as_u64) {
                     Some(index) => index,
                     None if self.compatible.is_some() => {
-                        self.unnumbered(call.get("id").and_then(Value::as_str))
+                        let text = |at: &str| call.pointer(at).and_then(Value::as_str);
+                        self.unnumbered(text("/id"), text("/function/name"))
                     }
                     None => {
                         return Err(TransportFailure::Framing(format!(
@@ -1514,11 +1515,16 @@ impl Reading {
     /// Which call a fragment belongs to on a server that leaves the index
     /// out, as Pi allows for (`packages/ai/src/api/openai-completions.ts:500`):
     /// one with an `id` of its own begins the next call, and one that repeats
-    /// the last id, or has none, goes on with the last.
-    fn unnumbered(&mut self, id: Option<&str>) -> u64 {
-        if let Some(id) = id.filter(|id| !id.is_empty())
-            && self.unindexed.last().is_none_or(|last| last != id)
-        {
+    /// the last id, or has none, goes on with the last. After a call that came
+    /// with no id either (#431), one that names a function begins the next.
+    fn unnumbered(&mut self, id: Option<&str>, name: Option<&str>) -> u64 {
+        let id = id.unwrap_or_default();
+        let begins = match self.unindexed.last() {
+            None => true,
+            Some(last) if last.is_empty() => name.is_some_and(|name| !name.is_empty()),
+            Some(last) => !id.is_empty() && last != id,
+        };
+        if begins {
             self.unindexed.push(id.to_owned());
         }
         u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)

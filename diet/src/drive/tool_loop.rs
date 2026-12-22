@@ -526,7 +526,7 @@ impl Calls {
                 // The conversation may have come from another session, whose
                 // requests were numbered from the start too.
                 call.id = std::iter::once(given.clone())
-                    .chain((2_u64..).map(|n| format!("{given}-{n}")))
+                    .chain((2..=u32::MAX).map(|n| format!("{given}-{n}")))
                     .find(|id| !taken.contains(id))
                     .unwrap_or(given);
             }
