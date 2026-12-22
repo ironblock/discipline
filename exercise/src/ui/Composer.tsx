@@ -7,7 +7,8 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { CAPTURE_LINE } from './stateWords.ts';
+import { hold, letGo } from './inHand.ts';
+import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import './panel.css';
 import './composer.css';
@@ -50,6 +51,8 @@ export interface ComposerProps {
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
+  /** What was said while a turn ran and came back unsent (log v52): this page's goes back in the box. */
+  readonly returned?: readonly { readonly steer: number; readonly text: string }[];
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -66,10 +69,16 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
   connecting: 'connecting…',
   awaiting: 'your turn',
   turn: 'working · esc cancels',
-  capture: 'interview running · send when it settles',
+  capture: captureLine('interview', false),
   ratify: 'ratifying before the refill',
   ended: 'the session has ended',
 };
+
+/** The same line for a turn whose drive takes what is said while it works. */
+const STEER_LINE = 'working · enter sends after this step · esc cancels';
+
+/** None came back: one array, so a page with none runs nothing on each line of the log. */
+const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
 
 /** Where the draft is kept across a reload. */
 const DRAFT_KEY = 'exercise.composer.draft';
@@ -99,7 +108,7 @@ const CANCEL_ARMED_MS = 3_000;
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview' }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -138,6 +147,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!idle) setEnding(false);
   }, [idle]);
   const running = state === 'turn' || state === 'capture' || state === 'ratify';
+  // The served drive takes what is said while it works (log v52): the model reads it after the step in flight, or, the
+  // turn over, it starts the next one.
+  const steering = tangents && dispatch !== undefined && link === 'live' && (state === 'turn' || state === 'capture');
+  // The pictures of what was sent that way, by its `steer` line: they come back with it.
+  const handed = useRef(new Map<number, readonly Attached[]>());
+  const [sent, setSent] = useState(0);
+  // What came back unsent goes back in the box, ahead of what was typed since. The log says so a line at a time, so one
+  // that comes back next goes after those that did just before it, which still head the box.
+  const box = useRef(draft);
+  box.current = draft;
+  const head = useRef('');
+  useEffect(() => {
+    const back = returned.filter(({ steer, text }) => letGo(steer, text));
+    if (back.length === 0) return;
+    const joined = (texts: readonly string[]) => texts.filter((text) => text.trim() !== '').join('\n\n');
+    const before = head.current !== '' && `${box.current}\n\n`.startsWith(`${head.current}\n\n`) ? head.current : '';
+    head.current = joined([before, ...back.map(({ text }) => text)]);
+    setDraft(joined([head.current, box.current.slice(before.length).replace(/^\n\n/, '')]));
+    const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
+    if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
+  }, [returned, sent]);
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -213,21 +243,31 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!dispatch || !idle || draft.trim() === '' || uploading > 0 || sending.current) return;
+    if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
+    const text = draft.trim();
     const files = attached.map((a) => a.sha256);
+    const named = files.length > 0 ? { files } : {};
     sending.current = true;
     let ack: Ack;
     try {
-      ack = await dispatch({ kind: 'ask', text: draft.trim(), ...(scoping ? { scoping: true as const } : {}), ...(files.length > 0 ? { files } : {}) });
+      ack = await dispatch(steering ? { kind: 'steer', text, ...named } : { kind: 'ask', text, ...(scoping ? { scoping: true as const } : {}), ...named });
     } finally {
       sending.current = false;
     }
     answer(ack);
     if (ack.ok) {
-      setDraft('');
+      // What was typed while it was out stays.
+      setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
-      detach(files);
+      const steer = ack.answer?.['steer'];
+      if (typeof steer === 'number') {
+        // Held, it may come back: its pictures are kept until then.
+        hold(steer, text);
+        handed.current.set(steer, attached);
+        setAttached((now) => now.filter((a) => !files.includes(a.sha256)));
+        setSent((n) => n + 1);
+      } else detach(files);
     }
   };
 
@@ -387,7 +427,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKey}
         onPaste={onPaste}
-        placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : ''}
+        placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
         disabled={state === 'ended' || state === 'connecting'}
         rows={2}
         aria-label="your ask"
@@ -400,7 +440,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
               ? 'the connection to the drive is lost · your draft is kept'
               : cancelling
                 ? 'cancel the turn? esc again'
-                : (refusal ?? (state === 'capture' ? CAPTURE_LINE[capturing] : STATE_LINE[state]))}
+                : (refusal ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
         </span>
         <span className="ex-composer__spacer" />
         {/* As `diet` takes it: only while awaiting. Leaving the button, or the composer leaving idle, disarms it. */}
@@ -509,11 +549,11 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         <button
           type="submit"
           className="ex-composer__send"
-          hidden={running}
-          disabled={!idle || !dispatch || draft.trim() === '' || uploading > 0}
-          title={uploading > 0 ? 'waiting for the attachment to reach the drive' : undefined}
+          hidden={running && !steering}
+          disabled={!(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
+          title={uploading > 0 ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
         >
-          {scoping ? 'send as scope answer' : 'send'}
+          {steering ? (state === 'turn' ? 'send after this step' : 'send next') : scoping ? 'send as scope answer' : 'send'}
         </button>
       </div>
       {hint ? <p className="ex-composer__hint">{hint}</p> : null}

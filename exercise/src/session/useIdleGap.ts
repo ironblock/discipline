@@ -30,7 +30,8 @@ const MODIFIERS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'Meta
  *              a paste, a drop, dictation, an automation's `fill` (#289);
  *              a click on its refill controls
  *   refused    Enter on a draft while work is in flight -- the composer holds
- *              the send for that reason, and a held send emits nothing
+ *              the send for that reason, and a held send emits nothing; or the
+ *              drive holds it, and the turn it begins carries no gap
  *   away       the page hidden
  */
 export interface IdleGapCarrier {
@@ -68,6 +69,12 @@ export function useIdleGap(session: Session): IdleGapCarrier {
     watch.observe(block);
     return () => watch.disconnect();
   }, [session.lastSettled]);
+
+  // A turn runs: the gap before it is over, whoever began the turn -- this page's ask, which carried the gap, a message
+  // held since the last turn (log v52), or another client. No later command carries it.
+  useEffect(() => {
+    if (session.state === 'turn') meter.current = undefined;
+  }, [session.state, session.lastSettled]);
 
   // What the person does, page-wide.
   useEffect(() => {

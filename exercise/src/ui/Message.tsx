@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, Folded, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
 import { tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
@@ -72,6 +72,35 @@ const outOfContext = (why: OffTrunk) => ({
       : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',
 });
 
+/**
+ * What the operator said while a turn ran, before the model has read it (log v52): under the step that runs, marked, with
+ * the way to take it back. Once a request carries it, it is the message at its place in the turn, or the next turn's ask.
+ */
+export function WaitingMessage({ node, inTurn, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; readonly onTakeBack?: () => void }) {
+  return (
+    <Block
+      tone="user"
+      label="user"
+      stats={[
+        { value: <span className="ex-waiting-said">{inTurn ? 'waiting · sent after this step' : 'waiting · starts the next turn'}</span>, title: 'the model has not read this yet' },
+        onTakeBack && {
+          value: (
+            <button type="button" className="ex-more" aria-label={`Take back message ${node.steer}`} onClick={onTakeBack}>
+              take back
+            </button>
+          ),
+          title: 'put it back in the box, unsent',
+        },
+      ]}
+      provenance={node}
+      id={`waiting/${node.steer}`}
+    >
+      <Prose text={node.text} kind="ask" />
+      {node.files ? <FileResults files={node.files} label="what the operator attached" /> : null}
+    </Block>
+  );
+}
+
 /** A person's ask. Its header says what it will cost to read: the new tokens it put in front of the model. */
 export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
   return (
@@ -89,6 +118,7 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
         : {})}
       stats={[
         node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: its turn warrants the interview fork (#374)' },
+        node.steered && { value: 'sent while it worked', title: 'the model read this after what stands above it, in the same turn' },
         node.outOfContext && outOfContext(node.outOfContext),
       ]}
       provenance={node}
@@ -96,7 +126,7 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
       actions={
         <>
           <Copy text={node.text} />
-          <KeepAction logged={node.logged} label={`ask ${node.turn}`} />
+          <KeepAction logged={node.logged} label={node.steered ? `message ${node.id}` : `ask ${node.turn}`} />
         </>
       }
     >

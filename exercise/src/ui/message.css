@@ -25,6 +25,15 @@
 /* A cancelled turn's ask and answer: gone from what the model reads next (#289). */
 .ex-context-out { color: var(--warn); }
 .ex-scope-answer { color: var(--ink-interview); }
+/* What the operator said while a turn runs: not the model's to read yet, so its block is not filled in. */
+.ex-trunk__node[data-kind='waiting'] .ex-block {
+  opacity: 0.75;
+}
+.ex-trunk__node[data-kind='waiting'] .ex-more {
+  margin-top: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
 /* The warrant gate on a step (#850): quiet when nothing fired; a probe that fired warrants the interview fork, so its ink. */
 
 /* Where a turn stopped without finishing: a quiet rule across the trunk, the reason in its level's colour. */

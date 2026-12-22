@@ -150,3 +150,61 @@ test('a keep of a line that only reasoned opens with the focus on its reasoning'
   await userEvent.click(page.getByRole('button', { name: 'Keep from step 7' }));
   await expect.poll(() => document.activeElement?.getAttribute('aria-label')).toBe('What step 7 reasoned');
 });
+
+/** The composer of a served drive while a turn runs, over what came back: what it posts, and a way to say more came back. */
+async function steering(returned: readonly { readonly steer: number; readonly text: string }[] = []) {
+  sessionStorage.clear();
+  const sent: Command[] = [];
+  let line = 10;
+  // Answered after a while, as a drive is: what is typed meanwhile is the next words.
+  const post = async (command: Command) => {
+    sent.push(command);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return { ok: true as const, ...(command.kind === 'steer' ? { answer: { steer: (line += 1) } } : {}) };
+  };
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const show = (state: 'turn' | 'awaiting', back: readonly { readonly steer: number; readonly text: string }[]) =>
+    act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={post} tangents returned={back} />));
+  await show('turn', returned);
+  return { sent, show, box: page.getByRole('textbox', { name: 'your ask' }) };
+}
+
+test('while a turn runs, Enter sends what is typed and Shift+Enter is a new line; the box is free for the next words', async () => {
+  const { sent, box } = await steering();
+  await userEvent.click(box);
+  await userEvent.keyboard('Use pnpm.{Shift>}{Enter}{/Shift}Never npm.{Enter}And be brief.');
+  await expect.poll(() => sent).toEqual([{ kind: 'steer', text: 'Use pnpm.\nNever npm.' }]);
+  await expect.element(box).toHaveValue('And be brief.');
+  expect(document.querySelector('.ex-composer__state')?.textContent).toBe('working · enter sends after this step · esc cancels');
+  await userEvent.click(page.getByRole('button', { name: 'send after this step' }));
+  await expect.poll(() => sent.length).toBe(2);
+});
+
+test('what comes back unsent goes back in the box, ahead of what was typed since, once and in order', async () => {
+  const { show, box } = await steering();
+  await userEvent.click(box);
+  await userEvent.keyboard('Use pnpm.{Enter}');
+  await expect.element(box).toHaveValue('');
+  await userEvent.keyboard('And be brief.{Enter}');
+  await expect.element(box).toHaveValue('');
+  await userEvent.keyboard('What');
+  const back = [
+    { steer: 11, text: 'Use pnpm.' },
+    { steer: 12, text: 'And be brief.' },
+  ];
+  // The log says so a line at a time.
+  await show('turn', back.slice(0, 1));
+  await expect.element(box).toHaveValue('Use pnpm.\n\nWhat');
+  await show('awaiting', back);
+  await expect.element(box).toHaveValue('Use pnpm.\n\nAnd be brief.\n\nWhat');
+  await show('awaiting', [...back]);
+  await expect.element(box).toHaveValue('Use pnpm.\n\nAnd be brief.\n\nWhat');
+});
+
+test('what another page sent, and what an earlier page got back, stay out of this box', async () => {
+  const { box } = await steering([{ steer: 4, text: 'From the other window.' }]);
+  await settle();
+  await expect.element(box).toHaveValue('');
+});

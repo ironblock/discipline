@@ -31,6 +31,7 @@ import forks from '../../../diet/formats/log/fixtures/valid/a-v5-scoping-fork-th
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
 import pins from '../../../diet/formats/log/fixtures/valid/a-v51-the-operators-pin-told-edited-and-retired.jsonl?raw';
+import steered from '../../../diet/formats/log/fixtures/valid/a-v52-messages-sent-while-a-turn-ran.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1246,6 +1247,85 @@ export const ServedNoPinOnceEnded: Story = {
   },
 };
 
+/** The v52 fixture's session up to the line at SEQ. */
+const steeredTo = (seq: number) => steered.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+
+/** `?drive`: a turn runs, and the box stays open. Enter sends what is typed to the model, stopping nothing; the state
+ * line and the button say what it does; and the box is free for the next words. Esc twice still cancels. */
+export const ServedSaySomethingWhileItWorks: Story = {
+  name: '?drive: say something while the model works',
+  args: { drive: true, web: posting(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), slow);
+    const box = page.getByRole('textbox', { name: 'your ask' });
+    await expect(page.getByRole('button', { name: 'send after this step' })).toBeDisabled();
+    posted.length = 0;
+    await userEvent.click(box);
+    await userEvent.keyboard('Use pnpm.{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'steer', text: 'Use pnpm.' }]), slow);
+    await waitFor(async () => expect(box).toHaveValue(''), slow);
+    posted.length = 0;
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(says(canvasElement)).toBe('cancel the turn? esc again'), slow);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 1 }]), slow);
+  },
+};
+
+/** `?drive`: what was said stands under the running step, marked as waiting, until a request carries it, and can be
+ * taken back until then. */
+export const ServedMessageWaits: Story = {
+  name: '?drive: a message waits under the running step, and can be taken back',
+  args: { drive: true, web: posting(steeredTo(6)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const waits = await waitFor(async () => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk__node[data-kind="waiting"]');
+      await expect(found).not.toBeNull();
+      return found!;
+    });
+    await expect(waits.textContent).toContain('Use pnpm.');
+    await expect(waits.textContent).toContain('waiting · sent after this step');
+    // The last block of the trunk, under the call it waits on.
+    await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].at(-1)).toBe(waits);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Take back message 6' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'take-back', steer: 6 }]));
+  },
+};
+
+/** `?drive`: a message held since the last turn began this one, so no command of this page's ended the gap between them,
+ * and a cancel carries none: the drive would refuse the cancel with it. */
+export const ServedCancelOfATurnAMessageBegan: Story = {
+  name: '?drive: a turn that a held message began can be cancelled',
+  args: { drive: true, web: posting(steeredTo(23)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), { timeout: 5_000 });
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'cancel' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 2 }]));
+  },
+};
+
+/** `?drive`: read by the model, a message stands at its place in the turn, after the call it waited on, with the pin the
+ * model was told of beside it; and nothing waits. */
+export const ServedMessageAtItsPlace: Story = {
+  name: '?drive: a message the model has read stands at its place in the turn',
+  args: { drive: true, web: serving(steeredTo(13)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('[id="6"]')).not.toBeNull(), { timeout: 5_000 });
+    const kinds = [...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'));
+    await expect(kinds).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
+    const said = canvasElement.querySelector<HTMLElement>('[id="6"]')!;
+    await expect(said.textContent).toContain('sent while it worked');
+    await expect(said.querySelector('.ex-harness-note[data-note="notice"]')?.textContent).toContain('The user pinned a fact: The port is 5182.');
+  },
+};
+
 /** The v34 fixture's session as it stood awaiting, before any shadow was answered, its start line saying `chips`. */
 const offering = suggestions
   .trimEnd()
@@ -1564,7 +1644,7 @@ export const AuditForkQueuesDuringATurn: Story = {
   args: { drive: true, web: posting(inTurn(gestures)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     const fork = await page.findByRole('button', { name: 'Fork at step 7' });
     await expect(fork).toBeEnabled();
     await expect(fork.getAttribute('title')).toMatch(/^fork at the turn's next step/);
@@ -1583,7 +1663,7 @@ export const AuditQueuedForkSurvivesAReload: Story = {
   args: { drive: true, web: posting(queuedInTurn(gestures)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     await waitFor(async () => expect(canvasElement.querySelector('.ex-session__queued')?.textContent).toBe('fork queued for the next step: why that file?'));
     const fork = await page.findByRole('button', { name: 'Fork at step 7' });
     await expect(fork).toBeDisabled();
@@ -1598,7 +1678,7 @@ export const AuditAcceptWaitsForAwaiting: Story = {
   args: { drive: true, web: posting(asked(offering)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     const accepts = await page.findAllByRole('button', { name: /^Accept: / });
     for (const accept of accepts) await expect(accept).toBeDisabled();
     for (const reject of page.getAllByRole('button', { name: /^Reject: / })) await expect(reject).toBeEnabled();
@@ -1632,7 +1712,7 @@ export const AuditOperatorForkIsNoInterview: Story = {
   name: 'audit 13: the operator’s own fork running is said as such, in the composer and the header',
   args: { drive: true, web: posting(operatorForkRunning) },
   play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(says(canvasElement)).toBe('your fork is running · send when it settles'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('your fork is running · enter sends when it settles'));
     await expect(canvasElement.querySelector('.ex-header__state')?.textContent).toBe('your fork');
   },
 };

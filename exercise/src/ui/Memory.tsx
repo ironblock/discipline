@@ -197,7 +197,7 @@ function PinField({ act }: { readonly act: (command: Command) => Promise<Ack> })
   return (
     <form className="ex-memory__pin" onSubmit={submit}>
       <label htmlFor={field}>Pin a fact</label>
-      <textarea id={field} rows={2} value={text} placeholder="The model learns it with your next ask, and keeps it until you retire it." onChange={(e) => setText(e.target.value)} onKeyDown={onEnter(() => void pin())} />
+      <textarea id={field} rows={2} value={text} placeholder="The model learns it with your next message, and keeps it until you retire it." onChange={(e) => setText(e.target.value)} onKeyDown={onEnter(() => void pin())} />
       <button type="submit" disabled={text.trim() === ''} title="Enter pins it, and Shift+Enter starts a new line">
         pin
       </button>

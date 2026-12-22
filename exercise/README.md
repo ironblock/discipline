@@ -124,6 +124,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it printed under it, first lines until opened from under them -- and its
   footer the tool's stats instead of tokens: `18 lines · 475 B in 30 ms`,
   and its exit.
+- **The box stays open while the model works,** in a session that is
+  driven. Enter sends what is typed and stops nothing. The message stands
+  under the running step, marked `waiting`, until the model reads it. Then
+  it stands at its place in the turn, or it is the next turn's ask. Until
+  then `take back` puts it back in the box. A turn that is cancelled or
+  fails puts it back too. Esc twice cancels the turn.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation
@@ -137,7 +143,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   screen has a line into every entry it wrote. While a session that keeps
   working memory is driven, its field **Pin a fact** takes a fact in the
   person's own words: Enter pins it, and Shift+Enter starts a new line.
-  The model learns it with the next ask, and each rebuild of the context
+  The model learns it with the next message, and each rebuild of the context
   carries it. A pin is marked `pinned by you`, and `edit` and `retire`
   work on it.
 - **Lines** -- the trunk's cables to its side calls, and those into working
