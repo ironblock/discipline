@@ -9,7 +9,8 @@
 //!
 //! * **`return_progress`** is llama.cpp's own. vLLM ignores a field it does
 //!   not know (`vllm/entrypoints/openai/engine/protocol.py`,
-//!   `extra="allow"`); hosted APIs answer 400 or 422. It is never sent.
+//!   `extra="allow"`), and a server that refuses one answers 400 or 422. It
+//!   is never sent.
 //! * **`stream_options`** is how a server is asked for the token counts of a
 //!   streamed answer. Pi (`packages/ai/src/api/openai-completions.ts:834` at
 //!   `42a3497d`) and `OpenCode` 2 (`packages/llm/src/protocols/openai-chat.ts:360`
@@ -20,13 +21,16 @@
 //!   newer models take only `max_completion_tokens`. The first is sent; a
 //!   server that refuses it is sent the second, and one that refuses both,
 //!   or the number, is sent none and caps the answer itself.
+//! * **A message's texts** go as one string, and as parts only beside an
+//!   image, since some servers take no parts.
 //! * **Thinking sent back** goes in the field it came in, as Pi sends it
 //!   (line 1343): `reasoning_content` or `reasoning`. A server that refuses
 //!   it there is sent none.
 //! * **Images** go as `image_url` parts. A model that reads none refuses the
 //!   request, and every later one that carries the image, so a server that
 //!   refuses one is sent words in its place ([`UNSEEN`]), as `OpenCode` 2
-//!   does for a model that it knows takes none.
+//!   does for a model that it knows takes none
+//!   (`packages/opencode/src/provider/transform.ts:439`).
 //! * **`chat_template_kwargs`** goes only when a regimen asks for it, and the
 //!   built-in one does not.
 //!
@@ -121,7 +125,16 @@ impl Takes {
                 ..self
             });
         }
-        if self.cap_field().is_some_and(names) {
+        // A server may say what is too large without the field's name:
+        // "The maximum tokens you requested exceeds the model limit of 8192".
+        let of_the_cap = |field: &str| {
+            let complaint = complaint.to_lowercase();
+            names(field)
+                || ["maximum tokens", "max tokens", "output tokens"]
+                    .iter()
+                    .any(|said| complaint.contains(said))
+        };
+        if self.cap_field().is_some_and(of_the_cap) {
             // A refusal of `max_tokens` that names the other is asking for
             // it; anything else is about the number, or the cap itself.
             let cap = match self.cap {
@@ -342,8 +355,9 @@ pub fn refusal(
 ) -> String {
     let words = complaint(body).to_lowercase();
     let sentence = if overflowed(status, body) {
-        "The conversation is longer than the model server accepts. If this comes back, start \
-         again with --context-window and the number of tokens that the server takes."
+        "The conversation is longer than the model server accepts. If the session does not \
+         rebuild its context by itself, declare a meditation. Start the next one with \
+         --context-window and the number of tokens that the server takes."
             .to_owned()
     } else {
         match status {
@@ -355,7 +369,8 @@ pub fn refusal(
                  same --endpoint to see the models that it lists."
             ),
             403 => "The model server does not allow this request (HTTP 403). The key may not be \
-                    allowed to use this model."
+                    allowed to use this model, or a gateway in front of the server may want a \
+                    header of its own (--header-file)."
                 .to_owned(),
             404 => "The model server has nothing at this address (HTTP 404). Check --endpoint: \
                     an address that does not end in /v1 is used as written, so it needs its \
@@ -388,7 +403,13 @@ pub fn refusal(
 /// answers it.
 #[must_use]
 pub fn refused_key(status: u16, keyed: bool) -> String {
-    if keyed {
+    if status == 403 {
+        format!(
+            "The model server does not allow this (HTTP {status}), so check the key (--key-file), \
+             and whether a gateway in front of the server wants a header of its own \
+             (--header-file)."
+        )
+    } else if keyed {
         format!(
             "The model server refused the key (HTTP {status}), so check the key that you gave \
              (--key-file) and start again."
@@ -402,7 +423,7 @@ pub fn refused_key(status: u16, keyed: bool) -> String {
 }
 
 /// Whether a complaint about a model says that there is none by that name:
-/// vLLM's and `OpenAI`'s "does not exist", OpenRouter's "is not a valid model
+/// vLLM's and `OpenAI`'s "does not exist", `OpenRouter`'s "is not a valid model
 /// ID", Ollama's "not found", and `OpenAI`'s `model_not_found`.
 fn names_no_model(words: &str) -> bool {
     [
@@ -473,6 +494,16 @@ mod tests {
         .expect("it names the cap");
         assert_eq!(takes.cap_field(), None);
         assert!(takes.usage, "only the field it named is left out");
+        // Bedrock's words, which name no field.
+        let server = Compatible::default();
+        let takes = after(
+            &server,
+            400,
+            "{\"message\":\"The maximum tokens you requested exceeds the model limit of 8192. Try \
+             again with a maximum tokens value that is lower than 8192.\"}",
+        )
+        .expect("it says which");
+        assert_eq!(takes.cap_field(), None);
     }
 
     #[test]
@@ -697,19 +728,20 @@ mod tests {
             &[asking(true), asking(true)],
         );
         assert!(matches!(ended[1], Ended::Finished { .. }), "{ended:?}");
-        let parts = |body: &Value| {
-            body["messages"][1]["content"]
-                .as_array()
-                .expect("parts")
-                .iter()
-                .map(|part| part["type"].as_str().unwrap_or_default().to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(parts(&bodies[0]), ["image_url", "text"]);
+        let content = |body: &Value| body["messages"][1]["content"].clone();
+        assert_eq!(content(&bodies[0])[0]["type"], "image_url");
+        assert_eq!(content(&bodies[0])[1]["text"], "hi");
         for body in &bodies[1..] {
-            assert_eq!(parts(body), ["text", "text"]);
-            assert_eq!(body["messages"][1]["content"][0]["text"], UNSEEN);
+            assert_eq!(content(body), format!("{UNSEEN}\n\nhi"));
         }
+    }
+
+    #[test]
+    fn a_messages_texts_go_as_one_string() {
+        let mut noted = asking(false);
+        noted.messages[1].notes = vec!["You are in DIR.".to_owned()];
+        let (_, _, bodies) = sent(vec![streamed("{\"content\":\"yes\"}")], &[noted]);
+        assert_eq!(bodies[0]["messages"][1]["content"], "You are in DIR.\n\nhi");
     }
 
     #[test]

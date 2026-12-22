@@ -190,6 +190,11 @@ pub fn models(transport: &HttpStream) -> Result<Vec<Model>, (NoList, String)> {
 fn unreachable(endpoint: &Endpoint, why: &TransportFailure) -> String {
     let at = format!("{}://{}", endpoint.scheme(), endpoint.authority());
     match why {
+        TransportFailure::Connect(said) if said.contains("certificate") => format!(
+            "The model server at {at} showed a certificate that this machine does not trust \
+             ({why}), so add the authority that signed it to the system's store, or name a file \
+             that holds it in SSL_CERT_FILE."
+        ),
         TransportFailure::Timeout { .. } => format!(
             "The model server at {at} did not answer in time, so check that the server is \
              running and that this machine can reach it."
@@ -243,13 +248,15 @@ const CONTEXTS: &[&str] = &[
 fn context_of(entry: &Value) -> Option<u64> {
     CONTEXTS
         .iter()
-        .find_map(|at| entry.pointer(at).and_then(Value::as_u64))
-        .filter(|tokens| *tokens > 0)
+        .filter_map(|at| entry.pointer(at).and_then(Value::as_u64))
+        .find(|tokens| *tokens > 0)
 }
 
-/// The window the server reports for `model`, asked at a session's start.
-/// `None` when it lists no such model, gives it no window, or lists nothing:
-/// a server that answers chat requests need not list its models.
+/// The window the server reports for `model`, asked at a session's start: the
+/// one of that name, or of the only model it lists, since llama.cpp answers
+/// with its one model whatever name is asked for. `None` when it lists no
+/// such model, gives it no window, or lists nothing: a server that answers
+/// chat requests need not list its models.
 ///
 /// # Errors
 ///
@@ -258,8 +265,8 @@ fn context_of(entry: &Value) -> Option<u64> {
 pub fn reported_window(transport: &HttpStream, model: &str) -> Result<Option<u64>, String> {
     match models(transport) {
         Ok(models) => Ok(models
-            .into_iter()
-            .find(|listed| listed.id == model)
+            .iter()
+            .find(|listed| listed.id == model || models.len() == 1)
             .and_then(|listed| listed.context)),
         Err((NoList::Unreachable, why)) => Err(why),
         Err(_) => Ok(None),
@@ -472,11 +479,20 @@ mod tests {
             )),
             Ok(Some(32_768))
         );
+        // The one model of a server that takes any name.
+        assert_eq!(
+            window(Act::Answer(
+                "{\"data\":[{\"id\":\"n.gguf\",\"meta\":{\"n_ctx\":16384}}]}".to_owned()
+            )),
+            Ok(Some(16_384))
+        );
         for lists_nothing in [
             Act::Status(404, "nf".to_owned()),
             Act::Status(403, "no".to_owned()),
             Act::Answer("{\"data\":[{\"id\":\"m\"}]}".to_owned()),
-            Act::Answer("{\"data\":[{\"id\":\"n\",\"max_model_len\":1}]}".to_owned()),
+            Act::Answer(
+                "{\"data\":[{\"id\":\"n\",\"max_model_len\":1},{\"id\":\"o\"}]}".to_owned(),
+            ),
         ] {
             assert_eq!(window(lists_nothing.clone()), Ok(None), "{lists_nothing:?}");
         }

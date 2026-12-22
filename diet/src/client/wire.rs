@@ -146,6 +146,9 @@ struct Written<'a> {
     /// The field an earlier answer's thinking goes back in; none leaves it
     /// out.
     thinking: Option<&'a str>,
+    /// Whether the texts of a message go as one string, and as parts only
+    /// beside an image: some servers of this surface take no parts.
+    joined: bool,
     /// Whether an image goes as one, or as the words in its place.
     images: bool,
 }
@@ -153,6 +156,7 @@ struct Written<'a> {
 /// How every request's head is written.
 const CANONICAL: Written<'static> = Written {
     thinking: Some("reasoning_content"),
+    joined: false,
     images: true,
 };
 
@@ -235,7 +239,8 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 ///
 /// [`head`] stays the canonical one, and is what the log hashes: these bytes
 /// differ from it only where this server is sent an earlier answer's
-/// thinking in another field or in none, or words in an image's place.
+/// thinking in another field or in none, a message's texts as one string, or
+/// words in an image's place.
 ///
 /// # Panics
 ///
@@ -244,6 +249,7 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
     let written = Written {
         thinking: takes.thinking_field(),
+        joined: true,
         images: takes.images,
     };
     let whole = body_as(shape, written, takes.cap_field());
@@ -361,6 +367,18 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
         out.push_str("null");
     } else if message.images.is_empty() && message.notes.is_empty() {
         string(&message.content, out);
+    } else if written.joined && (message.images.is_empty() || !written.images) {
+        // The same texts in the same order, the words in an image's place
+        // among them.
+        let texts: Vec<&str> = message
+            .notes
+            .iter()
+            .map(String::as_str)
+            .chain(message.images.iter().map(|_| super::compatible::UNSEEN))
+            .chain([message.content.as_str()])
+            .filter(|text| !text.is_empty())
+            .collect();
+        string(&texts.join("\n\n"), out);
     } else {
         // The harness's notes first, each a `text` part (#609, Qwen Code's
         // order); then the operator's attachments (#372), each image as an
@@ -374,15 +392,9 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str("},");
         }
         for image in &message.images {
-            if written.images {
-                out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
-                string(&image.data_uri(), out);
-                out.push_str("}},");
-            } else {
-                out.push_str("{\"type\":\"text\",\"text\":");
-                string(super::compatible::UNSEEN, out);
-                out.push_str("},");
-            }
+            out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
+            string(&image.data_uri(), out);
+            out.push_str("}},");
         }
         out.push_str("{\"type\":\"text\",\"text\":");
         string(&message.content, out);
