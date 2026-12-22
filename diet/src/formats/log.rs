@@ -4474,6 +4474,8 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut queued_forks: BTreeMap<u64, String> = BTreeMap::new();
     // What the operator said while a turn ran (v53).
     let mut steers = Steers::default();
+    // Each entry a patch wrote, and whether it is the operator's pin (v52).
+    let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
     let mut claimed = false;
     let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
@@ -4838,10 +4840,39 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     .settle(*fork, *outcome)
                     .map_err(|why| at(index, why))?;
             }
-            // The trunk's own patch (#609) answers to no fork.
             Event::Patch {
-                fork: Some(fork), ..
-            } => forks.patch(*fork).map_err(|why| at(index, why))?,
+                fork,
+                op,
+                entry,
+                supersedes,
+                ..
+            } => {
+                // The trunk's own patch (#609) answers to no fork.
+                if let Some(fork) = fork {
+                    forks.patch(*fork).map_err(|why| at(index, why))?;
+                }
+                // An edit is a pin where what it edits is one (v52). A
+                // carried session holds entries that this log did not write.
+                let pinned = entry.pinned == Some(true);
+                if let (true, Some(over)) = (pinned, supersedes) {
+                    let carried = matches!(
+                        lines[0].event,
+                        Event::SessionStart {
+                            carried_from: Some(_),
+                            ..
+                        }
+                    );
+                    if !pins.get(over.as_str()).copied().unwrap_or(carried) {
+                        return Err(at(
+                            index,
+                            format!("an edit of `{over}` is `pinned`, and that entry is no pin"),
+                        ));
+                    }
+                }
+                if matches!(op, PatchOp::Add | PatchOp::Supersede) {
+                    *pins.entry(&entry.id).or_default() |= pinned;
+                }
+            }
             Event::Meditation {
                 at_turn, reason, ..
             } => {
