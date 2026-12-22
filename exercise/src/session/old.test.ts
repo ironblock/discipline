@@ -29,6 +29,21 @@ describe('an old session, from its log', () => {
     expect(cut).toBe(true);
     expect(session.state).toBe('ended');
     expect(session.events).toBe(upTo);
+    // It was writing. An old session writes nothing, so it wrote as far as its log goes.
+    const last = session.eras[0]?.nodes.at(-1);
+    const wrote = (JSON.parse(lines[upTo - 1]!) as LogLine).t;
+    expect(last).toMatchObject({ kind: 'assistant', progress: 'cancelled', stop: 'cut', endedAt: wrote });
+    expect(last?.kind === 'assistant' && last.text + last.reasoning).not.toBe('');
+    expect(session.occupancy.every((holder) => holder === undefined)).toBe(true);
+  });
+
+  it('leaves a call without its end as one that the session stopped in', () => {
+    const called = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-refused.jsonl'), 'utf8').trimEnd().split('\n');
+    const end = called.findIndex((line) => (JSON.parse(line) as LogLine).kind === 'tool_call');
+    const { session } = oldSession(bytes(called.slice(0, end).join('\n')));
+    const call = session.eras[0]?.nodes.findLast((node) => node.kind === 'tool');
+    expect(call).toMatchObject({ kind: 'tool', running: false, outcome: 'cut' });
+    expect(call).not.toHaveProperty('writing');
   });
 
   it('cannot be shown from a file that is no log', () => {

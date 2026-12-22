@@ -187,7 +187,10 @@ export const OldCut: Story = {
   args: { page: OLD, shell: shellWith([], { oldLog: fn(async () => bytes(served.slice(0, served.indexOf('"kind":"response"')))) }) },
   play: async ({ canvasElement }) => {
     await waitFor(async () => expect(canvasElement.querySelector('.ex-old__bar p')?.textContent).toMatch(/ It stopped while the model was at work\.$/));
-    await expect(canvasElement.querySelector('.ex-trunk [data-tone="assistant"]')).toBeVisible();
+    // What it was doing is drawn as far as it came, and nothing in it goes on.
+    const last = [...canvasElement.querySelectorAll('.ex-trunk [data-tone="assistant"]')].at(-1)!;
+    await expect(last.querySelector('.ex-block__foot')?.textContent).toMatch(/^wrote for .+the session stopped$/);
+    await expect(canvasElement.querySelector('.ex-block--live, .ex-caret, .ex-header__slot[data-busy]')).toBeNull();
   },
 };
 
