@@ -1180,8 +1180,9 @@ pub enum Event {
         /// The context window in force from here, in tokens.
         window: u64,
         /// Who said it: the server for that model (`reported`), the
-        /// operator's own bound (`flag` or `regimen`), or nobody, so that it
-        /// is the one that the conversation was last read in (`kept`).
+        /// operator's own bound (`flag` or `regimen`) or the default one
+        /// (`default`), or nobody, so that it is the one that the conversation
+        /// was last read in (`kept`).
         window_by: &'static str,
     },
     /// The operator's wrap, accepted (#1030): applied at the next trunk
@@ -4699,7 +4700,7 @@ impl<S: Streaming + 'static> Session<S> {
     /// working memory and the project folder stay. `reported` asks the server
     /// about it, with the session's lock let go, and only where the change can
     /// be made: the context window for it, in tokens, and who gives that
-    /// (`reported`, or the operator's own bound, `flag` or `regimen`). `None`
+    /// (`reported`, or the bound on it, `flag`, `regimen` or `default`). `None`
     /// keeps the window that the conversation was last read in, so changes with
     /// no message between them are one. A context too long for the window is
     /// rebuilt before the next request, as any is. The model that the session
