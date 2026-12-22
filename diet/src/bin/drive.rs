@@ -1471,6 +1471,7 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         credential,
         ui,
+        slash: diet::drive::slash::persons(),
         ..Config::default()
     };
     let running = match started(

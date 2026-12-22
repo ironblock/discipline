@@ -6197,6 +6197,15 @@ impl<S: Streaming + 'static> Session<S> {
         object(status)
     }
 
+    /// The session's project folder, when it has one.
+    #[must_use]
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.shared
+            .tools
+            .as_ref()
+            .map(|tools| tools.worktree.as_path())
+    }
+
     /// The files of the session's project
     /// ([`super::standard::project_files`]), or why they could not be
     /// listed; `None` when the session has no project folder.
