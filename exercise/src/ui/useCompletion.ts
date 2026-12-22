@@ -110,6 +110,8 @@ export function useCompletion({ input, find, take, send }: {
       setListing((now) => ({ active: 0, ...now, typed: word.typed }));
       void ask(word);
     },
+    /** The focus left the box: the list closes, and an Enter that waited for its answer does what it does without one. */
+    left: () => (early.current === undefined ? shut() : without()),
     /** The caret moved: out of the word, the list closes. */
     moved: () => {
       if (listing && here()?.typed !== listing.typed) shut();
@@ -122,7 +124,8 @@ export function useCompletion({ input, find, take, send }: {
       if (e.key === 'Escape') shut();
       else if (takes && listing.found?.like !== listing.typed) {
         const asked = question.current;
-        early.current = e.key;
+        // With a list on the screen Enter is the list's, however late its answer: it never sends the half of a word.
+        early.current = choices.length > 0 ? 'Tab' : e.key;
         setTimeout(() => early.current !== undefined && question.current === asked && without(), EARLY_MS);
       } else if (takes && choices.length > 0) pick(listing.active);
       else if (moves && choices.length > 0) {
