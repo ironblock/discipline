@@ -4,7 +4,7 @@ The reference coding harness: it implements `diet`'s dogma perfectly, is
 inspectable if you choose, and is otherwise a conventional, minimal harness.
 The loop it drives is #117.
 
-The author's charter for it, of 2026-09-24 (#31):
+From the author's charter for it, of 2026-09-24 (#31):
 
 > Very basically, my goal is this: a reference implementation of an agentic coding harness that implements the dogma of `diet` *perfectly*, and allows deep inspection of the exact behaviors of the entire system *if the user so chooses*, while otherwise functioning like a conventional (if minimal) coding harness. It should be attractive, but with an "as much design as is necessary, as little design as possible" aesthetic. The purpose of lanes/slots/rows/sidings should be functional, and should map to *why* those things exist, and they should be visually distinct from "the primary session".
 >
