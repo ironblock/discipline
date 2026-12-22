@@ -4,13 +4,16 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import { driveBase } from './drive/base.ts';
 import { credentialedWeb, shellCredential } from './drive/credential.ts';
+import { nativeShell } from './drive/shell.ts';
 import { shellPage } from './drive/shellPage.ts';
+import type { ShellPage } from './drive/shellPage.ts';
 import { SESSIONS } from './drive/sessions.ts';
 import type { SessionName } from './drive/sessions.ts';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
 import { PREFS } from './ui/prefs.ts';
 import { Preferred } from './ui/Prefs.tsx';
+import { ShellPages } from './ui/ShellPages.tsx';
 import { Titlebar, titlebarInset } from './ui/titlebar.ts';
 
 // `?speed=4` plays the session four times as fast; `?session=first-drive`
@@ -31,18 +34,19 @@ const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, par
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
 
-/** Say TEXT in the window in place of the app: the shell's start, or why it has no drive (the app audit, finding 6). */
-function say(text: string, role: 'status' | 'alert'): void {
-  const said = document.createElement('p');
-  said.setAttribute('role', role);
-  said.className = 'ex-shell-page';
-  said.textContent = text;
-  root!.replaceChildren(said);
+/** One of the shell's own pages in place of the app: the setup, the start, or why it has no drive (the app audit, finding 6). */
+function mountShellPage(page: ShellPage): void {
+  createRoot(root!).render(
+    <StrictMode>
+      <Preferred overrides={overrides}>
+        <ShellPages page={page} shell={nativeShell()} />
+      </Preferred>
+    </StrictMode>,
+  );
 }
 
 const shell = shellPage(window.location.search);
-if (shell?.kind === 'starting') say('starting serve…', 'status');
-else if (shell?.kind === 'failed') say(shell.why, 'alert');
+if (shell) mountShellPage(shell);
 else await mount();
 
 /** The app, on its drive; or, when the shell will not hand over the credential, why. */
@@ -50,7 +54,7 @@ async function mount(): Promise<void> {
   // The native shell holds the drive's credential and hands it over here, never in a URL (#719, `drive/credential.ts`);
   // in a browser there is none, and Vite's proxy presents it. A shell that will not hand it over is said so (the app audit).
   const credential = drive ? await shellCredential() : {};
-  if ('why' in credential) return say(credential.why, 'alert');
+  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
 
   createRoot(root!).render(

@@ -1,15 +1,18 @@
 /**
- * The native shell's own page while it has no drive (the app audit, finding 6): it opens the window at once on
- * `?shell=starting`, then on the drive's page; a start that fails, or a sidecar that exits, sends it to
- * `?shell=failed&why=…`. A browser never sees either, and a page with a drive is none of these.
+ * The native shell's own pages, while the window has no session on it (`ui/ShellPages.tsx`). The shell opens the window
+ * on `?shell=setup` when nothing says what to drive, and else at once on `?shell=starting` (the app audit, finding 6),
+ * then on the drive's page. A start that fails, or a sidecar that stops by itself, sends it to `?shell=failed&why=…`. A
+ * browser never sees them, and a page with a drive is none of these.
  */
 
-export type ShellPage = { readonly kind: 'starting' } | { readonly kind: 'failed'; readonly why: string };
+export type ShellPage = { readonly kind: 'setup' } | { readonly kind: 'starting' } | { readonly kind: 'failed'; readonly why: string };
 
-/** What the shell's page says, from the page's query; none on any other page. */
+/** Which of the shell's pages this is, from the page's query; none on any other page. */
 export function shellPage(search: string): ShellPage | undefined {
   const params = new URLSearchParams(search);
   switch (params.get('shell')) {
+    case 'setup':
+      return { kind: 'setup' };
     case 'starting':
       return { kind: 'starting' };
     case 'failed':
