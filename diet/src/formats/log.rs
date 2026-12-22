@@ -268,6 +268,18 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v51 names the steps a refill under a running turn kept with their outputs
+//! collapsed (`meditation_collapsed_tokens`): a `meditation` line's
+//! `turn_steps_collapsed` is how many of its `turn_steps_kept` they are, the
+//! oldest of them. Each rode as it was but for its tool results, collapsed by
+//! `meditation::render::collapsed`, so a reader rebuilds every later head from
+//! the calls' own lines. It is written only when it is above 0, and it is
+//! never more than one less than `turn_steps_kept`, since the turn's last step
+//! rides whole. A step kept whole that an earlier refill of the turn collapsed
+//! rides as that one left it. A log that declares 50 or less and carries the
+//! key is refused. For a reader of earlier logs, the migration is nothing: no
+//! step rode collapsed.
+//!
 //! v50 (#1151) stops a session where it was told to: a `turn.settled`
 //! whose `reason` is `stopped` is a turn whose next trunk request was never
 //! sent because the session's stop came first (`serve --stop-after N`): its
@@ -555,13 +567,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 50;
+pub const VERSION: i64 = 51;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50,
+    50, 51,
 ];
 
 /// How recent an input event must be, at the moment a turn settles, for the
@@ -683,7 +695,9 @@ vocabulary! {
         /// prompt and the clamp's floor did not fit beside them (v8).
         TrunkWaited => "trunk.waited",
         /// A hosted API's 429 or 529, retried (v13, #555): the next attempt
-        /// of the same request, after a wait.
+        /// of the same request, after a wait. Or a refusal of an optional
+        /// field, by a server nobody registered: the same request without it,
+        /// with no wait.
         RequestRetried => "request.retried",
         /// A scenario runner's grade of an attempt (v18, #942): logged at the
         /// operator's word, never sent to the model.
@@ -1740,17 +1754,18 @@ pub enum Event {
         /// start. Never empty.
         api_unchecked: Option<Vec<String>>,
         /// `none` when the regimen pinned no sampler setting on purpose (v11,
-        /// #555): `[sampler] pins = "none"`, on a hosted API, whose
-        /// provider's defaults sampled. Absent, the regimen's pins were sent.
+        /// #555): `[sampler] pins = "none"`, on a hosted API or the operator's
+        /// own server, whose defaults sampled. Absent, the regimen's pins were
+        /// sent.
         sampler_pins: Option<String>,
         /// On a hosted API's session (v12, #555): the requests it may send,
         /// every lane's and every retry.
         max_api_requests: Option<u64>,
-        /// On a hosted API's session (v13, #555): the retries a 429 or 529
-        /// is given after its first attempt.
+        /// On a hosted API's session (v13, #555), or the operator's own
+        /// server's: the retries a 429 or 529 is given after its first attempt.
         api_retries: Option<u64>,
-        /// On a hosted API's session (v13, #555): the longest `retry-after`
-        /// waited, in seconds, and the backoff's ceiling.
+        /// Beside it: the longest `retry-after` waited, in seconds, and the
+        /// backoff's ceiling.
         api_retry_after_max_seconds: Option<u64>,
         /// Which repeat of which script the session is (v17, #910), when a
         /// repeating runner started it.
@@ -2349,11 +2364,13 @@ pub enum Event {
     },
     /// A hosted API's 429 or 529, retried (v13, #555): logged before the
     /// next attempt of `request` is sent, which counts against the session's
-    /// `max_api_requests` as the first did.
+    /// `max_api_requests` as the first did. On a server nobody registered, the
+    /// same, and a 400 or 422 that refused an optional field, sent again
+    /// without it (`crate::client::compatible`).
     RequestRetried {
         /// The `request` retried.
         request: u64,
-        /// The refused attempt's HTTP status: 429 or 529.
+        /// The refused attempt's HTTP status: 429 or 529, or 400 or 422.
         status: u16,
         /// Its `retry-after`, in seconds, when it sent one.
         retry_after: Option<u64>,
@@ -2693,7 +2710,8 @@ pub enum Event {
         summary_tokens: Option<u64>,
         /// A `window` meditation under a running turn (v8, #813): its steps
         /// kept after its ask, and those compacted with the turns before
-        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither.
+        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither,
+        /// and beside them `turn_steps_collapsed` (v51) when it is above 0.
         turn_steps: Option<TurnSteps>,
         /// Its audit fitted to the window (v8, #821): the trunk at the cut
         /// and every live note numbered would have passed the window's line,
@@ -2726,6 +2744,9 @@ pub struct TurnSteps {
     pub kept: u64,
     /// Its earlier steps, compacted.
     pub compacted: u64,
+    /// Of the kept, how many rode with their outputs collapsed (v51), the
+    /// oldest of them; 0 when the line names none.
+    pub collapsed: u64,
 }
 
 /// What fired a `window` meditation (v7, #617).
@@ -5827,12 +5848,20 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             carry: fields.optional_tag("carry", MeditationCarry::from_tag)?,
             summary_tokens: fields.optional_count("summary_tokens")?,
             // Built only when its two keys are carried ([`all_or_none`]).
-            turn_steps: match (
-                fields.optional_count("turn_steps_kept")?,
-                fields.optional_count("turn_steps_compacted")?,
-            ) {
-                (Some(kept), Some(compacted)) => Some(TurnSteps { kept, compacted }),
-                _ => None,
+            turn_steps: {
+                let kept = fields.optional_count("turn_steps_kept")?;
+                let collapsed = collapsed_of(
+                    kept.unwrap_or(0),
+                    fields.optional_count("turn_steps_collapsed")?,
+                )?;
+                match (kept, fields.optional_count("turn_steps_compacted")?) {
+                    (Some(kept), Some(compacted)) => Some(TurnSteps {
+                        kept,
+                        compacted,
+                        collapsed,
+                    }),
+                    _ => None,
+                }
             },
             audit_notes_unreached: fields.optional_count("audit_notes_unreached")?,
             audit_notes: match (
@@ -5921,6 +5950,20 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         t: fields.count("t")?,
         event,
     })
+}
+
+/// A `meditation`'s `turn_steps_collapsed` (v51), 0 when it carries none:
+/// from 1 to one less than `kept`, its `turn_steps_kept`, since the turn's
+/// last step rides whole.
+fn collapsed_of(kept: u64, collapsed: Option<u64>) -> Result<u64, String> {
+    match collapsed {
+        None => Ok(0),
+        Some(n) if n > 0 && n < kept => Ok(n),
+        Some(n) => Err(format!(
+            "`turn_steps_collapsed` is {n} where `turn_steps_kept` is {kept}: the turn's last \
+             step rides whole, so it is from 1 to one less than the steps kept"
+        )),
+    }
 }
 
 /// Each output stream's text and the key that carries its length in bytes.
@@ -6937,6 +6980,16 @@ const fn must_v48(key: &'static str, holds: Holds) -> Field {
         holds,
         required: true,
         since: 48,
+    }
+}
+
+/// A key that arrived in v51, optional on its kind.
+const fn may_v51(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 51,
     }
 }
 
@@ -8110,6 +8163,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("audit_notes_unreached", Count),
                 may_v8("audit_window_line", Count),
                 may_v8("turn_steps_compacted", Count),
+                may_v51("turn_steps_collapsed", Count),
             ];
             F
         }
@@ -9558,6 +9612,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(steps) = turn_steps {
                 put("turn_steps_kept", count(steps.kept));
                 put("turn_steps_compacted", count(steps.compacted));
+                if steps.collapsed > 0 {
+                    put("turn_steps_collapsed", count(steps.collapsed));
+                }
             }
             if let Some(notes) = audit_notes {
                 put("audit_notes", count(notes.audited));
@@ -11199,6 +11256,33 @@ mod tests {
         assert_eq!(settled_as_written(&lines), SETTLED);
     }
 
+    /// v51: a meditation's collapsed steps are from 1 to one less than the
+    /// steps it kept. None is the key's absence, and the turn's last step
+    /// rides whole.
+    #[test]
+    fn a_meditations_collapsed_steps_are_from_1_to_one_less_than_those_it_kept() {
+        const LOG: &str = include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        );
+        const NAMED: &str =
+            r#""turn_steps_collapsed":1,"turn_steps_compacted":1,"turn_steps_kept":2"#;
+        assert_eq!(LOG.matches(NAMED).count(), 1);
+        let read = |named: &str| super::parse(&LOG.replace(NAMED, named)).map(|_| ());
+        assert_eq!(read(NAMED), Ok(()));
+        assert_eq!(
+            read(r#""turn_steps_compacted":1,"turn_steps_kept":2"#),
+            Ok(())
+        );
+        for refused in [
+            r#""turn_steps_collapsed":0,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":2,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":1"#,
+        ] {
+            let why = read(refused).expect_err(refused).why;
+            assert!(why.starts_with("`turn_steps_collapsed` is "), "{why}");
+        }
+    }
+
     /// #1094: a v43 `fork.settled` whose every call ran writes the list
     /// empty: the key is required from v43, so `[]` and "unknown" differ.
     #[test]
@@ -11254,16 +11338,17 @@ mod tests {
     /// #1022, #1031, #1030, #1037, #1038, #1050, #1094, the withdrawn chip,
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
-    /// (audit 9), and the session's stop (#1151): this module writes v50.
+    /// (audit 9), the session's stop (#1151), and the steps that ride
+    /// collapsed: this module writes v51.
     #[test]
-    fn this_module_writes_v50_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 50);
+    fn this_module_writes_v51_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 51);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50
+                44, 45, 46, 47, 48, 49, 50, 51
             ]
         );
     }

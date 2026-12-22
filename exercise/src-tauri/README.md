@@ -2,7 +2,7 @@
 
 The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts: the setup page, the menu, and the folder that each session is kept in.
 
-This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. CI does not build it: it is built and checked by hand, as below.
+This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. The checks of a pull request do not build it. The workflow `.github/workflows/build-app.yml` builds it when a person asks for it, and it is checked by hand, as below.
 
 ## From a checkout to a running app
 

@@ -6,11 +6,13 @@
 # of the answer. The key keeps working memory, so the window is watched: the context is rebuilt before the prompt
 # fills the declared window, which the plain regimen never does.
 #
-# Where it is rebuilt: once the next request's prompt would pass the declared window, less 33,000 (the native reserve
-# of a window between 33,000 and 220,000 tokens), less the fork's room: its ask and its 8,192 tokens of output. With no
-# row kept the ask is 220 tokens, so the line is the window less 41,412:
-#   --window 65536   24,124
-#   --window 89412   48,000
+# Where it is rebuilt: once the next request's prompt would pass the declared window, less 13,000 (the native reserve
+# of a window between 33,000 and 220,000 tokens, 33,000, less the 20,000 of a native summary's output, which this
+# regimen never writes), less the fork's room: its ask and its 8,192 tokens of output. With no row kept the ask is 220
+# tokens, so the line is the window less 21,412:
+#   --window 65536    44,124
+#   --window 131072  109,660
+#   --window 69412    48,000
 # Each row kept is shown in the ask, so the line falls as rows are kept: by about 4,600 tokens under twelve rows of
 # full length.
 #
@@ -32,6 +34,12 @@ substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128a
 context_window = 131072
 
 meditation_interview = "on"
+# What the rebuilt context keeps of the running turn beside its last step: whole steps, from the newest back, up to
+# this many estimated tokens (OpenCode 2 keeps as many).
+meditation_tail_tokens = 15000
+# Before those steps, the turn's older ones ride too, up to this many estimated tokens. The model's thinking and its
+# calls stay as they were, and one line stands in place of each long output.
+meditation_collapsed_tokens = 15000
 
 isolation = "sandbox"
 network = "host"

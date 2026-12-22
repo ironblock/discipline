@@ -50,6 +50,14 @@ digest never has to hold a sentinel string; #68 carried `"canned-loopback"`
 there as a placeholder, and the ruling was that no magic string sits in an
 identity field, anywhere.
 
+One entry stands for a server that nobody registered. `own-server` is what a
+session names when it drives the operator's own server under the regimen built
+into `diet-drive` (`diet/drive/own-server.toml`). It says that the operator
+names the server at start and that nothing about it was measured. Its
+fingerprint is the same for every such server, so it identifies none. It never
+backs a claim: its weights are of the `hosted` kind, which can be observed and
+never re-fired.
+
 ## Instances
 
 An id is stable. What it serves is not: an engine gets upgraded, a config gets
@@ -268,6 +276,8 @@ An agent's reasoning traces are prose. Q2_0 remains the top rung. The 7.7 GB tha
 
 ## Registering your own box
 
+**To work on your own server you register nothing.** `diet-drive serve --worktree DIR` with no `--regimen` runs on any OpenAI-compatible server ([`diet/drive/BEGIN.md`](../diet/drive/BEGIN.md), "A model server of your own"). Register a box when a run on it is to be evidence for a claim.
+
 **Duty of care: whoever runs a test declares the served configuration accurately.** The registry entry and the regimen are that declaration. `serve` corroborates each declared field the engine can report: a field the engine is silent on stands as declared, one it reports and agrees with is corroborated, and one it contradicts refuses the start, naming the field (ruled 2026-10-07; implemented by #509). A closed API, which reports little beyond the model's name, is driven with nearly every field declared.
 
 **Windows and a machine's status are coordinated off GitHub**, in private notes on the device under test or the system monitoring it. The results or measurement directory records what ran, after the fact.
@@ -280,7 +290,7 @@ An agent's reasoning traces are prose. Q2_0 remains the top rung. The 7.7 GB tha
 2. rebuild: `cargo build -p discipline-diet --bin diet-drive`, from the repository root;
 3. run `python3 substrates/check-fingerprints.py` until it reports no problems.
 
-`serve` without `--regimen` needs none of this. It starts against any endpoint and announces no substrate.
+`serve` without `--regimen` needs none of this. With a `--worktree` it runs under its built-in regimen and announces `own-server`, which declares nothing. With no `--worktree` it runs no commands and announces no substrate.
 
 ### The equipment entry: `[equipment.<id>]`
 
@@ -304,7 +314,7 @@ An agent's reasoning traces are prose. Q2_0 remains the top rung. The 7.7 GB tha
 | `serving_flags`, `serving_context`, `serving_slots` | the serving line, without paths or keys | read off the running process's command line (`/proc/<pid>/cmdline`) |
 | `sampler_card` | what the line fixes, or "none on the serving line; each request sets its own" | -- |
 | `chat_template_sha256` | optional: the served template's digest; on llama.cpp, `serve` corroborates it at start | from `GET /props` `chat_template` |
-| `server_kind` | optional: `local` (the default), a server you run; `api`, one you neither control nor see into, under which every served field stands declared and nothing is probed | -- |
+| `server_kind` | optional: `local` (the default), a server you run; `api`, one you neither control nor see into, under which every served field stands declared and nothing is probed; `own`, one this registry describes nothing of, which only `own-server` is: `serve` reaches it over http or https, asks it only for its model list, and says on its first line that its facts are undeclared | -- |
 | `weights_model_id` on an `api` entry | required, whatever the weights' kind (#555): the model its requests are sent as. `serve` refuses a `--model` that is not it, and an `api` entry that names none | the provider's model id |
 | `max_output_tokens`, `efforts`, `api_temperature`, `api_top_p`, `api_top_k`, `api_temperature_with_top_p` | optional, `api` entries (#555): what the provider's API would refuse with a 400, each with an `_is` citing the docs page it was read from (`api_sampler_is` for the four sampler keys). `max_output_tokens` is the largest `max_tokens`; `efforts` the `output_config.effort` levels taken; each `api_<setting>` the one value the API accepts, or `none` when no value is known to pass; `api_temperature_with_top_p = "refused"` when the two together are a 400. A key left out is unchecked. An `api` entry's `serving_context` is the provider's declared window | the provider's docs, never a probe: no API call |
 | `served_<field>` | optional: the served configuration you require, by the engine's own name for each field. `serve` corroborates what the engine reports and refuses a contradiction (#509). llama.cpp's `/props`: `served_model` (its `model_alias`), `served_n_ctx` (per slot), `served_total_slots`, `served_vision`, `served_audio`. `TabbyAPI`'s `/v1/model`: `served_model` (its `id`), `served_max_seq_len`, `served_cache_size`, `served_cache_mode`, `served_max_batch_size`, `served_chunk_size`, `served_use_vision`, and the template it renders with: `served_prompt_template` (its name) and `served_chat_template_sha256` (the digest of its text). vLLM's `/v1/models`, for an entry whose `dialect` is `vllm`: `served_model` (its `id`) and `served_max_model_len`. Name where the template came from in `chat_template_provenance` (stock, the model repo's own, or a community template), since the template is part of the system under test. Either engine: `served_draft = "true"`, corroborated by `draft_n` in the probe request's timings; `served_warmup = "true"` when the engine warms itself, which neither reports; `served_prefix_shared = "true"` when concurrent requests on one prefix share its pages, which neither reports, so it is declared only from a measurement (#797: a fork cut from the trunk then reserves only its tokens beyond the trunk's prefix). Any other `served_*` field stands declared. | read off the serving line or config, as the server is started |

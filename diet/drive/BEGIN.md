@@ -1,8 +1,78 @@
 # How to begin a drive
 
-One start path, from a clean checkout to a recorded session (#287, the ticket that asked for one). It is two steps: start `serve`, then start the surface. Nothing runs anywhere as a service.
+**With a model server of your own, start here.** It can be any server that speaks the OpenAI chat API: vLLM, llama.cpp, TabbyAPI, or a hosted service behind a key. You register nothing and rebuild nothing.
 
-**With no model server, start at [No model at hand](#no-model-at-hand)**: the same two steps against a stand-in, then the session driven from the page or from `curl`.
+With no model server, start at [No model at hand](#no-model-at-hand). To drive the maintainer's floor, a registered server, start at [Three roles](#three-roles).
+
+## A model server of your own
+
+You need [Rust](https://rustup.rs), Node, and a folder for the model to work in. Run each command from the root of this repository.
+
+1. Build the program. The first build takes some minutes.
+
+   ```
+   cargo build -p discipline-diet --bin diet-drive
+   ```
+
+2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. For a company gateway that wants headers of its own, write them into a file, one `Name: value` on a line, and name it with `--header-file`. Keep both files in `~/.config/discipline`, and never in your project's folder: a session does not start in a folder that holds one. An `http://` address sends the key as plain text, so use one only on your own machine or on a network that you trust.
+
+   ```
+   target/debug/diet-drive models --endpoint http://localhost:8000/v1
+   ```
+
+3. Make the password that protects your session. The model's commands can reach the session's own port, and this keeps them out of it.
+
+   ```
+   mkdir -p ~/.config/discipline && (umask 077 && printf 'driver:%s\n' "$(openssl rand -hex 16)" > ~/.config/discipline/drive.auth)
+   ```
+
+4. Start the session in your project's folder. Add `--key-file` and `--header-file` here too if your server wants them. The log is kept outside the project's folder, where the model's commands cannot write.
+
+   ```
+   mkdir -p ~/drives
+   target/debug/diet-drive serve --endpoint http://localhost:8000/v1 --model my-model \
+       --worktree ~/projects/my-app --auth-file ~/.config/discipline/drive.auth \
+       --port 7801 --allow-origin http://localhost:5173 --log ~/drives/my-app.log
+   ```
+
+5. Start the page, as [step 2](#2-start-the-surface) below says, and open `http://localhost:5173/?drive`. The page needs the tools in [What you need](#what-you-need).
+
+To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
+
+**What you get.** The model reads, searches, edits and runs commands in your project's folder.
+
+- **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), everything in `~/.config/discipline`, and the key file, the header file and the password file wherever they are. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
+- **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
+- **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer, from what you kept and from the list of files that it changed.
+
+**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt. When that happens, the page says which number to start again with, if the server names it. To go on without starting again, keep a line of the conversation first, and then press `refill`.
+
+**Over https,** the session trusts the certificates that your system trusts, so a server with a company's own certificate works. It goes through the proxy that `HTTPS_PROXY` names, except to the hosts that `NO_PROXY` lists. A proxy whose address holds a password is refused, because the model's commands could read it. The commands are given the same two names, so `npm` and `git` use the proxy too.
+
+**When the server refuses a request,** the page says why in a sentence and what to do next: a wrong key, a model that the server does not have, a conversation that is too long.
+
+**When the server limits how fast it is asked,** the session waits and asks again by itself, up to five times. That outlasts a limit that is counted by the minute. When it does not help, or when the server asks for a wait of more than a minute, the turn ends and the page says so. Your message and the work so far are kept.
+
+**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, or `assumed`). It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
+
+**To start with one word,** write these flags into a profile once ([A profile, and the first-run check](#a-profile-and-the-first-run-check)):
+
+```toml
+[profiles.my-app]
+endpoint = "http://localhost:8000/v1"
+model = "my-model"
+worktree = "~/projects/my-app"
+auth_file = "~/.config/discipline/drive.auth"
+log = "~/drives/my-app.log"
+port = 7801
+allow_origin = ["http://localhost:5173"]
+```
+
+Then `target/debug/diet-drive serve --profile my-app` starts it.
+
+**To change how the session works,** copy [`own-server.toml`](own-server.toml), the regimen that is built into the program. Each line says why it is there. Change the copy, and name it with `--regimen`. A start that names a regimen also names a system prompt, with `--head`. The built-in one is [`heads/own-server.md`](heads/own-server.md).
+
+The rest of this page is the longer path: one start path, from a clean checkout to a recorded session (#287, the ticket that asked for one). It is two steps: start `serve`, then start the surface. Nothing runs anywhere as a service.
 
 ## Three roles
 
@@ -34,8 +104,9 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
 
 ## What you bring
 
-- **The endpoint:** the model server's URL. A base URL (no path, or `/v1`) is completed to `/v1/chat/completions`. It goes on the command line, never in a file.
+- **The endpoint:** the model server's URL. A base URL has no path, or a path that ends in `/v1`, such as `https://HOST/api/v1`. It is completed with `/chat/completions`. Any other path is used as written. The endpoint goes on the command line, never in a file.
 - **The key**, when the model server asks for one: a file holding it, named with `--key-file`. It is sent as a bearer credential, never taken as an argument, and never written to the log or the record.
+- **The headers**, when a gateway in front of the model server asks for more than a key: a file of `Name: value` lines, named with `--header-file`. Each goes with every request to the model server. They are kept as the key is: none is written to the log or the record, and no command of the model's reads the file.
 - **The worktree:** an empty directory, named absolutely with `--worktree`, where the model's commands run and write. It is the code the model works on, so it lives on the harness host (**Three roles**), outside this checkout.
 - **The auth file:** a file holding `user:password`, named with `--auth-file`. A regimen that runs commands makes `serve` ask every request for it, and the surface presents it for the page. Keep it outside the checkout, where no commit can take it and the model's sandbox never reads it (it joins the session's secrets).
 - **The head:** the trunk's system message, a file you name with `--head`. [`heads/floor.md`](heads/floor.md) is a worked example: the head the 2026-10-03 rehearsal ran with. Edit it, or bring your own. The log carries the head the session ran with, and each request's `head_sha256`, so a recording cites whatever ran.
@@ -53,7 +124,7 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
   - Every request, the trunk's and the interview fork's, carries the regimen's `[sampler]` settings, the values the record's `sampler_card` names, in the digits written. A `[sampler]` key outside `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty` and `seed` refuses the start. Without `--regimen`, no sampler setting is sent and the server's defaults apply.
   - **On a hosted API** (`server_kind = "api"`, #555), `--model` must be the entry's `weights_model_id`, the model the provider bills, and an entry naming none refuses the start. `serve` then checks the regimen against what the entry declares its API would refuse with a 400, read from the provider's docs: `max_output_tokens`, `efforts`, and each `api_<setting>` (the one value accepted, or `none`). A regimen that would meet one refuses the start, naming the declaration; nothing is sent. What the entry leaves undeclared is unchecked, and the log's `session.start` names it in `api_unchecked`. `[sampler] pins = "none"`, the table's only key, sends no sampler setting, so the provider's defaults sample and the record says so; only an `api` entry takes it. [`sonnet-5-5.toml`](sonnet-5-5.toml) is a regimen on Claude Sonnet 5.5 that passes the start this way.
   - **A hosted API's regimen declares its request limits** (#555), each required and none with a default, since each spends money: `max_api_requests`, `api_retries` and `api_retry_after_max_seconds`. A missing one refuses the start, named. Every request the session sends counts against `max_api_requests`, whatever its lane, the meditation's pre-warm included. The request that would pass the cap is never sent: the log says `request.failed` `api_cap`, its turn settles `api_cap`, and every later ask is refused `api-cap`. The log's `session.start` names the cap.
-  - **Retries** (#555): a `429` or `529`, and nothing else, is retried at most `api_retries` times. It waits the reply's `retry-after` when that is at most `api_retry_after_max_seconds`. A longer wait is not retried, and the request fails. With no header, the wait is 2 s, doubling each retry, bounded by the same cap. Each retry is logged `request.retried` before it goes, and takes from `max_api_requests` first, so a retry never passes the cap. `session.start` names the policy. What the harnesses we compare against do by default, read at the commits pinned in `client/anthropic.rs` (OpenCode 2's, `055d95bb`, is the one this was chosen on):
+  - **Retries** (#555, and the same two keys on a server of your own): a `429` or `529`, and nothing else, is retried at most `api_retries` times. It waits the reply's `retry-after` when that is at most `api_retry_after_max_seconds`. A longer wait is not retried, and the request fails. With no header, the wait is 2 s, doubling each retry, bounded by the same cap. Each retry is logged `request.retried` before it goes, and takes from `max_api_requests` first, so a retry never passes the cap. `session.start` names the policy. What the harnesses we compare against do by default, read at the commits pinned in `client/anthropic.rs` (OpenCode 2's, `055d95bb`, is the one this was chosen on):
 
     | | Pi | OpenCode 2 | Qwen Code |
     |---|---|---|---|
@@ -74,8 +145,8 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
     - `bound`: `max_api_requests` × (the rung's window + its output cap), labelled a bound, not an estimate.
 
     A regimen on a substrate that is not an `api` entry is refused. Expectations are checked as in any run, so a script the live regimen would run differently fails here first. Prices are not in the tree; the counts are what a cap is set from.
-  - **The drive needs it:** `--record` refuses to start without `--regimen`, because a record's `start` names the regime it ran under. Only a rehearsal, with `--log` alone, can leave it out; then `serve` runs against any server and claims no substrate.
-  - **On your own server,** `floor.toml` refuses to start unless your server reports what the floor's entry declares. Leave `--regimen` out for a rehearsal, or register your own machine and model and name them in a regimen of your own: [`substrates/README.md`](../../substrates/README.md), section **Registering your own box**. The registry is compiled into `diet-drive`, so registering means rebuilding.
+  - **The drive needs it:** `--record` refuses to start without a regimen, because a record's `start` names the regime it ran under. With a `--worktree` and no `--regimen`, the built-in one is that regimen. With neither, a rehearsal runs with `--log` alone: `serve` then runs no command, reaches any server over http and claims no substrate.
+  - **On your own server,** `floor.toml` refuses to start unless your server reports what the floor's entry declares. Leave `--regimen` out and drive it as [A model server of your own](#a-model-server-of-your-own) says. To back a claim with a run on it, register your machine and model and name them in a regimen of your own: [`substrates/README.md`](../../substrates/README.md), section **Registering your own box**. The registry is compiled into `diet-drive`, so registering means rebuilding.
 
 ## 1. Start `serve`
 
@@ -103,7 +174,7 @@ target/debug/diet-drive serve --endpoint "$DIET_ENDPOINT" --key-file <a file hol
 
 - **`--log`** is the session's log, written as each line is appended. It holds byte for byte what `GET /events` streams.
 - **`--record`** is the session's record, written once when the session ends. It is projected from the log, with `session.record.jsonl.unspellable.json` beside it naming what the record cannot spell. Both digests are reported on stdout. The record is read back before it is written. A row the reader proves missing (a `prefix.changed` it owes) is added as `unattributed`, and the repair is named in the sidecar's `repairs`. Any other refusal leaves the record empty and keeps the projected rows at `session.record.jsonl.refused.jsonl`, with the refusal in the sidecar and on the end line, and serve exits as for a record it could not write (#645).
-- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `allow`, whose pre-seeds' digests read the worktree at start and whose workspace store is not logged; `reference_modified`, whose baseline was taken at start; and, under a sandbox, `tmpdir`. Approvals are counted from the log, each decision once.
+- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. For a session under the built-in regimen, the regimen is `diet/drive/own-server.toml`. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `allow`, whose pre-seeds' digests read the worktree at start and whose workspace store is not logged; `reference_modified`, whose baseline was taken at start; and, under a sandbox, `tmpdir`. Approvals are counted from the log, each decision once.
 
 If a file already holds something, naming it empties it. The first stdout line says so (`log_truncated`, `record_truncated`), and a failure after the emptying names what it emptied. A start refused for its usage, its regimen or the engine check empties nothing: those refusals come first.
 
@@ -118,7 +189,8 @@ If a file already holds something, naming it empties it. The first stdout line s
 - `listening` and `opened`;
 - with `--log`, `log` and `log_truncated`;
 - with `--record`, `record` and `record_truncated`;
-- with `--regimen`, also `substrate`, `registry_sha256`, `engine_build` and `engine_identity`.
+- with `--regimen`, also `substrate`, `registry_sha256`, `engine_build` and `engine_identity`;
+- on a server nobody registered, those four and `server_facts`, `context_window` and `context_window_from` ([A model server of your own](#a-model-server-of-your-own)).
 
 ## The model's commands
 
@@ -150,8 +222,8 @@ Open `http://localhost:5173/?drive` in the browser. From another machine, open i
 - **A tool call:** ask the model to list the files in its directory. Its `bash` call runs in the worktree under the sandbox, and the answer comes back.
 - **An interview fork:** mark an ask as scoping in the page, or have the model read a file. When the turn settles, one fork asks it what it decided, and the patch it records lands in working memory.
 - **A meditation:** declare one from the page, or post `{"kind":"declare-meditation"}` to `/commands`. Working memory replaces the conversation, and the next ask runs on the refill.
-  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus a fork's room while interview forks are on.
-  - Under a running turn, only the turn's ask and its last step ride after the refill: the pending call and its result.
+  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus a fork's room while interview forks are on. With `meditation_interview` on, the reserve holds that interview's room, and on a window above 33,000 tokens it is 20,000 smaller, because no native summary is written.
+  - Under a running turn, the turn's ask and its last step ride after the refill: the pending call and its result. A regimen can keep more of the turn's steps. `meditation_tail_tokens` keeps whole ones before the last, and `meditation_collapsed_tokens` keeps older ones with their outputs collapsed ([`diet/README.md`](../README.md)).
 
 ## One process: `serve` serves the page
 
@@ -199,7 +271,7 @@ port = 7801
 ```
 
 - **Keys:** a profile's keys are `serve`'s flags without their dashes, with `_` for `-`.
-- **`endpoint`:** names an `[endpoints]` table, which supplies its `url`, and its `key_file` unless the profile names one. It can instead be a URL itself.
+- **`endpoint`:** names an `[endpoints]` table, which supplies its `url`, and its `key_file` and `header_file` unless the profile names its own. It can instead be a URL itself.
 - **Credentials:** a key or credential is named by its file's path. No key holds one written in, so a profile cannot inline a secret.
 - **Paths:** a leading `~` means the home directory.
 
@@ -213,7 +285,7 @@ A flag given on the command line beats the profile's, and `--config FILE` names 
 
 **The first-run check.** `diet-drive check --profile floor` (or with `serve`'s flags) starts nothing and binds nothing. It reports four results on one screen, each `ok`, `failed` or `skipped`, with why:
 
-1. **endpoint:** whether the endpoint answers `GET /v1/models`.
+1. **endpoint:** whether the endpoint answers `GET …/models`, beside its chat requests, and takes the key.
 2. **model:** whether it lists the model.
 3. **engine:** whether the regimen's engine check passes, as `serve` runs it before it binds.
 4. **sandbox:** whether the sandbox opens on this host: Seatbelt on macOS, `bwrap` on Linux.

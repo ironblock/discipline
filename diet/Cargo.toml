@@ -53,6 +53,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Not on wasm32: the exercise's wasm build has no sockets to put TLS on.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# The authorities the operating system trusts, beside those roots, for the
+# operator's own server: a company signs with an authority of its own.
+# Reading each platform's store is bought for the reason TLS is.
+rustls-native-certs = "0.8"
 
 [dev-dependencies]
 # A self-signed certificate for the local TLS server the TLS path is tested

@@ -63,8 +63,47 @@ export interface Call {
   readonly known: boolean;
 }
 
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
+const whole = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
+
+/** Which lines of a file a `read` asked for: `offset` is the first, 1-based, and `limit` how many. */
+function span(args: Readonly<Record<string, unknown>>): string {
+  const from = whole(args['offset']);
+  const many = whole(args['limit']);
+  if (from !== undefined && many !== undefined) return ` · lines ${from}–${from + many - 1}`;
+  if (from !== undefined) return ` · from line ${from}`;
+  if (many !== undefined) return ` · the first ${many} lines`;
+  return '';
+}
+
+/**
+ * The standard tools read as one line each: what was read, or searched for and where. `edit` and `write` are drawn
+ * as the file work they are (`FileWork.tsx`); their line here is what copies and what a call with odd arguments falls back on.
+ */
 const TOOLS: Readonly<Record<string, (args: Readonly<Record<string, unknown>>) => Omit<Call, 'known'> | undefined>> = {
   bash: (args) => (typeof args['command'] === 'string' ? { label: 'bash', prompt: '$', text: args['command'] } : undefined),
+  read: (args) => {
+    const path = text(args['path']);
+    return path === undefined ? undefined : { label: 'read', prompt: '', text: `${path}${span(args)}` };
+  },
+  write: (args) => {
+    const path = text(args['path']);
+    return path === undefined || typeof args['content'] !== 'string' ? undefined : { label: 'write', prompt: '', text: path };
+  },
+  edit: (args) => {
+    const path = text(args['file_path']) ?? text(args['path']);
+    return path === undefined || typeof args['old_string'] !== 'string' || typeof args['new_string'] !== 'string' ? undefined : { label: 'edit', prompt: '', text: path };
+  },
+  grep: (args) => {
+    const pattern = text(args['pattern']);
+    if (pattern === undefined) return undefined;
+    const glob = text(args['glob']);
+    return { label: 'grep', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+  },
+  glob: (args) => {
+    const pattern = text(args['pattern']);
+    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+  },
 };
 
 /** How a tool call reads. A tool this surface does not know -- or a known one called oddly -- reads as `name(args)`. */
