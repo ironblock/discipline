@@ -772,7 +772,7 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
         turns_settled(log) == 1 && ended_jobs(log).len() == 1
     });
     let read = left_by(&session, &dir);
-    assert!(read.left_running);
+    assert!(read.beside.left_running);
     let second = scratch("background-second");
     let next = Session::open(
         Canned::new([deltas(&["ok"]), deltas(&["ok again"])]),
@@ -808,6 +808,102 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
     reads_whole(&next);
     session.end(None).expect("ended");
     tidy(&[&tree, &dir, &second]);
+}
+
+/// What is to be told of the earlier session's end is told by the first
+/// session after it that takes a message: one that was started and asked
+/// nothing, or whose only message never joined the conversation, hands it on.
+/// Once it was told, no later session tells it again.
+#[test]
+fn what_no_session_has_told_yet_is_handed_on() {
+    let (tree, dir) = (scratch("handed-tree"), scratch("handed-recording"));
+    let gate = Gate::new();
+    let acts = vec![
+        vec![in_the_background("call-1", "sleep 600")],
+        vec![Step::Hold(gate.clone())],
+    ];
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.keep_recording_in(dir.clone());
+    session.ask("start it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    let mut from = left_by(&session, &dir);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+    session.end(None).expect("ended");
+
+    let mut kept = Vec::new();
+    let mut go_on = |from: Resume, act: Vec<Step>, ask: Option<&str>| -> (Vec<String>, Resume) {
+        let dir = scratch(&format!("handed-{}", kept.len()));
+        let next = Session::open(Canned::new([act]), looping())
+            .going_on_from(from)
+            .expect("it goes on");
+        next.keep_recording_in(dir.clone());
+        if let Some(ask) = ask {
+            next.ask(ask, None).expect("accepted");
+            wait_until(&next, "the turn", settled);
+        }
+        reads_whole(&next);
+        let told = next.shared.transport.sent().last().map(|sent| {
+            let asked = sent.messages.last().expect("the ask");
+            asked.notes.clone()
+        });
+        let left = left_by(&next, &dir);
+        kept.push(dir);
+        (told.unwrap_or_default(), left)
+    };
+    let note = "This session goes on from an earlier one, whose last turn was cut short. Files may \
+                have changed since then, and commands that ran in the background may have stopped.";
+    let unanswered = TransportFailure::Connect("nobody answered".to_owned());
+    // Asked nothing; then a message that nobody answered; then one that was.
+    for (act, ask) in [
+        (Vec::new(), None),
+        (vec![Step::Fail(unanswered)], Some("hello?")),
+        (deltas(&["ok"]), Some("go on")),
+    ] {
+        let (told, left) = go_on(from, act, ask);
+        assert_eq!(
+            told,
+            ask.map(|_| note.to_owned()).into_iter().collect::<Vec<_>>()
+        );
+        from = left;
+    }
+    let (told, _) = go_on(from, deltas(&["ok"]), Some("and now?"));
+    assert_eq!(told, [GOES_ON]);
+    tidy(&[&tree, &dir]);
+    tidy(&kept.iter().collect::<Vec<_>>());
+}
+
+/// Told in a tangent, it is told again once the tangent is closed, by that
+/// session or by the next: the conversation went back to before it was told.
+#[test]
+fn what_was_told_in_a_tangent_that_was_closed_is_told_again() {
+    let tree = scratch("untold-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("untold-{name}")));
+    let gate = Gate::new();
+    let acts = vec![vec![bash("call-1", "true")], vec![Step::Hold(gate.clone())]];
+    let session = at_work(&tree, &dirs[0], acts, None);
+    session.ask("find it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    let from = left_by(&session, &dirs[0]);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+
+    let next = at_work(&tree, &dirs[1], vec![says("No.", 1_000)], Some(from));
+    next.open_tangent("t/1").expect("opened");
+    next.ask("is it that?", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    assert!(!left_by(&next, &dirs[1]).beside.cut_short, "it was told");
+    next.close_tangent(&BTreeMap::new()).expect("closed");
+    reads_whole(&next);
+    let from = left_by(&next, &dirs[1]);
+    let last = at_work(&tree, &dirs[2], vec![says("Found.", 1_000)], Some(from));
+    last.ask("go on", None).expect("accepted");
+    wait_until(&last, "the turn", settled);
+    let sent = last.shared.transport.sent();
+    let asked = sent[0].messages.last().expect("the ask");
+    assert_eq!(asked.notes, [CUT_SHORT]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
 /// A rebuild lists the files that changed. The ones that had changed before

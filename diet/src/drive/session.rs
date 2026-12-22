@@ -4453,7 +4453,7 @@ impl<S: Streaming + 'static> Session<S> {
             if state.trunk.len() > from_head {
                 state
                     .resumed_notes
-                    .push(resumed_note(standing.cut_short, other.left_running));
+                    .push(resumed_note(beside.cut_short, beside.left_running));
             }
             state.resumed_notes.extend(elsewhere.map(str::to_owned));
             state.resumed_at = state.trunk.len();
@@ -24596,6 +24596,17 @@ pub(in crate::drive) mod tests {
             .collect();
         assert_eq!(left.beside.said, said, "what the operator said");
         assert_eq!(left.beside.changes, state.operator_pending, "their changes");
+        // What no message of it has told of where the session before stopped.
+        let due = state.resumed_notes_due().concat();
+        assert_eq!(
+            left.beside.cut_short,
+            left.standing.cut_short || due.contains("cut short"),
+            "{due}"
+        );
+        assert!(
+            left.beside.left_running || !due.contains("background"),
+            "{due}"
+        );
         holds_the_same(left.object.as_ref(), &state, &lines);
     }
 

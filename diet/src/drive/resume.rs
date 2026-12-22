@@ -50,9 +50,6 @@ pub struct Resume {
     pub returned: Vec<Returned>,
     /// The phase the session was in.
     pub phase: Option<String>,
-    /// Whether a background command was still running when the log stopped:
-    /// its end is not known.
-    pub left_running: bool,
     /// The model that it asked last: its operator may have changed it (#1182).
     pub model: String,
     /// Each fork's change that waited to be told with the next ask, where a
@@ -99,6 +96,13 @@ pub struct Beside {
     /// What the next message tells the model of the background commands that
     /// ended (#614).
     pub notices: Vec<String>,
+    /// What it tells of where the earlier session stopped
+    /// ([`super::session::resumed_note`]): whether the last turn stands in the
+    /// conversation cut short, and whether a background command was still
+    /// running, whose end is not known. Until a message has told it, each
+    /// session hands it on.
+    pub cut_short: bool,
+    pub left_running: bool,
     /// The open tangent, as working memory stood where it began.
     pub tangent: Option<Tangent>,
     /// What the last trunk request came to: the prompt that the server
@@ -136,6 +140,8 @@ impl Beside {
                 }))
                 .collect::<Vec<_>>(),
             "notices": self.notices,
+            "cut_short": self.cut_short,
+            "left_running": self.left_running,
             "tangent": self.tangent.as_ref().map(|tangent| json!({
                 "id": tangent.id(),
                 "at_turn": tangent.at_turn(),
@@ -204,6 +210,8 @@ impl Beside {
                 .filter_map(change)
                 .collect(),
             notices: texts(&read["notices"])?,
+            cut_short: read["cut_short"] == true,
+            left_running: read["left_running"] == true,
             tangent: match &read["tangent"] {
                 Value::Null => None,
                 tangent => Some(Tangent::reopened(
@@ -311,6 +319,7 @@ pub(super) fn left(
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
     let (ended, left_running) = background(lines, gone, recording);
+    let untold = resumed_from.is_some() && !told(lines, &before, gone);
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
@@ -333,7 +342,6 @@ pub(super) fn left(
         object: object.filter(|object| object.entries().next().is_some()),
         returned: words.returned(recording),
         phase: super::carry::carried_phase(lines, u64::MAX),
-        left_running,
         model: asked_last(lines).unwrap_or(model).to_owned(),
         undelivered,
         recorded: recorded(lines),
@@ -345,6 +353,8 @@ pub(super) fn left(
             said,
             changes: pending(lines, before.changes),
             notices,
+            cut_short: standing.cut_short || (untold && before.cut_short),
+            left_running: left_running || (untold && before.left_running),
             tangent,
             measured: measured(lines, before.measured),
             meditated_at,
@@ -363,6 +373,23 @@ pub(super) fn left(
                 .count() as u64,
         standing,
     })
+}
+
+/// Whether a message of this log told the model where the session before it
+/// had stopped, which `before` says, and stands in the conversation: it is
+/// none of the turn that comes back, `gone`, and no tangent's close took it.
+fn told(lines: &[log::Line], before: &Beside, gone: Option<u32>) -> bool {
+    let note = super::session::resumed_note(before.cut_short, before.left_running);
+    let (mut told, mut at_open) = (false, false);
+    for line in lines {
+        match &line.event {
+            Event::Notice { turn, text } if gone != Some(*turn) => told |= *text == note,
+            Event::TangentOpen { .. } => at_open = told,
+            Event::TangentClose { .. } => told = at_open,
+            _ => {}
+        }
+    }
+    told
 }
 
 /// The turn of the last meditation, and the phase whose ground rules its
