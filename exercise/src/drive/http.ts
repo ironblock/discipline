@@ -19,6 +19,9 @@
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
  *                             {path, check, reason}}`, nothing logged.
+ *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
+ *                             `{"ok": true, "models": [{"id", "context"}]}`, or `{"ok": false, "error"}`. 404 where
+ *                             the session keeps the model it started with.
  *   POST /approve             the operator's answer to the call waiting on them,
  *                             `{"call": <id>, "scope": "once" | "session" |
  *                             "workspace" | "decline"}`: 204, or 409
@@ -47,6 +50,7 @@ import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
 import type { Ack, Command, DriveTransport, Link, Prompt, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
+import type { Model, Models } from './shell.ts';
 
 /** What the transport needs from the browser: injectable, so a test can stand in for the server. */
 export interface Web {
@@ -161,6 +165,18 @@ export class HttpTransport implements DriveTransport {
     if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
     const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
+  }
+
+  /** The server's models, each once; none when it has no list to give, or there is no asking for one. */
+  async models(): Promise<readonly Model[]> {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}models`);
+      const said = (await reply.json()) as Partial<Models>;
+      const listed = 'models' in said && said.models ? said.models : [];
+      return [...new Map(listed.map((model) => [model.id, model])).values()];
+    } catch {
+      return [];
+    }
   }
 
   watchPrompt(listener: (prompt: Prompt | undefined) => void): () => void {
@@ -308,6 +324,8 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'correction', refused: command.refused, answer: command.answer };
       case 'retire-entry':
         return { kind: 'retire-entry', id: command.id };
+      case 'change-model':
+        return { kind: 'change-model', model: command.model };
     }
   }
 

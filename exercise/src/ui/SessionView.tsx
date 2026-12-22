@@ -18,6 +18,7 @@ import { Memory, isUnseen } from './Memory.tsx';
 import { chain } from './chain.ts';
 import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
+import type { Picking } from './Models.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
@@ -55,6 +56,8 @@ export interface SessionViewProps {
   readonly approving?: Approving;
   /** Where a tool call's files are read from, by digest (#372). Absent: none can be, and each says so. */
   readonly files?: FileSource;
+  /** How the operator changes to another of the server's models (#1182). Absent: the model never changes. */
+  readonly picking?: Picking;
   /** How many of the trunk's newest blocks are mounted per page asked for: TRUNK_SHOWN on the page; a story of a
    * whole session's layout mounts them all. */
   readonly trunkShown?: number;
@@ -85,7 +88,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -575,7 +578,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
         <div className="ex-session__need" data-for="bars" ref={needBars} aria-hidden="true" />
         {minimap ? <Minimap stage={stage} revision={[session, placed, meditationPad, curtain]} curtain={curtain} /> : null}
         <div className="ex-session__header">
-          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} {...(onReconnect ? { onReconnect } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} />
+          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} {...(onReconnect ? { onReconnect } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} {...(picking ? { picking } : {})} />
         </div>
         <div className="ex-session__main">
           <div className="ex-session__columns">
