@@ -14,7 +14,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
    cargo build -p discipline-diet --bin diet-drive
    ```
 
-2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. For a company gateway that wants headers of its own, write them into a file, one `Name: value` on a line, and name it with `--header-file`.
+2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. For a company gateway that wants headers of its own, write them into a file, one `Name: value` on a line, and name it with `--header-file`. Keep both files in `~/.config/discipline`, and never in your project's folder: a session does not start in a folder that holds one. An `http://` address sends the key as plain text, so use one only on your own machine or on a network that you trust.
 
    ```
    target/debug/diet-drive models --endpoint http://localhost:8000/v1
@@ -68,7 +68,7 @@ port = 7801
 allow_origin = ["http://localhost:5173"]
 ```
 
-Then `diet-drive serve --profile my-app` starts it.
+Then `target/debug/diet-drive serve --profile my-app` starts it.
 
 **To change how the session works,** copy [`own-server.toml`](own-server.toml), the regimen that is built into the program. Each line says why it is there. Change the copy, and name it with `--regimen`. A start that names a regimen also names a system prompt, with `--head`. The built-in one is [`heads/own-server.md`](heads/own-server.md).
 

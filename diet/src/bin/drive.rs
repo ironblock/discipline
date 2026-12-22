@@ -2197,6 +2197,22 @@ fn serving_tools(
             })?;
         }
     }
+    // Every command would be refused in a worktree that holds a secret
+    // (`check_worktree`), so the session does not start in one.
+    if policy.isolation == isolation::Isolation::Sandbox
+        && let Some(secret) = isolation::declared::secret_under_tree(&policy, &worktree)
+    {
+        return Err((
+            EXIT_INPUT,
+            format!(
+                "{} holds a secret and lies in the project folder, --worktree {}. No command runs \
+                 in a folder that holds one, so move it out, for example to \
+                 ~/.config/discipline, and start again",
+                secret.display(),
+                worktree.display()
+            ),
+        ));
+    }
     // A TMPDIR of the session's own, writable: the drive's is not.
     if policy.isolation == isolation::Isolation::Sandbox {
         policy.session_tmpdir().map_err(|why| {

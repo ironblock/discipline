@@ -1259,6 +1259,38 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
     );
 }
 
+/// The key, the headers or the password in the project's own folder: every
+/// command would be refused there, so the session does not start.
+#[test]
+fn a_drive_server_does_not_start_in_a_folder_that_holds_a_secret() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    for (flag, holds) in [
+        ("--key-file", "sk-test-key"),
+        ("--header-file", "X-Gateway: let-me-in"),
+        ("--auth-file", "author:s3cret"),
+    ] {
+        let desk = Desk::new();
+        let inside = desk.tree.at("secret.txt");
+        std::fs::write(&inside, holds).expect("the secret");
+        let mut args = desk.flags(&endpoint, &[]);
+        if flag == "--auth-file" {
+            args.truncate(args.len() - 2);
+        }
+        args.extend([flag.to_owned(), inside]);
+        let (code, error) = refused(&desk, &args);
+        assert_eq!(code, Some(1), "{flag}: {error}");
+        assert!(
+            error.contains("secret.txt holds a secret and lies in the project folder")
+                && error.contains("~/.config/discipline"),
+            "{flag}: {error}"
+        );
+    }
+}
+
 /// `diet-drive models`: its line and exit code, for a server that lists its
 /// models, one that wants a key, one that is no model server, and none.
 #[test]
