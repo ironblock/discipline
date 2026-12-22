@@ -39,6 +39,8 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
 
 To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
 
+**To go on with that session later,** start it again as in step 4 with `--resume ~/drives/my-app.log`, and give `--log` a new name. The model then has the conversation, its own notes and what you kept, as they stood when the session stopped. It works in your project's folder as the folder is now, and it is told that files may have changed since then. If the session was killed while the model worked, what the model had already done stays in the conversation. A message that it had not begun to work on comes back to the box. The earlier log is only read. What a log's session started from and the pictures in it are in the folder `files` beside the log, so keep the two together. `target/debug/diet-drive sessions ~/drives` lists the sessions whose logs are in a folder, and says which of them can go on.
+
 **What you get.** The model reads, searches, edits and runs commands in your project's folder.
 
 - **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), everything in `~/.config/discipline`, and the key file, the header file and the password file wherever they are. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.

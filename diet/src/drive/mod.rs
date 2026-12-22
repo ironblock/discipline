@@ -117,6 +117,7 @@ pub mod profile;
 pub mod projection;
 pub mod regimen;
 pub mod registry;
+pub mod resume;
 pub mod scenario;
 pub mod script;
 pub mod serve;

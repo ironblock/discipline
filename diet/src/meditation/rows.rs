@@ -399,9 +399,11 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
 /// what it holds, and that nothing has changed since. It names only the
 /// parts the summary does hold: the rows `object` holds, its plan, or both;
 /// `changed`, the line of the files the model changed; `said`, the user's
-/// messages, verbatim.
+/// messages, verbatim. Where the files may have changed since, as in a
+/// session that has just gone on from another's end, it does not say that
+/// nothing has: `sure` is false.
 #[must_use]
-pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
+pub fn standing(object: &WorkingObject, changed: bool, said: bool, sure: bool) -> String {
     let kept = match (rows(object).next().is_some(), plan(object).is_some()) {
         (true, true) => Some("the lines and the plan you wrote for yourself at pauses"),
         (true, false) => Some("the lines you wrote for yourself at pauses"),
@@ -421,10 +423,15 @@ pub fn standing(object: &WorkingObject, changed: bool, said: bool) -> String {
         [only] => format!(": {only}"),
         [first @ .., last] => format!(": {}, and {last}", first.join(", ")),
     };
-    format!(
-        "The lines under <summary> are your own record from a moment ago{holds}. Nothing has \
-         changed since, so you don't need to re-read files to check what it says."
-    )
+    let mut sentence =
+        format!("The lines under <summary> are your own record from a moment ago{holds}.");
+    if sure {
+        sentence.push_str(
+            " Nothing has changed since, so you don't need to re-read files to check what it \
+             says.",
+        );
+    }
+    sentence
 }
 
 #[cfg(test)]
@@ -1024,9 +1031,12 @@ mod tests {
         const ENDS: &str = " Nothing has changed since, so you don't need to re-read files to \
                             check what it says.";
         let mut both = object();
-        assert_eq!(standing(&both, false, false), format!("{OPENS}.{ENDS}"));
         assert_eq!(
-            standing(&both, true, true),
+            standing(&both, false, false, true),
+            format!("{OPENS}.{ENDS}")
+        );
+        assert_eq!(
+            standing(&both, true, true, true),
             format!(
                 "{OPENS}: the files you changed, and what the user said to you, word for \
                  word.{ENDS}"
@@ -1034,12 +1044,12 @@ mod tests {
         );
         answered(&mut both, 10, "NONE\n\nPLAN\nthe plan\n");
         assert_eq!(
-            standing(&both, false, false),
+            standing(&both, false, false, true),
             format!("{OPENS}: the plan you wrote for yourself at pauses.{ENDS}")
         );
         answered(&mut both, 20, "found = a\n");
         assert_eq!(
-            standing(&both, true, true),
+            standing(&both, true, true, true),
             format!(
                 "{OPENS}: the lines and the plan you wrote for yourself at pauses, the files \
                  you changed, and what the user said to you, word for word.{ENDS}"
@@ -1048,7 +1058,7 @@ mod tests {
         let mut rows_alone = object();
         answered(&mut rows_alone, 10, "found = a\n");
         assert_eq!(
-            standing(&rows_alone, false, false),
+            standing(&rows_alone, false, false, true),
             format!("{OPENS}: the lines you wrote for yourself at pauses.{ENDS}")
         );
     }

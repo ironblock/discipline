@@ -201,6 +201,9 @@ pub struct Config {
     /// route answers is a file under it. The page then drives the session
     /// same-origin, with no proxy. `None` serves no page.
     pub ui: Option<std::path::PathBuf>,
+    /// The PNGs of what an earlier session gives back, which an ask of this
+    /// one may name as it names an upload.
+    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -280,6 +283,7 @@ impl Default for Config {
             credential: None,
             attaching: Attaching::default(),
             ui: None,
+            uploads: Vec::new(),
         }
     }
 }
@@ -326,11 +330,17 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
+            uploads: Arc::new(Mutex::new(
+                config
+                    .uploads
+                    .iter()
+                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
+                    .collect(),
+            )),
             config,
             render,
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
-            uploads: Arc::new(Mutex::new(BTreeMap::new())),
         };
         let accept = thread::Builder::new()
             .name("diet-serve".to_owned())

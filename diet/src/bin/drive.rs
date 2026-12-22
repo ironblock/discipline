@@ -173,6 +173,22 @@ fn carry_usage(out: &mut String) {
     out.push_str("start line names each file's sha256, in order (v30).\n");
 }
 
+/// serve's usage for going on with an earlier session.
+fn resume_usage(out: &mut String) {
+    out.push_str(
+        "--resume LOG goes on with the session whose log is LOG, from where it stopped,\n",
+    );
+    out.push_str("in a new session with a log of its own. The new session starts from the same\n");
+    out.push_str("conversation and working memory, under this start's own model, prompt and\n");
+    out.push_str("tools. Its flags are a new session's, and its --worktree is used as it is on\n");
+    out.push_str("the disk. LOG is only read, so --log names another file. A turn that LOG\n");
+    out.push_str("stopped in the middle of keeps what it ran. When it had run nothing, its\n");
+    out.push_str(
+        "message comes back unsent. When LOG cannot be gone on with, serve says why and\n",
+    );
+    out.push_str("starts nothing. `diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
+}
+
 /// serve's usage for a model server nobody registered, and what reaches one.
 fn own_server_usage(out: &mut String) {
     out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
@@ -194,7 +210,8 @@ fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
-         \x20                       [--header-file FILE] [--context-window N] [any flag below]\n\
+         \x20                       [--header-file FILE] [--context-window N] [--resume LOG]\n\
+         \x20                       [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -209,6 +226,7 @@ fn serve_usage() -> String {
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
     own_server_usage(&mut out);
+    resume_usage(&mut out);
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
     out.push_str("($XDG_CONFIG_HOME/discipline/drive.toml, or --config); a flag given\n");
     out.push_str("here beats the profile's (#717).\n\n");
@@ -333,6 +351,8 @@ struct ServeArgs {
     /// `--sandbox-secret PATH`, each: a path of the run's own denied to every
     /// command, beside the regimen's secrets (#942).
     sandbox_secrets: Vec<String>,
+    /// `--resume LOG`: the session goes on from where that log stops.
+    resume: Option<String>,
     /// `--carry LOG`: the session starts from that log's last meditation's
     /// kept trunk and working object (#948).
     carry: Option<String>,
@@ -459,6 +479,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut rehearse_as = None;
     let mut sandbox_unix_sockets = Vec::new();
     let mut sandbox_secrets = Vec::new();
+    let mut resume = None;
     let mut carry = None;
     let mut carry_at = None;
     let mut stop_after = None;
@@ -523,6 +544,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         } else if flag == "--sandbox-secret" {
             sandbox_secrets.push(value.clone());
             std::path::Path::new(value).is_absolute()
+        } else if flag == "--resume" {
+            resume = Some(value.clone());
+            true
         } else if flag == "--carry" {
             carry = Some(value.clone());
             true
@@ -628,6 +652,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         rehearse_as,
         sandbox_unix_sockets,
         sandbox_secrets,
+        resume,
         carry,
         carry_at,
         stop_after,
@@ -709,6 +734,7 @@ fn serve(args: &[String]) -> ExitCode {
         rehearse_as,
         sandbox_unix_sockets,
         sandbox_secrets,
+        resume,
         carry,
         carry_at,
         stop_after,
@@ -729,6 +755,18 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(deny) => deny,
         Err(why) => return fail(EXIT_USAGE, &why),
     };
+    if let Some(resume) = &resume
+        && let Err((code, why)) = resumes_alone(
+            resume,
+            carry.is_some(),
+            [
+                ("--log", log_file.as_deref()),
+                ("--record", record_file.as_deref()),
+            ],
+        )
+    {
+        return fail(code, &why);
+    }
     // The carry (#948), read and checked before anything starts: the run's
     // own secrets are the roots a carried file is named sealed under.
     let carry_log = carry.clone();
@@ -931,6 +969,26 @@ fn serve(args: &[String]) -> ExitCode {
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     let regime = regime.map(|regime| own_server::naming(regime, registry(), &model));
+    // The session this one goes on with, read before anything starts, its
+    // working memory under this one's regime.
+    let going_on = match resume
+        .as_deref()
+        .map(|log| diet::drive::resume::read(std::path::Path::new(log), regime.as_ref()))
+        .transpose()
+    {
+        Ok(read) => read,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    // The pictures of what it gives back, for the next ask to name.
+    let uploads = going_on
+        .iter()
+        .flat_map(|earlier| &earlier.returned)
+        .flat_map(|returned| &returned.files)
+        .map(|(file, bytes)| diet::drive::attach::Upload {
+            file: file.clone(),
+            bytes: std::sync::Arc::new(bytes.clone()),
+        })
+        .collect();
     // The flag, else the regimen's, else the default (#569).
     let (max_output_tokens, _) = read_at_start.as_ref().map_or_else(
         || diet::drive::regimen::output_cap(max_output_tokens, None),
@@ -1128,6 +1186,13 @@ fn serve(args: &[String]) -> ExitCode {
                         .display()
                 ),
             );
+        }
+        // The recordings of the sessions it goes on from, where their
+        // conversation points the model to a long output's whole.
+        if !matches!(tools.confinement, isolation::Confinement::Unconfined) {
+            let earlier = going_on.iter().flat_map(|from| &from.beside.recordings);
+            let there = earlier.filter(|dir| std::path::Path::new(dir).is_dir());
+            tools.policy.readable.extend(there.cloned());
         }
     }
     // What a scenario shows its model in place of where it ran: only on a
@@ -1417,7 +1482,7 @@ fn serve(args: &[String]) -> ExitCode {
             run,
             rehearse_as,
             head_nonce,
-            carry,
+            (carry, going_on),
             phase_tool_description,
             answer_tools,
         ),
@@ -1448,9 +1513,15 @@ fn serve(args: &[String]) -> ExitCode {
             ),
         ),
     );
-    let session = match session {
-        Ok(session) => session,
-        Err(why) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
+    let session = match (session, &resume) {
+        (Ok(session), _) => session,
+        (Err(why), Some(log)) => {
+            return fail(
+                EXIT_INPUT,
+                &format!("This session cannot go on from where {log} stops: {why}."),
+            );
+        }
+        (Err(why), None) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
     };
     // The session's stop (#1151), before any request.
     if let Some(calls) = stop_after {
@@ -1474,6 +1545,7 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         credential,
         ui,
+        uploads,
         ..Config::default()
     };
     let running = match started(
@@ -1660,13 +1732,14 @@ fn outputs(
 
 /// What a served session is told at its start besides its shape: its tools,
 /// its run, the rung it rehearses as, its head's nonce, its carry (#948),
-/// its phase tool's description and its answer tools (#971).
+/// or the session it goes on with, its phase tool's description and its
+/// answer tools (#971).
 type ServedStart = (
     Option<Tools>,
     Option<diet::formats::log::Run>,
     Option<String>,
     Option<String>,
-    Option<session::Carry>,
+    (Option<session::Carry>, Option<diet::drive::resume::Resume>),
     Option<(String, String)>,
     Vec<(diet::drive::answer::AnswerTool, String)>,
 );
@@ -1677,7 +1750,7 @@ type ServedStart = (
 fn served_session(
     transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
-    (tools, run, rehearse_as, head_nonce, carry, phase_tool_description, answer_tools): ServedStart,
+    (tools, run, rehearse_as, head_nonce, begins, phase_tool_description, answer_tools): ServedStart,
     declared: session::Declared,
 ) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
@@ -1747,11 +1820,49 @@ fn served_session(
         .fold(session, |session, (tool, sha256)| {
             session.with_answer_tool(tool, &sha256)
         });
-    let session = match carry {
-        Some(carry) => session.with_carry(carry)?,
-        None => session,
+    let session = match begins {
+        (Some(carry), _) => session.with_carry(carry)?,
+        (None, Some(other)) => session.going_on_from(other)?,
+        (None, None) => session,
     };
     Ok(std::sync::Arc::new(session))
+}
+
+/// Whether a session can go on with the one whose log is `resume` beside the
+/// other flags of its start: not with a `--carry`, which starts from another
+/// place, and not where it would write over that log, which is only read.
+///
+/// # Errors
+///
+/// The exit code, and why not.
+fn resumes_alone(
+    resume: &str,
+    carries: bool,
+    written: [(&str, Option<&str>); 2],
+) -> Result<(), (u8, String)> {
+    if carries {
+        return Err((
+            EXIT_USAGE,
+            "--resume goes on from where a log stops and --carry from a rebuild in it: give one"
+                .to_owned(),
+        ));
+    }
+    let same = |path: &str| {
+        let resolved = |path: &str| std::fs::canonicalize(path).ok();
+        resolved(path).is_some_and(|path| Some(path) == resolved(resume))
+    };
+    for (flag, path) in written {
+        if path.is_some_and(same) {
+            return Err((
+                EXIT_INPUT,
+                format!(
+                    "{flag} names {resume}, the log that --resume reads, and a start empties the \
+                     file it writes: name another file"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
@@ -3957,7 +4068,8 @@ fn sessions_usage() -> String {
          \x20 worktree  the folder that its commands ran in\n\
          \x20 model     the model it asked for\n\
          \x20 ask       the first words of its first message, on one line\n\
-         \x20 turns     how many turns it has had\n\
+         \x20 turns     how many turns its conversation has had, with those of the\n\
+         \x20           sessions that it goes on from\n\
          \x20 resumes   whether another session can go on from it\n\
          \x20 why_not   why none can, as a sentence\n\
          Only the two ends of a log are read, so a long one takes no more time than a\n\

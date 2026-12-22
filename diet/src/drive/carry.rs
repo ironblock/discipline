@@ -153,7 +153,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
 /// showed its model, with the user's wrap of it, kept
 /// when a message of `sent` -- the trunk, and what rides after it -- shows
 /// it. What the carried session's shown rule pairs those messages with.
-fn carried_calls(
+pub(super) fn carried_calls(
     lines: &[log::Line],
     seq: u64,
     (trunk, riding): (
