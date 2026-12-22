@@ -68,6 +68,7 @@ pub mod library;
 pub mod native;
 pub mod outputs;
 pub mod phase;
+pub mod pins;
 pub mod policy;
 pub mod render;
 pub mod rows;

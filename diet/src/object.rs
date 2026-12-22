@@ -288,6 +288,8 @@ pub enum Origin {
     /// The model's correction of the operator's entry, which the operator
     /// accepted (#1050).
     Corrected,
+    /// The operator pinned it, in their own words: no line it was kept from.
+    Pinned,
 }
 
 /// What an operator's keep kept from (#1050).
@@ -880,9 +882,9 @@ impl WorkingObject {
                 {
                     return Ok(Applied::Created(self.create(id, content, key, provenance)));
                 }
-                // A row or the plan a meditation's interview keeps, written
-                // again after it stopped being live ([`written_again`]):
-                // the model said it again, so it stands again.
+                // A row or the plan a meditation's interview keeps, or the
+                // operator's pin, written again after it stopped being live
+                // ([`written_again`]): it was said again, so it stands again.
                 if written_again(id, provenance) && self.canonical(id).is_none() {
                     return Ok(Applied::Created(self.create(id, content, key, provenance)));
                 }
@@ -1305,7 +1307,7 @@ pub fn changed_between(
 
 /// One entry as the record's value space.
 /// An entry's origin as the dump writes it (#1050): `kept_from` and its
-/// `tag`, or a note's `authority`, or neither.
+/// `tag`, a note's `authority`, `corrected`, `pinned`, or none of them.
 fn origin_of(line: &BTreeMap<String, Value>) -> Result<Option<Origin>, String> {
     let optional = |key: &str| match line.get(key) {
         None => Ok(None),
@@ -1314,6 +1316,9 @@ fn origin_of(line: &BTreeMap<String, Value>) -> Result<Option<Origin>, String> {
     };
     if line.get("corrected") == Some(&Value::Boolean(true)) {
         return Ok(Some(Origin::Corrected));
+    }
+    if line.get("pinned") == Some(&Value::Boolean(true)) {
+        return Ok(Some(Origin::Pinned));
     }
     Ok(match (optional("kept_from")?, optional("authority")?) {
         (Some(from), None) => Some(Origin::Kept {
@@ -1389,6 +1394,9 @@ fn entry_value(entry: &Entry, aliases: &[&EntryId]) -> Value {
         }
         Some(Origin::Corrected) => {
             members.insert("corrected".to_owned(), Value::Boolean(true));
+        }
+        Some(Origin::Pinned) => {
+            members.insert("pinned".to_owned(), Value::Boolean(true));
         }
         None => {}
     }
@@ -1486,10 +1494,10 @@ fn normalise(content: &str) -> String {
 }
 
 /// Whether a patch writing `id` from `provenance` writes a row or the plan
-/// a meditation's interview keeps ([`crate::meditation::rows`]), which
-/// working memory keeps again when its words are those of an entry no
-/// longer live: a fresh entry under its fresh id, the inactive one left as
-/// it was.
+/// a meditation's interview keeps ([`crate::meditation::rows`]), or the
+/// operator's pin ([`crate::meditation::pins`]), which working memory keeps
+/// again when its words are those of an entry no longer live: a fresh entry
+/// under its fresh id, the inactive one left as it was.
 ///
 /// Every other restatement of an inactive entry is refused, since a lane
 /// asserting a fact that was corrected away is a disagreement worth seeing.
@@ -1497,13 +1505,17 @@ fn normalise(content: &str) -> String {
 /// meditation: a row it dropped, or one the 12-row bound retired, that it
 /// writes again holds again, and a plan it changed and then changes back is
 /// the plan it last wrote. Refused, the older plan stayed shown, and the
-/// row was gone for every later answer.
+/// row was gone for every later answer. A pin is the operator's own word on
+/// what holds: one they retired and pin again holds again.
 fn written_again(id: &EntryId, provenance: &Provenance) -> bool {
+    use crate::meditation::pins::PIN_PREFIX;
     use crate::meditation::rows::{PLAN_PREFIX, ROW_PREFIX};
+    let under = |prefix: &str| id.as_str().starts_with(prefix);
+    if provenance.lane == OPERATOR {
+        return under(PIN_PREFIX);
+    }
     provenance.lane == crate::formats::log::Lane::Interview.tag()
-        && [ROW_PREFIX, PLAN_PREFIX]
-            .iter()
-            .any(|prefix| id.as_str().starts_with(prefix))
+        && [ROW_PREFIX, PLAN_PREFIX].into_iter().any(under)
 }
 
 #[cfg(test)]
@@ -2390,6 +2402,48 @@ mod tests {
         );
         assert_eq!(
             object.entry(&id("row-00000001")).expect("held").state,
+            EntryState::Retired
+        );
+    }
+
+    /// The operator's pin of a text whose entry is no longer live is a
+    /// fresh entry -- and only that: another entry of theirs, or a pin's id
+    /// on a lane of the model's, stays refused.
+    #[test]
+    fn only_a_pin_of_the_operators_restates_what_no_longer_holds() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "user-pin-1",
+                "use pnpm",
+                from(1, super::OPERATOR, None),
+            ))
+            .expect("the pin");
+        object
+            .apply(&Patch::Retire {
+                target: id("user-pin-1"),
+                provenance: from(1, super::OPERATOR, None),
+            })
+            .expect("its retire");
+        for refused in [
+            add("user-2", "use pnpm", from(2, super::OPERATOR, None)),
+            add("user-pin-2", "use pnpm", from(2, "self-capture", None)),
+        ] {
+            assert!(matches!(
+                object.apply(&refused),
+                Err(ObjectError::RestatesInactive { .. })
+            ));
+        }
+        assert_eq!(
+            object.apply(&add(
+                "user-pin-2",
+                "use pnpm",
+                from(2, super::OPERATOR, None)
+            )),
+            Ok(Applied::Created(id("user-pin-2")))
+        );
+        assert_eq!(
+            object.entry(&id("user-pin-1")).expect("held").state,
             EntryState::Retired
         );
     }
