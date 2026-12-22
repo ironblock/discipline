@@ -1178,6 +1178,7 @@ description = "Inkling 2 Mini (thinkingmachines/Inkling-2-Mini) as its repositor
 engine_name = "vLLM (Python, torch)"
 engine_identity = "0df52828a6134edc4a0be8d0acb92948894212ddf151b7f9aa96fea3c1afbb6a"
 engine_identity_is = "the sha256 of the serving environment's frozen package list (`uv pip freeze`, 200 lines, local paths written as file://<path>), read 2026-12-10: vllm 0.35.0rc1.dev278+ga43558787, torch 2.14.0 (CUDA 13.0), transformers 5.25.1, tokenizers 0.23.3, flashinfer-python 0.7.6.post1, triton 3.8.0, on Python 3.12.14 and driver 615.71.10"
+engine_single_digest_suffices = "the digest is not of an executable: it is of the environment's frozen package list, which names every package of this Python server and its version (engine_identity_is)"
 engine_check = "declared"
 engine_check_is = "vLLM reports its version at GET /version and on every reply's system_fingerprint (vllm-0.35.0rc1.dev278+ga43558787-7910572e), and serve reads neither: the engine stands as this entry declares it"
 dialect = "vllm"
