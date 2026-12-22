@@ -27,17 +27,20 @@ export function usePrefs(): Prefs {
  * whether things move (`data-motion`), each following the system where
  * that is the choice. Remembered in this browser unless `remember` is off
  * (Storybook, whose toolbar sets `initial`); `overrides` (the address) win
- * for this visit and are not remembered.
+ * for this visit and are not remembered. On a page that is STILL nothing
+ * moves, whatever the choice.
  */
 export function Preferred({
   initial,
   overrides,
   remember = true,
+  still = false,
   children,
 }: {
   readonly initial?: Prefs;
   readonly overrides?: Readonly<Record<string, string | null>>;
   readonly remember?: boolean;
+  readonly still?: boolean;
   readonly children: ReactNode;
 }) {
   const [prefs, setPrefs] = useState<Prefs>(() => {
@@ -57,7 +60,7 @@ export function Preferred({
   };
   return (
     <PrefsContext.Provider value={{ prefs, onPrefs }}>
-      <div className="ex-root" data-theme={prefs.theme} data-mode={modeOf(prefs, prefersDark)} data-motion={stillOf(prefs, prefersReduced) ? 'still' : 'moving'}>
+      <div className="ex-root" data-theme={prefs.theme} data-mode={modeOf(prefs, prefersDark)} data-motion={still || stillOf(prefs, prefersReduced) ? 'still' : 'moving'}>
         {children}
       </div>
     </PrefsContext.Provider>

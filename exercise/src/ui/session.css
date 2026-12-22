@@ -129,16 +129,17 @@
 }
 
 /* `--ex-pinned-top`: room a page keeps above the session's pinned chrome --
-   the replay page's example label (#272); nothing anywhere else sets it. */
+   the replay page's example label (#272), and the bar over an old session
+   (Pinned.tsx); nothing anywhere else sets it. */
 .ex-session__header {
   position: sticky;
   top: var(--ex-pinned-top, 0px);
   z-index: 3;
 }
 
-/* A popover open on the header -- the levers table, settings -- paints above the composer and the minimap, which
-   come later or stack higher (the app audit's page walk, F7 and F14). */
-.ex-session__header:has(.ex-header__levers[open], .ex-changed[open], .ex-gauge:hover, .ex-gauge:focus, .ex-settings__panel) {
+/* A popover open on the header -- the server's models, the levers table, settings -- paints above the composer and the
+   minimap, which come later or stack higher (the app audit's page walk, F7 and F14). */
+.ex-session__header:has(.ex-models, .ex-header__levers[open], .ex-changed[open], .ex-gauge:hover, .ex-gauge:focus, .ex-settings__panel) {
   z-index: 6;
 }
 

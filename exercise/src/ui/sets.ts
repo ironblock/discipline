@@ -118,6 +118,8 @@ export const callOutcomeOf = registry<ToolOutcome>({
   refused: { label: 'refused', level: 'warn' },
   command_failed: { label: 'failed under policy', level: 'bad' },
   cancelled: { label: 'cancelled', level: 'quiet' },
+  // An old session's log says nothing of its end: the program stopped first.
+  cut: { label: 'the session stopped', level: 'quiet' },
   // A result over the cap (#94): a file too large to carry is this outcome too, its sibling (#372 5983588781).
   output_too_large: { label: 'output too large', level: 'warn' },
 });
@@ -169,6 +171,7 @@ export const outcomeOf = registry<ForkOutcome>({
   mimicry: { label: 'mimicry', level: 'bad' },
   unparseable: { label: 'unparseable', level: 'bad' },
   rejected: { label: 'rejected', level: 'bad' },
+  cut: { label: 'the session stopped', level: 'quiet' },
 });
 
 // ------------------------------------------------------------------ patch ops
@@ -228,6 +231,7 @@ export const stopOf = registry<Stop>({
   tool_calls: { label: 'tool call', level: 'ok' },
   length: { label: 'hit max tokens', level: 'warn' },
   cancelled: { label: 'cancelled', level: 'quiet' },
+  cut: { label: 'the session stopped', level: 'quiet' },
 });
 
 export const settleOf = registry<SettleReason>({
@@ -307,6 +311,10 @@ export const refusalOf = registry<Refusal>({
   // The operator's retire of their own entry (#1050).
   'not-the-operators': { label: 'not taken: only an entry of yours can be retired here', level: 'warn' },
   'anchor-not-unique': { label: 'not taken: an anchor is in that line more than once', level: 'warn' },
+  // A change of model (#1182).
+  'model-fixed': { label: 'not taken: this session keeps the model it started with', level: 'quiet' },
+  'no-such-model': { label: 'not taken: the server no longer lists that model', level: 'warn' },
+  'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
   'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },

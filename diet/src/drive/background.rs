@@ -254,6 +254,12 @@ pub fn not_running(job: &Job) -> String {
 /// (`backgroundShellRegistry.ts:37`).
 pub const TAIL_BYTES: usize = 8192;
 
+/// How [`notification`] names job `id`: what tells that a note is of it.
+#[must_use]
+pub fn id_tag(id: &str) -> String {
+    format!("<task-id>{}</task-id>", escaped(id))
+}
+
 /// The notification an ended job's model receives
 /// (`backgroundShellRegistry.ts:497-570`): its id, status, command, working
 /// directory, pid, exit status, its output's tail and the output file.
@@ -266,7 +272,7 @@ pub fn notification(job: &Job, output: &[u8]) -> String {
     };
     let mut parts = vec![
         "<task-notification>".to_owned(),
-        format!("<task-id>{}</task-id>", escaped(&job.id)),
+        id_tag(&job.id),
         "<kind>shell</kind>".to_owned(),
         format!("<status>{}</status>", job.status.word()),
         format!(
@@ -275,8 +281,11 @@ pub fn notification(job: &Job, output: &[u8]) -> String {
         ),
         format!("<command>{}</command>", escaped(&job.command)),
         format!("<cwd>{}</cwd>", escaped(&job.cwd)),
-        format!("<pid>{}</pid>", job.shown_pid()),
     ];
+    // One that an earlier session ran names no process of this one.
+    if job.shown_pid() != 0 || job.pid_shown.is_some() {
+        parts.push(format!("<pid>{}</pid>", job.shown_pid()));
+    }
     if let Some(code) = job.exit {
         parts.push(format!("<exit-code>{code}</exit-code>"));
     }

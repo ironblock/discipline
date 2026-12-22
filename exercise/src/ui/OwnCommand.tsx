@@ -22,6 +22,8 @@ function endedBy(node: ShellNode): string | undefined {
       return `stopped after ${took(node.timeoutMs ?? 0)}, the longest a command may run`;
     case 'not-run':
       return 'could not be run';
+    case 'cut':
+      return 'the session stopped';
     default:
       return undefined;
   }
@@ -69,7 +71,7 @@ export function OwnCommand({ node, over = false, onStop }: { readonly node: Fold
           <span className="ex-elapsed" data-level={since.level}>
             running · {took(since.ms)}
           </span>
-        ) : (
+        ) : node.outcome === 'cut' ? undefined : (
           `${printed.length === 0 ? 'no output' : `${count(lines(output))} ${lines(output) === 1 ? 'line' : 'lines'} · ${bytes(output)}`} in ${took(node.ms ?? 0)}`
         )
       }

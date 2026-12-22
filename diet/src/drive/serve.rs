@@ -26,6 +26,14 @@
 //!   logs anything. `GET /memory` answers working memory as the session
 //!   holds it ([`Session::memory`]): the live entries, or every one with
 //!   `?all`, in the object's own dump shape.
+//! * `GET /models` answers the models that the session's server lists, each
+//!   with its context window when the server gives one (#1182): the line that
+//!   `diet-drive models` prints, asked with the session's own key, headers,
+//!   proxy and certificates, and holding none of them. It logs nothing.
+//!   `{"kind": "change-model", "model": <name>}` asks another of them from the
+//!   next request on, or reads the window of the one in use again. Any session
+//!   but one on the operator's own server keeps the model that it started with:
+//!   there the route is `404`, and the command is refused in a sentence.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -180,7 +188,9 @@ impl Emptied {
 /// stack, which the desktop app reads through, may hold a write back when it
 /// comes within a millisecond of the one before it, until more comes. A turn's
 /// last lines come that close together, so the page got them a heartbeat late
-/// and showed the turn as running until then.
+/// and showed the turn as running until then. A long session's history is still
+/// on its way when this comment comes, and may be held back with it. So each
+/// comment after it waits twice as long as the one before, up to a heartbeat.
 const AFTER_A_LINE: Duration = Duration::from_millis(50);
 
 /// How a server behaves at its edges.
@@ -217,9 +227,15 @@ pub struct Config {
     /// route answers is a file under it. The page then drives the session
     /// same-origin, with no proxy. `None` serves no page.
     pub ui: Option<std::path::PathBuf>,
+    /// The operator's own server, whose models they may change between
+    /// (#1182). `None` for a session that keeps the model it started with.
+    pub own_server: Option<super::own_server::Own>,
     /// The folder of the person's own slash commands ([`super::slash`]).
     /// `None` reads the project's alone.
     pub slash: Option<std::path::PathBuf>,
+    /// The PNGs of what an earlier session gives back, which an ask of this
+    /// one may name as it names an upload.
+    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -299,7 +315,9 @@ impl Default for Config {
             credential: None,
             attaching: Attaching::default(),
             ui: None,
+            own_server: None,
             slash: None,
+            uploads: Vec::new(),
         }
     }
 }
@@ -346,11 +364,17 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
+            uploads: Arc::new(Mutex::new(
+                config
+                    .uploads
+                    .iter()
+                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
+                    .collect(),
+            )),
             config,
             render,
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
-            uploads: Arc::new(Mutex::new(BTreeMap::new())),
             paths: Arc::default(),
         };
         let accept = thread::Builder::new()
@@ -485,7 +509,7 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 12] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 13] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
@@ -499,6 +523,7 @@ fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>)
         ("POST", "/approve", Serving::<S>::approve),
         ("POST", "/files", Serving::<S>::upload),
         ("GET", "/files/", Serving::<S>::file),
+        ("GET", "/models", Serving::<S>::models),
     ]
 }
 
@@ -676,7 +701,7 @@ impl<S: Streaming + 'static> Serving<S> {
             }
             if batch.is_empty() && !fresh && answered.is_none() {
                 out.push_str(":\n\n");
-                patience = self.config.heartbeat;
+                patience = patience.saturating_mul(2).min(self.config.heartbeat);
             } else {
                 patience = AFTER_A_LINE.min(self.config.heartbeat);
             }
@@ -1040,6 +1065,48 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// `GET /models`: the models that the session's server lists, or why it
+    /// lists none ([`super::own_server::Own::listing`]); `404` for a session
+    /// that keeps the model it started with.
+    fn models(&self, stream: &mut TcpStream, _request: &Request) {
+        match &self.config.own_server {
+            Some(own) => respond_bytes(stream, "application/json", own.listing().as_bytes()),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// The operator's change of model (#1182), answered `409` with a sentence
+    /// beside the tag where the model itself is why it is refused.
+    fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let changed = match &self.config.own_server {
+            Some(own) => self.session.change_model(model, || own.window(model)),
+            None => Err(self.session.refuse_another_model()),
+        };
+        changed.map_err(|rejection| {
+            let why = match rejection {
+                Rejected::Refused(Refusal::ModelFixed) => Some(
+                    "This session keeps the model that it started with. Only a session on the \
+                     substrate `own-server`, a server that nobody registered, can change it."
+                        .to_owned(),
+                ),
+                Rejected::Refused(Refusal::NoSuchModel) => Some(format!(
+                    "The server lists no model named {model}, so the model was not changed."
+                )),
+                Rejected::Refused(Refusal::TangentOpen) => Some(format!(
+                    "The conversation is longer than {model} can take, and it is not rebuilt \
+                     while a tangent is open. End the tangent first, then change the model."
+                )),
+                Rejected::Refused(Refusal::TooLong) => Some(format!(
+                    "The conversation is longer than {model} can take, and this session does not \
+                     rebuild it for another model. Refill the context first, or take a model with \
+                     a larger window."
+                )),
+                _ => None,
+            };
+            (rejection, why)
+        })
+    }
+
     /// A post's JSON object, or `None` once its refusal is answered: `415`
     /// naming the content type for a body that is not `application/json`,
     /// `400` for a length that is not one or a body that is not one object,
@@ -1278,6 +1345,14 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
+            Command::ChangeModel(model) => match self.model_changed(&model) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err((rejection, why)) => {
+                    let (status, mut body) = rejected(rejection);
+                    body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                    (status, body)
+                }
+            },
             Command::Shell(command) => match self.session.shell(&command) {
                 Ok(seq) => (200, BTreeMap::from([("shell".to_owned(), integer(seq))])),
                 Err(rejection) => rejected(rejection),
@@ -1431,6 +1506,8 @@ enum Command {
     Steer(String, Vec<String>),
     /// Take back what was said at the `steer` line with this seq.
     TakeBack(u64),
+    /// Ask this model of the server's from the next request on (#1182).
+    ChangeModel(String),
     /// Run this command in the project folder.
     Shell(String),
     /// Stop the one whose `shell` line this is.
@@ -1549,6 +1626,12 @@ impl Command {
             }
             CommandKind::TakeBack => match object.get("steer") {
                 Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::TakeBack),
+                _ => None,
+            },
+            CommandKind::ChangeModel => match object.get("model") {
+                Some(Value::String(model)) if !model.trim().is_empty() => {
+                    Some(Self::ChangeModel(model.clone()))
+                }
                 _ => None,
             },
             CommandKind::Shell => match object.get("command") {
@@ -1847,6 +1930,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // back.
         CommandKind::Steer => &["kind", "text", "files"],
         CommandKind::TakeBack => &["kind", "steer"],
+        // Nor does a change of model: the next ask ends it.
+        CommandKind::ChangeModel => &["kind", "model"],
         // Nor does a command of the operator's own, or a stop of one.
         CommandKind::Shell => &["kind", "command"],
         CommandKind::StopShell => &["kind", "shell"],
@@ -2684,6 +2769,28 @@ mod tests {
             r#"{"kind":"take-back"}"#,
             r#"{"kind":"take-back","steer":-1}"#,
             r#"{"kind":"take-back","steer":6,"text":"x"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// A `change-model` takes the model's name, which is not blank, and
+    /// nothing else (#1182).
+    #[test]
+    fn a_change_of_model_reads_a_name_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"change-model","model":"my-model"}"#),
+            Some(Command::ChangeModel(model)) if model == "my-model"
+        ));
+        for refused in [
+            r#"{"kind":"change-model"}"#,
+            r#"{"kind":"change-model","model":" "}"#,
+            r#"{"kind":"change-model","model":7}"#,
+            r#"{"kind":"change-model","model":"my-model","text":"x"}"#,
         ] {
             assert!(read(refused).is_none(), "{refused}");
         }
@@ -3808,6 +3915,127 @@ mod tests {
         });
     }
 
+    /// A session that is not on the operator's own server has no list of
+    /// models, and a change of model is refused in a sentence and logged
+    /// (#1182).
+    #[test]
+    fn a_session_on_any_other_server_keeps_its_model_and_says_so() {
+        let (session, server) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&server, "/models").0, 404);
+        let refused = post(
+            &server,
+            r#"{"kind":"change-model","model":"another-model"}"#,
+            "",
+        );
+        assert_eq!(status(&refused), 409, "{refused}");
+        let said: serde_json::Value = serde_json::from_str(body(&refused)).expect("an object");
+        assert_eq!(said["refused"], "model-fixed", "{said}");
+        let why = said["why"].as_str().expect("a sentence");
+        assert!(
+            why.starts_with("This session keeps the model that it started with. "),
+            "{why}"
+        );
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Refused {
+                command: CommandKind::ChangeModel,
+                because: Refusal::ModelFixed,
+                ..
+            })
+        ));
+    }
+
+    /// A session on a server that nobody registered answers with what that
+    /// server lists, and changes to a model of the list. A name that is not in
+    /// it is refused in a sentence that repeats the name. A list that fails
+    /// leaves the last one standing, and the window that it gave. This session
+    /// keeps no working memory to rebuild its context from, so a model that has
+    /// no room for the conversation is refused too.
+    #[test]
+    fn a_session_on_an_own_server_lists_its_models_and_changes_to_one() {
+        use crate::client::stub::{Act, Stub};
+        let listed = || {
+            Act::Answer(
+                r#"{"data":[{"id":"a-model"},{"id":"small-model","max_model_len":16384},{"id":"tiny-model","max_model_len":1}]}"#
+                    .to_owned(),
+            )
+        };
+        let stub = Stub::serving(vec![
+            listed(),
+            listed(),
+            listed(),
+            Act::Status(503, "busy".to_owned()),
+            Act::Hangup,
+            Act::Hangup,
+        ])
+        .expect("loopback");
+        let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
+        let transport = crate::client::stream::HttpStream::new(endpoint);
+        let own = super::super::own_server::Own::new(transport, None);
+        let config = Config {
+            own_server: Some(own),
+            ..quick()
+        };
+        let (session, server) = serve(Canned::new([]), config);
+        assert_eq!(
+            get_json(&server, "/models"),
+            (
+                200,
+                serde_json::json!({"ok": true, "models": [
+                    {"id": "a-model", "context": null},
+                    {"id": "small-model", "context": 16384},
+                    {"id": "tiny-model", "context": 1},
+                ]})
+            )
+        );
+        let change = |model: &str| {
+            let command = format!(r#"{{"kind":"change-model","model":"{model}"}}"#);
+            let reply = post(&server, &command, "");
+            (status(&reply), body(&reply).to_owned())
+        };
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("no-model"),
+            (
+                409,
+                r#"{"refused":"no-such-model","why":"The server lists no model named no-model, so the model was not changed."}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(change("a-model"), (200, "{}".to_owned()));
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("tiny-model"),
+            (
+                409,
+                r#"{"refused":"too-long","why":"The conversation is longer than tiny-model can take, and this session does not rebuild it for another model. Refill the context first, or take a model with a larger window."}"#
+                    .to_owned()
+            )
+        );
+        let changed: Vec<(String, u64, &str)> = session
+            .events_from(0)
+            .into_iter()
+            .filter_map(|logged| match logged.event {
+                Event::ModelChanged {
+                    to,
+                    window,
+                    window_by,
+                    ..
+                } => Some((to, window, window_by)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                ("small-model".to_owned(), 16_384, "reported"),
+                // Nothing was read in the window of the one before it.
+                ("a-model".to_owned(), 128_000, "kept"),
+                ("small-model".to_owned(), 16_384, "reported"),
+            ]
+        );
+    }
+
     #[test]
     fn a_refused_command_is_409_with_its_tag_and_is_in_the_log() {
         let gate = Gate::new();
@@ -3891,8 +4119,9 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_follows_the_last_line_at_once_and_then_only_heartbeats_do() {
-        // What a client's network stack holds back comes out with it.
+    fn a_comment_follows_the_last_line_at_once_and_the_next_ones_at_growing_waits() {
+        // What a client's network stack holds back comes out with one of them,
+        // however long the history was that they follow.
         let config = Config {
             heartbeat: Duration::from_secs(30),
             ..quick()
@@ -3906,8 +4135,10 @@ mod tests {
             "{}",
             reader.read
         );
+        // After 50, 150 and 350 ms, where one wait for all would make eleven.
         reader.read_until(Duration::from_millis(500), |_| false);
-        assert_eq!(reader.read.matches("\n:\n").count(), 1, "{}", reader.read);
+        let comments = reader.read.matches("\n:\n").count();
+        assert!((2..=4).contains(&comments), "{comments}: {}", reader.read);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
+import { nativeShell } from '../drive/shell.ts';
 import type { Kept, Models, Shell } from '../drive/shell.ts';
 import { ShellPages } from '../ui/ShellPages.tsx';
 import { contrast } from './contrast.ts';
@@ -29,12 +30,13 @@ const LISTED: Models = {
 
 /** A shell that keeps KEPT and whose server answers SAID, and what the page asks of it. */
 const shellWith = (kept: Kept, said: Models | Promise<Models> = LISTED, over: Partial<Shell> = {}): Shell => ({
+  ...nativeShell({}),
   kept: fn(async () => kept),
   chooseFolder: fn(async () => '~/projects/my-app'),
   listModels: fn(async () => said),
   start: fn(async () => true),
   openSettings: fn(async () => {}),
-  closeSettings: fn(async () => {}),
+  goBack: fn(async () => {}),
   tryAgain: fn(async () => {}),
   ...over,
 });
@@ -182,7 +184,7 @@ export const Filled: Story = {
     await expect(page.getByLabelText('API key')).toHaveValue('');
     await expect(page.getByText('The key for this server is kept. Leave this empty to use it.')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
-    await expect(args.shell.closeSettings).toHaveBeenCalledOnce();
+    await expect(args.shell.goBack).toHaveBeenCalledOnce();
     // Removed, it is no longer what an empty field stands for.
     await userEvent.click(page.getByRole('button', { name: 'Remove the key' }));
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
@@ -255,6 +257,19 @@ export const Failed: Story = {
     await expect(args.shell.tryAgain).toHaveBeenCalledOnce();
     await userEvent.click(page.getByRole('button', { name: 'Settings…' }));
     await expect(args.shell.openSettings).toHaveBeenCalledOnce();
+  },
+};
+
+export const NoCredential: Story = {
+  name: 'a session’s page that got no credential: Settings… says the other way there',
+  args: {
+    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false },
+    shell: shellWith(NOTHING, LISTED, { openSettings: fn(async () => Promise.reject('Open Settings… from the menu.')) }),
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'Settings…' }));
+    await expect(await page.findByText('Open Settings… from the menu.')).toBeVisible();
   },
 };
 

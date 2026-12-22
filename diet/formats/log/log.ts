@@ -8,8 +8,8 @@ export const VERSION = 56;
 export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56] as const;
 export const PRESENCE_WINDOW_MS = 2000;
 
-export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "shell", "shell.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped"] as const;
-export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "no-commands"] as const;
+export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "ask.returned", "shell", "shell.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped"] as const;
+export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long", "no-commands"] as const;
 export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
 export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
 export type Authority = (typeof AUTHORITIES)[number];
@@ -46,6 +46,8 @@ export type Kind =
   | "steer"
   | "steered"
   | "steer.returned"
+  | "model.changed"
+  | "ask.returned"
   | "shell"
   | "shell.ended"
   | "phase.ruled"
@@ -111,6 +113,7 @@ export type Command =
   | "pin"
   | "steer"
   | "take-back"
+  | "change-model"
   | "shell"
   | "stop-shell"
 ;
@@ -153,6 +156,9 @@ export type Refusal =
   | "not-the-operators"
   | "wrapped-already"
   | "anchor-not-unique"
+  | "model-fixed"
+  | "no-such-model"
+  | "too-long"
   | "no-commands"
 ;
 
@@ -390,6 +396,20 @@ export interface CarriedFrom {
   rerooted_object_sha256?: string;
 }
 
+export interface ResumedFrom {
+  log_sha256: string;
+  opened: number;
+  last_seq: number;
+  turns: number;
+  trunk_sha256: string;
+  refilled?: boolean;
+  object_sha256?: string;
+  beside_sha256: string;
+  tangent?: string;
+  tangent_messages?: number;
+  tangents?: number;
+}
+
 export interface TemplateKwargs {
   enable_thinking?: boolean;
   reasoning_effort?: string;
@@ -538,6 +558,9 @@ export type SessionStartLine = {
   answer_tools_sha256?: string[];
   carried_from?: CarriedFrom;
   carried_source?: string[];
+  cwd?: string;
+  resumed_from?: ResumedFrom;
+  worktree_start_sha256?: string;
 } & ({ substrate: string; registry_sha256: string } | { substrate?: never; registry_sha256?: never });
 
 export type AskLine = {
@@ -716,6 +739,7 @@ export type ForkLine = {
   offered?: string[];
   queued_at?: number;
   imperative?: string;
+  model?: string;
 };
 
 export type ForkSettledLine = {
@@ -741,6 +765,7 @@ export type PatchLine = {
   tangent?: string;
   reason?: string;
   refuted?: Refuted;
+  carried?: boolean;
 } & ({ fork: number; lane?: never } | { lane: string; fork?: never });
 
 export type MeditationLine = {
@@ -908,6 +933,24 @@ export type SteerReturnedLine = {
   t: number;
   kind: "steer.returned";
   steer: number;
+};
+
+export type ModelChangedLine = {
+  seq: number;
+  t: number;
+  kind: "model.changed";
+  from: string;
+  to: string;
+  window: number;
+  window_by: string;
+};
+
+export type AskReturnedLine = {
+  seq: number;
+  t: number;
+  kind: "ask.returned";
+  text: string;
+  files?: RecordedFile[];
 };
 
 export type ShellLine = {
@@ -1186,6 +1229,8 @@ export type LogLine =
   | SteerLine
   | SteeredLine
   | SteerReturnedLine
+  | ModelChangedLine
+  | AskReturnedLine
   | ShellLine
   | ShellEndedLine
   | PhaseRuledLine

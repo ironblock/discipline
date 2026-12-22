@@ -214,8 +214,26 @@ pub fn withhold(trunk: &mut [Message], tells: impl Fn(&String) -> bool) {
 
 /// What a session that goes on from another one's `lines` tells the model
 /// first: a note for each command that had ended in them and that no message
-/// told of, in the order they were run.
-pub fn untold<'a>(lines: impl IntoIterator<Item = &'a log::Line>) -> Vec<String> {
+/// told of, in the order they were run. A turn that is `gone`, since nothing
+/// of it stands in the conversation, told the model nothing, unless the
+/// server would not take what it told.
+#[must_use]
+pub fn untold(lines: &[log::Line], gone: Option<u32>) -> Vec<String> {
+    let sent = |line: &&log::Line| {
+        matches!(
+            line.event,
+            log::Event::Request {
+                lane: log::Lane::Trunk,
+                ..
+            }
+        )
+    };
+    let last = lines.iter().rev().find(sent).map(|line| line.seq);
+    let refused = lines.iter().rev().any(|line| {
+        matches!(&line.event, log::Event::RequestFailed { request, .. } if Some(*request) == last)
+            && not_taken(&line.event)
+    });
+    let unheard = gone.filter(|_| !refused);
     let mut commands: BTreeMap<u64, (&str, Option<String>)> = BTreeMap::new();
     for line in lines {
         match &line.event {
@@ -242,8 +260,10 @@ pub fn untold<'a>(lines: impl IntoIterator<Item = &'a log::Line>) -> Vec<String>
                 }
             }
             log::Event::Notice {
-                shell: Some(shell), ..
-            } => {
+                turn,
+                shell: Some(shell),
+                ..
+            } if unheard != Some(*turn) => {
                 commands.remove(shell);
             }
             _ => {}

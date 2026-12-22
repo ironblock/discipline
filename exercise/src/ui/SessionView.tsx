@@ -18,10 +18,11 @@ import { Memory, isUnseen } from './Memory.tsx';
 import { chain } from './chain.ts';
 import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
+import type { Picking } from './Models.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
-import { AssistantMessage, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
+import { AssistantMessage, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -49,13 +50,16 @@ export interface SessionViewProps {
   readonly onReconnect?: () => void;
   readonly surface: Surface;
   readonly onSurface?: (next: Surface) => void;
-  readonly composer: Omit<ComposerProps, 'state' | 'phase'>;
+  /** The box to ask in, and where commands go. Absent: a session to read, which takes none. */
+  readonly composer?: Omit<ComposerProps, 'state' | 'phase'>;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
   readonly follow?: boolean;
   /** The call waiting on the operator, and how to answer it (#389). Absent: nothing waits. */
   readonly approving?: Approving;
   /** Where a tool call's files are read from, by digest (#372). Absent: none can be, and each says so. */
   readonly files?: FileSource;
+  /** How the operator changes to another of the server's models (#1182). Absent: the model never changes. */
+  readonly picking?: Picking;
   /** How many of the trunk's newest blocks are mounted per page asked for: TRUNK_SHOWN on the page; a story of a
    * whole session's layout mounts them all. */
   readonly trunkShown?: number;
@@ -86,7 +90,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -550,7 +554,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
       <ClockContext.Provider value={now}>
       <TargetContext.Provider value={target}>
       {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
-      <GestureContext.Provider value={composer.tangents && composer.dispatch ? composer.dispatch : undefined}>
+      <GestureContext.Provider value={composer?.tangents && composer.dispatch ? composer.dispatch : undefined}>
       <GestureMomentContext.Provider value={moment}>
       <HotEntriesContext.Provider value={hot.entries}>
       <div
@@ -578,7 +582,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
         <div className="ex-session__need" data-for="bars" ref={needBars} aria-hidden="true" />
         {minimap ? <Minimap stage={stage} revision={[session, placed, meditationPad, curtain]} curtain={curtain} /> : null}
         <div className="ex-session__header">
-          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} {...(onReconnect ? { onReconnect } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} />
+          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} {...(onReconnect ? { onReconnect } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} {...(picking ? { picking } : {})} />
         </div>
         <div className="ex-session__main">
           <div className="ex-session__columns">
@@ -640,7 +644,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                           data-hot={hot.nodes.has(node.id) ? '' : undefined}
                           data-kind={node.kind}
                         >
-                          <TrunkBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
+                          <TrunkBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
                           {!curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -681,7 +685,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                             <WaitingMessage
                               node={said}
                               inTurn={session.state === 'turn'}
-                              {...(composer.tangents && composer.dispatch
+                              over={session.state === 'ended'}
+                              {...(composer?.tangents && composer.dispatch
                                 ? {
                                     onTakeBack: () => {
                                       hold(said.steer, said.text);
@@ -728,6 +733,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
               ))}
             </div>
             {/* The composer: its own width from the trunk's left edge, whatever the lanes (--composer-width). */}
+            {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
               {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
               {/* The fork the operator queued during the turn (N4), until it fires. */}
@@ -772,6 +778,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 {...composer}
               />
             </div>
+            ) : null}
           </div>
           <aside className="ex-session__memory" data-open={drawer && drawerOpen ? '' : undefined}>
             {drawer ? (
@@ -793,7 +800,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 seenThrough={seenThrough}
                 onSeen={() => setSeenThrough(session.events - 1)}
                 // The served drive takes the operator's edits and flags (#150); the canned script and a replay do not.
-                {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
                 pinnable={session.keepsMemory && session.state !== 'ended'}
               />
               <Receipt receipt={session.receipt} />
@@ -830,6 +837,8 @@ function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readon
     }
     case 'settled':
       return <TurnEnd node={node} />;
+    case 'model':
+      return <ModelChange node={node} />;
     case 'shell':
       return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {

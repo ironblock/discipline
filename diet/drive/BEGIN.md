@@ -39,6 +39,8 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
 
 To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
 
+**To go on with that session later,** start it again as in step 4 with `--resume ~/drives/my-app.log`, and give `--log` a new name. You can name another model. The model then has the conversation, its own notes and what you kept, as they stood when the session stopped. It works in your project's folder as the folder is now, and it is told that files may have changed since then. If the session was killed while the model worked, what the model had already done stays in the conversation. A message that it had not begun to work on comes back to the box. The earlier log is only read. What a log's session started from and the pictures in it are in the folder `files` beside the log, so keep the two together. `target/debug/diet-drive sessions ~/drives` lists the sessions whose logs are in a folder, and says which of them can go on.
+
 **What you get.** The model reads, searches, edits and runs commands in your project's folder.
 
 - **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), everything in `~/.config/discipline`, and the key file, the header file and the password file wherever they are. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
@@ -46,6 +48,8 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 - **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer, from what you kept and from the list of files that it changed.
 
 **The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt. When that happens, the page says which number to start again with, if the server names it. To go on without starting again, keep a line of the conversation first, and then press `refill`.
+
+**To change the model,** press its name at the top of the page and take another one from your server's list. You can do it whenever it is your turn. The conversation, what you kept and the project folder stay. The next message takes longer than usual, because the new model reads the whole conversation from the start. When the new model can hold less than the conversation needs, the session rebuilds the context first. When you start the server again with another window, take the same model again, and the session reads the new number. The name opens no list when your server has no other model. A server that you started again with another model has one, and the name then opens the list after your next message.
 
 **Over https,** the session trusts the certificates that your system trusts, so a server with a company's own certificate works. It goes through the proxy that `HTTPS_PROXY` names, except to the hosts that `NO_PROXY` lists. A proxy whose address holds a password is refused, because the model's commands could read it. The commands are given the same two names, so `npm` and `git` use the proxy too.
 
@@ -213,7 +217,7 @@ DIET_DRIVE=http://127.0.0.1:7801 DIET_DRIVE_AUTH_FILE=~/.config/discipline/drive
 
 `gate` builds `diet`'s shell gate to wasm (`exercise/src/gate/wasm/`), which every page imports; it needs the wasm32 target and the pinned `wasm-bindgen` CLI (**What you need**). Run it once per checkout, and again after `diet/wasm` changes. Without it the page shows Vite's error that `./wasm/diet_wasm.js` cannot be resolved.
 
-Open `http://localhost:5173/?drive` in the browser. From another machine, open it through the tunnel (**Three roles**). The surface's dev server proxies `/events`, `/commands`, `/approve`, `/files`, `/paths` and `/slash-commands` to `serve` (`exercise/vite.config.ts`), so the browser reaches `serve` only through the surface, and both stay on loopback.
+Open `http://localhost:5173/?drive` in the browser. From another machine, open it through the tunnel (**Three roles**). The surface's dev server proxies `/events`, `/commands`, `/approve`, `/files`, `/models`, `/paths` and `/slash-commands` to `serve` (`exercise/vite.config.ts`), so the browser reaches `serve` only through the surface, and both stay on loopback.
 
 **The auth file goes to the surface too.** `floor.toml` runs the model's commands, so `serve` requires `--auth-file` (`user:password`) on every request. The page cannot answer that credential itself, so `DIET_DRIVE_AUTH_FILE` names the same file to the surface, and its proxy presents it. Without it the page says the drive asks for credentials (401).
 

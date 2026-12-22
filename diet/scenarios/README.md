@@ -280,6 +280,7 @@ Beside it the command writes:
   - a keep from an ask;
   - a pin;
   - a message sent while a turn ran (`steer`);
+  - a change of model (`model.changed`);
   - a wrap that keeps nothing;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;

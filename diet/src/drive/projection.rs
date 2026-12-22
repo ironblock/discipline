@@ -570,6 +570,7 @@ pub fn project_in(
                 run,
                 rehearsing_as,
                 carried_from,
+                resumed_from,
                 ..
             },
         ..
@@ -607,6 +608,12 @@ pub fn project_in(
         // The rung a rehearsal ran under the declarations of (#926).
         rehearsing_as: rehearsing_as.clone(),
         carried_from: carried_from.clone(),
+        resumed_from: resumed_from.as_ref().map(|from| {
+            Box::new(record::ResumedFrom {
+                log_sha256: from.log_sha256.clone(),
+                turns: from.turns,
+            })
+        }),
     }];
     events.extend(walk.events);
     Ok(Projection {
@@ -643,6 +650,7 @@ fn walk_of<'a>(
                 compaction_persists,
                 phase_document,
                 carried_from,
+                resumed_from,
                 ..
             },
         ..
@@ -690,10 +698,153 @@ fn walk_of<'a>(
             walk.trunk = trunk;
         }
     }
+    // The conversation that a session goes on with from another's end (v55),
+    // kept the same way, and what its start says of it.
+    if let (Some(from), Some(dir)) = (resumed_from, recording) {
+        match kept_messages(dir, &from.trunk_sha256) {
+            Some(trunk) => {
+                walk.refilled = from.refilled;
+                walk.tangent_trunk = from.tangent.as_ref().map(|(_, messages)| {
+                    let messages = usize::try_from(*messages).unwrap_or(usize::MAX);
+                    trunk[..messages.min(trunk.len())].to_vec()
+                });
+                walk.trunk = trunk;
+            }
+            None => {
+                walk.trunk_unrebuilt = Some(format!(
+                    "the conversation that the session started from, files/{}, is not kept \
+                     beside the log",
+                    from.trunk_sha256
+                ));
+            }
+        }
+    }
     // The phase it opened in (#787), which the start row names.
     walk.phase = phase_document.as_ref().map(phase_named);
     walk.phase_named.clone_from(&walk.phase);
     Ok(walk)
+}
+
+/// A session's conversation as it stood where its log stops ([`standing`]):
+/// what its next request would have sent, before the ask it was sent for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The messages after the session's head.
+    pub messages: Vec<Message>,
+    /// Whether the first of them is a meditation's refill.
+    pub refilled: bool,
+    /// How many of them stood where the open tangent began, when one is open.
+    pub tangent: Option<usize>,
+    /// The last turn, when nothing of it stands in the conversation: it was
+    /// cancelled before the model said a word, or it failed or the log stops
+    /// before a call of it had a result.
+    pub gone: Option<u32>,
+    /// Whether the last turn stands there with no answer: it was cancelled or
+    /// it failed, or the log stops in the middle of it once a call of it had
+    /// a result. Then its ask, and every step whose answer the log holds,
+    /// stand there as a turn that failed leaves them.
+    pub cut_short: bool,
+}
+
+/// The conversation `lines` leave, rebuilt from them as every trunk head is,
+/// what was attached to it read back from `recording`.
+///
+/// The head of the last trunk request is checked against its logged digest,
+/// which covers everything the conversation held when it was sent but its
+/// last message; and so is the trunk of a meditation made since. No earlier
+/// head is checked, since the last covers what they covered.
+///
+/// A call that has no result, since the log stopped while it ran or before,
+/// is answered as the session answers one that a cancel reached before it
+/// ran ([`super::session::UNRECORDED_CALL`]), so that no call is left
+/// without its result.
+///
+/// # Errors
+///
+/// When the log does not begin with its session; or, in one clause, why the
+/// conversation cannot be rebuilt from it.
+pub fn standing(
+    lines: &[log::Line],
+    recording: Option<&std::path::Path>,
+) -> Result<Standing, String> {
+    let mut walk = walk_of(lines, (String::new(), None), recording)?;
+    let carried = matches!(
+        lines.first().map(|line| &line.event),
+        Some(Line::SessionStart {
+            carried_from: Some(_),
+            ..
+        })
+    );
+    if carried && walk.trunk == walk.head {
+        walk.trunk_unrebuilt = Some(
+            "the conversation that the session was carried with is not kept beside the log"
+                .to_owned(),
+        );
+    }
+    let last_request = lines.iter().rev().find_map(|line| match line.event {
+        Line::Request {
+            lane: Lane::Trunk, ..
+        } => Some(line.seq),
+        _ => None,
+    });
+    walk.heads_from = last_request.unwrap_or(u64::MAX);
+    let mut unchecked = None;
+    for line in &lines[1..] {
+        walk.line(line)?;
+        let (sent, rebuilt) = match &line.event {
+            Line::Request { .. } if Some(line.seq) == last_request => (
+                "the last request",
+                walk.last_head
+                    .as_ref()
+                    .is_some_and(|(_, head)| head.is_some()),
+            ),
+            Line::Meditation {
+                prefix_hash_after, ..
+            } if last_request.is_none_or(|request| line.seq > request) => (
+                "the last rebuild",
+                walk.rebuilt_trunk_head(&walk.model, prefix_hash_after)
+                    .is_some(),
+            ),
+            _ => continue,
+        };
+        unchecked = (!rebuilt).then(|| {
+            walk.why_unrebuilt(line).unwrap_or_else(|| {
+                format!(
+                    "what it says of the conversation is not what {sent}, at seq {}, was sent \
+                     with",
+                    line.seq
+                )
+            })
+        });
+    }
+    walk.resolve_warm(false);
+    walk.waiting_wraps(lines);
+    let (gone, cut_short) = walk.last_turn(lines);
+    if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
+        return Err(why);
+    }
+    let head = walk.head.len();
+    let mut messages = walk.trunk.split_off(head.min(walk.trunk.len()));
+    // A log from before a refill was a message of its own (#597) holds it in
+    // the system prompt, which the session that goes on writes anew.
+    if let Some(sent) = &walk.in_the_head {
+        messages.insert(0, crate::meditation::render::refill_message(sent));
+    }
+    let refilled = walk.in_the_head.is_some()
+        || walk.refilled
+        || (carried
+            && messages
+                .first()
+                .is_some_and(crate::meditation::render::is_refill));
+    Ok(Standing {
+        messages,
+        refilled,
+        tangent: walk
+            .tangent_trunk
+            .map(|trunk| trunk.len().saturating_sub(head)),
+        gone,
+        cut_short,
+    })
 }
 
 /// The requests a ride after the meditation at `at`, an index into `lines`,
@@ -944,7 +1095,10 @@ pub fn riding(
              is not known"
         )
     };
-    if walk.rebuilt_head(&sent_on(&rode), &logged).is_none() {
+    if walk
+        .rebuilt_head(&walk.model, &sent_on(&rode), &logged)
+        .is_none()
+    {
         return Err(contradicted(request));
     }
     // The ride's last message, which that head leaves out: the next trunk
@@ -959,7 +1113,9 @@ pub fn riding(
         if let Some(after) = messages
             .strip_prefix(at_trunk.as_slice())
             .filter(|after| unrebuilt.is_none() && after.starts_with(&rode))
-            && walk.rebuilt_head(&sent_on(after), &logged).is_none()
+            && walk
+                .rebuilt_head(&walk.model, &sent_on(after), &logged)
+                .is_none()
         {
             return Err(contradicted(request));
         }
@@ -1041,8 +1197,12 @@ struct Walk<'a> {
     unspellable: Vec<Unspellable>,
     /// The kinds with no row at all, named once each.
     named_kinds: BTreeSet<&'static str>,
-    /// The model the session's requests name, from its first line.
+    /// The model the session's requests name: its first line's, then each one
+    /// that a `model.changed` line names (#1182).
     model: String,
+    /// The forks that asked another model than the session's, each its model
+    /// (#1182).
+    asked_elsewhere: BTreeMap<u64, String>,
     /// The trunk as the session holds it: its head, then each answered
     /// turn's ask and answer -- or, after a meditation, the head refilled from the
     /// meditation's render (v6, #493).
@@ -1143,6 +1303,14 @@ struct Walk<'a> {
     /// The trunk at an open tangent's fork point (v7, #22): what its close
     /// rolls the rebuilt trunk back to, as the session's close does.
     tangent_trunk: Option<Vec<Message>>,
+    /// The turns that joined the trunk.
+    kept: BTreeSet<u32>,
+    /// What the last refill carried, when it stands in the system prompt (a
+    /// log before #597).
+    in_the_head: Option<String>,
+    /// The first trunk request, by `seq`, whose head is checked: every one,
+    /// but for [`standing`].
+    heads_from: u64,
 }
 
 /// One tool step of a turn (#472): what the model said, its calls, and what
@@ -1344,7 +1512,13 @@ impl<'a> Walk<'a> {
                 Line::Response { to_request, .. } => {
                     outcome.insert(*to_request, &line.event);
                 }
-                Line::ToolCall { request, .. } => {
+                // A step's first call may still run where the log stops: its
+                // response then has its streamed fragments alone.
+                Line::ToolCall { request, .. }
+                | Line::Delta {
+                    request,
+                    piece: log::Piece::ToolCall { .. },
+                } => {
                     stepped.insert(*request);
                 }
                 Line::Cancelled { request, .. } | Line::RequestFailed { request, .. } => {
@@ -1362,7 +1536,11 @@ impl<'a> Walk<'a> {
             unspellable: Vec::new(),
             named_kinds: BTreeSet::new(),
             tangent_trunk: None,
+            kept: BTreeSet::new(),
+            in_the_head: None,
+            heads_from: 0,
             model: String::new(),
+            asked_elsewhere: BTreeMap::new(),
             trunk: Vec::new(),
             head: Vec::new(),
             asks: BTreeMap::new(),
@@ -1485,12 +1663,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A fact the record has no row for at all, named once per kind.
+    /// A fact the record has no row for at all, named once per kind, by the
+    /// kind it is written as.
     fn no_row(&mut self, line: &log::Line) {
-        let kind = log::kind_of(line).and_then(|kind| log::Kind::from_tag(&kind));
-        let Some(kind) = kind.map(log::Kind::tag) else {
+        let Some(kind) = log::kind_of(line).and_then(|kind| log::Kind::from_tag(&kind)) else {
             return;
         };
+        let kind = kind.tag();
         if self.named_kinds.insert(kind) {
             self.name(
                 line.seq,
@@ -1599,11 +1778,18 @@ impl<'a> Walk<'a> {
                 to_request,
                 text,
                 reasoning,
+                reasoning_signature,
+                redacted,
                 timings,
                 usage,
                 ..
             } => {
-                self.answered(*to_request, text, reasoning.as_ref());
+                let mut said = Message::new(Role::Assistant, text.clone());
+                said.reasoning.clone_from(reasoning);
+                // A hosted model's thinking goes back as it was signed (#555).
+                said.reasoning_signature.clone_from(reasoning_signature);
+                said.redacted = redacted.clone().unwrap_or_default();
+                self.answered(*to_request, said);
                 self.response(
                     line.seq,
                     *to_request,
@@ -1683,8 +1869,10 @@ impl<'a> Walk<'a> {
             // The operator's fork queued while a turn ran (audit 7): no row;
             // the fork that fires has its own.
             | Line::ForkQueued { .. }
-            // What they said while one ran and the conversation never took.
+            // What they said while one ran and the conversation never took,
+            // and what the session it goes on from gave back.
             | Line::SteerReturned { .. }
+            | Line::AskReturned { .. }
             // A command of theirs, which no call of the model's made.
             | Line::Shell { .. }
             | Line::ShellEnded { .. }
@@ -1715,6 +1903,27 @@ impl<'a> Walk<'a> {
             // count it on, as its `capture` line has none.
             | Line::Patch { fork: None, .. } => self.no_row(line),
             Line::Grade { .. } => self.graded(line),
+            // The operator's change of model (#1182): every later head names
+            // it. No row; the first request that asks the new model has a
+            // `prefix.changed` row that names both.
+            Line::ModelChanged {
+                from, to, window, ..
+            } => {
+                self.model.clone_from(to);
+                let why = if from == to {
+                    format!(
+                        "the record has no row for a context window that was read again: `{to}` is \
+                         asked in {window} tokens from here on"
+                    )
+                } else {
+                    format!(
+                        "the record has no row for a change of model: from here on `{to}` is asked \
+                         and not `{from}`, and a request's row names the substrate, whose \
+                         `model_id` names every model that the session asked"
+                    )
+                };
+                self.name(line.seq, log::Kind::ModelChanged.tag(), why, None);
+            }
             // A tool call (v3, #302): its row carries how it ran under the
             // log's own words, so the record says what confined it.
             Line::ToolCall { .. }
@@ -1731,6 +1940,19 @@ impl<'a> Walk<'a> {
                     | log::SettleReason::Timeout
                     | log::SettleReason::Cancelled),
             } => self.cut_short(*turn, *reason),
+            // A turn whose next request was never sent keeps every step it
+            // ran, as the session does.
+            Line::TurnSettled {
+                turn,
+                reason:
+                    log::SettleReason::ApiCap
+                    | log::SettleReason::Stopped
+                    | log::SettleReason::SummaryFailed,
+            } => {
+                if self.steps.contains_key(turn) || self.compacted.contains_key(turn) {
+                    self.onto_the_trunk(*turn, usize::MAX);
+                }
+            }
             // A turn the model's own phase proposal ended (#788): its last
             // step was a step, not an answer, and the session put the turn
             // on the trunk with every step and its results, as here. A turn
@@ -1861,6 +2083,7 @@ impl<'a> Walk<'a> {
             lane,
             of_turn,
             view,
+            model,
             ..
         } = &forked.event
         else {
@@ -1871,6 +2094,15 @@ impl<'a> Walk<'a> {
         // trunk's, and its request's head can be rebuilt (#157).
         if view.is_none() {
             self.whole_trunk_forks.insert(seq);
+        }
+        if let Some(model) = model {
+            self.asked_elsewhere.insert(seq, model.clone());
+            self.name(
+                seq,
+                "fork",
+                format!("it asked `{model}`, not the session's model, and a fork's row names none"),
+                None,
+            );
         }
         let turned = self
             .events
@@ -1900,10 +2132,45 @@ impl<'a> Walk<'a> {
     /// steps, the steps a window meditation compacted -- as the session
     /// replaced it before the next trunk request.
     fn wrapped_line(&mut self, line: &log::Line) {
-        let Line::Wrapped { call, text, .. } = &line.event else {
-            return;
-        };
-        let Some((id, Some(shown))) = self.call_lines.get(call).cloned() else {
+        if let Line::Wrapped { call, text, .. } = &line.event {
+            self.wrap(*call, text);
+        }
+    }
+
+    /// The operator's wraps that no request had carried yet where the log
+    /// stops, each as the next request would have carried it: the words of
+    /// the entry it names in the result's place, or the cleared stub.
+    fn waiting_wraps(&mut self, lines: &[log::Line]) {
+        let applied: BTreeSet<u64> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                Line::Wrapped { call, .. } => Some(*call),
+                _ => None,
+            })
+            .collect();
+        let mut written: BTreeMap<&str, &str> = BTreeMap::new();
+        for line in lines {
+            match &line.event {
+                Line::Patch { entry, .. } => {
+                    written.insert(&entry.id, &entry.text);
+                }
+                Line::WrapAccepted { call, entry, .. } if !applied.contains(call) => {
+                    let text = match entry {
+                        Some(entry) => written.get(entry.as_str()).copied(),
+                        None => Some(crate::dogma::compaction::QWEN_CODE_CLEARED),
+                    };
+                    if let Some(text) = text {
+                        self.wrap(*call, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The result of the call logged at `call`, replaced by `text`.
+    fn wrap(&mut self, call: u64, text: &str) {
+        let Some((id, Some(shown))) = self.call_lines.get(&call).cloned() else {
             return;
         };
         let wrapped = |message: &mut Message| {
@@ -1911,7 +2178,7 @@ impl<'a> Walk<'a> {
                 && message.tool_call_id.as_deref() == Some(id.as_str())
                 && message.content == shown
             {
-                message.content.clone_from(text);
+                text.clone_into(&mut message.content);
                 message.images.clear();
             }
         };
@@ -2029,6 +2296,7 @@ impl<'a> Walk<'a> {
         // Where the meditation put it (#597): a user message after the head, or --
         // a meditation logged before #597 -- appended to the system message.
         self.refilled = *placement == Some(log::RenderPlacement::Message);
+        self.in_the_head = (!self.refilled).then(|| sent.clone());
         self.trunk = if self.refilled {
             // Its list of the background commands still running (#614),
             // after the summary.
@@ -2189,7 +2457,9 @@ impl<'a> Walk<'a> {
             self.joined = None;
             self.turn_of.insert(seq, turn);
             self.not_taken.remove(&turn);
-            self.head_change(seq, turn, head_sha256);
+            if seq >= self.heads_from {
+                self.head_change(seq, turn, head_sha256);
+            }
         } else if lane == Lane::Warm {
             // Its head is the refilled trunk, which the meditation's line
             // after it rebuilds: its row waits for that line, in its place.
@@ -2380,7 +2650,10 @@ impl<'a> Walk<'a> {
     fn side_head_change(&mut self, seq: u64, (lane, fork): (Lane, Option<u64>), logged: &str) {
         let verified = fork
             .filter(|fork| self.whole_trunk_forks.contains(fork))
-            .and_then(|_| self.rebuilt_trunk_head(logged));
+            .and_then(|fork| {
+                let asked = self.asked_elsewhere.get(&fork).unwrap_or(&self.model);
+                self.rebuilt_trunk_head(asked, logged)
+            });
         self.side_head_moved(seq, lane, logged, verified, None);
     }
 
@@ -2395,7 +2668,7 @@ impl<'a> Walk<'a> {
             return;
         };
         let verified = refilled
-            .then(|| self.rebuilt_head(&self.trunk, &logged))
+            .then(|| self.rebuilt_head(&self.model, &self.trunk, &logged))
             .flatten();
         self.side_head_moved(seq, Lane::Warm, &logged, verified, Some(at));
     }
@@ -2448,22 +2721,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The head a request on the projected trunk carries, when `logged` is
-    /// its digest -- the trunk, then the request's own last message, which
+    /// The head a request to `model` on the projected trunk carries, when
+    /// `logged` is its digest -- the trunk, then the request's own last message, which
     /// `client::head` leaves out -- under the session's tools (or the `bash`
     /// definition an older log sent, #558). Never while the trunk carries
     /// something the log cannot rebuild.
-    fn rebuilt_trunk_head(&self, logged: &str) -> Option<Head> {
+    fn rebuilt_trunk_head(&self, model: &str, logged: &str) -> Option<Head> {
         let mut messages = self.trunk.clone();
         messages.push(Message::new(Role::User, String::new()));
-        self.rebuilt_head(&messages, logged)
+        self.rebuilt_head(model, &messages, logged)
     }
 
-    /// The head a request sending `messages` carries, when `logged` is its
-    /// digest -- `client::head` leaves out the last message -- under the
+    /// The head a request sending `messages` to `model` carries, when `logged`
+    /// is its digest -- `client::head` leaves out the last message -- under the
     /// session's tools (or an earlier form of them, #558). Never while the
     /// trunk carries something the log cannot rebuild.
-    fn rebuilt_head(&self, messages: &[Message], logged: &str) -> Option<Head> {
+    fn rebuilt_head(&self, model: &str, messages: &[Message], logged: &str) -> Option<Head> {
         if self.trunk_unrebuilt.is_some() {
             return None;
         }
@@ -2472,7 +2745,7 @@ impl<'a> Walk<'a> {
             .into_iter()
             .map(|tools| {
                 Head::of(&RequestShape {
-                    model: self.model.clone(),
+                    model: model.to_owned(),
                     cache_prefix: None,
                     messages: messages.to_vec(),
                     sampler: SamplerCard::empty(),
@@ -2541,7 +2814,7 @@ impl<'a> Walk<'a> {
 
     /// The trunk after an answered trunk request: its ask and its answer,
     /// appended as the session appends them.
-    fn answered(&mut self, to_request: u64, text: &str, reasoning: Option<&String>) {
+    fn answered(&mut self, to_request: u64, said: Message) {
         let Some(turn) = self.turn_of.get(&to_request) else {
             return;
         };
@@ -2549,8 +2822,6 @@ impl<'a> Walk<'a> {
         // A tool step: the session goes on with it, and puts it on the
         // trunk only when the turn settles (#472).
         if self.stepped.contains(&to_request) {
-            let mut said = Message::new(Role::Assistant, text.to_owned());
-            said.reasoning = reasoning.cloned();
             self.steps.entry(turn).or_default().push(Step {
                 request: to_request,
                 said,
@@ -2561,15 +2832,82 @@ impl<'a> Walk<'a> {
             return;
         }
         self.onto_the_trunk(turn, usize::MAX);
-        let mut answer = Message::new(Role::Assistant, text.to_owned());
-        answer.reasoning = reasoning.cloned();
-        self.trunk.push(answer);
+        self.trunk.push(said);
+    }
+
+    /// Why the conversation at `line` could not be rebuilt, when an
+    /// attachment, a tool or what the session started from is what is
+    /// missing.
+    fn why_unrebuilt(&self, line: &log::Line) -> Option<String> {
+        match &line.event {
+            Line::Request { turn, .. } => self.request_messages(*turn).1,
+            _ => self
+                .trunk_unrebuilt
+                .clone()
+                .or_else(|| self.tools.as_ref().err().cloned()),
+        }
+    }
+
+    /// The last turn where the log stops: its number when nothing of it stands
+    /// in the conversation, and whether it was cut short ([`Standing`]). One
+    /// that never settled joins the trunk here, as a turn that failed leaves
+    /// it but for its last step: the one the log stopped under rides too, each
+    /// call with no result answered as one a cancel reached before it ran.
+    fn last_turn(&mut self, lines: &[log::Line]) -> (Option<u32>, bool) {
+        let Some(turn) = self.asks.keys().next_back().copied() else {
+            return (None, false);
+        };
+        let (mut settled, mut unanswered, mut ran) = (false, false, false);
+        for line in lines {
+            match line.event {
+                Line::TurnSettled { turn: of, reason } if of == turn => {
+                    settled = true;
+                    unanswered = !matches!(
+                        reason,
+                        log::SettleReason::Final | log::SettleReason::MaxSteps
+                    );
+                }
+                // The conversation went back to before the turn.
+                Line::TangentClose { .. } => unanswered = false,
+                Line::ToolCall { turn: of, .. } => ran |= of == turn,
+                _ => {}
+            }
+        }
+        if self.kept.contains(&turn) {
+            return (None, unanswered);
+        }
+        if let Some(gone) = self.ridden.get(&turn).filter(|gone| **gone > 0) {
+            self.trunk_unrebuilt = Some(format!(
+                "{gone} step(s) of turn {turn} are in the log it was carried from, and not in \
+                 this one"
+            ));
+        }
+        if settled || !ran {
+            return (Some(turn), false);
+        }
+        if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
+            for call in streamed_calls(lines, step.request) {
+                if !step.calls.iter().any(|(held, _)| held.id == call.id) {
+                    step.calls.push((call, None));
+                }
+            }
+            for (call, result) in &mut step.calls {
+                result.get_or_insert_with(|| {
+                    Message::tool_result(call.id.clone(), super::session::UNRECORDED_CALL)
+                });
+            }
+        }
+        self.onto_the_trunk(turn, usize::MAX);
+        (None, true)
     }
 
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
     /// the user message, then its first `steps` tool steps (#472). A final
     /// answer keeps every step; a `max_steps` settle keeps all but the last.
+    /// What the operator's commands printed stays out where the server would
+    /// not take it ([`super::shell::withhold`]).
     fn onto_the_trunk(&mut self, turn: u32, steps: usize) {
+        self.kept.insert(turn);
         let asked = self.user_message(turn).unwrap_or_else(|why| {
             self.trunk_unrebuilt.get_or_insert_with(|| {
                 format!("the trunk carries turn {turn}'s attachment: {why}")
@@ -2603,6 +2941,9 @@ impl<'a> Walk<'a> {
                     .get_or_insert_with(|| format!("the trunk carries turn {turn}'s {why}"));
             }
             self.trunk.extend(step.messages());
+        }
+        if self.not_taken.contains(&turn) {
+            super::shell::withhold(&mut self.trunk, |note| self.shell_notes.contains(note));
         }
     }
 
@@ -2666,9 +3007,6 @@ impl<'a> Walk<'a> {
             return;
         }
         self.onto_the_trunk(turn, completed);
-        if self.not_taken.contains(&turn) {
-            super::shell::withhold(&mut self.trunk, |note| self.shell_notes.contains(note));
-        }
     }
 
     /// A turn that settled short of an answer: what of it joins the trunk,
@@ -2850,6 +3188,43 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// The calls that `request`'s answer streamed, in the order it made them:
+/// each one's id and name, and its arguments as they were assembled.
+fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
+    let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
+    for line in lines {
+        let Line::Delta {
+            request: of,
+            piece:
+                log::Piece::ToolCall {
+                    index,
+                    id,
+                    name,
+                    arguments,
+                },
+        } = &line.event
+        else {
+            continue;
+        };
+        if *of != request {
+            continue;
+        }
+        let call = calls.entry(*index).or_insert_with(|| ToolCall {
+            id: String::new(),
+            name: String::new(),
+            arguments: String::new(),
+        });
+        if let Some(id) = id {
+            call.id.clone_from(id);
+        }
+        if let Some(name) = name {
+            call.name.clone_from(name);
+        }
+        call.arguments.push_str(arguments);
+    }
+    calls.into_values().collect()
+}
+
 /// `read` over `prompt` to four places, half up, as a record decimal; none
 /// for an empty prompt (#555).
 fn cache_read_share(read: u64, prompt: u64) -> Option<record::json::Decimal> {
@@ -2993,6 +3368,9 @@ mod tests {
             answer_tools_sha256: None,
             carried_from: None,
             carried_source: None,
+            cwd: None,
+            resumed_from: None,
+            worktree_start_sha256: None,
         }
     }
 
@@ -3007,10 +3385,11 @@ mod tests {
         }
     }
 
-    /// #609: a trunk self-capture's `patch` line -- no fork -- has no record
-    /// row and is named as the `patch` line it is, never as `progress`.
+    /// A line with no record row is named by its own kind, never as
+    /// `progress`: a trunk self-capture's `patch`, which has no fork (#609),
+    /// and what the session logs beside its turns.
     #[test]
-    fn a_trunk_patch_is_named_a_patch_line() {
+    fn a_line_with_no_row_is_named_by_its_own_kind() {
         let mut events = vec![start()];
         events.extend(answered(1, 3, None, None));
         events.push(Line::Patch {
@@ -3030,14 +3409,60 @@ mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: None,
         });
+        let steer = events.len() as u64;
+        events.extend([
+            Line::Steer {
+                turn: 1,
+                text: "and the tests".to_owned(),
+                files: None,
+            },
+            Line::Steered { turn: 1, steer },
+            Line::SteerReturned { steer },
+            Line::ForkQueued {
+                question: "what next?".to_owned(),
+            },
+            Line::TrunkClamped {
+                turn: 1,
+                window_cap: 8_192,
+                cap: 4_096,
+                forks: Vec::new(),
+            },
+            Line::TrunkWaited {
+                turn: 1,
+                forks: Vec::new(),
+                wait_ms: 5,
+                window_cap: 8_192,
+                cap: 4_096,
+            },
+            Line::RequestRetried {
+                request: 3,
+                status: 429,
+                retry_after: None,
+                attempt: 1,
+                wait_ms: 5,
+            },
+        ]);
         let projection = project(&numbered(events), &regime(), None).expect("projected");
         let kinds: Vec<&str> = projection
             .unspellable
             .iter()
             .map(|item| item.kind)
             .collect();
-        assert!(kinds.contains(&"patch"), "{kinds:?}");
+        let own = [
+            "patch",
+            "steer",
+            "steered",
+            "steer.returned",
+            "fork.queued",
+            "trunk.clamped",
+            "trunk.waited",
+            "request.retried",
+        ];
+        for kind in own {
+            assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+        }
         assert!(!kinds.contains(&"progress"), "{kinds:?}");
     }
 
@@ -4189,6 +4614,7 @@ mod tests {
             offered: None,
             queued_at: None,
             imperative: None,
+            model: None,
         };
         let call = |turn: u32, fork: u64| {
             [
@@ -4233,6 +4659,7 @@ mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: None,
         };
         let mut events = vec![start()];
         events.extend(answered(1, 3, Some(warm()), None));

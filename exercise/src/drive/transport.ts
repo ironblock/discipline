@@ -11,6 +11,7 @@
 import type { IdleGapBody } from '../session/gap.ts';
 import type { FileSource } from './files.ts';
 import type { LogLine, Open } from './log.ts';
+import type { Model } from './shell.ts';
 
 /**
  * What a person can ask of the drive. Closed: the surface owns what it
@@ -86,7 +87,9 @@ export type Command =
   /** The operator answers a correction offered as a chip (#1050): by its `patch.refused` line, accept or reject. */
   | { readonly kind: 'correction'; readonly refused: number; readonly answer: 'accept' | 'reject' }
   /** The operator retires an entry of their own (#1050). */
-  | { readonly kind: 'retire-entry'; readonly id: string };
+  | { readonly kind: 'retire-entry'; readonly id: string }
+  /** The operator picks another of the server's models (#1182): the next message goes to it. */
+  | { readonly kind: 'change-model'; readonly model: string };
 
 /** How the operator rules on a proposed phase move (#651, #788): `keep` moves without a meditation (v7's `continue`). */
 export type PhaseChoice = 'meditation' | 'keep' | 'stay';
@@ -191,6 +194,11 @@ export type Refusal = Open<
   | 'wrapped-already'
   /** `diet`'s answer to a keep by anchors whose start or end anchor is in its line more than once (#1038). */
   | 'anchor-not-unique'
+  /** `diet`'s answers to a change of model (#1182): the session keeps the one it started with; the server lists no such one;
+   * the conversation is longer than it can take, in a session that does not rebuild it for another model. */
+  | 'model-fixed'
+  | 'no-such-model'
+  | 'too-long'
 >;
 
 /**
@@ -253,6 +261,11 @@ export interface DriveTransport {
    * transport takes no attachments (a replay).
    */
   upload?(bytes: Uint8Array): Promise<Uploaded>;
+  /**
+   * The models that the session's server lists, to change to one: `serve`'s `GET /models`. None where the session keeps
+   * the model it started with, and where the server lists none. Absent: a script, a replay.
+   */
+  models?(): Promise<readonly Model[]>;
   /**
    * The project's files and folders whose path is like TYPED, each from the project's folder: `serve`'s `GET /paths`.
    * Nothing when the session has no project folder, or the drive does not answer before SIGNAL says that nobody waits.

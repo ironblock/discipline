@@ -1,16 +1,19 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 
-import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
+import { read } from '../drive/files.ts';
+import type { FileRef } from '../drive/log.ts';
+import type { PhaseDocument, PhaseEvidence, Returned, SessionState } from '../session/fold.ts';
 import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
+import { FilesContext } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
 import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.ts';
-import { hold, letGo } from './inHand.ts';
+import { hold, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import { composes, sends } from './typing.ts';
@@ -61,8 +64,8 @@ export interface ComposerProps {
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
-  /** What was said while a turn ran and came back unsent (log v53): this page's goes back in the box. */
-  readonly returned?: readonly { readonly steer: number; readonly text: string }[];
+  /** What came back unsent: this page's, and what the session this one goes on from gave back, go in the box. */
+  readonly returned?: readonly Returned[];
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -172,13 +175,22 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // The pictures of what was sent that way, by its `steer` line: they come back with it.
   const handed = useRef(new Map<number, readonly Attached[]>());
   const [sent, setSent] = useState(0);
+  // A picture that an earlier session gave back: the drive holds it, for the next ask to name.
+  const source = useContext(FilesContext);
+  const shown = async (file: FileRef) => {
+    const picture = source && (await read(file, source));
+    if (picture?.kind !== 'shown') return;
+    const url = URL.createObjectURL(new Blob([picture.bytes as Uint8Array<ArrayBuffer>], { type: file.media_type }));
+    urls.current.add(url);
+    setAttached((now) => (now.some((a) => a.sha256 === file.sha256) ? now : [...now, { sha256: file.sha256, name: 'returned image', url }]));
+  };
   // What came back unsent goes back in the box, ahead of what was typed since. The log says so a line at a time, so one
   // that comes back next goes after those that did just before it, which still head the box.
   const box = useRef(draft);
   box.current = draft;
   const head = useRef('');
   useEffect(() => {
-    const back = returned.filter(({ steer, text }) => letGo(steer, text));
+    const back = returned.filter(({ steer, text, given }) => (given ? takeGiven(given.session, steer) : letGo(steer, text)));
     if (back.length === 0) return;
     const joined = (texts: readonly string[]) => asMessage(texts.filter((text) => text.trim() !== '').join('\n\n'));
     const before = head.current !== '' && `${box.current}\n\n`.startsWith(`${head.current}\n\n`) ? head.current : '';
@@ -186,6 +198,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     setDraft(joined([head.current, box.current.slice(before.length).replace(/^\n\n/, '')]));
     const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
     if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
+    for (const file of back.flatMap(({ given }) => given?.files ?? [])) void shown(file);
   }, [returned, sent]);
 
   const answer = (ack: Ack) => {

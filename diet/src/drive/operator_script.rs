@@ -597,6 +597,13 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                     "a message sent mid-turn has no step: a scripted step runs between turns",
                 ));
             }
+            "model.changed" => {
+                return Err(refused(
+                    line,
+                    "a change of model has no step: a script runs on the one model that its \
+                     regimen is played on",
+                ));
+            }
             "shell" => {
                 return Err(refused(line, "a command of the operator's own has no step"));
             }
@@ -1201,6 +1208,11 @@ mod tests {
     /// line by `seq` and kind -- never dropped.
     #[test]
     fn a_move_the_format_cannot_express_is_refused_naming_its_line() {
+        let changed = refusal(&[json!({"kind": "model.changed", "from": "a", "to": "b"})]);
+        assert_eq!(
+            (changed.seq, changed.kind.as_deref()),
+            (Some(1), Some("model.changed"))
+        );
         let stop = refusal(&[json!({"kind": "stop.asked", "turn": 1})]);
         assert_eq!(
             (stop.seq, stop.kind.as_deref()),
