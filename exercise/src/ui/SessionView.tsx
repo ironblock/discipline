@@ -640,7 +640,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                           data-hot={hot.nodes.has(node.id) ? '' : undefined}
                           data-kind={node.kind}
                         >
-                          <TrunkBlock node={node} era={era.nodes} {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
+                          <TrunkBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
                           {!curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -817,7 +817,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
  * (ToolBlock); the assistant message that wrote the call is found by it, as the calls it
  * ended in are found by the message, among the era's nodes.
  */
-function TrunkBlock({ node, era, act }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly act?: ComposerProps['dispatch'] }) {
+function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly over: boolean; readonly act?: ComposerProps['dispatch'] }) {
   switch (node.kind) {
     case 'user':
       return <UserMessage node={node} />;
@@ -831,7 +831,7 @@ function TrunkBlock({ node, era, act }: { readonly node: TrunkNode; readonly era
     case 'settled':
       return <TurnEnd node={node} />;
     case 'shell':
-      return <OwnCommand node={node} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
+      return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;

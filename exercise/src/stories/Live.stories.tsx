@@ -33,6 +33,7 @@ import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-s
 import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
+import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1523,8 +1524,8 @@ export const ServedRefillCommand: Story = {
   },
 };
 
-/** The fixture of a person's own commands, up to the line at SEQ. */
-const commandedTo = (seq: number) => ownCommands.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+/** A fixture of a person's own commands, up to the line at SEQ. */
+const commandedTo = (seq: number, log = ownCommands) => log.trimEnd().split('\n').slice(0, seq + 1).join('\n');
 
 /** `?drive`: a text that begins with `!` is a command for the shell. The box looks and says so, and Enter runs it. */
 export const ServedCommandTyped: Story = {
@@ -1583,7 +1584,42 @@ export const ServedCommandTold: Story = {
     // The model's own call stands under its own name, between the two.
     await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'))).toEqual(['shell', 'shell', 'shell', 'user', 'assistant', 'tool', 'shell', 'user', 'assistant', 'shell', 'shell', 'shell']);
     const ended = { 3: 'stopped after 2m 00s, the longest a command may run', 26: 'stopped', 28: 'ended by a signal', 30: 'could not be run' };
-    for (const [id, how] of Object.entries(ended)) await expect(block(id).querySelector('.ex-exit--bad')?.textContent).toBe(how);
+    for (const [id, how] of Object.entries(ended)) {
+      await expect(block(id).querySelector('.ex-exit--bad')?.textContent).toBe(how);
+      await expect(block(id).textContent).toContain('not sent: the session ended first');
+    }
+  },
+};
+
+/** What the block of the command with ID says of the model being told of it, and the message that it links to. */
+const toldOf = (canvas: HTMLElement, id: string) => {
+  const says = [...(canvas.querySelector(`[id="${id}"]`)?.querySelectorAll<HTMLElement>('.ex-block__foot :is(span, a)') ?? [])].find((el) => /^(sent|not told|not sent)/.test(el.textContent ?? ''));
+  return { says, text: says?.textContent, link: (says?.matches('a') ? says : says?.querySelector('a'))?.getAttribute('href') };
+};
+
+/** `?drive`: a message that the server refused told the model nothing. A command whose output it would refuse again says so,
+ * and one whose message met a busy server goes with the next. */
+export const ServedCommandRefused: Story = {
+  name: '?drive: a command says when the server refused the message with it',
+  args: { drive: true, web: posting(commandedTo(18, refusedCommand)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(toldOf(canvasElement, '10').text).toBe('sent with your next message'), { timeout: 5_000 });
+    const { says, text, link } = toldOf(canvasElement, '1');
+    await expect([text, link]).toEqual(['not told: the server refused the message with it', '#3']);
+    await expect(contrast(says!)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** `?drive`: the same of a command that went with what was said in a turn. The turn's finished steps stay, and so does what
+ * went with its ask. */
+export const ServedCommandRefusedInATurn: Story = {
+  name: '?drive: a command says when the server refused what was said with it in a turn',
+  args: { drive: true, web: serving(refusedCommand) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    const of = (id: string) => { const { text, link } = toldOf(canvasElement, id); return [text, link]; };
+    await expect(of('25')).toEqual(['not told: the server refused the message with it', '#27']);
+    await expect(of('10')).toEqual(['sent with your message', '#19']);
   },
 };
 

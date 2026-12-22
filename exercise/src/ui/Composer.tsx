@@ -9,7 +9,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { asMessage, foundPaths, pathFor, putIn } from './completion.ts';
+import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
@@ -262,9 +262,8 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   };
 
   const typeable = state !== 'ended' && state !== 'connecting';
-  // A text that begins with `!` is a command, which the served drive runs in the project folder, whatever the
-  // session is doing.
-  const shell = tangents && dispatch !== undefined && draft.startsWith('!');
+  // A command for the shell, which the served drive runs in the project folder, whatever the session is doing.
+  const shell = tangents && dispatch !== undefined && isCommand(draft);
   const runnable = shell && typeable && link === 'live' && draft.slice(1).trim() !== '';
   // The drive took what the box held, and what was typed while it was out stays. The box is drawn at once: a letter that
   // came before a later drawing would be read off a box that still held the rest, and bring it back.
@@ -538,6 +537,8 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
+          // Why something else was not taken must not hide that Enter runs this.
+          if (isCommand(e.target.value)) setRefusal(undefined);
           list.typed();
         }}
         onSelect={list.moved}

@@ -112,6 +112,25 @@ test('Shift+Enter goes on with the command on a new line, and nothing runs while
   await expect.poll(() => sent).toEqual([{ kind: 'shell', command: 'cd src\nls' }]);
 });
 
+test('an older refusal does not hide that Enter runs the text', async () => {
+  const { sent } = await mount('turn', { ack: { ok: false, refused: 'in-flight' } });
+  await userEvent.keyboard('a message{Enter}');
+  await expect.poll(says).toMatch(/^not taken/);
+  await userEvent.clear(page.getByLabelText('your ask'));
+  await userEvent.keyboard('!rm notes.txt');
+  await expect.poll(says).toBe('a command for the shell · enter runs it in the project folder');
+  expect(sent).toHaveLength(1);
+});
+
+test('a pasted text that begins with a picture in Markdown is a message', async () => {
+  const { sent } = await mount();
+  await userEvent.fill(page.getByLabelText('your ask'), '![the page](shot.png) What is wrong here?');
+  await expect.poll(says).toBe('your turn');
+  expect(button().textContent).toBe('send');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: '![the page](shot.png) What is wrong here?' }]);
+});
+
 test('where no drive runs commands, ! begins a message like any other', async () => {
   const { sent } = await mount('awaiting', { served: false });
   await userEvent.keyboard('!important{Enter}');

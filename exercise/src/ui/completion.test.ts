@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { begun, pathFor, wordAt } from './completion.ts';
+import { asMessage, begun, isCommand, pathFor, wordAt } from './completion.ts';
 
 /** The word at the caret, `|` in TEXT, with its sign. */
 const at = (text: string) => {
@@ -71,5 +71,16 @@ describe('the word that `/` begins', () => {
     expect(at('read /|')).toBeUndefined();
     expect(begun('/', 1, wordAt('/', 1)!)).toBe(true);
     expect(begun('/ and more', 1, wordAt('/ and more', 1)!)).toBe(false);
+  });
+});
+
+describe('a text that begins with `!`', () => {
+  it('is a command for the shell, but for one that begins a picture in Markdown or stands after a space', () => {
+    expect(['!ls', '! [ -f notes.md ]', '!', '!\nls'].map(isCommand)).toEqual([true, true, true, true]);
+    expect(['![the page](shot.png)\nWhat is wrong here?', ' !ls', 'ls!', ''].map(isCommand)).toEqual([false, false, false, false]);
+  });
+
+  it('that nobody typed stands after a space, as a message', () => {
+    expect(['!ls', '/refill', '![the page](shot.png)', 'ls'].map(asMessage)).toEqual([' !ls', ' /refill', '![the page](shot.png)', 'ls']);
   });
 });

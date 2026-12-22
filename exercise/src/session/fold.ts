@@ -319,8 +319,10 @@ export interface ShellNode extends Provenance {
   readonly output?: string;
   /** The whole of that, by reference, when it is capped. */
   readonly files?: readonly FileRef[];
-  /** The message that told the model of it, by its node's id: none yet, and the next one will. */
+  /** The message that told the model of it, by its node's id. */
   readonly told?: string;
+  /** The message that would have, and that the server would not take: no later one tells of it. With neither, the next one will. */
+  readonly refused?: string;
   readonly ms?: number;
   readonly endedAt?: number;
 }
@@ -838,7 +840,11 @@ export function fold(written: readonly LogLine[]): Session {
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
   // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
-  const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: number }>();
+  const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
+  // Those told since the trunk's last answer, whose notes no answered request has carried; and whether the request that
+  // carries them came back as one that the server would not take, now or again (`not_taken` in `diet/src/drive/shell.rs`).
+  let carried: number[] = [];
+  let notTaken = false;
   const toldWith = new Map<number, number[]>();
 
   type Slot =
@@ -955,6 +961,7 @@ export function fold(written: readonly LogLine[]): Session {
         generations.set(e.seq, { request: e, deltas: [], frames: [] });
         if (e.lane === 'trunk') {
           joined = undefined;
+          notTaken = false;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -996,6 +1003,7 @@ export function fold(written: readonly LogLine[]): Session {
       case 'response': {
         const g = generations.get(e.to_request);
         if (g) g.response = e;
+        if (g?.request.lane === 'trunk') carried = [];
         if (g && e.capped && g.request.lane === 'trunk' && g.request.turn !== undefined) cappedTurns.add(g.request.turn);
         break;
       }
@@ -1007,6 +1015,7 @@ export function fold(written: readonly LogLine[]): Session {
       case 'request.failed': {
         const g = generations.get(e.request);
         if (g) g.failed = e;
+        if (g?.request.lane === 'trunk') notTaken = e.reason === 'context_overflow' || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
         break;
       }
       case 'tool_call': {
@@ -1023,6 +1032,9 @@ export function fold(written: readonly LogLine[]): Session {
         settles.set(e.seq, e);
         if (e.reason === 'cancelled' || e.reason === 'failed' || e.reason === 'timeout') offTrunk.set(e.turn, e.reason as OffTrunk);
         lastSettled = e.seq;
+        // The turn's last request came to nothing: what it alone told, the model does not know.
+        if (notTaken) for (const shell of carried) shells.get(shell)!.told!.refused = true;
+        [carried, notTaken] = [[], false];
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
         if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
@@ -1138,7 +1150,8 @@ export function fold(written: readonly LogLine[]): Session {
           const message = joined ?? asks.get(e.turn)?.seq;
           const shell = shells.get(e.shell);
           if (message === undefined || !shell) break;
-          shell.told = message;
+          shell.told = { message, turn: e.turn };
+          carried.push(e.shell);
           toldWith.set(message, [...(toldWith.get(message) ?? []), e.shell]);
         } else if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
         else notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
@@ -1522,6 +1535,8 @@ export function fold(written: readonly LogLine[]): Session {
         }
         case 'shell': {
           const { line, end, told } = shells.get(slot.shell)!;
+          // A message that the model never took told it nothing.
+          const lost = told !== undefined && (told.refused || ['failed', 'timeout', 'cancelled'].includes(outOf(told.turn) ?? ''));
           return brand<ShellNode>({
             kind: 'shell',
             id: id(line.seq),
@@ -1542,7 +1557,8 @@ export function fold(written: readonly LogLine[]): Session {
                   ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
                 }
               : {}),
-            ...(told !== undefined ? { told: id(told) } : {}),
+            ...(told && !lost ? { told: id(told.message) } : {}),
+            ...(told?.refused ? { refused: id(told.message) } : {}),
             ...provenance(line, end),
           });
         }

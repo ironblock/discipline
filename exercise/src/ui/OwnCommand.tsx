@@ -27,12 +27,29 @@ function endedBy(node: ShellNode): string | undefined {
   }
 }
 
+/** Whether the model was told of a command, and by which message. OVER says that the session has ended. */
+function toldOf(node: ShellNode, over: boolean) {
+  if (node.told !== undefined) return { value: <a href={`#${node.told}`}>sent with your message</a>, title: 'the message whose turn told the model of this command and its output' };
+  if (node.refused !== undefined)
+    return {
+      value: (
+        <span className="ex-exit ex-exit--bad">
+          not told: the server refused <a href={`#${node.refused}`}>the message</a> with it
+        </span>
+      ),
+      title: 'the model knows nothing of this command, and no later message tells it, since the server would refuse that one too. Say in your own words what the model needs of it',
+    };
+  if (over) return { value: 'not sent: the session ended first', title: 'you said nothing more after this command, so the model was not told of it' };
+  return { value: 'sent with your next message', title: 'the model knows nothing of this command until you say something' };
+}
+
 /**
  * A command the person ran in the project folder, typed after `!` in the ask box (the log's `shell` line). It is drawn as a
  * call is, the command and what it printed, in the person's own colour and under their own name, so it is never taken for
- * a call of the model's. It says whether the model has been told of it, and by which message.
+ * a call of the model's. It says whether the model has been told of it, and by which message. OVER says that the session
+ * has ended.
  */
-export function OwnCommand({ node, onStop }: { readonly node: Folded<ShellNode>; readonly onStop?: () => void }) {
+export function OwnCommand({ node, over = false, onStop }: { readonly node: Folded<ShellNode>; readonly over?: boolean; readonly onStop?: () => void }) {
   const [open, setOpen] = useState(false);
   const since = elapsed(useNow(), node.startedAt);
   const script = node.command.split('\n');
@@ -69,10 +86,7 @@ export function OwnCommand({ node, onStop }: { readonly node: Folded<ShellNode>;
         ended !== undefined && { value: <span className="ex-exit ex-exit--bad">{ended}</span>, title: 'how it ended' },
         node.exit !== undefined && { value: <span className={failed ? 'ex-exit ex-exit--bad' : 'ex-exit ex-exit--ok'}>exit {node.exit}</span>, title: 'the exit status' },
         { value: <span className="ex-confinement">{`isolation ${node.isolation} · network ${node.network}`}</span>, title: 'it runs under what the model’s own commands run under' },
-        {
-          value: node.told !== undefined ? <a href={`#${node.told}`}>sent with your message</a> : 'sent with your next message',
-          title: node.told !== undefined ? 'the message whose turn told the model of this command and its output' : 'the model knows nothing of this command until you say something',
-        },
+        toldOf(node, over),
       ]}
       provenance={node}
       id={node.id}
