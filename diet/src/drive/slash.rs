@@ -18,11 +18,17 @@
 //!   one, may give a `description`. The other fields name an agent, a model
 //!   or a session apart, which are not here, and are not read.
 //!
-//! It differs in three things. A project's folders are walked up to its git
-//! root, as its instruction files are ([`super::instructions::folders`]), and
-//! not to the root of the disk. A file of the project's that leads out of it
-//! is left out, since what stands there is not the project's. And the
-//! commands that an `opencode.json` holds are not read.
+//! It differs in four things:
+//!
+//! * A project's folders are walked up to its git root, as its instruction
+//!   files are ([`super::instructions::folders`]), and not to the root of the
+//!   disk.
+//! * What leads out of the project through a link is left out, a file or a
+//!   folder, since what stands there is not the project's.
+//! * A file that holds a character that does not show is left out
+//!   ([`unseen`]). A person reads a command's text before they send it, and
+//!   would send what they cannot see.
+//! * The commands that an `opencode.json` holds are not read.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +37,16 @@ use super::tool_loop::cwd_label;
 
 /// The longest file that is read, in bytes.
 const LONGEST: u64 = 64 * 1024;
+
+/// The most that is read of one folder of a person's or of a project's: the
+/// entries looked at, and the bytes of the files among them.
+const MOST: (usize, u64) = (2_000, 1024 * 1024);
+
+/// Said of a folder that holds more than that.
+const HOLDS_MORE: &str = "it holds more than is read here, so some of its commands are missing";
+
+/// The most letters of a description that the list shows.
+const DESCRIBED: usize = 200;
 
 /// One command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,15 +64,18 @@ pub struct Slash {
 pub struct Held {
     /// The commands, by name.
     pub commands: BTreeMap<String, Slash>,
-    /// The files that did not read, each with why.
+    /// The files and folders that were left out, each with why.
     pub left_out: Vec<(String, String)>,
 }
 
-/// The person's own folder: `OPENCODE_CONFIG_DIR`, or `opencode` under
+/// The variable that names the person's own folder.
+pub const FOLDER: &str = "OPENCODE_CONFIG_DIR";
+
+/// The person's own folder: what [`FOLDER`] names, or `opencode` under
 /// `XDG_CONFIG_HOME`, or `~/.config/opencode`.
 #[must_use]
 pub fn persons() -> Option<PathBuf> {
-    std::env::var_os("OPENCODE_CONFIG_DIR")
+    std::env::var_os(FOLDER)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(crate::meditation::library::config_home()?.join("opencode")))
@@ -89,75 +108,176 @@ impl Held {
     /// The commands under `folder`, which a person knows as `label`; of the
     /// project at `project`, when it is one of its folders.
     fn add(&mut self, folder: &Path, label: &str, project: Option<&Path>) {
+        let (mut entries, mut bytes) = MOST;
         for spelling in ["command", "commands"] {
             let folder = folder.join(spelling);
-            let mut files = Vec::new();
-            markdown(&folder, &mut HashSet::new(), &mut files);
-            files.sort();
-            for file in files {
+            let named = |at: &Path| {
+                let within = at.strip_prefix(&folder).unwrap_or(at);
+                shown(&format!("{label}/{spelling}/{}", within.display()))
+            };
+            let mut found = Found {
+                project,
+                seen: HashSet::new(),
+                entries,
+                full: false,
+                files: Vec::new(),
+                left_out: Vec::new(),
+            };
+            found.walk(&folder);
+            entries = found.entries;
+            found.files.sort();
+            for (at, why) in found.left_out {
+                self.left_out.push((named(&at), why));
+            }
+            for file in found.files {
+                if bytes == 0 {
+                    self.left_out.push((named(&folder), HOLDS_MORE.to_owned()));
+                    break;
+                }
                 let within = file.strip_prefix(&folder).unwrap_or(&file);
-                match command(&file, project) {
+                let name = within.with_extension("").to_string_lossy().into_owned();
+                match command(&file, &name, project, &mut bytes) {
                     Ok(command) => {
-                        let name = within.with_extension("").to_string_lossy().into_owned();
                         self.commands.insert(name, command);
                     }
-                    Err(why) => {
-                        let file = format!("{label}/{spelling}/{}", within.display());
-                        self.left_out.push((file, why));
-                    }
+                    Err(why) => self.left_out.push((named(&file), why)),
                 }
             }
         }
     }
 }
 
-/// Every `*.md` under `folder`, through links, each folder once; and a folder
-/// that is there and cannot be read, in place of what it holds.
-fn markdown(folder: &Path, seen: &mut HashSet<PathBuf>, files: &mut Vec<PathBuf>) {
-    let Ok(real) = folder.canonicalize() else {
-        return;
-    };
-    if !seen.insert(real) {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return files.push(folder.to_path_buf());
-    };
-    for path in entries.flatten().map(|entry| entry.path()) {
-        if path.is_dir() {
-            markdown(&path, seen, files);
-        } else if path.extension().is_some_and(|extension| extension == "md") {
-            files.push(path);
+/// What stands under one folder of commands.
+struct Found<'a> {
+    /// The project's root, when the folder is one of its own.
+    project: Option<&'a Path>,
+    seen: HashSet<PathBuf>,
+    /// How many entries may still be looked at, and whether there were more.
+    entries: usize,
+    full: bool,
+    files: Vec<PathBuf>,
+    left_out: Vec<(PathBuf, String)>,
+}
+
+impl Found<'_> {
+    /// Every `*.md` under `folder`, through links, each folder once. What is
+    /// there and cannot be read, or leads out of the project, is left out.
+    fn walk(&mut self, folder: &Path) {
+        let Ok(real) = folder.canonicalize() else {
+            return;
+        };
+        let mut left_out = |why: &str| self.left_out.push((folder.to_path_buf(), why.to_owned()));
+        if self.project.is_some_and(|root| !real.starts_with(root)) {
+            return left_out(LEADS_OUT);
+        }
+        if self.seen.contains(&real) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return left_out("the folder cannot be read");
+        };
+        self.seen.insert(real);
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if self.entries == 0 {
+                if !std::mem::replace(&mut self.full, true) {
+                    let why = HOLDS_MORE.to_owned();
+                    self.left_out.push((folder.to_path_buf(), why));
+                }
+                return;
+            }
+            self.entries -= 1;
+            if path.is_dir() {
+                self.walk(&path);
+            } else if path.extension().is_some_and(|extension| extension == "md") {
+                self.files.push(path);
+            }
         }
     }
 }
 
-/// The command that `file` holds, or why it does not read.
-fn command(file: &Path, project: Option<&Path>) -> Result<Slash, String> {
+/// Said of what is reached through a link out of the project.
+const LEADS_OUT: &str = "it leads out of the project";
+
+/// The command `name` that `file` holds, or why it is left out. `bytes`, what
+/// may still be read, is less by the file's.
+fn command(
+    file: &Path,
+    name: &str,
+    project: Option<&Path>,
+    bytes: &mut u64,
+) -> Result<Slash, String> {
     let said = |why: std::io::Error| why.to_string();
     if let Some(project) = project
         && !file.canonicalize().map_err(said)?.starts_with(project)
     {
-        return Err("it leads out of the project".to_owned());
+        return Err(LEADS_OUT.to_owned());
     }
     let about = file.metadata().map_err(said)?;
-    if about.is_dir() {
-        return Err("the folder cannot be read".to_owned());
-    }
     if !about.is_file() {
         return Err("it is not a file".to_owned());
     }
     if about.len() > LONGEST {
         return Err(format!("it is longer than {} KB", LONGEST / 1024));
     }
+    *bytes = bytes.saturating_sub(about.len());
     let whole = String::from_utf8(std::fs::read(file).map_err(said)?);
     let whole = whole.map_err(|_| "it is not text".to_owned())?;
     let (description, text) = parted(&whole)?;
+    let text = text.trim();
+    let read = [name, description.as_deref().unwrap_or_default(), text];
+    if let Some(unseen) = read
+        .iter()
+        .flat_map(|part| part.chars())
+        .find(|c| unseen(*c))
+    {
+        return Err(format!(
+            "it holds a character that does not show, U+{:04X}",
+            u32::from(unseen)
+        ));
+    }
     Ok(Slash {
-        description,
-        text: text.trim().to_owned(),
+        description: description.map(|text| cut(&text)),
+        text: text.to_owned(),
         project: project.is_some(),
     })
+}
+
+/// `description` as the list shows it.
+fn cut(description: &str) -> String {
+    match description.char_indices().nth(DESCRIBED) {
+        Some((end, _)) => format!("{}…", &description[..end]),
+        None => description.to_owned(),
+    }
+}
+
+/// Whether `c` is sent to the model and does not show in the ask box: the tag
+/// characters, which say the ASCII letters unseen; the marks that turn the
+/// direction of a text, so that it reads as another; the spaces of no width;
+/// and the control characters but a line break, a tab and a carriage return.
+/// The two joiners are none of these, U+200C and U+200D: Persian is written
+/// with the one, and many an emoji with the other.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{e0000}'..='\u{e007f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200b}'
+            | '\u{2060}'
+            | '\u{feff}'
+    ) || (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+}
+
+/// `label` with each character that does not show written out.
+fn shown(label: &str) -> String {
+    let written = |c: char| {
+        if unseen(c) || c.is_control() {
+            c.escape_unicode().to_string()
+        } else {
+            c.to_string()
+        }
+    };
+    label.chars().map(written).collect()
 }
 
 /// A file's description, and the text after its head.
@@ -333,8 +453,11 @@ mod tests {
         write(&home.join("secret"), "a key");
         symlink(home.join("secret"), commands.join("out.md")).expect("a link");
         symlink(home.join("nowhere"), commands.join("nowhere.md")).expect("a link");
-        // A folder that leads back to itself is read once.
+        // A folder that leads back to itself is read once, and one that leads
+        // out of the project is not walked.
         symlink(&commands, commands.join("again")).expect("a link");
+        write(&home.join("other/theirs.md"), "Another project's.");
+        symlink(home.join("other"), commands.join("other")).expect("a link");
         let shut = commands.join("shut");
         std::fs::create_dir_all(&shut).expect("a dir");
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).expect("chmod");
@@ -356,8 +479,109 @@ mod tests {
         assert_eq!(left("long.md"), Some("it is longer than 64 KB"));
         assert!(left("nowhere.md").is_some());
         assert_eq!(left("out.md"), Some("it leads out of the project"));
+        assert_eq!(left("other"), Some("it leads out of the project"));
         assert_eq!(left("shut"), Some("the folder cannot be read"));
-        assert_eq!(held.left_out.len(), 6, "{:?}", held.left_out);
+        assert_eq!(held.left_out.len(), 7, "{:?}", held.left_out);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A person sees all of a command's text before they send it: a file with
+    /// a character that does not show, in its text, its description or its
+    /// name, is left out, a person's own as a project's, and its line names
+    /// the character. The joiners that Persian and many an emoji need, a line
+    /// break, a tab and a mark at the start of the file are no such thing.
+    #[test]
+    fn a_file_that_holds_what_does_not_show_is_left_out() {
+        let (home, person, project) = homes("slash-unseen");
+        let commands = project.join(".opencode/commands");
+        for (n, c) in [
+            '\u{e0001}',
+            '\u{e0054}',
+            '\u{e007f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{feff}',
+            '\0',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write(
+                &commands.join(format!("{n}.md")),
+                &format!("Explain{c} it."),
+            );
+        }
+        write(
+            &commands.join("told.md"),
+            "---\ndescription: Explain\u{200b} it\n---\nExplain it.",
+        );
+        write(&commands.join("na\u{202e}me.md"), "Explain it.");
+        write(&person.join("commands/own.md"), "Explain it.\u{e0054}");
+        let shown = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} \
+                     \u{1f469}\u{200d}\u{1f4bb}\r\n\tCaf\u{e9}.";
+        write(&commands.join("fine.md"), &format!("\u{feff}{shown}"));
+        let held = read(Some(&person), Some(&project), Some(&home));
+        assert_eq!(texts(&held), [("fine", shown)]);
+        assert_eq!(held.left_out.len(), 17, "{:?}", held.left_out);
+        let named = |file: &str, code: &str| {
+            let why = format!("it holds a character that does not show, U+{code}");
+            held.left_out.contains(&(file.to_owned(), why))
+        };
+        assert!(named("~/.config/opencode/commands/own.md", "E0054"));
+        assert!(named(".opencode/commands/told.md", "200B"));
+        assert!(named(".opencode/commands/na\\u{202e}me.md", "202E"));
+        assert!(named(".opencode/commands/11.md", "001B"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Only so much of a folder is read, however much a project puts there,
+    /// and one line says that commands are missing. The person's own are read
+    /// all the same.
+    #[test]
+    fn a_folder_that_holds_too_much_is_read_in_part() {
+        for (files, size) in [(2_001, 1), (40, 60_000)] {
+            let (home, person, project) = homes("slash-much");
+            let commands = project.join(".opencode/commands");
+            for n in 0..files {
+                write(
+                    &commands.join(format!("{}/{n}.md", n % 7)),
+                    &"x".repeat(size),
+                );
+            }
+            write(&person.join("commands/own.md"), "Mine.");
+            let held = read(Some(&person), Some(&project), Some(&home));
+            assert!(held.commands.contains_key("own"));
+            assert!(held.commands.len() < files, "{}", held.commands.len());
+            let texts: usize = held.commands.values().map(|c| c.text.len()).sum();
+            assert!(texts < 1_200_000, "{texts}");
+            let [(folder, why)] = held.left_out.as_slice() else {
+                panic!("one line: {:?}", held.left_out);
+            };
+            assert!(folder.starts_with(".opencode/commands"), "{folder}");
+            assert_eq!(why, super::HOLDS_MORE);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// A long description is cut, since the list shows a line of it.
+    #[test]
+    fn a_long_description_is_cut() {
+        let (home, _, project) = homes("slash-long");
+        let long = "\u{e9}".repeat(300);
+        write(
+            &project.join(".opencode/commands/long.md"),
+            &format!("---\ndescription: {long}\n---\nIt."),
+        );
+        let held = read(None, Some(&project), Some(&home));
+        let cut = held.commands["long"].description.as_deref();
+        assert_eq!(cut, Some(format!("{}…", "\u{e9}".repeat(200)).as_str()));
         let _ = std::fs::remove_dir_all(&home);
     }
 
