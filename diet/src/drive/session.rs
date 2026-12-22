@@ -35091,6 +35091,37 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
+    /// A command that does not stop in time does not hold the session's end:
+    /// its own end is logged before the session's, and what it says after
+    /// that is not.
+    #[test]
+    fn a_command_that_does_not_stop_ends_with_the_session() {
+        let tree = scratch("shell-stuck");
+        let session = in_project(&tree, Vec::new(), |_| {});
+        // One that the session has running, and that nothing stops.
+        let command = "cat stuck";
+        let seq = {
+            let mut state = session.shared.lock();
+            let seq = state.push(Event::ShellStarted {
+                command: command.to_owned(),
+                cwd: tree.to_string_lossy().into_owned(),
+                isolation: log::Isolation::None,
+                network: log::Network::Host,
+            });
+            let _ = state.shells.started(seq);
+            seq
+        };
+        session.end(None).expect("it ends");
+        let log = session.events_from(0);
+        assert!(ended(&log), "{:?}", log.last());
+        let end = shell_end(&log, seq).expect("its end");
+        assert_eq!(end.outcome, log::ShellOutcome::Stopped);
+        shell_ended(&session.shared, (seq, command), not_run("late".to_owned()));
+        assert_eq!(session.events_from(0).len(), log.len());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
     /// A command that prints more than the model is shown is told of as the
     /// model's own call is: its head and its tail, and where the whole of it
     /// is kept.
