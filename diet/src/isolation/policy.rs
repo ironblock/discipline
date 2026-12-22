@@ -79,6 +79,9 @@ pub const DEFAULT_SECRETS: &[&str] = &[
     "~/.netrc",
     "~/.docker/config.json",
     "~/.gnupg",
+    // The desktop app's kept key, on macOS and on Linux.
+    "~/Library/Application Support/app.discipline.exercise/endpoint.key",
+    "~/.config/app.discipline.exercise/endpoint.key",
 ];
 
 /// The system layout [`Policy::merged_usr`] reads: the policy's built-in

@@ -1407,7 +1407,7 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         (
             &base,
             &["--key-file", &missing],
-            "refused",
+            "unreachable",
             "cannot be read",
         ),
         (
@@ -1438,6 +1438,22 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         assert!(error.contains(says) && error.ends_with('.'), "{error}");
         assert!(!said.contains("sk-"), "a key was printed: {said}");
     }
+    // A proxy that cannot be used is no refused key: nothing was sent.
+    let out = Command::new(DRIVE)
+        .args(["models", "--endpoint", "https://server.test/v1"])
+        .env(
+            "HTTPS_PROXY",
+            concat!("http://me:sk-secret", "@proxy.test:3128"),
+        )
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("\"kind\": \"unreachable\""), "{said}");
+    assert!(said.contains("HTTPS_PROXY holds a name"), "{said}");
+    assert!(!said.contains("sk-secret"), "{said}");
 }
 
 /// An address that holds a password is refused by each command that takes

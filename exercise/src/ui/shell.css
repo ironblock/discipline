@@ -1,0 +1,154 @@
+/*
+ * The native shell's own pages (ShellPages.tsx): one panel in the middle of the window, for a person who may have never
+ * seen this surface. Sentences are in the page's text face; what is typed or named by a machine -- a path, an address,
+ * a model -- is in mono, as in a session.
+ */
+.ex-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 3rem 1rem 2rem;
+  font: var(--size-aside) / 1.5 var(--font-system);
+  color: var(--ink);
+}
+
+/* The window is moved by its top edge, where the macOS shell draws no title bar of its own. */
+.ex-shell__bar {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 2.5rem;
+}
+
+.ex-shell__panel {
+  display: grid;
+  gap: 1.1rem;
+  width: min(36rem, 100%);
+  padding: 1.5rem 1.75rem 1.75rem;
+  /* Lit from below, as the composer is: where you type. */
+  --light-colour: var(--ink-user);
+  --light: var(--light-panel);
+  --light-at: 120% 90% at 50% 100%;
+}
+
+.ex-shell__logo .ex-header__logo-img {
+  height: 2rem;
+}
+
+.ex-shell p {
+  margin: 0;
+}
+
+.ex-shell__title {
+  margin: 0;
+  font: 600 18px / 1.3 var(--font-answer);
+}
+
+.ex-shell__why {
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.ex-shell__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* What went wrong with a start stands on a line of its own, under the buttons that go on from it. */
+.ex-shell__actions .ex-shell__why {
+  flex: 1 0 100%;
+}
+
+.ex-shell button,
+.ex-shell input,
+.ex-shell select {
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: calc(var(--radius) / 2 + 1px);
+  background: var(--chip);
+  color: var(--ink);
+  font: var(--size-tool) / 1.4 var(--font-tool);
+}
+
+.ex-shell button {
+  flex: none;
+  box-shadow: var(--relief-control);
+  cursor: pointer;
+}
+
+.ex-shell button:disabled {
+  color: var(--ink-faint);
+  cursor: default;
+}
+
+.ex-shell__go:not(:disabled) {
+  border-color: var(--ink-user);
+  color: var(--ink-user);
+}
+
+.ex-shell input,
+.ex-shell select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ex-shell input::placeholder {
+  color: var(--ink-faint);
+}
+
+.ex-shell input[aria-invalid='true'] {
+  border-color: var(--bad);
+}
+
+.ex-shell :is(button, input, select):focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--focus, var(--ink-interview)) 75%, transparent);
+  outline-offset: 1px;
+}
+
+.ex-setup {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.ex-setup__field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.ex-setup__label {
+  font-weight: 600;
+}
+
+.ex-setup__row,
+.ex-setup__asked {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.ex-setup__folder {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: var(--size-tool) / 1.4 var(--font-tool);
+  overflow-wrap: anywhere;
+}
+
+.ex-setup__folder[data-none] {
+  font: inherit;
+  color: var(--ink-muted);
+}
+
+/* What the server said stands beside the button that asked it, and wraps there. */
+.ex-setup__asked > :last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ex-setup__hint,
+.ex-setup__unit,
+.ex-setup__instead,
+.ex-setup__asked [role='status'] {
+  color: var(--ink-muted);
+}

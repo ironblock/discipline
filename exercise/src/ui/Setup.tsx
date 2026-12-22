@@ -1,0 +1,283 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
+
+import { sentenceOf } from '../drive/shell.ts';
+import type { Kept, Shell } from '../drive/shell.ts';
+import { EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf } from './setup.ts';
+import type { Asked, Fields, Happening } from './setup.ts';
+
+/**
+ * The setup page: what a session needs before it can start, for a person who has no settings yet, and the same page
+ * filled in for one who changes them (Settings…). The shell keeps what is entered and starts the session; the page
+ * asks it to, and says what it answers.
+ */
+export function Setup({ shell }: { readonly shell: Shell }) {
+  // The fields as they are now, for a start that waited for an answer, and as they are drawn.
+  const now = useRef(EMPTY);
+  const [fields, draw] = useState(EMPTY);
+  const happen = (happening: Happening) => draw((now.current = fieldsAfter(now.current, happening)));
+  // What the page opens with: nothing is drawn before it, so that no field is typed over.
+  const [kept, setKept] = useState<Pick<Kept, 'back' | 'instead'>>();
+  const [starting, setStarting] = useState(false);
+  const [refused, setRefused] = useState<string>();
+  const form = useRef<HTMLFormElement>(null);
+
+  /** Ask the server in the fields for its models, and say what the fields then hold of it. */
+  const list = async (): Promise<Asked['state']> => {
+    const ask = Symbol('ask');
+    happen({ kind: 'asking', ask });
+    const said = await shell.listModels(now.current.endpoint, keyOf(now.current)).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why), kind: 'not-asked' }));
+    happen({ kind: 'answered', ask, said });
+    return now.current.asked.state;
+  };
+
+  useEffect(() => {
+    let gone = false;
+    shell.kept().then(
+      (opened) => {
+        if (gone) return;
+        happen({ kind: 'opened', kept: opened });
+        setKept(opened);
+        // A server that is kept is asked at once, so that another of its models is a choice away.
+        if (opened.endpoint !== null) void list();
+      },
+      (why: unknown) => {
+        if (gone) return;
+        setKept({ back: false, instead: null });
+        setRefused(sentenceOf(why));
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [shell]);
+
+  if (!kept) return null;
+
+  const choose = () =>
+    shell.chooseFolder().then(
+      (folder) => {
+        if (folder !== null) happen({ kind: 'folder', folder });
+      },
+      (why: unknown) => setRefused(sentenceOf(why)),
+    );
+  /** The person asks for the models: when they come, the model is the next thing to choose. */
+  const ask = async () => {
+    const from = document.activeElement;
+    await list();
+    if (document.activeElement === from) requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('select[name="model"]')?.focus());
+  };
+  const enter = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void ask();
+  };
+  const start = async (e: FormEvent) => {
+    e.preventDefault();
+    if (starting) return;
+    setStarting(true);
+    setRefused(undefined);
+    try {
+      // A session starts with a wrong key, and fails at the first message. So a server that has not answered for what is
+      // entered is asked first. One that has failed already is started on all the same: not every server lists models.
+      const { state } = now.current.asked;
+      if (isWhole(now.current) && state !== 'listed' && state !== 'failed' && (await list()) !== 'listed') return setStarting(false);
+      // Started, the window goes on to the session. Not started, the person kept the turn that runs.
+      if (!(await shell.start(entered(now.current)))) setStarting(false);
+    } catch (why) {
+      setRefused(sentenceOf(why));
+      setStarting(false);
+    }
+  };
+
+  const wrong = fieldOf(fields.asked);
+  return (
+    <form ref={form} className="ex-setup" aria-labelledby="ex-setup-title" onSubmit={(e) => void start(e)} noValidate>
+      <h1 className="ex-shell__title" id="ex-setup-title">
+        {kept.back ? 'Settings' : 'Start a session'}
+      </h1>
+      {kept.instead !== null ? <p className="ex-setup__instead">The app now uses {kept.instead}. If you start a session here, what this page holds takes its place.</p> : null}
+
+      <Field name="folder" label="Project folder" hint="The model works in this folder, and it can change the files in it.">
+        <output className="ex-setup__folder" id="ex-setup-folder" aria-labelledby="ex-setup-folder-label" data-none={fields.folder === null ? '' : undefined}>
+          {fields.folder ?? 'No folder is chosen yet.'}
+        </output>
+        <button type="button" autoFocus aria-describedby="ex-setup-folder-label ex-setup-folder" onClick={() => void choose()}>
+          Choose…
+        </button>
+      </Field>
+
+      <Field name="endpoint" label="Model server" hint="The address of an OpenAI-compatible server.">
+        <input
+          id="ex-setup-endpoint"
+          type="url"
+          value={fields.endpoint}
+          placeholder="http://localhost:8000/v1"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-describedby="ex-setup-endpoint-hint ex-setup-asked"
+          aria-invalid={wrong === 'endpoint'}
+          onChange={(e) => happen({ kind: 'endpoint', endpoint: e.target.value })}
+          onKeyDown={enter}
+        />
+      </Field>
+
+      <Field name="key" label="API key" hint={keyHint(fields)}>
+        <input
+          id="ex-setup-key"
+          type="password"
+          value={fields.key}
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby="ex-setup-key-hint ex-setup-asked"
+          aria-invalid={wrong === 'key'}
+          onChange={(e) => happen({ kind: 'key', key: e.target.value })}
+          onKeyDown={enter}
+        />
+        {fields.keyFor !== null ? (
+          <button type="button" onClick={() => happen({ kind: 'remove-key' })}>
+            Remove the key
+          </button>
+        ) : null}
+      </Field>
+
+      <div className="ex-setup__asked">
+        <button type="button" onClick={() => void ask()}>
+          List models
+        </button>
+        <AskedLine asked={fields.asked} />
+      </div>
+
+      <Field name="model" label="Model" hint={fields.asked.state === 'listed' && fields.asked.models.length > 0 ? undefined : 'List the server’s models to choose one, or type its name.'}>
+        <ModelField fields={fields} onModel={(model) => happen({ kind: 'model', model })} />
+      </Field>
+
+      <Field name="context" label="Context window" hint={windowHint(fields)}>
+        <input
+          id="ex-setup-context"
+          type="text"
+          inputMode="numeric"
+          value={fields.contextWindow}
+          autoComplete="off"
+          aria-describedby="ex-setup-context-hint"
+          onChange={(e) => happen({ kind: 'context-window', contextWindow: e.target.value })}
+        />
+        <span className="ex-setup__unit">tokens</span>
+      </Field>
+
+      <div className="ex-shell__actions">
+        <button type="submit" className="ex-shell__go" disabled={starting}>
+          {/* Over a session, the one that starts is another, and takes its place. */}
+          {starting ? 'Starting…' : isWhole(fields) && fields.asked.state === 'failed' ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
+        </button>
+        {kept.back ? (
+          <button type="button" onClick={() => void shell.closeSettings()}>
+            Cancel
+          </button>
+        ) : null}
+        {refused !== undefined ? (
+          <p className="ex-shell__why" role="alert">
+            {refused}
+          </p>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+/** One thing to enter: its label, its control in a row with what belongs to it, and a line that explains it. */
+function Field({ name, label, hint, children }: { readonly name: string; readonly label: string; readonly hint: ReactNode; readonly children: ReactNode }) {
+  const id = `ex-setup-${name}`;
+  return (
+    <div className="ex-setup__field">
+      {/* The folder is no field that a label could name. */}
+      {name === 'folder' ? (
+        <span className="ex-setup__label" id={`${id}-label`}>
+          {label}
+        </span>
+      ) : (
+        <label className="ex-setup__label" htmlFor={id}>
+          {label}
+        </label>
+      )}
+      <div className="ex-setup__row">{children}</div>
+      {hint !== undefined ? (
+        <p className="ex-setup__hint" id={`${id}-hint`}>
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** What an empty key field stands for. */
+function keyHint(fields: Fields): string {
+  if (fields.keyFor === null) return 'Leave this empty if the server asks for none. The key is kept in a file that only you can read.';
+  return keyIsHere(fields)
+    ? 'The key for this server is kept. Leave this empty to use it.'
+    : `The key that is kept is for ${fields.keyFor}, and it goes to no other server. Leave this empty if this server asks for none.`;
+}
+
+/** What the server has answered, beside the button that asks it. */
+function AskedLine({ asked }: { readonly asked: Asked }) {
+  const none = asked.state === 'listed' && asked.models.length === 0;
+  const failed = asked.state === 'failed' ? asked.why : none ? 'The server lists no models. Type the name of the model.' : undefined;
+  return (
+    <span id="ex-setup-asked">
+      <span role="status">
+        {asked.state === 'asking' ? 'Asking the server for its models…' : null}
+        {asked.state === 'listed' && !none ? (asked.models.length === 1 ? 'The server lists one model.' : `The server lists ${asked.models.length} models.`) : null}
+      </span>
+      {failed !== undefined ? (
+        <span className="ex-shell__why" role="alert">
+          {failed}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The model: chosen from the server's list, or typed when the server gives none. */
+function ModelField({ fields, onModel }: { readonly fields: Fields; readonly onModel: (model: string) => void }) {
+  const { asked, model } = fields;
+  if (asked.state === 'listed' && asked.models.length > 0) {
+    return (
+      <select id="ex-setup-model" name="model" value={model} onChange={(e) => onModel(e.target.value)}>
+        <option value="" disabled>
+          Choose a model…
+        </option>
+        {asked.models.map(({ id }) => (
+          <option key={id} value={id}>
+            {id}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  return (
+    <input
+      id="ex-setup-model"
+      name="model"
+      type="text"
+      value={model}
+      placeholder="my-model"
+      autoComplete="off"
+      autoCapitalize="off"
+      autoCorrect="off"
+      spellCheck={false}
+      aria-describedby="ex-setup-model-hint"
+      onChange={(e) => onModel(e.target.value)}
+    />
+  );
+}
+
+/** Where the number of tokens comes from. */
+function windowHint({ asked, model }: Fields): string {
+  const listed = asked.state === 'listed' ? asked.models.find(({ id }) => id === model) : undefined;
+  if (!listed) return 'How much text the model can hold at once. The server may say.';
+  return listed.context === null
+    ? 'The server does not say how much this model can hold. Type the number if you know it.'
+    : `The server says that this model holds ${listed.context.toLocaleString('en-US')}.`;
+}

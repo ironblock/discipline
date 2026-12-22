@@ -18,9 +18,15 @@ tauri = { version = "=2.12.4", features = [] }
 tauri-plugin-shell = "=2.5.0"
 tauri-plugin-notification = "=2.7.0"
 tauri-plugin-opener = "=2.7.2"
+# The system's folder panel and its questions, asked by the shell alone.
+tauri-plugin-dialog = "=2.8.3"
 serde_json = "1"
 base64 = "=0.23.1"
 ctrlc = { version = "=3.5.2", features = ["termination"] }
+# The password each session's credential is made from (the version Tauri already builds with).
+getrandom = "=0.3.4"
+# The local time that names a session's folder.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 
 # The drive's credential from the login keychain (#1047), read only.
 [target.'cfg(target_os = "macos")'.dependencies]

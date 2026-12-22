@@ -2210,7 +2210,7 @@ fn serving_tools(
         return Err((
             EXIT_INPUT,
             format!(
-                "{} holds a secret and lies in the project folder, --worktree {}. No command runs \
+                "{} holds a secret and lies in the project folder {}. No command runs \
                  in a folder that holds one, so move it out, for example to \
                  ~/.config/discipline, and start again",
                 secret.display(),
@@ -3068,8 +3068,9 @@ fn credentialed(
         let headers = headers_from(header_file)?;
         if key_file.is_some() && headers.authorize() {
             return Err(format!(
-                "{header_file} holds an `Authorization` header and --key-file names a key, which \
-                 is sent as one: give the endpoint one of the two"
+                "{header_file} holds an `Authorization` header, and a key was given too \
+                 (--key-file, or Settings… in the app), which is sent as one: give the endpoint \
+                 one of the two"
             ));
         }
         transport = transport.with_headers(headers);
@@ -4341,9 +4342,11 @@ fn models_at(
             },
         )
     })?;
+    // A proxy, a key or a header that cannot be used: nothing was sent, so no
+    // server refused it.
     let transport = to_own_server(HttpStream::new(endpoint))
         .and_then(|transport| credentialed(transport, files))
-        .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
+        .map_err(|why| (own_server::NoList::Unreachable, format!("{why}.")))?;
     own_server::models(&transport)
 }
 

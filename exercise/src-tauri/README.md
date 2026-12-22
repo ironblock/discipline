@@ -1,8 +1,33 @@
 # The native shell (#719)
 
-The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature lives only here.
+The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts: the setup page, the menu, and the folder that each session is kept in.
 
 This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. The checks of a pull request do not build it. The workflow `.github/workflows/build-app.yml` builds it when a person asks for it, and it is checked by hand, as below.
+
+## From a checkout to a running app
+
+`exercise/src-tauri/build.sh` is this list. It looks for each tool first, and for each one that is missing it prints a sentence that says how to get it. Then it stops. It installs none of the tools.
+
+1. On a Mac, install Apple's command line tools: `xcode-select --install`.
+2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin.** When Homebrew's comes first on your `PATH`, the wasm step below fails, so the script puts rustup's folder first for itself.
+3. Add the wasm target, in the checkout: `rustup target add wasm32-unknown-unknown`.
+4. Install the `wasm-bindgen` command line at the exact version that `diet/wasm/Cargo.toml` pins: `cargo install wasm-bindgen-cli --version 0.2.100 --locked`.
+5. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
+6. Install [Node](https://nodejs.org) 24 or newer.
+7. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
+
+   ```
+   COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npx --yes pnpm@11.20.0 --dir exercise install --frozen-lockfile
+   npx --yes pnpm@11.20.0 --dir exercise gate
+   npx --yes pnpm@11.20.0 --dir exercise build:drive
+   exercise/src-tauri/sidecar.sh
+   cd exercise/src-tauri && cargo tauri build --bundles app
+   ```
+
+   `gate` builds the shell gate to wasm for the page. `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
+8. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
+
+The app is signed ad hoc, and it is not notarized. A copy that you made on the same Mac opens at once, and so does one that you fetched with `gh run download`. macOS holds back a copy that a browser downloaded. To open that copy, try it once, then open System Settings, go to Privacy & Security, and choose **Open Anyway**.
 
 ## Pins
 
@@ -13,27 +38,55 @@ This crate is its own Cargo workspace, outside the repository's, so CI's cargo n
 | `tauri-plugin-shell` | `=2.5.0` | 2026-10-10 |
 | `tauri-plugin-notification` | `=2.7.0` | 2026-10-14 |
 | `tauri-plugin-opener` | `=2.7.2` | 2026-10-14 |
+| `tauri-plugin-dialog` | `=2.8.3` | 2026-10-14 |
 | `ctrlc` (`termination`) | `=3.5.2` | 2026-02-10 |
 | `base64` | `=0.23.1` | 2026-08-04 |
+| `getrandom` (the version Tauri builds with, for a session's credential) | `=0.3.4` | 2025-10-14 |
+| `chrono` (`clock`, for the local time in a session folder's name) | `=0.4.45` | 2026-06-04 |
 | `security-framework` (macOS only) | `=3.7.0` | 2026-02-20 |
 | `objc2-app-kit` (macOS only; the version Tauri builds with, for the overlay title bar's measured inset) | `=0.3.2` | 2025-10-04 |
 | `tauri-cli` (`cargo install tauri-cli --version 2.12.3 --locked`) | `2.12.3` | 2026-10-14 |
 
-`Cargo.lock` pins the rest. Each needs Rust 1.90 or newer.
+`Cargo.lock` pins the rest. The crates need Rust 1.90 or newer, and `rust-toolchain.toml` pins the version that builds them.
 
-## Build
+## The first launch, and after
 
-From the repository root:
+With no settings the app opens on a setup page. The page asks for five things:
 
-```
-COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npx --yes pnpm@11.20.0 --dir exercise install --frozen-lockfile
-npx --yes pnpm@11.20.0 --dir exercise gate
-npx --yes pnpm@11.20.0 --dir exercise build:drive
-exercise/src-tauri/sidecar.sh
-cd exercise/src-tauri && cargo tauri build --bundles app
-```
+- **The project folder.** You pick it in the system's own folder panel.
+- **The address of the model server**, for example `http://localhost:8000/v1`.
+- **The API key.** Leave it empty for a server that asks for none.
+- **The model.** You choose it from the list that the server gives, or you type its name.
+- **The context window**, in tokens. The page fills it in when the server says it.
 
-`sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks. The app lands under `target/release/bundle/`.
+**Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
+
+| menu | key | what it does |
+|---|---|---|
+| File, New Session | Cmd-N | It ends this session and starts another in the same folder. |
+| File, Open Folder… | Cmd-O | It does the same in a folder that you pick. The next launch opens that folder. |
+| exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
+| Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
+
+The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
+
+A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
+
+The model's commands run with the `PATH` of your own shell, so they find the tools that you installed. macOS gives an app that is opened from the Finder a `PATH` of the system's folders alone. So the app asks your login shell for its `PATH`, once, before it first runs `diet-drive`. If the shell does not answer within five seconds, the app adds Homebrew's folders to the `PATH` that it has. In the same question it asks for the proxy that your shell's files set, by the names that `diet-drive` reads: `HTTPS_PROXY` and `NO_PROXY`, and the same names in lower case. A proxy that the app's own environment names stays as it is. The app takes nothing else from the shell, and it shows and logs none of the values. An app that is started from a terminal keeps the terminal's environment.
+
+## Where things are kept
+
+| what | where, on macOS |
+|---|---|
+| settings | `~/Library/Application Support/app.discipline.exercise/settings.json` |
+| the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600), and the sandbox lets no command of the model's read it. |
+| sessions | `sessions/` in the same folder. Each start has a folder of its own there, named by its time and its project, for example `2026-01-31_09-15-00_my-app`. |
+
+On Linux the first two are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
+
+A session's folder holds `session.log`, `session.record.jsonl` and what `serve` keeps beside them. No start writes in the folder of another, and the app never deletes a session. A start that `serve` refused leaves no folder.
+
+The page sends the key to the shell and never gets it back. The shell gives `diet-drive` the path of the key's file. While you are still on the setup page the key is in no file yet, so the shell writes it to `diet-drive`'s stdin. The key goes only to the server that you typed it for. The app keeps one key, so a start with another server drops the key before it.
 
 ## Where it drives
 
@@ -41,11 +94,19 @@ The first of these that is set:
 
 - `EXERCISE_DRIVE`: a running `serve`'s URL, https, or http on `127.0.0.1` or `localhost`: the page sends the credential there, and the CSP connects nowhere else. That `serve` must admit the webview's origin: `--allow-origin tauri://localhost` (macOS and Linux).
 - `EXERCISE_PROFILE`: a `serve` profile in the per-user config (`diet-drive serve --profile`), run as the sidecar with that origin admitted.
-- `settings.json` in the app's config directory (`~/Library/Application Support/app.discipline.exercise/` on macOS): `{"drive": "<url>"}` or `{"profile": "<name>"}`, and optionally `"auth_file"` or `"auth": "keychain"`.
+- `settings.json` (**Where things are kept**, above). It names exactly one of these:
+  - `{"drive": "<url>"}` or `{"profile": "<name>"}`, which you write by hand, and optionally `"auth_file"` or `"auth": "keychain"`.
+  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint`, `model` and `context_window`, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
+
+When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
+
+New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first.
 
 ## The credential
 
-A `serve` with `--auth-file` (which a regimen that runs commands requires) is driven with the same file: `EXERCISE_AUTH_FILE`, or settings.json's `auth_file`. The sidecar is started with it, and the page asks the shell for the `Authorization` value over IPC (`drive_authorization`, granted to the `main` window alone in `capabilities/default.json`); it is never in a URL or the bundle (`src/drive/credential.ts`).
+When the setup page starts a session, the shell makes a new credential of 32 random bytes for that start. It gives the credential to the sidecar on its stdin (`serve --auth-stdin`) and writes it nowhere.
+
+For a `drive` or a `profile`, a `serve` with `--auth-file` (which a regimen that runs commands requires) is driven with the same file: `EXERCISE_AUTH_FILE`, or settings.json's `auth_file`. The sidecar is started with it, and the page asks the shell for the `Authorization` value over IPC (`drive_authorization`, granted to the `main` window alone in `capabilities/default.json`); it is never in a URL or the bundle (`src/drive/credential.ts`).
 
 ### From the keychain (macOS)
 
@@ -61,7 +122,9 @@ macOS asks once to allow the app's read of the item. A `drive` URL names no prof
 
 The page renders model output and holds a credential, so its CSP (`tauri.conf.json`) runs no script but the bundle's own, and connects only to the IPC, loopback and https. `./csp-probe.sh` is its recorded check: it builds the shell over `csp-probe/` and lists which beacons ran; `--no-csp` is the control. Expected with the CSP: `bundle-script-ran`, `eval-refused`, `inline-script-ran` (a script in the bundle's own HTML, which Tauri hashes into the CSP when it builds; the page has none). Never `injected-script-ran`, `inline-handler-ran` or `eval-ran`.
 
-The sidecar is killed when the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`; a `SIGKILL` leaves it running.
+When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does. The sidecar then has ten seconds to write its record before the app kills it. A `SIGKILL` of the app leaves the sidecar running. When another session takes its place, the sidecar writes its record in its own time.
+
+The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell starts nothing for another page: the page that draws the model's output can neither start a session nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
 
 ## Notifications
 

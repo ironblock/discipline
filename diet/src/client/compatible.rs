@@ -362,12 +362,13 @@ fn too_long(words: &str, window: Option<u64>) -> String {
         Some(tokens) => format!(
             "The conversation is longer than the {tokens} tokens that the model server accepts. \
              If the session does not go on by itself, start it again with a context window of \
-             {tokens} (--context-window {tokens}). To go on in this one, {keep}."
+             {tokens} (--context-window {tokens}, or Settings… in the app). To go on in this one, \
+             {keep}."
         ),
         None => format!(
             "The conversation is longer than the model server accepts. If the session does not go \
              on by itself, {keep}. If this comes back, start again with a smaller context window \
-             (--context-window)."
+             (--context-window, or Settings… in the app)."
         ),
     }
 }
@@ -458,15 +459,15 @@ pub fn refusal(
             // that is no chat endpoint.
             404 | 400 if words.contains("model") && names_no_model(&words) => format!(
                 "The model server does not serve `{model}`. Run `diet-drive models` with the \
-                 same --endpoint to see the models that it lists."
+                 same --endpoint, or open Settings… in the app, to see the models that it lists."
             ),
             403 => "The model server does not allow this request (HTTP 403). The key may not be \
                     allowed to use this model, or a gateway in front of the server may want a \
-                    header of its own (--header-file)."
+                    header of its own (--header-file, or `header_file` in the app's settings.json)."
                 .to_owned(),
-            404 => "The model server has nothing at this address (HTTP 404). Check --endpoint: \
-                    an address that does not end in /v1 is used as written, so it needs its \
-                    /chat/completions."
+            404 => "The model server has nothing at this address (HTTP 404). Check the address \
+                    (--endpoint, or Settings… in the app): one that does not end in /v1 is used \
+                    as written, so it needs its /chat/completions."
                 .to_owned(),
             402 => "The model server asks for payment (HTTP 402). Check the account that the key \
                     belongs to."
@@ -498,19 +499,19 @@ pub fn refusal(
 pub fn refused_key(status: u16, keyed: bool) -> String {
     if status == 403 {
         format!(
-            "The model server does not allow this (HTTP {status}), so check the key (--key-file), \
-             and whether a gateway in front of the server wants a header of its own \
-             (--header-file)."
+            "The model server does not allow this (HTTP {status}), so check the key (--key-file, \
+             or Settings… in the app), and whether a gateway in front of the server wants a header \
+             of its own (--header-file, or `header_file` in the app's settings.json)."
         )
     } else if keyed {
         format!(
             "The model server refused the key (HTTP {status}), so check the key that you gave \
-             (--key-file) and start again."
+             (--key-file, or Settings… in the app) and start again."
         )
     } else {
         format!(
-            "The model server asks for a key (HTTP {status}), so give one (--key-file) and \
-             start again."
+            "The model server asks for a key (HTTP {status}), so give one (--key-file, or \
+             Settings… in the app) and start again."
         )
     }
 }
@@ -1140,8 +1141,14 @@ mod tests {
             (
                 404,
                 "{\"detail\":\"Not Found\"}",
-                "Check --endpoint",
+                "Check the address",
                 "Not Found",
+            ),
+            (
+                403,
+                "{\"error\":\"Forbidden\"}",
+                "`header_file` in the app",
+                "Forbidden",
             ),
             (
                 429,
@@ -1175,6 +1182,11 @@ mod tests {
                 "{sentence}"
             );
             assert!(!sentence.contains('{'), "a raw body: {sentence}");
+            // A flag is nothing to a person in the desktop app.
+            assert!(
+                !sentence.contains("--") || sentence.contains("in the app"),
+                "{sentence}"
+            );
         }
         let (page, _) = read(502, "<html><body>Bad Gateway</body></html>");
         assert!(!page.contains('<'), "{page}");
@@ -1222,8 +1234,9 @@ mod tests {
             let (sentence, class) = read(400, body);
             assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
             assert!(
-                sentence.contains(&format!("(--context-window {named})"))
-                    && sentence.contains("keep a line"),
+                sentence.contains(&format!(
+                    "(--context-window {named}, or Settings… in the app)"
+                )) && sentence.contains("keep a line"),
                 "{sentence}"
             );
         }
@@ -1234,7 +1247,8 @@ mod tests {
             "{\"error\":{\"message\":\"This model's maximum context length is 128000 tokens.\"}}",
         );
         assert!(
-            sentence.contains("a smaller context window (--context-window)"),
+            sentence
+                .contains("a smaller context window (--context-window, or Settings… in the app)"),
             "{sentence}"
         );
     }

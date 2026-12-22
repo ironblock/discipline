@@ -1,0 +1,607 @@
+//! What a person enters on the setup page: what is kept of it, and what
+//! `diet-drive` is started with from it. Nothing here opens a window or starts
+//! a process.
+//!
+//! Two files, both in the app's config directory: settings.json's `serve`
+//! holds everything but the key, each value under the name of `serve`'s flag as
+//! a profile spells it; and [`KEY_FILE`] holds the key, which this person alone
+//! can read. The key is given to `diet-drive` by that file's path, or on its
+//! stdin when it is not kept yet, and is never sent back to the page.
+
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tauri::Url;
+
+/// The file that holds the model server's key, beside settings.json.
+pub const KEY_FILE: &str = "endpoint.key";
+
+/// The path that a key given on stdin is read from.
+pub const STDIN: &str = "/dev/stdin";
+
+/// What a session is started from: settings.json's `serve`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// The project folder, where the model's commands run (`--worktree`).
+    pub folder: String,
+    /// The model server's address, as it was typed.
+    pub endpoint: String,
+    pub model: String,
+    /// In tokens. None leaves it to `serve`.
+    pub context_window: Option<u64>,
+    /// A file of the headers that a gateway in front of the server asks for
+    /// (`--header-file`). The page has no field for it: a person writes it into
+    /// settings.json by hand.
+    pub header_file: Option<String>,
+}
+
+impl Setup {
+    /// The setup in settings.json's `serve`; none when it lacks a part.
+    pub fn read(serve: &Value) -> Option<Self> {
+        let text = |key: &str| serve.get(key).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            folder: text("worktree")?,
+            endpoint: text("endpoint")?,
+            model: text("model")?,
+            context_window: serve.get("context_window").and_then(Value::as_u64),
+            header_file: text("header_file"),
+        })
+    }
+
+    /// settings.json's text for this setup, which takes the place of a `drive`
+    /// or a `profile` that it named before.
+    pub fn settings(&self) -> String {
+        let mut serve = json!({
+            "worktree": self.folder,
+            "endpoint": self.endpoint,
+            "model": self.model,
+        });
+        if let Some(tokens) = self.context_window {
+            serve["context_window"] = json!(tokens);
+        }
+        if let Some(file) = &self.header_file {
+            serve["header_file"] = json!(file);
+        }
+        format!("{:#}\n", json!({ "serve": serve }))
+    }
+
+    /// The setup that the page's fields hold, FOLDER the one the shell's own
+    /// panel picked. The file of headers in KEPT stays while the server does.
+    ///
+    /// # Errors
+    ///
+    /// The first part that is missing or cannot be used, as a sentence for the
+    /// person who typed it.
+    pub fn entered(
+        kept: Option<&Self>,
+        folder: Option<String>,
+        endpoint: &str,
+        model: &str,
+        context_window: &str,
+    ) -> Result<Self, String> {
+        let folder = folder.ok_or("Choose a project folder.")?;
+        let endpoint = address(endpoint)?;
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("Choose a model, or type its name.".to_owned());
+        }
+        // As a person writes a large number: 131072, 131,072 or 131 072.
+        let digits: String = context_window
+            .chars()
+            .filter(|c| !matches!(c, ',' | ' ' | '_'))
+            .collect();
+        let context_window = match digits.parse::<u64>() {
+            Ok(tokens) if tokens > 0 => Some(tokens),
+            _ if digits.is_empty() => None,
+            _ => {
+                return Err(
+                    "The context window is a number of tokens, for example 131072.".to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            folder,
+            header_file: headers_for(kept, &endpoint).map(str::to_owned),
+            endpoint,
+            model: model.to_owned(),
+            context_window,
+        })
+    }
+
+    /// `serve`'s arguments for this setup: the model server's key from KEY when
+    /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
+    /// the log and the record in SESSION. It names no regimen and no head:
+    /// `diet-drive` has its own of both.
+    pub fn serve_args(&self, key: Option<&Path>, origin: &str, session: &Path) -> Vec<String> {
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+        let key = key.map(path);
+        let window = self.context_window.map(|tokens| tokens.to_string());
+        let log = path(&session.join("session.log"));
+        let record = path(&session.join("session.record.jsonl"));
+        let mut args = vec!["serve", "--endpoint", &self.endpoint];
+        if let Some(key) = &key {
+            args.extend(["--key-file", key]);
+        }
+        if let Some(headers) = &self.header_file {
+            args.extend(["--header-file", headers]);
+        }
+        args.extend(["--model", &self.model, "--worktree", &self.folder]);
+        if let Some(window) = &window {
+            args.extend(["--context-window", window]);
+        }
+        args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
+        args.extend(["--log", &log, "--record", &record]);
+        args.into_iter().map(str::to_owned).collect()
+    }
+}
+
+/// The model server's address as `diet-drive` takes it: what was TYPED, written
+/// as a reader of addresses reads it. A key is matched to a server by that
+/// reading, so what is passed on can name no other server.
+///
+/// # Errors
+///
+/// A sentence, when it is no http or https URL, or when it holds a password,
+/// which would be kept in settings.json and passed as an argument.
+pub fn address(typed: &str) -> Result<String, String> {
+    let url = Url::parse(typed.trim())
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or(
+            "The address of the model server starts with http:// or https://, for example \
+             http://localhost:8000/v1.",
+        )?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(
+            "The address holds a user name or a password. Take it out, and type the key in the \
+             field for the API key."
+                .to_owned(),
+        );
+    }
+    Ok(url.into())
+}
+
+/// `diet-drive models`' arguments for the server at ENDPOINT, asked with the
+/// files KEY and HEADERS when there are any.
+pub fn models_args(endpoint: &str, key: Option<&str>, headers: Option<&str>) -> Vec<String> {
+    let mut args = vec!["models", "--endpoint", endpoint];
+    if let Some(key) = key {
+        args.extend(["--key-file", key]);
+    }
+    if let Some(headers) = headers {
+        args.extend(["--header-file", headers]);
+    }
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// What the page is told of the models: the line `diet-drive models` PRINTED,
+/// or a sentence when it printed none.
+pub fn models_answer(printed: &[u8]) -> Value {
+    serde_json::from_slice(printed)
+        .ok()
+        .filter(|answer: &Value| match answer["ok"].as_bool() {
+            Some(true) => answer["models"].is_array(),
+            Some(false) => answer["error"].is_string(),
+            None => false,
+        })
+        .unwrap_or_else(|| {
+            not_listed("The models could not be listed. Type the name of the model.")
+        })
+}
+
+/// The answer that lists no models, and why.
+pub fn not_listed(why: &str) -> Value {
+    json!({ "ok": false, "error": why, "kind": "not-asked" })
+}
+
+/// The sentence in a line that `diet-drive` prints when it cannot go on:
+/// `{"ok": false, "error": "…"}`.
+pub fn refusal(line: &[u8]) -> Option<String> {
+    let line: Value = serde_json::from_slice(line).ok()?;
+    Some(line.get("error")?.as_str()?.to_owned())
+}
+
+/// Which key a server is sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Key<'a> {
+    None,
+    /// The one in [`KEY_FILE`].
+    Kept,
+    /// One that the person has just typed.
+    Typed(&'a str),
+}
+
+/// The key for the server at ENDPOINT. TYPED is what the page's field holds, or
+/// none when the person left the kept key as it is: that one was typed for the
+/// server it is kept with, and goes to no other.
+pub fn key_for<'a>(kept: Option<&Setup>, endpoint: &str, typed: Option<&'a str>) -> Key<'a> {
+    match typed.map(str::trim) {
+        Some("") => Key::None,
+        Some(key) => Key::Typed(key),
+        None if on_its_server(kept, endpoint).is_some() => Key::Kept,
+        None => Key::None,
+    }
+}
+
+/// The file of headers that KEPT names for the server at ENDPOINT. Its values
+/// are secrets as the key is, and go to no other server either.
+pub fn headers_for<'a>(kept: Option<&'a Setup>, endpoint: &str) -> Option<&'a str> {
+    on_its_server(kept, endpoint)?.header_file.as_deref()
+}
+
+/// KEPT, when ENDPOINT is on the server that it was kept for.
+fn on_its_server<'a>(kept: Option<&'a Setup>, endpoint: &str) -> Option<&'a Setup> {
+    let asked = server(endpoint)?;
+    kept.filter(|kept| server(&kept.endpoint) == Some(asked))
+}
+
+/// The server that an address is on: its scheme, host and port.
+pub fn server(endpoint: &str) -> Option<String> {
+    let url = Url::parse(endpoint).ok()?;
+    url.has_host().then(|| url.origin().ascii_serialization())
+}
+
+/// A credential for one start of `serve`, `user:password`: 32 random bytes, so
+/// that nothing but this app's own window can drive the session.
+pub fn credential() -> Result<String, String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|why| format!("no credential could be made: {why}"))?;
+    let password: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("exercise:{password}"))
+}
+
+/// Whether FOLDER holds PATH, each as it resolves. PATH need not exist yet.
+pub fn holds(folder: &Path, path: &Path) -> bool {
+    let there = path.ancestors().find_map(|at| at.canonicalize().ok());
+    folder
+        .canonicalize()
+        .is_ok_and(|folder| there.is_some_and(|there| there.starts_with(folder)))
+}
+
+/// A new folder under SESSIONS for the session that starts now in the project
+/// folder FOLDER, named by the time and by the project. No two starts share one.
+pub fn session_folder(sessions: &Path, started: &str, folder: &str) -> io::Result<PathBuf> {
+    let project = Path::new(folder)
+        .file_name()
+        .map_or_else(|| "folder".into(), |name| name.to_string_lossy());
+    std::fs::create_dir_all(sessions)?;
+    let mut more = String::new();
+    for next in 2.. {
+        let path = sessions.join(format!("{started}_{project}{more}"));
+        match std::fs::create_dir(&path) {
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => more = format!("-{next}"),
+            made => return made.map(|()| path),
+        }
+    }
+    unreachable!("a number is free")
+}
+
+/// Write TEXT to PATH, whole or not at all, readable by this person alone.
+pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    let beside = path.with_extension("new");
+    match std::fs::remove_file(&beside) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&beside)?.write_all(text.as_bytes())?;
+    std::fs::rename(&beside, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{
+        Key, Setup, address, credential, headers_for, holds, key_for, models_answer, models_args,
+        refusal, session_folder, write_private,
+    };
+
+    fn setup() -> Setup {
+        Setup {
+            folder: "/projects/my app".to_owned(),
+            endpoint: "http://localhost:8000/v1".to_owned(),
+            model: "my-model".to_owned(),
+            context_window: Some(131_072),
+            header_file: None,
+        }
+    }
+
+    /// A folder of this test's own, gone when it ends.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("exercise-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("a scratch folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The contract with the engine: every flag of a start, in one place.
+    #[test]
+    fn serve_is_started_from_the_setup_alone() {
+        let args = setup().serve_args(
+            Some(Path::new("/config/endpoint.key")),
+            "tauri://localhost",
+            Path::new("/data/sessions/one"),
+        );
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--endpoint",
+                "http://localhost:8000/v1",
+                "--key-file",
+                "/config/endpoint.key",
+                "--model",
+                "my-model",
+                "--worktree",
+                "/projects/my app",
+                "--context-window",
+                "131072",
+                "--auth-stdin",
+                "--allow-origin",
+                "tauri://localhost",
+                "--port",
+                "0",
+                "--log",
+                "/data/sessions/one/session.log",
+                "--record",
+                "/data/sessions/one/session.record.jsonl",
+            ]
+        );
+        let least = Setup {
+            context_window: None,
+            ..setup()
+        };
+        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"));
+        for absent in ["--key-file", "--context-window", "--header-file"] {
+            assert!(!args.iter().any(|arg| arg == absent), "{absent}");
+        }
+    }
+
+    /// A gateway's headers: written into settings.json by hand, given to `serve`
+    /// and `models` alike, and kept by the setup page for their own server.
+    #[test]
+    fn a_file_of_headers_goes_with_its_server_and_to_no_other() {
+        let by_hand = serde_json::json!({
+            "worktree": "/projects/my app",
+            "endpoint": "http://localhost:8000/v1",
+            "model": "my-model",
+            "header_file": "/config/headers",
+        });
+        let kept = Setup::read(&by_hand).expect("a setup");
+        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"));
+        assert!(
+            args.windows(2)
+                .any(|two| two == ["--header-file", "/config/headers"])
+        );
+        let same = "http://localhost:8000";
+        assert_eq!(headers_for(Some(&kept), same), Some("/config/headers"));
+        assert_eq!(
+            models_args(same, None, headers_for(Some(&kept), same)),
+            [
+                "models",
+                "--endpoint",
+                same,
+                "--header-file",
+                "/config/headers"
+            ]
+        );
+        let started = |endpoint| {
+            let folder = Some("/projects/another".to_owned());
+            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "");
+            let written: serde_json::Value =
+                serde_json::from_str(&entered.expect("a setup").settings()).expect("it reads");
+            written["serve"]["header_file"].clone()
+        };
+        assert_eq!(started(same), "/config/headers");
+        assert_eq!(started("https://HOST/v1"), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_models_are_asked_of_the_server_by_its_address_and_a_key_file() {
+        assert_eq!(
+            models_args("https://HOST/v1", None, None),
+            ["models", "--endpoint", "https://HOST/v1"]
+        );
+        assert_eq!(
+            models_args("https://HOST/v1", Some("/dev/stdin"), None),
+            [
+                "models",
+                "--endpoint",
+                "https://HOST/v1",
+                "--key-file",
+                "/dev/stdin"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_page_is_told_what_diet_drive_printed_or_a_sentence() {
+        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 131072}]}"#;
+        assert_eq!(
+            models_answer(listed.as_bytes())["models"][0]["id"],
+            "my-model"
+        );
+        let refused =
+            "{\"ok\": false, \"error\": \"The key was refused.\", \"kind\": \"refused\"}\n";
+        assert_eq!(models_answer(refused.as_bytes())["kind"], "refused");
+        // A usage error, or a crash, prints no line.
+        for nothing in ["", "usage: diet-drive", "{}", "[1]", r#"{"ok": true}"#] {
+            let answer = models_answer(nothing.as_bytes());
+            assert_eq!(answer["ok"], false, "{nothing:?}");
+            assert!(answer["error"].is_string(), "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_start_is_the_sentence_that_serve_gave() {
+        assert_eq!(
+            refusal(br#"{"error":"the model server did not answer","ok":false}"#).as_deref(),
+            Some("the model server did not answer")
+        );
+        assert_eq!(refusal(br#"{"listening":"127.0.0.1:7801"}"#), None);
+        assert_eq!(refusal(b"no JSON"), None);
+    }
+
+    #[test]
+    fn what_was_entered_is_read_back_from_settings_json() {
+        for kept in [
+            setup(),
+            Setup {
+                context_window: None,
+                ..setup()
+            },
+        ] {
+            let written: serde_json::Value =
+                serde_json::from_str(&kept.settings()).expect("settings.json reads");
+            assert_eq!(Setup::read(&written["serve"]), Some(kept));
+        }
+        assert_eq!(
+            Setup::read(&serde_json::json!({ "endpoint": "http://localhost:8000/v1" })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unusable_part_is_named_in_a_sentence() {
+        let folder = || Some("/projects/my app".to_owned());
+        let entered = Setup::entered(
+            None,
+            folder(),
+            " http://localhost:8000/v1 ",
+            " my-model ",
+            "131,072",
+        );
+        assert_eq!(entered, Ok(setup()));
+        let server = "http://localhost:8000/v1";
+        for (folder, endpoint, model, window, part) in [
+            (None, server, "my-model", "", "project folder"),
+            (folder(), "", "my-model", "", "http://"),
+            (folder(), server, " ", "", "model"),
+            (folder(), server, "my-model", "128k", "context window"),
+            (folder(), server, "my-model", "0", "context window"),
+        ] {
+            let why = Setup::entered(None, folder, endpoint, model, window).expect_err(part);
+            assert!(why.contains(part), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_an_http_url_that_holds_no_password() {
+        assert_eq!(
+            address(" https://HOST/v1\n").as_deref(),
+            Ok("https://host/v1")
+        );
+        // What is passed on is what a key is matched by, however it was typed.
+        for typed in [
+            "http://localhost:28910?x.localhost:28911/v1",
+            "http://localhost:28910#x.localhost:28911/v1",
+            "http://localhost:28910\\x.localhost:28911/v1",
+        ] {
+            let read = address(typed).expect(typed);
+            assert!(read.starts_with("http://localhost:28910/"), "{read}");
+            assert_eq!(super::server(&read), super::server(typed), "{typed}");
+        }
+        for refused in ["localhost:8000", "HOST", "file:///etc/hosts", ""] {
+            assert!(address(refused).is_err(), "{refused}");
+        }
+        let why = address("https://me:secret@HOST/v1").expect_err("a password");
+        assert!(!why.contains("secret"), "{why}");
+    }
+
+    /// A key goes to the server that it was typed for, and to no other.
+    #[test]
+    fn the_kept_key_goes_to_its_own_server_alone() {
+        let kept = setup();
+        let kept = Some(&kept);
+        assert_eq!(key_for(kept, "http://localhost:8000", None), Key::Kept);
+        for other in [
+            "http://localhost:8001/v1",
+            "https://localhost:8000/v1",
+            "https://HOST/v1",
+            "nothing",
+        ] {
+            assert_eq!(key_for(kept, other, None), Key::None, "{other}");
+        }
+        assert_eq!(key_for(None, "http://localhost:8000", None), Key::None);
+        assert_eq!(
+            key_for(kept, "https://HOST/v1", Some(" typed ")),
+            Key::Typed("typed")
+        );
+        assert_eq!(key_for(kept, "http://localhost:8000", Some("")), Key::None);
+    }
+
+    #[test]
+    fn each_start_has_a_credential_of_its_own() {
+        let (one, two) = (credential().expect("one"), credential().expect("two"));
+        assert_ne!(one, two);
+        let password = one.strip_prefix("exercise:").expect("user:password");
+        assert_eq!(password.len(), 64);
+    }
+
+    #[test]
+    fn no_two_starts_share_a_folder() {
+        let scratch = Scratch::new("sessions");
+        let sessions = scratch.0.join("sessions");
+        let start = |folder| {
+            let made = session_folder(&sessions, "2026-01-02_03-04-05", folder).expect("a folder");
+            made.file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(start("/projects/my-app"), "2026-01-02_03-04-05_my-app");
+        assert_eq!(start("/projects/my-app"), "2026-01-02_03-04-05_my-app-2");
+        assert_eq!(start("/projects/my-app/"), "2026-01-02_03-04-05_my-app-3");
+        assert_eq!(start("/"), "2026-01-02_03-04-05_folder");
+    }
+
+    /// A home folder picked as the project holds the app's own files too.
+    #[test]
+    fn a_project_folder_that_holds_the_sessions_is_known() {
+        let scratch = Scratch::new("holds");
+        let sessions = scratch.0.join("app").join("sessions");
+        let project = scratch.0.join("projects");
+        std::fs::create_dir_all(&project).expect("a project");
+        assert!(holds(&scratch.0, &sessions));
+        assert!(!holds(&project, &sessions));
+        std::fs::create_dir_all(&sessions).expect("sessions");
+        assert!(holds(&scratch.0, &sessions));
+        assert!(!holds(&project, &sessions));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_key_file_is_readable_by_this_person_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new("key");
+        let path = scratch.0.join("endpoint.key");
+        std::fs::write(&path, "an older one").expect("written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("opened up");
+        write_private(&path, "the key").expect("written");
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("the key")
+        );
+        let mode = std::fs::metadata(&path)
+            .expect("there")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&scratch.0).expect("listed").count(), 1);
+    }
+}
