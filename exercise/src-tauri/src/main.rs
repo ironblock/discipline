@@ -36,7 +36,7 @@
 //! window on, and for longer when it stops the load. So each page has a token of
 //! its own in its address (`?token=`), new each time the shell shows a page, and
 //! a command counts only with the token of the page that is shown now
-//! ([`Now::address`], [`from_shown_page`]).
+//! ([`Now::address`], [`counted`]).
 //!
 //! A drive that asks for a credential (`serve --auth-file`, which a regimen
 //! that runs commands requires) is given one by the auth file the shell is
@@ -99,6 +99,15 @@ const ORIGIN: &str = "tauri://localhost";
 /// The header in which a page gives its token with each command
 /// (`src/drive/ipc.ts`).
 const PAGE_HEADER: &str = "Exercise-Page";
+
+/// The commands that count from the setup page alone: what is kept, the system's
+/// folder panel, the models of a server at any address, and a start.
+const OF_THE_SETUP_PAGE: [&str; 4] = [
+    "kept_setup",
+    "choose_folder",
+    "list_models",
+    "start_session",
+];
 
 /// Where the drive is.
 enum Drive {
@@ -169,6 +178,25 @@ impl Now {
         token.is_some() && token == self.token.as_deref()
     }
 
+    /// Nothing, when COMMAND, which came with TOKEN, counts.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not, as a sentence: the shell shows another page now, or it is
+    /// the setup page's command, and this is another page.
+    fn counts(&self, token: Option<&str>, command: &str) -> Result<(), String> {
+        if !self.shows(token) {
+            return Err(
+                "The app does not show this page any more. Choose what to do next from its menu."
+                    .to_owned(),
+            );
+        }
+        if OF_THE_SETUP_PAGE.contains(&command) {
+            self.on_settings()?;
+        }
+        Ok(())
+    }
+
     /// Another start, from SETUP: its number. The window is on the start.
     fn begin(&mut self, setup: Option<Setup>) -> u64 {
         self.start += 1;
@@ -209,18 +237,27 @@ impl Now {
         self.come_to(start, page)
     }
 
+    /// Nothing, when the window is on the setup page.
+    ///
+    /// # Errors
+    ///
+    /// When it is not: a call from any other page is not the person's.
+    fn on_settings(&self) -> Result<(), String> {
+        if self.over == Some(Over::Settings) {
+            Ok(())
+        } else {
+            Err("The settings are not open.".to_owned())
+        }
+    }
+
     /// The project folder for a start from the setup page.
     ///
     /// # Errors
     ///
-    /// When the window is not on that page: a call from any other is not the
-    /// person's.
+    /// When the window is not on that page.
     fn chosen(&self) -> Result<Option<String>, String> {
-        if self.over == Some(Over::Settings) {
-            Ok(self.picked.clone())
-        } else {
-            Err("The settings are not open.".to_owned())
-        }
+        self.on_settings()?;
+        Ok(self.picked.clone())
     }
 
     /// Whether the window shows the page that says why there is no session.
@@ -733,7 +770,7 @@ fn main() {
         .manage(Shell::default())
         .menu(menu)
         .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
-        .invoke_handler(from_shown_page(tauri::generate_handler![
+        .invoke_handler(counted(tauri::generate_handler![
             drive_authorization,
             notify,
             kept_setup,
@@ -776,9 +813,9 @@ fn main() {
     });
 }
 
-/// COMMANDS, for the page that the shell shows now alone. One from any other page
-/// is refused here, whatever it asks for ([`Now::address`]).
-fn from_shown_page<R: Runtime>(
+/// COMMANDS, each only when it counts ([`Now::counts`]). Any other is refused
+/// here, before anything looks at what it asks for.
+fn counted<R: Runtime>(
     commands: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
@@ -786,13 +823,14 @@ fn from_shown_page<R: Runtime>(
         let token = message.headers().get(PAGE_HEADER);
         let token = token.and_then(|token| token.to_str().ok());
         let shell = message.webview_ref().state::<Shell>();
-        if locked(&shell.inner().now).shows(token) {
-            return commands(invoke);
+        let counts = locked(&shell.inner().now).counts(token, message.command());
+        match counts {
+            Ok(()) => commands(invoke),
+            Err(why) => {
+                invoke.resolver.reject(why);
+                true
+            }
         }
-        invoke.resolver.reject(
-            "The app does not show this page any more. Choose what to do next from its menu.",
-        );
-        true
     }
 }
 
@@ -1729,9 +1767,9 @@ mod tests {
     use tauri::Manager as _;
 
     use super::{
-        Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request,
-        csp_admits, end, from_shown_page, kept_drive, locked, openable, page, profile_args, remote,
-        running_turn, sessions, shell_page, status_of, stopped, turn_of, waiting_turn,
+        Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request, counted,
+        csp_admits, end, kept_drive, locked, openable, page, profile_args, remote, running_turn,
+        sessions, shell_page, status_of, stopped, turn_of, waiting_turn,
     };
 
     fn setup() -> Setup {
@@ -1888,31 +1926,38 @@ mod tests {
         );
     }
 
+    /// Stand for the shell's commands, one of any page's and one of the setup
+    /// page's.
     #[tauri::command]
     fn ask() -> &'static str {
         "answered"
     }
+    #[tauri::command(rename = "list_models")]
+    fn ask_for_models() -> &'static str {
+        "answered"
+    }
 
     /// The rule through Tauri's own IPC, whatever the command is: the page that is
-    /// shown is answered, and a page that was sent away is not.
+    /// shown is answered, and a page that was sent away is not. The setup page's
+    /// commands are answered to that page alone.
     #[test]
     fn a_command_counts_from_the_page_that_is_shown_alone() {
         use tauri::ipc::{CallbackFn, InvokeBody};
         use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
         let app = mock_builder()
             .manage(Shell::default())
-            .invoke_handler(from_shown_page(tauri::generate_handler![ask]))
+            .invoke_handler(counted(tauri::generate_handler![ask, ask_for_models]))
             .build(mock_context(noop_assets()))
             .expect("an app");
         let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
         let window = window.build().expect("a window");
-        let answered = |token: Option<&str>| {
+        let answers = |command: &str, token: Option<&str>| {
             let mut headers = tauri::http::HeaderMap::new();
             if let Some(token) = token {
                 headers.insert(PAGE_HEADER, token.parse().expect("a header"));
             }
             let asked = tauri::webview::InvokeRequest {
-                cmd: "ask".to_owned(),
+                cmd: command.to_owned(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
                 url: tauri::Url::parse("tauri://localhost").expect("a URL"),
@@ -1922,6 +1967,7 @@ mod tests {
             };
             get_ipc_response(&window, asked).is_ok()
         };
+        let answered = |token| answers("ask", token);
         let shown = |page| {
             let shell = app.state::<Shell>();
             locked(&shell.inner().now).address(page)
@@ -1933,6 +1979,15 @@ mod tests {
         assert!(!answered(token(&old)), "the page before");
         assert!(!answered(None) && !answered(Some("")));
         assert!(answered(token(&list)));
+
+        assert!(
+            !answers("list_models", token(&list)),
+            "it is the setup page's"
+        );
+        locked(&app.state::<Shell>().inner().now).open_settings(None);
+        let setup = shown("index.html?shell=setup");
+        assert!(answers("list_models", token(&setup)) && answered(token(&setup)));
+        assert!(!answers("list_models", token(&list)), "the page before");
     }
 
     /// The list of the kept sessions, as the page last had it.
@@ -2313,6 +2368,11 @@ mod tests {
             serde_json::from_str(include_str!("../capabilities/default.json"))
                 .expect("the capability reads");
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
+        let granted = capability["permissions"].as_array().expect("a list");
+        for command in super::OF_THE_SETUP_PAGE {
+            let named = format!("allow-{}", command.replace('_', "-"));
+            assert!(granted.iter().any(|grant| *grant == named), "{command}");
+        }
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
