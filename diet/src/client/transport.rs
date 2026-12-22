@@ -49,8 +49,8 @@ impl fmt::Display for EndpointError {
             ),
             Self::NoHost => f.write_str("the URL names no host"),
             Self::Credentials => f.write_str(
-                "it holds a name or a password before an `@`, which would be shown wherever the \
-                 address is, so leave them out and give a key with --key-file",
+                "it holds a name or a password before an `@`. Leave them out, because an address \
+                 is shown to anyone who looks. A key has a place of its own (--key-file)",
             ),
             Self::Port(text) => write!(f, "`{text}` is not a port"),
         }

@@ -614,7 +614,7 @@ impl HttpStream {
             .flatten()
             .flat_map(|value| {
                 let written = Value::from(value).to_string();
-                [value.to_owned(), written.trim_matches('"').to_owned()]
+                [value.to_owned(), written[1..written.len() - 1].to_owned()]
             })
             .filter(|value| value.len() > 3)
             .collect();
@@ -1478,21 +1478,8 @@ impl Reading {
             for call in calls {
                 let index = match call.get("index").and_then(Value::as_u64) {
                     Some(index) => index,
-                    // A server that leaves the index out, as Pi allows for
-                    // (`packages/ai/src/api/openai-completions.ts:500`): a
-                    // fragment with an id of its own begins the next call.
-                    // One that repeats the last id, or has none, goes on with
-                    // the last.
                     None if self.compatible.is_some() => {
-                        if let Some(id) = call
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            && self.unindexed.last().is_none_or(|last| last != id)
-                        {
-                            self.unindexed.push(id.to_owned());
-                        }
-                        u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
+                        self.unnumbered(call.get("id").and_then(Value::as_str))
                     }
                     None => {
                         return Err(TransportFailure::Framing(format!(
@@ -1512,6 +1499,19 @@ impl Reading {
             }
         }
         Ok(None)
+    }
+
+    /// Which call a fragment belongs to on a server that leaves the index
+    /// out, as Pi allows for (`packages/ai/src/api/openai-completions.ts:500`):
+    /// one with an `id` of its own begins the next call, and one that repeats
+    /// the last id, or has none, goes on with the last.
+    fn unnumbered(&mut self, id: Option<&str>) -> u64 {
+        if let Some(id) = id.filter(|id| !id.is_empty())
+            && self.unindexed.last().is_none_or(|last| last != id)
+        {
+            self.unindexed.push(id.to_owned());
+        }
+        u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
     }
 
     /// The server closed, or the body's framing said it was whole.

@@ -253,7 +253,7 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
     let written = Written {
         thinking: takes.thinking_field(),
-        owed: takes.thinking_owed,
+        owed: takes.thinking_with_each(),
         joined: true,
         images: takes.images,
     };
@@ -405,9 +405,10 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
         string(&message.content, out);
         out.push_str("}]");
     }
-    let reasoning = message.reasoning.as_deref().or_else(|| {
-        (written.owed && message.role == super::shape::Role::Assistant).then_some("")
-    });
+    let reasoning = message
+        .reasoning
+        .as_deref()
+        .or_else(|| (written.owed && message.role == super::shape::Role::Assistant).then_some(""));
     if let Some((field, reasoning)) = written.thinking.zip(reasoning) {
         out.push(',');
         string(field, out);

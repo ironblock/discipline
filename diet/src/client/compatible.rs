@@ -59,6 +59,18 @@ enum Cap {
     Unsent,
 }
 
+/// How an earlier answer's thinking goes back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ThinkingBack {
+    /// In its field, where the answer had some.
+    #[default]
+    AsItCame,
+    /// The same, and the field empty where it had none.
+    WithEach,
+    /// Not at all.
+    Never,
+}
+
 /// What one server has been seen to take, as its requests are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Takes {
@@ -67,11 +79,8 @@ pub struct Takes {
     pub usage: bool,
     /// The field its thinking came in, once some has.
     thinks_in: Option<&'static str>,
-    /// Whether thinking goes back at all.
-    thinking_back: bool,
-    /// Whether its field goes with every earlier answer, empty where that
-    /// had none.
-    pub thinking_owed: bool,
+    /// How thinking goes back.
+    thinking_back: ThinkingBack,
     /// Whether an image goes as one, and not as [`UNSEEN`].
     pub images: bool,
 }
@@ -87,8 +96,7 @@ impl Default for Takes {
             cap: Cap::default(),
             usage: true,
             thinks_in: None,
-            thinking_back: true,
-            thinking_owed: false,
+            thinking_back: ThinkingBack::default(),
             images: true,
         }
     }
@@ -108,8 +116,15 @@ impl Takes {
     /// The field an earlier answer's thinking goes back in, or none.
     #[must_use]
     pub fn thinking_field(&self) -> Option<&'static str> {
-        self.thinking_back
+        (self.thinking_back != ThinkingBack::Never)
             .then(|| self.thinks_in.unwrap_or(REASONING_CONTENT))
+    }
+
+    /// Whether that field goes with every earlier answer, empty where it had
+    /// no thinking.
+    #[must_use]
+    pub fn thinking_with_each(&self) -> bool {
+        self.thinking_back == ThinkingBack::WithEach
     }
 
     /// These, with no output cap.
@@ -152,13 +167,17 @@ impl Takes {
         if self.thinking_field().is_some_and(names) {
             // `DeepSeek`: "reasoning_content is missing in assistant tool call
             // message", and "must be passed back to the API".
-            let owed = !self.thinking_owed
-                && ["missing", "must be passed"]
-                    .iter()
-                    .any(|said| complaint.to_lowercase().contains(said));
+            let complaint = complaint.to_lowercase();
+            let missed = ["missing", "must be passed"]
+                .iter()
+                .any(|said| complaint.contains(said));
+            let thinking_back = if missed && !self.thinking_with_each() {
+                ThinkingBack::WithEach
+            } else {
+                ThinkingBack::Never
+            };
             return Some(Self {
-                thinking_owed: self.thinking_owed || owed,
-                thinking_back: owed,
+                thinking_back,
                 ..self
             });
         }
@@ -975,8 +994,10 @@ mod tests {
         talk.messages.push(Message::new(Role::Assistant, "two"));
         talk.messages.push(Message::new(Role::User, "go on"));
         let answer = || streamed("{\"content\":\"yes\"}");
-        let (ended, delivered, bodies) =
-            sent(vec![missing(), answer(), answer()], &[talk.clone(), talk.clone()]);
+        let (ended, delivered, bodies) = sent(
+            vec![missing(), answer(), answer()],
+            &[talk.clone(), talk.clone()],
+        );
         assert!(
             ended
                 .iter()
@@ -986,14 +1007,23 @@ mod tests {
         assert_eq!(delivered, ["400"]);
         let fields = |body: &Value| -> Vec<Value> {
             let messages = body["messages"].as_array().expect("messages");
-            messages.iter().map(|m| m["reasoning_content"].clone()).collect()
+            messages
+                .iter()
+                .map(|m| m["reasoning_content"].clone())
+                .collect()
         };
         let none = Value::Null;
         assert_eq!(fields(&bodies[0])[2..4], ["hm".into(), none.clone()]);
         for body in &bodies[1..] {
             assert_eq!(
                 fields(body),
-                [none.clone(), none.clone(), "hm".into(), "".into(), none.clone()]
+                [
+                    none.clone(),
+                    none.clone(),
+                    "hm".into(),
+                    "".into(),
+                    none.clone()
+                ]
             );
         }
         // One that still refuses it is sent none, and then the refusal stands.
@@ -1054,10 +1084,7 @@ mod tests {
             )],
             &[asking(false)],
         );
-        assert!(
-            matches!(&ended[..], [Ended::Finished { .. }]),
-            "{ended:?}"
-        );
+        assert!(matches!(&ended[..], [Ended::Finished { .. }]), "{ended:?}");
     }
 
     /// What the refused request was, in the sentences below.
