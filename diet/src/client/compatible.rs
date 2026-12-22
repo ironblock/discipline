@@ -1025,6 +1025,39 @@ mod tests {
             delivered,
             ["0 Some(\"a\") {", "0 None }", "1 Some(\"b\") {}"]
         );
+        // One that repeats the id with each fragment, or sends it empty.
+        let calls = "{\"tool_calls\":[\
+            {\"id\":\"a\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
+            {\"id\":\"a\",\"function\":{\"arguments\":\"}\"}},\
+            {\"id\":\"b\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
+            {\"id\":\"\",\"function\":{\"arguments\":\"}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(
+            delivered,
+            [
+                "0 Some(\"a\") {",
+                "0 Some(\"a\") }",
+                "1 Some(\"b\") {",
+                "1 Some(\"\") }"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chunk_whose_error_is_null_ends_nothing() {
+        let (ended, _, _) = sent(
+            vec![Act::Answer(
+                "data: {\"error\":null,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"yes\"}}]}\n\n\
+                 data: {\"error\":null,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\
+                 \"stop\"}]}\n\ndata: [DONE]\n\n"
+                    .to_owned(),
+            )],
+            &[asking(false)],
+        );
+        assert!(
+            matches!(&ended[..], [Ended::Finished { .. }]),
+            "{ended:?}"
+        );
     }
 
     /// What the refused request was, in the sentences below.

@@ -761,10 +761,11 @@ impl HttpStream {
         };
         let request = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
-             Accept: text/event-stream\r\n{authorization}Content-Length: {}\r\n\
+             Accept: text/event-stream\r\n{}{authorization}Content-Length: {}\r\n\
              Connection: close\r\n\r\n{}",
             self.endpoint.path,
             self.endpoint.authority(),
+            self.agent(),
             body.len(),
             body
         );
@@ -961,6 +962,17 @@ impl HttpStream {
         )
     }
 
+    /// The line that says which program asks: some firewalls refuse a request
+    /// without one. A `User-Agent` in the header file stands in its place.
+    fn agent(&self) -> &'static str {
+        let named = |(name, _): &(String, String)| name.eq_ignore_ascii_case("user-agent");
+        if self.headers.0.iter().any(named) {
+            ""
+        } else {
+            concat!("User-Agent: diet-drive/", env!("CARGO_PKG_VERSION"), "\r\n")
+        }
+    }
+
     /// Where its requests go.
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
@@ -1012,8 +1024,9 @@ impl HttpStream {
         let authorization = self.authorization();
         let request = format!(
             "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
-             {authorization}Connection: close\r\n\r\n",
-            self.endpoint.authority()
+             {}{authorization}Connection: close\r\n\r\n",
+            self.endpoint.authority(),
+            self.agent()
         );
         transport::exchange(
             (&self.endpoint, &self.trust, self.proxy.as_ref()),
@@ -1262,8 +1275,9 @@ struct Reading {
     /// The server nobody registered whose reply this is, told which field
     /// its thinking comes in.
     compatible: Option<Arc<Compatible>>,
-    /// The calls such a server has begun without saying which is which.
-    unindexed: u64,
+    /// The ids of the calls that such a server has begun without numbering
+    /// them, in order.
+    unindexed: Vec<String>,
 }
 
 impl Reading {
@@ -1380,7 +1394,9 @@ impl Reading {
         let value: Value = serde_json::from_str(data).map_err(|why| {
             TransportFailure::Framing(format!("an event's data is not JSON ({why}): {data}"))
         })?;
-        if value.get("error").is_some() {
+        // Some servers write the field on every chunk, `null` where there is
+        // none.
+        if value.get("error").is_some_and(|error| !error.is_null()) {
             return Ok(Some(Ended::Rejected {
                 status: 200,
                 body: data.to_owned(),
@@ -1464,13 +1480,19 @@ impl Reading {
                     Some(index) => index,
                     // A server that leaves the index out, as Pi allows for
                     // (`packages/ai/src/api/openai-completions.ts:500`): a
-                    // fragment with an id begins the next call, and one
-                    // without goes on with the last.
+                    // fragment with an id of its own begins the next call.
+                    // One that repeats the last id, or has none, goes on with
+                    // the last.
                     None if self.compatible.is_some() => {
-                        if call.get("id").is_some_and(Value::is_string) {
-                            self.unindexed += 1;
+                        if let Some(id) = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            && self.unindexed.last().is_none_or(|last| last != id)
+                        {
+                            self.unindexed.push(id.to_owned());
                         }
-                        self.unindexed.saturating_sub(1)
+                        u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
                     }
                     None => {
                         return Err(TransportFailure::Framing(format!(

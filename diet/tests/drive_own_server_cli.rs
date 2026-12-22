@@ -902,11 +902,13 @@ fn a_drive_server_sends_the_headers_a_gateway_asks_for_and_keeps_them_secret() {
             .is_some_and(|said| said.contains("not permitted") || said.contains("No such file")),
         "a command read the headers: {ran}"
     );
+    // Each says which program asks, too, as some firewalls want.
+    let agent = concat!("\r\nUser-Agent: diet-drive/", env!("CARGO_PKG_VERSION"));
     assert!(
         server
             .heads()
             .iter()
-            .all(|head| head.contains("\r\nX-Team: ours")),
+            .all(|head| head.contains("\r\nX-Team: ours") && head.contains(agent)),
         "{:?}",
         server.heads()
     );
