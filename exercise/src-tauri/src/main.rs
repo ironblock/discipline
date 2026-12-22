@@ -755,26 +755,14 @@ async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Val
         Vec::new()
     };
     let listed = sessions::listed(&dir, &printed)?;
-    let waits = {
-        let app = app.clone();
-        spawn_blocking(move || waits_for_approval(&app)).await
-    };
     let mut now = page.now(&app)?;
     now.sessions = listed;
     let running = now.running();
-    let told = now.sessions.iter().map(|old| {
-        let runs = running == Some(&old.folder);
-        old.told(runs, runs && waits.as_ref().is_ok_and(|waits| *waits))
-    });
+    let told = now
+        .sessions
+        .iter()
+        .map(|old| old.told(running == Some(&old.folder)));
     Ok(told.collect())
-}
-
-/// Whether the session that runs waits for the person to approve a command. Its
-/// own page says so, and that page is away while the list is open.
-fn waits_for_approval(app: &AppHandle) -> bool {
-    running(app).is_some_and(|(listening, authorization)| {
-        state_of(&listening, authorization.as_deref()).is_some_and(|state| waiting_turn(&state))
-    })
 }
 
 /// The kept session that the list names ID, opened to read.
@@ -1103,7 +1091,10 @@ fn pick_folder(app: &AppHandle, from: Option<&str>) -> Option<String> {
 /// asked, since the turn is lost. Never on the main thread, which draws the
 /// question.
 fn may_end(app: &AppHandle) -> bool {
-    let Some((listening, authorization)) = running(app) else {
+    let running = locked(&app.state::<Sidecar>().inner().0)
+        .as_ref()
+        .and_then(|held| Some((held.listening.clone()?, held.authorization.clone())));
+    let Some((listening, authorization)) = running else {
         return true;
     };
     if turn_of(&listening, authorization.as_deref()).is_none() {
@@ -1124,14 +1115,6 @@ fn may_end(app: &AppHandle) -> bool {
             "Cancel".to_owned(),
         ))
         .blocking_show()
-}
-
-/// Where the session that runs listens, and its `Authorization` value.
-fn running(app: &AppHandle) -> Option<(String, Option<String>)> {
-    let state = app.state::<Sidecar>();
-    let held = locked(&state.inner().0);
-    let held = held.as_ref()?;
-    Some((held.listening.clone()?, held.authorization.clone()))
 }
 
 /// The setup page, filled in with what is kept.
@@ -1782,13 +1765,8 @@ fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool 
 
 /// The turn that the session at LISTENING is on, when one runs.
 fn turn_of(listening: &str, authorization: Option<&str>) -> Option<u64> {
-    running_turn(&state_of(listening, authorization)?)
-}
-
-/// What the session at LISTENING does now, as its `/state` says it.
-fn state_of(listening: &str, authorization: Option<&str>) -> Option<String> {
     let state = exchange(listening, &get_request(listening, authorization, "/state"))?;
-    Some(state.split_once("\r\n\r\n")?.1.to_owned())
+    running_turn(state.split_once("\r\n\r\n")?.1)
 }
 
 /// A `POST /commands` of `body`, with the credential when there is one, as
@@ -1851,12 +1829,6 @@ fn running_turn(body: &str) -> Option<u64> {
     }
 }
 
-/// Whether the turn that `GET /state` names waits on an approval.
-fn waiting_turn(body: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(body)
-        .is_ok_and(|state| state["turn"]["state"] == "awaiting-approval")
-}
-
 /// Whether a link the page opens goes to the system's browser: the web's
 /// and mail's alone (the app audit, finding 19).
 fn openable(url: &Url) -> bool {
@@ -1904,7 +1876,7 @@ mod tests {
         Auth, Drive, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page, Setup,
         Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive, locked,
         old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
-        shell_page, show, status_of, stopped, turn_of, waiting_turn,
+        shell_page, show, status_of, stopped, turn_of,
     };
 
     fn setup() -> Setup {
@@ -2633,10 +2605,6 @@ mod tests {
             None
         );
         assert_eq!(running_turn(r#"{"session":"idle"}"#), None);
-        let waits = |state: &str| waiting_turn(&format!(r#"{{"turn":{{"state":"{state}"}}}}"#));
-        assert!(waits("awaiting-approval"));
-        assert!(!waits("running") && !waits("settled"));
-        assert!(!waiting_turn(r#"{"session":"idle"}"#) && !waiting_turn("no JSON"));
     }
 
     /// The app audit, finding 19: a link in the page opens in the system's

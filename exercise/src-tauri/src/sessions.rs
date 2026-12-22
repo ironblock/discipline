@@ -69,9 +69,8 @@ fn old(dir: &Path, line: &[u8]) -> Option<Old> {
 }
 
 impl Old {
-    /// What the page is told of it. RUNNING marks the session that runs now, and
-    /// WAITS says that a command of its waits for the person to approve it.
-    pub fn told(&self, running: bool, waits: bool) -> Value {
+    /// What the page is told of it. RUNNING marks the session that runs now.
+    pub fn told(&self, running: bool) -> Value {
         json!({
             "id": self.id,
             "folder": self.project,
@@ -80,7 +79,6 @@ impl Old {
             "turns": self.turns,
             "ask": self.ask,
             "running": running,
-            "waits": waits,
         })
     }
 
@@ -148,7 +146,7 @@ mod tests {
         let old = listed(dir, &printed).expect("listed");
         assert_eq!(old, [of_a_test("two"), of_a_test("one")]);
         assert_eq!(
-            old[0].told(true, false),
+            old[0].told(true),
             serde_json::json!({
                 "id": "two",
                 "folder": "/projects/my-app",
@@ -157,7 +155,6 @@ mod tests {
                 "turns": 12,
                 "ask": "Fix the parser.",
                 "running": true,
-                "waits": false,
             })
         );
         assert_eq!(listed(dir, &[]), Ok(Vec::new()));

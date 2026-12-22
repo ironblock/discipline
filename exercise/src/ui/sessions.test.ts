@@ -16,7 +16,6 @@ const SESSION: KeptSession = {
   turns: 12,
   ask: 'Make the parser read an empty line',
   running: false,
-  waits: false,
 };
 const NOW = at(2026, 1, 31);
 
