@@ -279,7 +279,7 @@ A flag given on the command line beats the profile's, and `--config FILE` names 
 
 **The first-run check.** `diet-drive check --profile floor` (or with `serve`'s flags) starts nothing and binds nothing. It reports four results on one screen, each `ok`, `failed` or `skipped`, with why:
 
-1. **endpoint:** whether the endpoint answers `GET …/models`, beside its chat requests.
+1. **endpoint:** whether the endpoint answers `GET …/models`, beside its chat requests, and takes the key.
 2. **model:** whether it lists the model.
 3. **engine:** whether the regimen's engine check passes, as `serve` runs it before it binds.
 4. **sandbox:** whether the sandbox opens on this host: Seatbelt on macOS, `bwrap` on Linux.

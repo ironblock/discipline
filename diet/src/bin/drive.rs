@@ -366,6 +366,13 @@ fn canned_substrate(regime: Option<&diet::formats::record::Regime>) -> bool {
         })
 }
 
+/// Whether `regime` runs on the operator's own server, which the registry
+/// describes nothing of.
+fn on_own_server(regime: &Regime) -> bool {
+    diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+        .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"))
+}
+
 /// `--shown-root`'s roots, refused unless the substrate is canned: a path
 /// rewritten in what a real model is shown would make its record lie about
 /// what it saw.
@@ -923,10 +930,7 @@ fn serve(args: &[String]) -> ExitCode {
     // would sample at defaults nobody recorded.
     // The operator's own server is one nobody records a setting of, which
     // its start says.
-    let own_server = regime.as_ref().is_some_and(|regime| {
-        diet::drive::registry::identity(registry(), &regime.substrates[0].id)
-            .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"))
-    });
+    let own_server = regime.as_ref().is_some_and(on_own_server);
     if let Some(regime) = regime.as_ref().filter(|regime| {
         diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
             && !own_server
@@ -4294,10 +4298,17 @@ fn check(args: &[String]) -> ExitCode {
         println!("{what:<9}{word:<9}{why}");
     };
     let transport = match Endpoint::parse(&endpoint) {
-        Ok(parsed) => credentialed(
-            HttpStream::new(parsed.for_chat()),
-            (key_file.as_deref(), header_file.as_deref()),
-        ),
+        Ok(parsed) => {
+            let transport = HttpStream::new(parsed.for_chat());
+            // As serve reaches it: over TLS, on the system's authorities too.
+            let own = regimen_file.as_deref().is_some_and(|path| {
+                registered_regime(path, None, None).is_ok_and(|(regime, _)| on_own_server(&regime))
+            });
+            credentialed(
+                if own { transport.compatible() } else { transport },
+                (key_file.as_deref(), header_file.as_deref()),
+            )
+        }
         Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
     };
     // The endpoint, and the models it lists beside its chat requests.
@@ -4313,14 +4324,18 @@ fn check(args: &[String]) -> ExitCode {
                     &list,
                     std::time::Instant::now() + std::time::Duration::from_secs(10),
                 )
-                .map_err(|why| format!("{endpoint} did not answer GET {list}: {why:?}"))
+                .map_err(|why| format!("{endpoint} did not answer GET {list}: {why}"))
         });
     said(
         "endpoint",
-        listed
-            .as_ref()
-            .map(|reply| format!("{endpoint} answered GET {list} {}", reply.status))
-            .map_err(Clone::clone),
+        match (&listed, &transport) {
+            // It answered, and will answer no request sent with this key.
+            (Ok(reply), Ok(transport)) if matches!(reply.status, 401 | 403) => Err(
+                diet::client::compatible::refused_key(reply.status, transport.is_keyed()),
+            ),
+            (Ok(reply), _) => Ok(format!("{endpoint} answered GET {list} {}", reply.status)),
+            (Err(why), _) => Err(why.clone()),
+        },
     );
     said("model", model_listed(&listed, &model));
     // The regimen's engine check, as serve runs it before it binds.
