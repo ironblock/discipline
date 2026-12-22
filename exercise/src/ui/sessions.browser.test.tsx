@@ -1,0 +1,108 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { afterEach, expect, test } from 'vitest';
+import { userEvent } from 'vitest/browser';
+
+import served from '../drive/served/rehearsal-turns-1-4.log?raw';
+import { nativeShell } from '../drive/shell.ts';
+import type { KeptSession, Shell } from '../drive/shell.ts';
+import type { ShellPage } from '../drive/shellPage.ts';
+import { ShellPages } from './ShellPages.tsx';
+
+/**
+ * The kept sessions with the browser's own keys and focus: a person finds one without a pointer, opens it to read, and is
+ * back where they were in the list.
+ */
+
+let root: Root | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.replaceChildren();
+  sessionStorage.clear();
+});
+
+const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, running: false, ...over });
+const SESSIONS = [
+  session('now', 'Write the release notes', { running: true }),
+  session('two', 'Fix the parser for an empty line'),
+  session('one', 'Fix the parser for a long line', { folder: '/projects/another-app' }),
+];
+
+/** The list as the menu opens it. */
+const LIST = { kind: 'sessions', from: null } as const;
+
+/** PAGE on a stand-in for the shell, and what the page asked of it. */
+async function mount(page: ShellPage, over: Partial<Shell> = {}): Promise<string[]> {
+  const asked: string[] = [];
+  const shell: Shell = {
+    ...nativeShell({}),
+    sessions: async () => SESSIONS,
+    read: async (id) => void asked.push(`read ${id}`),
+    goBack: async () => void asked.push('back'),
+    ...over,
+  };
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<ShellPages page={page} shell={shell} />));
+  return asked;
+}
+
+const listed = () => [...document.querySelectorAll('.ex-sessions__ask')].map((ask) => ask.textContent);
+/** What has the focus: the field by its label, a session by its id, a button by its words. */
+const focused = () => {
+  const el = document.activeElement as HTMLElement | null;
+  return el?.dataset['session'] ?? el?.getAttribute('aria-label') ?? el?.textContent;
+};
+
+test('the keyboard alone finds a session, opens it, and is on it again after the way back', async () => {
+  const asked = await mount(LIST);
+  await expect.poll(listed).toHaveLength(3);
+  expect(focused()).toBe('Find a session');
+  await userEvent.keyboard('parser');
+  expect(listed()).toEqual(['Fix the parser for an empty line', 'Fix the parser for a long line']);
+  await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+  expect(focused()).toBe('one');
+  // Past the last one there is nothing, and above the first one is the field.
+  await userEvent.keyboard('{ArrowDown}');
+  expect(focused()).toBe('one');
+  await userEvent.keyboard('{ArrowUp}{ArrowUp}');
+  expect(focused()).toBe('Find a session');
+  await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+  expect(asked).toEqual(['read one']);
+
+  // The shell shows the session, and then the list again, each a page that is loaded anew.
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  await mount({ kind: 'sessions', from: 'one' });
+  await expect.poll(focused).toBe('one');
+  expect(listed()).toEqual(['Fix the parser for an empty line', 'Fix the parser for a long line']);
+  // Opened from the menu later, it is whole.
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  await mount(LIST);
+  await expect.poll(listed).toHaveLength(3);
+  expect(focused()).toBe('Find a session');
+});
+
+test('Enter in the field opens the first session that is left, and the one that runs now is gone back to', async () => {
+  const asked = await mount(LIST);
+  await expect.poll(listed).toHaveLength(3);
+  await userEvent.keyboard('another-app{Enter}');
+  expect(asked).toEqual(['read one']);
+  await userEvent.keyboard('{Backspace>11/}release{Enter}');
+  expect(listed()).toEqual(['Write the release notes']);
+  expect(asked).toEqual(['read one', 'back']);
+});
+
+test('a past session opens as a replay, with no drive and no box to ask in', async () => {
+  const asked = await mount({ kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000 }, { oldLog: async () => new TextEncoder().encode(served).buffer });
+  await expect.poll(() => document.querySelectorAll('.ex-trunk [data-tone="user"]').length).toBe(4);
+  expect(document.querySelector('textarea, .ex-composer')).toBeNull();
+  expect(document.querySelector('.ex-old__bar p')?.textContent).toMatch(/^This is an old session of my-app\. It began today at /);
+  expect(document.querySelector('.ex-header__state')?.textContent).toBe('ended');
+  await userEvent.click(document.querySelector('.ex-old__bar button')!);
+  expect(asked).toEqual(['back']);
+});

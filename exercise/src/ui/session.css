@@ -129,7 +129,8 @@
 }
 
 /* `--ex-pinned-top`: room a page keeps above the session's pinned chrome --
-   the replay page's example label (#272); nothing anywhere else sets it. */
+   the replay page's example label (#272), and the bar over an old session
+   (Pinned.tsx); nothing anywhere else sets it. */
 .ex-session__header {
   position: sticky;
   top: var(--ex-pinned-top, 0px);

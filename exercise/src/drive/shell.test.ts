@@ -12,16 +12,26 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     await shell.listModels('http://localhost:8000/v1', null);
     await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' });
     await shell.openSettings();
-    await shell.closeSettings();
     await shell.tryAgain();
+    await shell.goBack();
+    await shell.sessions();
+    await shell.read('2026-01-31_09-15-00_my-app');
+    await shell.showFolder('2026-01-31_09-15-00_my-app');
+    await shell.oldLog();
+    await shell.oldFile('a-digest');
     expect(asked).toEqual([
       ['kept_setup'],
       ['choose_folder'],
       ['list_models', { endpoint: 'http://localhost:8000/v1', key: null }],
       ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' }],
       ['open_settings'],
-      ['close_settings'],
       ['try_again'],
+      ['go_back'],
+      ['list_sessions'],
+      ['read_session', { id: '2026-01-31_09-15-00_my-app' }],
+      ['show_session', { id: '2026-01-31_09-15-00_my-app' }],
+      ['old_log'],
+      ['old_file', { sha256: 'a-digest' }],
     ]);
   });
 
