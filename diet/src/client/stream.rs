@@ -1069,7 +1069,12 @@ impl HttpStream {
                 }
                 (ended, _) => (ended, seen),
             };
-            return Ok(Compatible::said(ended, seen, &shape.model, self.is_keyed()));
+            let asked = super::compatible::Asked {
+                model: &shape.model,
+                keyed: self.is_keyed(),
+                window: shape.limits.context_window,
+            };
+            return Ok(Compatible::said(ended, seen, asked));
         }
     }
 }

@@ -45,7 +45,7 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 - **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
 - **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer, from what you kept and from the list of files that it changed.
 
-**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt.
+**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt. When that happens, the page says which number to start again with, if the server names it. To go on without starting again, keep a line of the conversation first, and then press `refill`.
 
 **Over https,** the session trusts the certificates that your system trusts, so a server with a company's own certificate works. It goes through the proxy that `HTTPS_PROXY` names, except to the hosts that `NO_PROXY` lists. A proxy whose address holds a password is refused, because the model's commands could read it.
 

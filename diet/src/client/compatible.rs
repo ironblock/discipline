@@ -210,10 +210,9 @@ impl Compatible {
 
     /// `ended`, a refusal's body made the sentence the log and the surface
     /// show, and its kind read where the server typed none. `retry_after` is
-    /// the wait it asked for, in seconds; `model` what it was asked for;
-    /// `keyed` whether it was sent a key.
+    /// the wait it asked for, in seconds.
     #[must_use]
-    pub fn said(ended: Ended, retry_after: Option<u64>, model: &str, keyed: bool) -> Ended {
+    pub fn said(ended: Ended, retry_after: Option<u64>, asked: Asked<'_>) -> Ended {
         match ended {
             Ended::Rejected {
                 status,
@@ -222,12 +221,23 @@ impl Compatible {
             } if status != 0 => Ended::Rejected {
                 class: class
                     .or_else(|| overflowed(status, &body).then_some(Rejection::ContextOverflow)),
-                body: refusal((status, &body), retry_after, model, keyed),
+                body: refusal((status, &body), retry_after, asked),
                 status,
             },
             ended => ended,
         }
     }
+}
+
+/// What a refused request was, as its sentence names it.
+#[derive(Debug, Clone, Copy)]
+pub struct Asked<'a> {
+    /// The model it asked for.
+    pub model: &'a str,
+    /// Whether it was sent with a key.
+    pub keyed: bool,
+    /// The context window it was sized to, in tokens, when one is known.
+    pub window: Option<u64>,
 }
 
 /// Whether `ended` is a refusal of a prompt, or of a prompt and its output
@@ -261,6 +271,8 @@ const OVERFLOWS: &[&str] = &[
     // llama.cpp, LM Studio.
     "exceeds the available context size",
     "greater than the context length",
+    // Amazon Bedrock.
+    "input is too long for requested model",
     // Together, Groq, xAI, Google, Kimi.
     "longer than the model's context length",
     "reduce the length of the messages",
@@ -278,6 +290,54 @@ fn overflowed(status: u16, body: &str) -> bool {
         // vLLM says the same words of an output cap that does not fit beside
         // a prompt that does: `max_tokens` is what it objects to.
         && !body.contains("is too large")
+}
+
+/// The context window that a server names as it refuses a prompt, in tokens:
+/// the number beside the words that each uses, in `words`, lower case.
+fn named_window(words: &str) -> Option<u64> {
+    let number = |text: &str| {
+        let digits: String = text
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    };
+    [
+        // vLLM, OpenAI, OpenRouter, DeepSeek.
+        "maximum context length is ",
+        // llama.cpp, then TabbyAPI.
+        "available context size (",
+        "available context size of ",
+    ]
+    .iter()
+    .find_map(|before| number(words.split_once(before)?.1))
+    .or_else(|| {
+        // Mistral: "too large for model with 32768 maximum context length".
+        let (before, _) = words.split_once(" maximum context length")?;
+        number(before.rsplit(' ').next()?)
+    })
+}
+
+/// The sentence for a prompt that is longer than the server takes, sized to
+/// `window`. The session rebuilds its context by itself when it holds
+/// something to rebuild it from, and what a person can do is said for when
+/// it does not. A declared meditation is refused while nothing is held, so a
+/// line is kept first.
+fn too_long(words: &str, window: Option<u64>) -> String {
+    let keep = "keep a line of the conversation, then declare a meditation (`refill` on the page)";
+    match named_window(words).filter(|named| window.is_none_or(|sized_to| *named < sized_to)) {
+        Some(tokens) => format!(
+            "The conversation is longer than the {tokens} tokens that the model server accepts. \
+             If the session does not go on by itself, start it again with a context window of \
+             {tokens} (--context-window {tokens}). To go on in this one, {keep}."
+        ),
+        None => format!(
+            "The conversation is longer than the model server accepts. If the session does not go \
+             on by itself, {keep}. If this comes back, start again with a smaller context window \
+             (--context-window)."
+        ),
+    }
 }
 
 /// What the server said was wrong: its complaint, wherever this surface's
@@ -350,15 +410,15 @@ fn repeated(body: &str) -> String {
 pub fn refusal(
     (status, body): (u16, &str),
     retry_after: Option<u64>,
-    model: &str,
-    keyed: bool,
+    Asked {
+        model,
+        keyed,
+        window,
+    }: Asked<'_>,
 ) -> String {
     let words = complaint(body).to_lowercase();
     let sentence = if overflowed(status, body) {
-        "The conversation is longer than the model server accepts. If the session does not \
-         rebuild its context by itself, declare a meditation (`refill` on the page). Start the \
-         next session with --context-window and the number of tokens that the server takes."
-            .to_owned()
+        too_long(&words, window)
     } else {
         match status {
             401 => refused_key(status, keyed),
@@ -903,6 +963,13 @@ mod tests {
         );
     }
 
+    /// What the refused request was, in the sentences below.
+    const ASKED: Asked<'static> = Asked {
+        model: "my-model",
+        keyed: true,
+        window: Some(128_000),
+    };
+
     /// What `said` makes of a refusal: its sentence, and its kind.
     fn read(status: u16, body: &str) -> (String, Option<Rejection>) {
         let ended = Ended::Rejected {
@@ -910,7 +977,7 @@ mod tests {
             body: body.to_owned(),
             class: Rejection::of(body),
         };
-        match Compatible::said(ended, None, "my-model", true) {
+        match Compatible::said(ended, None, ASKED) {
             Ended::Rejected { body, class, .. } => (body, class),
             other => panic!("{other:?}"),
         }
@@ -996,10 +1063,56 @@ mod tests {
             body: "{\"error\":{\"message\":\"slow down\"}}".to_owned(),
             class: None,
         };
-        let Ended::Rejected { body, .. } = Compatible::said(ended, Some(20), "m", true) else {
+        let Ended::Rejected { body, .. } = Compatible::said(ended, Some(20), ASKED) else {
             panic!("a refusal stays one");
         };
         assert!(body.contains("Wait 20 seconds"), "{body}");
+    }
+
+    /// The window that a server names is the one to start again with, when
+    /// the session was sized to a larger one.
+    #[test]
+    fn a_window_the_server_names_is_told() {
+        for (body, named) in [
+            (
+                "{\"error\":{\"message\":\"This model's maximum context length is 32768 tokens. \
+                 However, your request has 40000 input tokens.\"}}",
+                "32768",
+            ),
+            (
+                "{\"error\":{\"message\":\"request (90000 tokens) exceeds the available context \
+                 size (16384 tokens), try increasing it\"}}",
+                "16384",
+            ),
+            (
+                "{\"error\":{\"message\":\"Prompt length 40000 exceeds the available context \
+                 size of 32768 tokens\",\"code\":\"context_length_exceeded\"}}",
+                "32768",
+            ),
+            (
+                "{\"message\":\"Prompt contains 40000 tokens and 0 draft tokens, too large for \
+                 model with 32768 maximum context length\"}",
+                "32768",
+            ),
+        ] {
+            let (sentence, class) = read(400, body);
+            assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
+            assert!(
+                sentence.contains(&format!("(--context-window {named})"))
+                    && sentence.contains("keep a line"),
+                "{sentence}"
+            );
+        }
+        // Sized to that window already, or to a smaller one: starting again
+        // with it changes nothing.
+        let (sentence, _) = read(
+            400,
+            "{\"error\":{\"message\":\"This model's maximum context length is 128000 tokens.\"}}",
+        );
+        assert!(
+            sentence.contains("a smaller context window (--context-window)"),
+            "{sentence}"
+        );
     }
 
     #[test]
@@ -1013,6 +1126,8 @@ mod tests {
             "{\"error\":{\"message\":\"Your input exceeds the context window of this model.\",\
              \"code\":\"context_length_exceeded\"}}",
             "{\"error\":{\"code\":\"1261\",\"message\":\"Prompt exceeds max length\"}}",
+            // Bedrock's.
+            "{\"message\":\"Input is too long for requested model.\"}",
         ] {
             let (sentence, class) = read(400, body);
             assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
