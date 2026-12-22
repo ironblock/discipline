@@ -300,13 +300,18 @@ impl Now {
     }
 
     /// START has come to no session, or lost the one that it had (RAN), for the
-    /// reason WHY: the page that says so, shown as [`Now::come_to`] shows one.
+    /// reason WHY: the page that says so, shown as [`Now::come_to`] shows one. After
+    /// a session that ran, another start is a new one: from where the one before it
+    /// stopped, it would leave out what was said since.
     fn fail(&mut self, start: u64, why: &str, ran: bool) -> Option<String> {
         if self.start != start {
             return None;
         }
         self.failed = true;
         self.again = !ran || self.setup.is_some();
+        if ran {
+            self.going_on = None;
+        }
         let mut more = vec![("why", why)];
         more.extend((!self.again).then_some(("again", "no")));
         // One that could not go on from an old session leaves that one to read.
@@ -2544,6 +2549,26 @@ mod tests {
         assert!(now.listed("two").is_err(), "from an old session's page");
         now.begin(Some(setup()), None);
         assert!(now.old().is_err(), "from the page of a start");
+    }
+
+    /// A session that has run is in the list, to go on with. Another start does not
+    /// go on from the one before it again, whether it ended or its program stopped.
+    #[test]
+    fn a_start_after_a_session_that_ran_is_a_new_one() {
+        for code in [Some(0), Some(3), None] {
+            let mut now = Now::default();
+            let start = now.begin(Some(setup()), Some(sessions::of_a_test("one")));
+            now.come_to(start, "the session".to_owned());
+            now.stopped(start, code, None);
+            if code == Some(0) {
+                // Its own page is still shown, and leads to the one before it.
+                now.open_earlier().expect("it is there to read");
+                let page = now.go_back().expect("a page");
+                assert!(!page.contains("earlier"), "{page}");
+            }
+            assert!(now.on_failure() && now.again, "{code:?}");
+            assert_eq!(now.going_on, None, "{code:?}");
+        }
     }
 
     /// A profile's sidecar is started as it was before the setup page.
