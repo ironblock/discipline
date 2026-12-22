@@ -79,7 +79,7 @@ The model's commands run with the `PATH` of your own shell, so they find the too
 | what | where, on macOS |
 |---|---|
 | settings | `~/Library/Application Support/app.discipline.exercise/settings.json` |
-| the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600). |
+| the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600), and the sandbox lets no command of the model's read it. |
 | sessions | `sessions/` in the same folder. Each start has a folder of its own there, named by its time and its project, for example `2026-01-31_09-15-00_my-app`. |
 
 On Linux the first two are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
