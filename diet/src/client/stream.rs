@@ -40,6 +40,7 @@ use serde_json::Value;
 use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
+use super::compatible::{Compatible, Takes};
 use super::shape::RequestShape;
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
@@ -315,7 +316,9 @@ pub enum Piece<'a> {
     /// included (#555): delivered once, as the stream ends.
     Usage(&'a super::anthropic::Usage),
     /// A hosted API's 429 or 529, retried (#555): the next attempt goes
-    /// after `wait_ms`, taking from the session's request budget first.
+    /// after `wait_ms`, taking from the session's request budget first. Or a
+    /// server nobody registered refusing an optional field: the same request
+    /// goes again without it, at once.
     Retried {
         /// The refused attempt's HTTP status.
         status: u16,
@@ -394,14 +397,19 @@ pub struct HttpStream {
     endpoint: Endpoint,
     reply_cap: usize,
     bearer: Option<Bearer>,
+    headers: Headers,
     trust: super::tls::Trust,
+    proxy: Option<super::proxy::Proxy>,
     wire: Wire,
     budget: Option<Arc<RequestBudget>>,
     retry: Option<RetryPolicy>,
+    /// A server nobody registered, and what it has been seen to take.
+    compatible: Option<Arc<Compatible>>,
 }
 
-/// How a hosted session retries a 429 or 529 (#555), as its regimen
-/// declares: `api_retries` and `api_retry_after_max_seconds`.
+/// How a session on a hosted API, or on the operator's own server, retries a
+/// 429 or 529 (#555), as its regimen declares: `api_retries` and
+/// `api_retry_after_max_seconds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// The attempts after a request's first.
@@ -488,7 +496,132 @@ impl fmt::Debug for Bearer {
     }
 }
 
+/// Header lines sent with every request, beside the key: what a gateway in
+/// front of a model server asks for. Each value is a secret, as a [`Bearer`]
+/// is, and is never printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Headers(Vec<(String, String)>);
+
+/// The headers each request sets itself, lower case.
+const REQUESTS_OWN: &[&str] = &[
+    "accept",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "transfer-encoding",
+];
+
+impl Headers {
+    /// The headers in `text`, one `Name: value` a line, blank lines aside.
+    ///
+    /// # Errors
+    ///
+    /// Which line is not one, by its number and never by its text, which may
+    /// be a secret.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let mut headers = Vec::new();
+        for (at, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let at = at + 1;
+            let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+            let Some((name, value)) = line
+                .split_once(':')
+                .map(|(name, value)| (name, value.trim()))
+                .filter(|(name, value)| {
+                    !name.is_empty()
+                        && name.chars().all(token)
+                        && !value.is_empty()
+                        && !value.chars().any(char::is_control)
+                })
+            else {
+                return Err(format!("line {at} is not a header, `Name: value`"));
+            };
+            if REQUESTS_OWN
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(name))
+            {
+                return Err(format!(
+                    "line {at} names `{name}`, which each request sets itself"
+                ));
+            }
+            headers.push((name.to_owned(), value.to_owned()));
+        }
+        Ok(Self(headers))
+    }
+
+    /// Whether one of them is the `Authorization` that a key is sent as.
+    #[must_use]
+    pub fn authorize(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+    }
+
+    /// The lines, as a request carries them.
+    fn lines(&self) -> String {
+        self.0.iter().fold(String::new(), |lines, (name, value)| {
+            lines + name + ": " + value + "\r\n"
+        })
+    }
+}
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
+/// What stands where a server repeated a secret.
+const HIDDEN: &str = "[hidden]";
+
 impl HttpStream {
+    /// `ended` with the key and the headers' values hidden in what the server
+    /// said: a refusal may repeat what it was sent, and it is logged.
+    fn hiding(&self, ended: Ended) -> Ended {
+        match ended {
+            Ended::Rejected {
+                status,
+                body,
+                class,
+            } => Ended::Rejected {
+                status,
+                body: self
+                    .secrets()
+                    .iter()
+                    .fold(body, |body, secret| body.replace(secret, HIDDEN)),
+                class,
+            },
+            ended => ended,
+        }
+    }
+
+    /// The key and each header's value, the longest first, as a server may
+    /// repeat them: whole, without the scheme before one (`Basic`), and as
+    /// JSON writes either. One of three characters or fewer is no secret, and
+    /// would hide half of a sentence.
+    fn secrets(&self) -> Vec<String> {
+        let mut secrets: Vec<String> = self
+            .bearer
+            .iter()
+            .map(|Bearer(key)| key.as_str())
+            .chain(self.headers.0.iter().map(|(_, value)| value.as_str()))
+            .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
+            .flatten()
+            .flat_map(|value| {
+                let written = Value::from(value).to_string();
+                [value.to_owned(), written[1..written.len() - 1].to_owned()]
+            })
+            .filter(|value| value.len() > 3)
+            .collect();
+        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        secrets
+    }
+
     /// A streaming transport pointed at `endpoint`, reading at most
     /// [`transport::MAX_REPLY_BYTES`].
     #[must_use]
@@ -497,11 +630,28 @@ impl HttpStream {
             endpoint,
             reply_cap: transport::MAX_REPLY_BYTES,
             bearer: None,
+            headers: Headers::default(),
             trust: super::tls::Trust::default(),
+            proxy: None,
             wire: Wire::OpenAi,
             budget: None,
             retry: None,
+            compatible: None,
         }
+    }
+
+    /// The same, for an OpenAI-compatible server nobody registered: each
+    /// request carries only what the server takes, learned from its own
+    /// refusals, and a refusal is read into a sentence
+    /// ([`super::compatible`]). Over TLS, the operating system's authorities
+    /// are trusted beside the bundled ones.
+    #[must_use]
+    pub fn compatible(mut self) -> Self {
+        self.compatible = Some(Arc::new(Compatible::default()));
+        if self.endpoint.tls {
+            self.trust = super::tls::Trust::with_the_systems();
+        }
+        self
     }
 
     /// The same, speaking Anthropic's Messages API under `options` (#555):
@@ -528,12 +678,13 @@ impl HttpStream {
     }
 
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
-    /// retries. `taken` when the budget was taken for it already; `seen`
-    /// is set to the reply's `retry-after`, in seconds, when it sent one.
+    /// retries. `fields` is what a server nobody registered takes. `taken`
+    /// when the budget was taken for it already; `seen` is set to the
+    /// reply's `retry-after`, in seconds, when it sent one.
     #[allow(clippy::too_many_lines)]
     fn attempt(
         &self,
-        (shape, deadline, cancel): (&RequestShape, Instant, &Cancel),
+        (shape, fields, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
         (taken, seen): (bool, &mut Option<u64>),
     ) -> Result<Ended, TransportFailure> {
@@ -570,7 +721,12 @@ impl HttpStream {
         // Over TLS for an `https` endpoint (#555): the handshake is part
         // of the connect, and the stopper below shuts the socket under it.
         let connect_by = Instant::now() + remaining().ok_or_else(timeout)?;
-        let mut socket = super::tls::connect(&self.endpoint, &self.trust, connect_by, started)?;
+        let mut socket = super::tls::connect(
+            &self.endpoint,
+            (&self.trust, self.proxy.as_ref()),
+            connect_by,
+            started,
+        )?;
 
         // The stopper: a second handle on the same socket, shut from
         // whichever thread asks. Shutting it is what makes a read blocked
@@ -591,19 +747,25 @@ impl HttpStream {
         let _closing = Closing(handle);
 
         let (body, authorization) = match &self.wire {
-            Wire::OpenAi => (wire::streaming_body(shape), self.authorization()),
+            Wire::OpenAi => (
+                fields.map_or_else(
+                    || wire::streaming_body(shape),
+                    |fields| wire::compatible_body(shape, fields),
+                ),
+                self.authorization(),
+            ),
             Wire::Anthropic(options) => (
                 super::anthropic::body(shape, options).map_err(TransportFailure::Write)?,
                 self.anthropic_headers(options),
             ),
         };
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
-             Accept: text/event-stream\r\n{authorization}Content-Length: {}\r\n\
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+             Accept: text/event-stream\r\n{}{authorization}Content-Length: {}\r\n\
              Connection: close\r\n\r\n{}",
             self.endpoint.path,
-            self.endpoint.host,
-            self.endpoint.port,
+            self.endpoint.authority(),
+            self.agent(),
             body.len(),
             body
         );
@@ -628,6 +790,7 @@ impl HttpStream {
         let mut reading = Reading {
             anthropic: matches!(self.wire, Wire::Anthropic(_))
                 .then(super::anthropic::Decoder::default),
+            compatible: self.compatible.clone(),
             ..Reading::default()
         };
         let mut buffer = [0_u8; 16 * 1024];
@@ -697,7 +860,29 @@ impl HttpStream {
         Some(Duration::from_secs(doubled).min(cap))
     }
 
-    /// The same, retrying a hosted API's 429 or 529 under `policy` (#555).
+    /// Whether `ended` is a 429 or 529 that this transport's policy tries
+    /// again (#555), after `tried` such retries of the same request: its
+    /// status, and the wait first. `None` too for a wait past the cap, or one
+    /// that would pass the call's `deadline`.
+    fn tried_again(
+        &self,
+        ended: &Ended,
+        (tried, after): (u64, Option<u64>),
+        deadline: Instant,
+    ) -> Option<(u16, Duration)> {
+        let policy = self.retry.filter(|policy| tried < policy.retries)?;
+        let Ended::Rejected {
+            status: status @ (429 | 529),
+            ..
+        } = ended
+        else {
+            return None;
+        };
+        let wait = Self::retry_wait(policy, tried + 1, after)?;
+        (Instant::now() + wait <= deadline).then_some((*status, wait))
+    }
+
+    /// The same, retrying a 429 or 529 under `policy` (#555).
     #[must_use]
     pub fn with_retries(mut self, policy: RetryPolicy) -> Self {
         self.retry = Some(policy);
@@ -739,10 +924,24 @@ impl HttpStream {
         self
     }
 
+    /// The same, an `https` endpoint reached through `proxy`.
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: Option<super::proxy::Proxy>) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
     /// The same, sending `bearer` with every request.
     #[must_use]
     pub fn with_bearer(mut self, bearer: Bearer) -> Self {
         self.bearer = Some(bearer);
+        self
+    }
+
+    /// The same, sending `headers` with every request.
+    #[must_use]
+    pub fn with_headers(mut self, headers: Headers) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -757,19 +956,45 @@ impl HttpStream {
             .beta()
             .map_or_else(String::new, |beta| format!("anthropic-beta: {beta}\r\n"));
         format!(
-            "{key}anthropic-version: {}\r\n{beta}",
-            super::anthropic::VERSION
+            "{key}anthropic-version: {}\r\n{beta}{}",
+            super::anthropic::VERSION,
+            self.headers.lines()
         )
     }
 
-    /// The `Authorization` header line every request carries, or nothing
-    /// when there is no bearer.
+    /// The line that says which program asks: some firewalls refuse a request
+    /// without one. A `User-Agent` in the header file stands in its place.
+    fn agent(&self) -> &'static str {
+        let named = |(name, _): &(String, String)| name.eq_ignore_ascii_case("user-agent");
+        if self.headers.0.iter().any(named) {
+            ""
+        } else {
+            concat!("User-Agent: diet-drive/", env!("CARGO_PKG_VERSION"), "\r\n")
+        }
+    }
+
+    /// Where its requests go.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Whether it sends a key: a bearer, or a header of the operator's own,
+    /// which may be one under another name.
+    #[must_use]
+    pub fn is_keyed(&self) -> bool {
+        self.bearer.is_some() || !self.headers.0.is_empty()
+    }
+
+    /// The header lines every request carries of the operator's: the key as
+    /// `Authorization`, when there is one, then the headers.
     fn authorization(&self) -> String {
         self.bearer
             .as_ref()
             .map_or_else(String::new, |Bearer(key)| {
                 format!("Authorization: Bearer {key}\r\n")
             })
+            + &self.headers.lines()
     }
 
     /// The server's `GET /props`, at the root of the endpoint's host and
@@ -798,12 +1023,13 @@ impl HttpStream {
     ) -> Result<transport::HttpReply, TransportFailure> {
         let authorization = self.authorization();
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}:{}\r\nAccept: application/json\r\n\
-             {authorization}Connection: close\r\n\r\n",
-            self.endpoint.host, self.endpoint.port
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
+             {}{authorization}Connection: close\r\n\r\n",
+            self.endpoint.authority(),
+            self.agent()
         );
         transport::exchange(
-            (&self.endpoint, &self.trust),
+            (&self.endpoint, &self.trust, self.proxy.as_ref()),
             &request,
             self.reply_cap,
             deadline,
@@ -819,10 +1045,101 @@ impl HttpStream {
             endpoint,
             reply_cap,
             bearer: None,
+            headers: Headers::default(),
             trust: super::tls::Trust::default(),
+            proxy: None,
             wire: Wire::OpenAi,
             budget: None,
             retry: None,
+            compatible: None,
+        }
+    }
+
+    /// One call to a server nobody registered: `shape` with what it takes,
+    /// sent again without a field it refuses, each time announced as
+    /// [`Piece::Retried`]. A refusal about anything else is the caller's, as
+    /// a sentence.
+    ///
+    /// A prompt and its output cap overflow a window together, and the
+    /// refusal does not say which is at fault. So the first refusal of that
+    /// kind is answered by the same prompt with no cap: the prompt fits when
+    /// that is taken, and only the estimate that sized the cap was short.
+    ///
+    /// A 429 or 529 is retried as a hosted API's is, under the policy the
+    /// regimen declares (#555): it says nothing of what the request carried.
+    fn learning(
+        &self,
+        server: &Compatible,
+        (shape, deadline, cancel): (&RequestShape, Instant, &Cancel),
+        on_delta: &mut dyn FnMut(Piece<'_>),
+    ) -> Result<Ended, TransportFailure> {
+        let (mut attempt, mut limited) = (0, 0);
+        let mut overflowed: Option<(Ended, Option<u64>)> = None;
+        loop {
+            let sent = if overflowed.is_some() {
+                server.takes().uncapped()
+            } else {
+                server.takes()
+            };
+            let mut seen = None;
+            // Read as the server wrote it: a header's value may be a word that a
+            // refusal is read by. Nothing of it leaves this loop unhidden.
+            let ended = self.attempt(
+                (shape, Some(sent), deadline, cancel),
+                on_delta,
+                (false, &mut seen),
+            )?;
+            let mut again = match &ended {
+                Ended::Rejected { status, body, .. } if overflowed.is_none() => {
+                    let again = server.learned(*status, body, sent);
+                    if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
+                    {
+                        overflowed = Some((ended.clone(), seen));
+                    }
+                    (again || overflowed.is_some()).then_some((*status, None, Duration::ZERO))
+                }
+                _ => None,
+            };
+            if again.is_none()
+                && let Some((status, wait)) = self.tried_again(&ended, (limited, seen), deadline)
+            {
+                limited += 1;
+                again = Some((status, seen, wait));
+            }
+            if let Some((status, retry_after, wait)) = again {
+                attempt += 1;
+                on_delta(Piece::Retried {
+                    status,
+                    retry_after,
+                    attempt,
+                    wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                });
+                if !waited(wait, cancel) {
+                    return Ok(Ended::Cancelled);
+                }
+                continue;
+            }
+            // Refused with no cap too: the first refusal is the prompt's. A
+            // rate limit is about no prompt, and stands as its own.
+            let (ended, seen) = match (ended, overflowed) {
+                (Ended::Rejected { status, .. }, Some(first))
+                    if !matches!(status, 200 | 429 | 529) =>
+                {
+                    first
+                }
+                (ended, _) => (ended, seen),
+            };
+            let asked = super::compatible::Asked {
+                model: &shape.model,
+                keyed: self.is_keyed(),
+                window: shape.limits.context_window,
+            };
+            let too_long = super::compatible::overflows(&ended);
+            let mut ended = self.hiding(ended);
+            if too_long && let Ended::Rejected { class, .. } = &mut ended {
+                *class = Some(Rejection::ContextOverflow);
+            }
+            return Ok(Compatible::said(ended, seen, asked));
         }
     }
 }
@@ -839,31 +1156,21 @@ impl Streaming for HttpStream {
         cancel: &Cancel,
         on_delta: &mut dyn FnMut(Piece<'_>),
     ) -> Result<Ended, TransportFailure> {
+        if let Some(server) = &self.compatible {
+            return self.learning(server, (shape, deadline, cancel), on_delta);
+        }
         let mut taken = false;
         let mut attempt = 0;
         loop {
             let mut seen = None;
-            let ended = self.attempt((shape, deadline, cancel), on_delta, (taken, &mut seen))?;
-            let Some(policy) = self.retry else {
+            let ended = self.hiding(self.attempt(
+                (shape, None, deadline, cancel),
+                on_delta,
+                (taken, &mut seen),
+            )?);
+            let Some((status, wait)) = self.tried_again(&ended, (attempt, seen), deadline) else {
                 return Ok(ended);
             };
-            let Ended::Rejected {
-                status: status @ (429 | 529),
-                ..
-            } = &ended
-            else {
-                return Ok(ended);
-            };
-            let status = *status;
-            if attempt >= policy.retries {
-                return Ok(ended);
-            }
-            let Some(wait) = Self::retry_wait(policy, attempt + 1, seen) else {
-                return Ok(ended);
-            };
-            if Instant::now() + wait > deadline {
-                return Ok(ended);
-            }
             if let Some(refused) = self.over_budget() {
                 return Ok(refused);
             }
@@ -875,12 +1182,8 @@ impl Streaming for HttpStream {
                 attempt,
                 wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
             });
-            let until = Instant::now() + wait;
-            while Instant::now() < until {
-                if cancel.is_asked() {
-                    return Ok(Ended::Cancelled);
-                }
-                std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
+            if !waited(wait, cancel) {
+                return Ok(Ended::Cancelled);
             }
         }
     }
@@ -891,13 +1194,25 @@ impl Streaming for HttpStream {
             self.endpoint.scheme(),
             self.endpoint.host,
             self.endpoint.port,
-            self.endpoint.path,
+            self.endpoint.path_shown(),
             match self.wire {
                 Wire::OpenAi => "",
                 Wire::Anthropic(_) => ", anthropic-messages",
             }
         )
     }
+}
+
+/// Sits `wait` out: `false` when a stop ended it.
+fn waited(wait: Duration, cancel: &Cancel) -> bool {
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        if cancel.is_asked() {
+            return false;
+        }
+        std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
+    }
+    true
 }
 
 /// A reply head's `retry-after`, as whole seconds (#555): Anthropic's form.
@@ -964,6 +1279,12 @@ struct Reading {
     /// Anthropic's events, when the wire is its Messages API (#555): read
     /// by its own decoder, the framing above shared.
     anthropic: Option<super::anthropic::Decoder>,
+    /// The server nobody registered whose reply this is, told which field
+    /// its thinking comes in.
+    compatible: Option<Arc<Compatible>>,
+    /// The ids of the calls that such a server has begun without numbering
+    /// them, in order.
+    unindexed: Vec<String>,
 }
 
 impl Reading {
@@ -1080,7 +1401,9 @@ impl Reading {
         let value: Value = serde_json::from_str(data).map_err(|why| {
             TransportFailure::Framing(format!("an event's data is not JSON ({why}): {data}"))
         })?;
-        if value.get("error").is_some() {
+        // Some servers write the field on every chunk, `null` where there is
+        // none.
+        if value.get("error").is_some_and(|error| !error.is_null()) {
             return Ok(Some(Ended::Rejected {
                 status: 200,
                 body: data.to_owned(),
@@ -1126,12 +1449,20 @@ impl Reading {
             // a thinking model streams `reasoning_content` deltas first and
             // `content` deltas after, one field per event. Both are read, and
             // each is delivered as what it is. vLLM names the field
-            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10).
-            if let Some(piece) = ["/delta/reasoning_content", "/delta/reasoning"]
-                .iter()
-                .find_map(|at| choice.pointer(at).and_then(Value::as_str))
-                && !piece.is_empty()
+            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10). A
+            // server that sends both says the same in each, so the first
+            // that holds anything is read, and the other is not.
+            if let Some((field, piece)) =
+                ["reasoning_content", "reasoning"]
+                    .into_iter()
+                    .find_map(|field| {
+                        let piece = choice.get("delta")?.get(field)?.as_str()?;
+                        (!piece.is_empty()).then_some((field, piece))
+                    })
             {
+                if let Some(server) = &self.compatible {
+                    server.thinks_in(field);
+                }
                 on_delta(Piece::Reasoning(piece));
             }
             if let Some(piece) = choice.pointer("/delta/content").and_then(Value::as_str)
@@ -1152,10 +1483,16 @@ impl Reading {
             .and_then(Value::as_array)
         {
             for call in calls {
-                let Some(index) = call.get("index").and_then(Value::as_u64) else {
-                    return Err(TransportFailure::Framing(format!(
-                        "a streamed tool call carries no `index`: {data}"
-                    )));
+                let index = match call.get("index").and_then(Value::as_u64) {
+                    Some(index) => index,
+                    None if self.compatible.is_some() => {
+                        self.unnumbered(call.get("id").and_then(Value::as_str))
+                    }
+                    None => {
+                        return Err(TransportFailure::Framing(format!(
+                            "a streamed tool call carries no `index`: {data}"
+                        )));
+                    }
                 };
                 on_delta(Piece::ToolCall {
                     index,
@@ -1169,6 +1506,19 @@ impl Reading {
             }
         }
         Ok(None)
+    }
+
+    /// Which call a fragment belongs to on a server that leaves the index
+    /// out, as Pi allows for (`packages/ai/src/api/openai-completions.ts:500`):
+    /// one with an `id` of its own begins the next call, and one that repeats
+    /// the last id, or has none, goes on with the last.
+    fn unnumbered(&mut self, id: Option<&str>) -> u64 {
+        if let Some(id) = id.filter(|id| !id.is_empty())
+            && self.unindexed.last().is_none_or(|last| last != id)
+        {
+            self.unindexed.push(id.to_owned());
+        }
+        u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
     }
 
     /// The server closed, or the body's framing said it was whole.
@@ -1772,6 +2122,70 @@ mod tests {
             !without.heads()[0].contains("Authorization"),
             "a transport with no key sent a credential"
         );
+    }
+
+    /// A refusal that repeats what it was sent carries no secret on, on any
+    /// server: the whole value, the part after its scheme, and as JSON
+    /// writes it.
+    #[test]
+    fn a_refusal_that_repeats_a_secret_has_it_hidden() {
+        let headers = "X-Gateway: Basic Z2F0ZXdheQ==\nX-Quoted: say \"when\"\nX-Short: abc\n";
+        for own in [false, true] {
+            let said = "{\"error\":{\"message\":\"got k3y-for-the-endpoint, Basic Z2F0ZXdheQ==, \
+                        Z2F0ZXdheQ== and say \\\"when\\\", for abc\"}}";
+            let stub = Stub::serving(vec![Act::Status(400, said.to_owned())]).expect("loopback");
+            let mut transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
+                .with_bearer(Bearer::new("k3y-for-the-endpoint").expect("a usable key"))
+                .with_headers(Headers::read(headers).expect("headers"));
+            if own {
+                transport = transport.compatible();
+            }
+            let ended = transport
+                .stream(
+                    &shape(),
+                    Instant::now() + Duration::from_secs(10),
+                    &Cancel::new(),
+                    &mut |_| {},
+                )
+                .expect("it answered");
+            let Ended::Rejected { body, .. } = ended else {
+                panic!("a refusal: {ended:?}");
+            };
+            assert!(
+                body.contains("got [hidden], [hidden], [hidden] and [hidden], for abc"),
+                "{body}"
+            );
+        }
+    }
+
+    /// A header's value that is a common word does not keep a refusal from
+    /// being read: neither the field it names nor that the prompt is too long.
+    #[test]
+    fn a_refusal_is_read_before_its_secrets_are_hidden() {
+        let refused = |said: &str| Act::Status(400, format!("{{\"error\":\"{said}\"}}"));
+        let too_long = "This model's maximum context length is 8192 tokens";
+        let stub = Stub::serving(vec![
+            refused("Unknown parameter: stream_options"),
+            refused(too_long),
+            refused(too_long),
+        ])
+        .expect("loopback");
+        let ended = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
+            .with_headers(Headers::read("X-Mode: stream\nX-Pool: context\n").expect("headers"))
+            .compatible()
+            .stream(
+                &shape(),
+                Instant::now() + Duration::from_secs(10),
+                &Cancel::new(),
+                &mut |_| {},
+            )
+            .expect("it answered");
+        assert_eq!(stub.heads().len(), 3, "a field left out, then the cap");
+        let Ended::Rejected { body, class, .. } = ended else {
+            panic!("a refusal: {ended:?}");
+        };
+        assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
+        assert!(body.contains("maximum [hidden] length"), "{body}");
     }
 
     #[test]

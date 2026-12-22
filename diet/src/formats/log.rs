@@ -695,7 +695,9 @@ vocabulary! {
         /// prompt and the clamp's floor did not fit beside them (v8).
         TrunkWaited => "trunk.waited",
         /// A hosted API's 429 or 529, retried (v13, #555): the next attempt
-        /// of the same request, after a wait.
+        /// of the same request, after a wait. Or a refusal of an optional
+        /// field, by a server nobody registered: the same request without it,
+        /// with no wait.
         RequestRetried => "request.retried",
         /// A scenario runner's grade of an attempt (v18, #942): logged at the
         /// operator's word, never sent to the model.
@@ -1752,17 +1754,18 @@ pub enum Event {
         /// start. Never empty.
         api_unchecked: Option<Vec<String>>,
         /// `none` when the regimen pinned no sampler setting on purpose (v11,
-        /// #555): `[sampler] pins = "none"`, on a hosted API, whose
-        /// provider's defaults sampled. Absent, the regimen's pins were sent.
+        /// #555): `[sampler] pins = "none"`, on a hosted API or the operator's
+        /// own server, whose defaults sampled. Absent, the regimen's pins were
+        /// sent.
         sampler_pins: Option<String>,
         /// On a hosted API's session (v12, #555): the requests it may send,
         /// every lane's and every retry.
         max_api_requests: Option<u64>,
-        /// On a hosted API's session (v13, #555): the retries a 429 or 529
-        /// is given after its first attempt.
+        /// On a hosted API's session (v13, #555), or the operator's own
+        /// server's: the retries a 429 or 529 is given after its first attempt.
         api_retries: Option<u64>,
-        /// On a hosted API's session (v13, #555): the longest `retry-after`
-        /// waited, in seconds, and the backoff's ceiling.
+        /// Beside it: the longest `retry-after` waited, in seconds, and the
+        /// backoff's ceiling.
         api_retry_after_max_seconds: Option<u64>,
         /// Which repeat of which script the session is (v17, #910), when a
         /// repeating runner started it.
@@ -2361,11 +2364,13 @@ pub enum Event {
     },
     /// A hosted API's 429 or 529, retried (v13, #555): logged before the
     /// next attempt of `request` is sent, which counts against the session's
-    /// `max_api_requests` as the first did.
+    /// `max_api_requests` as the first did. On a server nobody registered, the
+    /// same, and a 400 or 422 that refused an optional field, sent again
+    /// without it (`crate::client::compatible`).
     RequestRetried {
         /// The `request` retried.
         request: u64,
-        /// The refused attempt's HTTP status: 429 or 529.
+        /// The refused attempt's HTTP status: 429 or 529, or 400 or 422.
         status: u16,
         /// Its `retry-after`, in seconds, when it sent one.
         retry_after: Option<u64>,

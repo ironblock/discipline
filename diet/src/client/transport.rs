@@ -34,6 +34,8 @@ pub enum EndpointError {
     Scheme(String),
     /// No host between the scheme and the path.
     NoHost,
+    /// The URL holds a name or a password before an `@`.
+    Credentials,
     /// A port that is not a number, or is zero.
     Port(String),
 }
@@ -46,6 +48,10 @@ impl fmt::Display for EndpointError {
                 "`{scheme}` is not a scheme this client speaks: it speaks `http` and `https`"
             ),
             Self::NoHost => f.write_str("the URL names no host"),
+            Self::Credentials => f.write_str(
+                "it holds a name or a password before an `@`. Leave them out, because an address \
+                 is shown to anyone who looks. A key has a place of its own (--key-file)",
+            ),
             Self::Port(text) => write!(f, "`{text}` is not a port"),
         }
     }
@@ -75,12 +81,20 @@ impl Endpoint {
         if authority.is_empty() {
             return Err(EndpointError::NoHost);
         }
+        if authority.contains('@') {
+            return Err(EndpointError::Credentials);
+        }
 
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, text)) => {
-                let port: u16 = text
-                    .parse()
-                    .map_err(|_| EndpointError::Port(text.to_owned()))?;
+                // A password with a `/` in it reads as a port up to there.
+                let port: u16 = text.parse().map_err(|_| {
+                    if rest.contains('@') {
+                        EndpointError::Credentials
+                    } else {
+                        EndpointError::Port(text.to_owned())
+                    }
+                })?;
                 if port == 0 {
                     return Err(EndpointError::Port(text.to_owned()));
                 }
@@ -100,11 +114,85 @@ impl Endpoint {
         })
     }
 
+    /// The same, its path the one that chat requests go to. A base URL --
+    /// one with no path, or whose path ends in `/v1`, whatever comes before
+    /// it, as providers write theirs (`https://HOST/api/v1`) -- is completed
+    /// with `/chat/completions`. A server's bare base URL was a 404 on the
+    /// first request (#496's live turn). Any other path is the operator's,
+    /// kept as written.
+    #[must_use]
+    pub fn for_chat(mut self) -> Self {
+        let (path, query) = split_query(&self.path);
+        let base = path.trim_end_matches('/');
+        let completed = match base {
+            "" => format!("/v1{CHAT_COMPLETIONS}{query}"),
+            base if base.ends_with("/v1") => format!("{base}{CHAT_COMPLETIONS}{query}"),
+            _ => return self,
+        };
+        self.path = completed;
+        self
+    }
+
+    /// The path of the server's model list: beside its chat requests, under
+    /// the same base, and `/v1/models` for a path that names no base.
+    #[must_use]
+    pub fn models_path(&self) -> String {
+        let chat = self.clone().for_chat().path;
+        let (path, query) = split_query(&chat);
+        path.trim_end_matches('/')
+            .strip_suffix(CHAT_COMPLETIONS)
+            .map_or_else(
+                || "/v1/models".to_owned(),
+                |base| format!("{base}/models{query}"),
+            )
+    }
+
+    /// Its path as it may be shown: without its query, where some gateways
+    /// take a key.
+    #[must_use]
+    pub fn path_shown(&self) -> &str {
+        split_query(&self.path).0
+    }
+
+    /// Its host and port as a URL and a `Host` header write them: the port
+    /// left out where it is the scheme's own, as every client leaves it. A
+    /// gateway that routes by the `Host` it was configured with matches
+    /// `HOST`, and need not match `HOST:443`.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        if self.port == if self.tls { 443 } else { 80 } {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
     /// Its scheme: `https` over TLS, `http` otherwise.
     #[must_use]
     pub fn scheme(&self) -> &'static str {
         if self.tls { "https" } else { "http" }
     }
+}
+
+/// `url`, an address that a person gave, as it may be shown: without its
+/// query, where some gateways take a key. One with an `@` in it may hold a
+/// password, and is not repeated.
+#[must_use]
+pub fn printable(url: &str) -> &str {
+    if url.contains('@') {
+        "the address"
+    } else {
+        split_query(url).0
+    }
+}
+
+/// The path of the chat requests under a base URL.
+const CHAT_COMPLETIONS: &str = "/chat/completions";
+
+/// A path and the query after it, its `?` with it: some gateways name an API
+/// version there, on every route.
+fn split_query(path: &str) -> (&str, &str) {
+    path.find('?').map_or((path, ""), |at| path.split_at(at))
 }
 
 /// What a server sent back at the HTTP layer.
@@ -257,16 +345,15 @@ pub(super) fn is_timeout(error: &io::Error) -> bool {
 impl Transport for Http {
     fn send(&self, body: &str, deadline: Instant) -> Result<HttpReply, TransportFailure> {
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
              Accept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             self.endpoint.path,
-            self.endpoint.host,
-            self.endpoint.port,
+            self.endpoint.authority(),
             body.len(),
             body
         );
         exchange(
-            (&self.endpoint, &self.trust),
+            (&self.endpoint, &self.trust, None),
             &request,
             self.reply_cap,
             deadline,
@@ -279,16 +366,17 @@ impl Transport for Http {
             self.endpoint.scheme(),
             self.endpoint.host,
             self.endpoint.port,
-            self.endpoint.path
+            self.endpoint.path_shown()
         )
     }
 }
 
 /// Write `request` to `endpoint`'s host and port -- over TLS under `trust`
-/// for an `https` one -- and read one reply of at most `reply_cap` bytes,
-/// giving up at `deadline`. One connection, closed after.
+/// for an `https` one, through `proxy` when there is one -- and read one
+/// reply of at most `reply_cap` bytes, giving up at `deadline`. One
+/// connection, closed after.
 pub(super) fn exchange(
-    (endpoint, trust): (&Endpoint, &super::tls::Trust),
+    (endpoint, trust, proxy): (&Endpoint, &super::tls::Trust, Option<&super::proxy::Proxy>),
     request: &str,
     reply_cap: usize,
     deadline: Instant,
@@ -300,7 +388,7 @@ pub(super) fn exchange(
     let started = Instant::now();
     let remaining = |now: Instant| deadline.checked_duration_since(now);
 
-    let mut stream = super::tls::connect(endpoint, trust, deadline, started)?;
+    let mut stream = super::tls::connect(endpoint, (trust, proxy), deadline, started)?;
 
     // Both directions carry the deadline. A socket with a read timeout and
     // no write timeout stalls forever against a server that never drains
@@ -607,7 +695,106 @@ pub(super) fn status_of(headers: &str) -> Result<u16, TransportFailure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing};
+    use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing, printable};
+
+    /// A name or a password in an address is refused and not repeated, and
+    /// neither is a query, where some gateways take a key.
+    #[test]
+    fn an_address_with_a_password_is_refused_and_no_secret_in_one_is_shown() {
+        let me = "me:hunter2";
+        for url in [
+            format!("https://{me}@HOST/v1"),
+            format!("http://{me}@HOST:8000/v1"),
+            format!("https://{me}/5@HOST/v1"),
+            "https://hunter2@HOST".to_owned(),
+        ] {
+            let refused = Endpoint::parse(&url).expect_err("a password");
+            assert_eq!(refused, EndpointError::Credentials, "{url}");
+            for shown in [refused.to_string(), printable(&url).to_owned()] {
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+        }
+        assert_eq!(printable("https://HOST/v1?key=hunter2"), "https://HOST/v1");
+        let keyed = Endpoint::parse("https://HOST/v1?key=hunter2").expect("an endpoint");
+        assert_eq!(keyed.for_chat().path_shown(), "/v1/chat/completions");
+        // A path may hold an `@` of its own.
+        assert!(Endpoint::parse("https://HOST/@team/v1").is_ok());
+    }
+
+    /// A gateway that routes by the `Host` it knows itself under is sent no
+    /// port that the scheme implies, and any other port.
+    #[test]
+    fn an_authority_names_a_port_only_where_the_scheme_does_not() {
+        for (given, authority) in [
+            ("https://HOST/v1", "HOST"),
+            ("https://HOST:443/v1", "HOST"),
+            ("http://HOST", "HOST"),
+            ("http://HOST:8000/v1", "HOST:8000"),
+            ("https://HOST:80/v1", "HOST:80"),
+        ] {
+            let endpoint = Endpoint::parse(given).expect(given);
+            assert_eq!(endpoint.authority(), authority, "{given}");
+        }
+    }
+
+    /// A base URL as each provider writes it reaches its chat requests and
+    /// its model list, under one base; any other path is used as written.
+    #[test]
+    fn a_base_url_is_completed_whatever_comes_before_its_v1() {
+        for (given, chat, models) in [
+            ("http://HOST:8000", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/v1", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/v1/", "/v1/chat/completions", "/v1/models"),
+            (
+                "https://openrouter.ai/api/v1",
+                "/api/v1/chat/completions",
+                "/api/v1/models",
+            ),
+            (
+                "https://bedrock-mantle.REGION.api.aws/v1",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "https://bedrock-mantle.REGION.api.aws/openai/v1",
+                "/openai/v1/chat/completions",
+                "/openai/v1/models",
+            ),
+            (
+                "https://HOST/openai/v1?api-version=1",
+                "/openai/v1/chat/completions?api-version=1",
+                "/openai/v1/models?api-version=1",
+            ),
+            // Its chat path already: as written, its models beside it.
+            (
+                "http://HOST:8000/v1/chat/completions",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "https://openrouter.ai/api/v1/chat/completions",
+                "/api/v1/chat/completions",
+                "/api/v1/models",
+            ),
+            (
+                "https://HOST/api/v4/chat/completions",
+                "/api/v4/chat/completions",
+                "/api/v4/models",
+            ),
+            // No base this client knows: as written.
+            ("http://HOST:8000/chat", "/chat", "/v1/models"),
+            ("https://HOST/api/v4", "/api/v4", "/v1/models"),
+            ("https://HOST/apiv1", "/apiv1", "/v1/models"),
+        ] {
+            let endpoint = Endpoint::parse(given).expect(given);
+            assert_eq!(endpoint.models_path(), models, "{given}");
+            let endpoint = endpoint.for_chat();
+            assert_eq!(endpoint.path, chat, "{given}");
+            assert_eq!(endpoint.models_path(), models, "{given}, completed");
+            assert_eq!(endpoint.clone().for_chat(), endpoint, "{given}, twice");
+        }
+    }
 
     #[test]
     fn a_chunked_body_is_whole_only_when_its_terminator_has_arrived() {
