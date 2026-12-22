@@ -34,6 +34,9 @@ substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128a
 context_window = 131072
 
 meditation_interview = "on"
+# What the rebuilt context keeps of the running turn beside its last step: whole steps, from the newest back, up to
+# this many estimated tokens (OpenCode 2 keeps as many).
+meditation_tail_tokens = 15000
 
 isolation = "sandbox"
 network = "host"

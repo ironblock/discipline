@@ -13098,9 +13098,12 @@ fn window_split(
         .unwrap_or_default();
     let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
-    let (ask, steps, keep_from) = split_turn(&shape.messages[state.trunk.len()..]);
+    let (ask, steps, keep_from) = split_turn(
+        &shape.messages[state.trunk.len()..],
+        interview.meditations.tail_tokens,
+    );
     // Nothing to drop: no turn before this one past the tail, and none of
-    // this turn's steps before its last (#813, #931).
+    // this turn's steps before those it keeps (#813, #931).
     if crate::meditation::render::tail(turns, interview.meditations.tail_tokens).len()
         == turns.len()
         && keep_from <= ask
@@ -13191,7 +13194,11 @@ fn phase_meditation(
     if !phase_meditates_here(state, shape) {
         return false;
     }
-    let split = split_turn(&shape.messages[state.trunk.len()..]);
+    let budget = state
+        .interview
+        .as_ref()
+        .map_or(0, |interview| interview.meditations.tail_tokens);
+    let split = split_turn(&shape.messages[state.trunk.len()..], budget);
     refill_mid_turn(
         template,
         state,
@@ -13238,9 +13245,9 @@ fn meditation_due(
 
 /// The refill a meditation makes between a turn's steps (#617, and a move's,
 /// N2): the trunk refilled for `meditation`, into the phase `to` when it
-/// moves, and the running turn split (#813, #931) -- its ask, then its last
-/// step, the pending call and its result, riding after the render; the steps
-/// before it compacted.
+/// moves, and the running turn split (#813, #931) -- its ask, then the steps
+/// [`split_turn`] keeps, riding after the render; the steps before them
+/// compacted.
 fn refill_mid_turn(
     template: &RequestShape,
     state: &mut State,
@@ -13302,16 +13309,18 @@ fn compacted_out(state: &mut State, shape: &RequestShape, exchange: &mut Vec<Mes
 
 /// Where the running turn's own messages `own` -- its ask, then its steps,
 /// each an assistant message and what follows it up to the next -- split
-/// (#813): the ask's length, the step count, and the index the kept step
-/// starts at. Only the last step is kept: the pending call and its result,
-/// as Qwen Code keeps
+/// (#813): the ask's length, the step count, and the index the kept steps
+/// start at. The last step is always kept, the pending call and its result;
+/// before it, whole steps from the newest back while they and it stay within
+/// `budget` estimated tokens, the regimen's `meditation_tail_tokens`. At 0,
+/// the default, the last step rides alone, as Qwen Code keeps
 /// (`qc:packages/core/src/services/chatCompressionService.ts:570-574,627-648`
 /// at `v0.25.3`), where Pi (about 20,000 tokens,
 /// `pi:packages/coding-agent/src/core/settings-defaults.ts:12` at `v1.3.0`)
 /// and `OpenCode` 2 (a flat 15,000,
-/// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) differ
+/// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message]) -> (usize, u64, usize) {
+fn split_turn(own: &[Message], budget: u64) -> (usize, u64, usize) {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -13319,7 +13328,20 @@ fn split_turn(own: &[Message]) -> (usize, u64, usize) {
         .map(|(at, _)| at)
         .collect();
     let ask = starts.first().copied().unwrap_or(own.len());
-    let keep_from = starts.last().copied().unwrap_or(own.len());
+    let mut keep_from = starts.last().copied().unwrap_or(own.len());
+    let tokens = |of: &[Message]| -> u64 {
+        of.iter()
+            .map(crate::meditation::render::estimated_tokens)
+            .sum()
+    };
+    let mut spent = tokens(&own[keep_from..]);
+    for &start in starts.iter().rev().skip(1) {
+        spent = spent.saturating_add(tokens(&own[start..keep_from]));
+        if spent > budget {
+            break;
+        }
+        keep_from = start;
+    }
     (ask, starts.len() as u64, keep_from)
 }
 
@@ -34565,6 +34587,83 @@ pub(in crate::drive) mod tests {
             .collect()
     }
 
+    /// Under a tail budget the running turn keeps its last whole steps up to
+    /// it, not the last alone: here three of about 6,000 estimated tokens
+    /// within 20,000. The request after the refill carries the turn's ask and
+    /// those steps in the order they were taken, and the log projects.
+    #[test]
+    fn a_mid_turn_window_meditation_keeps_the_last_steps_within_the_tail() {
+        const TAIL: u64 = 20_000;
+        let session = windowed(
+            one_long_turn(18),
+            100_000,
+            crate::meditation::policy::Served {
+                tail_tokens: TAIL,
+                ..crate::meditation::policy::Served::default()
+            },
+        );
+        session.ask("build it", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let (at, kept) = log
+            .iter()
+            .enumerate()
+            .find_map(|(at, logged)| match &logged.event {
+                Event::Meditated {
+                    turn_steps: Some((kept, _)),
+                    ..
+                } => Some((at, *kept)),
+                _ => None,
+            })
+            .expect("a split under the turn");
+        assert_eq!(kept, 3, "{:?}", turn_steps(&log));
+        // The request after it, by its place among the trunk's.
+        let nth = log[..at]
+            .iter()
+            .filter(|logged| {
+                matches!(
+                    logged.event,
+                    Event::Requested {
+                        lane: Lane::Trunk,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let sent = session.shared.transport.sent();
+        let ask = sent[nth]
+            .messages
+            .iter()
+            .position(|message| message.content == "build it")
+            .expect("the turn's ask");
+        let rode = &sent[nth].messages[ask + 1..];
+        assert_eq!(rode[0].role, Role::Assistant);
+        let steps: Vec<usize> = rode
+            .iter()
+            .filter(|message| message.role == Role::Assistant)
+            .map(|message| {
+                message.content["Step ".len()..]
+                    .split(' ')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .expect("a step's number")
+            })
+            .collect();
+        assert_eq!(steps.len(), 3);
+        assert!(
+            steps.windows(2).all(|two| two[1] == two[0] + 1),
+            "{steps:?}"
+        );
+        assert_eq!(steps[2] + 1, nth, "the last is the step just taken");
+        assert!(
+            rode.iter()
+                .map(crate::meditation::render::estimated_tokens)
+                .sum::<u64>()
+                <= TAIL
+        );
+        reads_whole(&session);
+    }
+
     /// #813: a turn whose own steps outgrow the window -- here its first
     /// one, with nothing before it on the trunk to drop -- is split by the
     /// window meditation: the refill, the turn's ask, then only its last
@@ -34827,11 +34926,12 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// #813, #931: the split keeps the last step alone -- the pending call
-    /// and its result, as Qwen Code keeps -- whatever its size, never
-    /// parting a call from its result.
+    /// #813, #931: with no tail budget the split keeps the last step alone --
+    /// the pending call and its result, as Qwen Code keeps -- whatever its
+    /// size; under one, whole steps from the newest back within it, the last
+    /// even when it is over. A call is never parted from its result.
     #[test]
-    fn the_running_turn_keeps_only_its_last_step() {
+    fn the_running_turn_keeps_its_last_steps_within_the_tail_budget() {
         let words = |n: usize| "word ".repeat(n);
         let call = |id: &str| {
             let mut message = Message::new(Role::Assistant, words(400));
@@ -34858,9 +34958,18 @@ pub(in crate::drive) mod tests {
             call("c"),
             result("c"),
         ];
-        assert_eq!(split_turn(&own), (1, 3, 5), "the last step");
-        assert_eq!(split_turn(&own[..3]), (1, 1, 1), "one step, kept");
-        assert_eq!(split_turn(&own[..1]), (1, 0, 1), "no step yet");
+        assert_eq!(split_turn(&own, 0), (1, 3, 5), "the last step");
+        assert_eq!(split_turn(&own[..3], 0), (1, 1, 1), "one step, kept");
+        assert_eq!(split_turn(&own[..1], 0), (1, 0, 1), "no step yet");
+        let step: u64 = own[5..]
+            .iter()
+            .map(crate::meditation::render::estimated_tokens)
+            .sum();
+        assert_eq!(split_turn(&own, step - 1), (1, 3, 5), "over it, kept");
+        assert_eq!(split_turn(&own, 2 * step - 1), (1, 3, 5), "one fits");
+        assert_eq!(split_turn(&own, 2 * step), (1, 3, 3), "two fit");
+        assert_eq!(split_turn(&own, 100 * step), (1, 3, 1), "all of them");
+        assert_eq!(split_turn(&own[..1], 100), (1, 0, 1), "no step yet");
     }
 
     /// #617: a request the engine refuses as an overflow is meditated once

@@ -28,8 +28,9 @@ levers! {
     pub MEDITATION_AT_CONTEXT_FRACTION = "meditation_at_context_fraction";
 
     /// The compaction depth (#552): how many estimated tokens of the old
-    /// trunk's most recent whole turns a served meditation keeps after the refill.
-    /// Absent or 0 is the total refill (#505).
+    /// trunk's most recent whole turns a served meditation keeps after the
+    /// refill; and, under a running turn, of that turn's last whole steps,
+    /// its last one whatever its size. Absent or 0 is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
     /// What a served meditation's refill carries of the tool outputs it compacts away
