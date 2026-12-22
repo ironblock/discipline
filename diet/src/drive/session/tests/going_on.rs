@@ -522,6 +522,81 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A server may send a call's later pieces under an empty id and name, or
+/// under others: the call is the one that the first pieces name, as the
+/// session ran it. So where the log stops in the request after it, it goes on
+/// once, with its result.
+#[test]
+fn a_call_goes_on_once_whatever_its_later_pieces_name() {
+    let (tree, dir) = (scratch("pieces-tree"), scratch("pieces-recording"));
+    std::fs::write(tree.join("notes.md"), "a note\n").expect("a file");
+    let piece = |name: &str, tool: &str, arguments: &str| Step::ToolCall {
+        index: 0,
+        id: Some(name.to_owned()),
+        name: Some(tool.to_owned()),
+        arguments: arguments.to_owned(),
+    };
+    for (id, tool) in [("", ""), ("call-2", "read")] {
+        let gate = Gate::new();
+        let whole = vec![
+            piece("call-1", "bash", r#"{"command":"#),
+            piece(id, tool, r#""cat notes.md"}"#),
+        ];
+        let acts = vec![whole, vec![Step::Hold(gate.clone())]];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("read the note", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+        let read = left_by(&session, &dir);
+        gate.open();
+        wait_until(&session, "the turn", settled);
+        let messages = &read.standing.messages;
+        is_whole(messages);
+        let calls: Vec<(&str, &str)> = messages
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .map(|call| (&*call.id, &*call.name))
+            .collect();
+        assert_eq!(calls, [("call-1", "bash")], "{id:?}");
+        assert_eq!(messages[2].content, "a note\n", "{id:?}");
+    }
+    tidy(&[&tree, &dir]);
+}
+
+/// Where no command asks first, one runs as soon as the model has asked for
+/// it. So a log that stops while a turn's first command runs leaves the
+/// message and the command in the conversation, with no result recorded: the
+/// command may have done its work, as this one has, and a message that came
+/// back would have it done again.
+#[test]
+fn a_first_command_that_was_running_goes_on() {
+    let (tree, dir) = (scratch("running-tree"), scratch("running-recording"));
+    let acts = vec![vec![bash("call-1", "touch made.txt")], deltas(&["Made."])];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("make it", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    let over = log
+        .iter()
+        .position(|logged| matches!(logged.event, Event::ToolCalled(_)))
+        .expect("the command's line");
+    assert!(tree.join("made.txt").exists());
+    let read = read_as(&text_of(&log[..over]), &dir).expect("it goes on");
+    assert_eq!((read.standing.gone, read.standing.cut_short), (None, true));
+    assert_eq!(read.returned, []);
+    let messages = &read.standing.messages;
+    is_whole(messages);
+    assert_eq!(messages[0].content, "make it");
+    assert_eq!(messages[1].tool_calls[0].id, "call-1");
+    assert_eq!(messages[2].content, UNRECORDED_CALL);
+    // Before the model had asked for it whole, nothing had run.
+    let answered = log
+        .iter()
+        .position(|logged| matches!(logged.event, Event::Called { .. }))
+        .expect("the answer that asked for it");
+    let read = read_as(&text_of(&log[..answered]), &dir).expect("it goes on");
+    assert_eq!((read.standing.gone, read.returned.len()), (Some(1), 1));
+    tidy(&[&tree, &dir]);
+}
+
 /// A turn that had run nothing where the log stops comes back whole and
 /// unsent, its picture with it: a call of it waited for the operator, and what
 /// they said meanwhile comes back behind it. None of it is in the
