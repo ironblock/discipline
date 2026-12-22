@@ -39311,6 +39311,12 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
         let log = session.events_from(0);
         every_head_rebuilds(&log);
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let named = crate::drive::projection::project(&lines, &regime(), None);
+        let named = named.expect("projected").unspellable;
+        let again = "`another-model` is asked in 32768 tokens from here on";
+        let again = named.iter().filter(|named| named.why.contains(again));
+        assert_eq!(again.count(), 1, "{named:#?}");
         // The record's rows name one substrate, and say at which request the
         // model moved.
         let moved: Vec<(String, String)> = prefix_moves(&log)
@@ -39583,21 +39589,30 @@ pub(in crate::drive) mod tests {
         ];
         for (name, lay, refused) in cases {
             let tree = scratch(&format!("model-no-room-{name}"));
+            // Past the line of the window in use as well.
             let long = vec![
                 Step::Delta("the cache is in src/cache.rs".to_owned()),
-                measured(60_000),
+                measured(97_000),
             ];
             let session = rebuilding(&tree, true, vec![long]);
             session.ask("where is the cache?", None).expect("accepted");
             wait_until(&session, "turn one", settled);
             lay(&session);
+            let pad = || session.shared.lock().estimate_pad;
+            let padded = pad();
             let small = change(&session, "small-model", Some(32_768));
             assert_eq!(
                 small,
                 refused.map_or(Ok(()), |why| Err(Rejected::Refused(why))),
                 "{name}"
             );
-            for (model, window) in [("large-model", 200_000), ("less-large", 110_000)] {
+            assert_eq!(pad() == padded, refused.is_some(), "{name}");
+            let larger = [
+                ("a-larger-model", 100_500),
+                ("large-model", 200_000),
+                ("less-large", 150_000),
+            ];
+            for (model, window) in larger {
                 assert_eq!(change(&session, model, Some(window)), Ok(()), "{name}");
             }
             reads_whole(&session);

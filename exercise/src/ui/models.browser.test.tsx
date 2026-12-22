@@ -8,6 +8,7 @@ import type { Model } from '../drive/shell.ts';
 import type { Ack, Command } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { Composer } from './Composer.tsx';
+import { ModelChange } from './Message.tsx';
 import { ModelName } from './Models.tsx';
 import { PHASES } from './phases.ts';
 
@@ -183,6 +184,19 @@ test('the list is asked for as the page opens and again as it is opened, and sta
   await userEvent.click(name());
   await expect.poll(() => asked).toBe(3);
   expect(listed()).toBe(3);
+});
+
+test('the mark of a change says who gave the window, and states no guess', async () => {
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const said = async (windowBy: string) => {
+    const node = { kind: 'model', id: '1', to: 'my-model', window: 128_000, windowBy, endedAt: 0, from: [1], needs: [] } as never;
+    await act(async () => root!.render(<ModelChange node={node} />));
+    return host.textContent?.replace('the model is my-model from here on · ', '');
+  };
+  expect(await said('reported')).toBe('it can take 128,000 tokens');
+  expect(await said('kept')).toBe('the server does not say how much it can take, so the session goes on with 128,000 tokens');
+  for (const bound of ['flag', 'regimen']) expect(await said(bound)).toBe('this session sends it 128,000 tokens at most');
 });
 
 test('with no model but the one in use, the model is only a name', async () => {
