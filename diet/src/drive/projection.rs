@@ -833,13 +833,11 @@ pub fn riding(
     if let Err(why) = walk.user_message(turn) {
         return Err(format!("turn {turn}'s ask: {why}"));
     }
-    if let Some(why) = walk
-        .steps
-        .get(&turn)
-        .into_iter()
-        .flatten()
-        .find_map(|step| step.unrebuilt.clone())
-    {
+    let joined = walk.joined_the_ask.get(&turn);
+    if let Some(why) = joined.and_then(|(_, why)| why.as_ref()).or_else(|| {
+        let mut steps = walk.steps.get(&turn).into_iter().flatten();
+        steps.find_map(Step::unrebuilt)
+    }) {
         return Err(format!("turn {turn}'s step: {why}"));
     }
     // The request the recording sent after the refill: the turn's next on
@@ -1016,7 +1014,7 @@ fn ridden_steps(messages: &[Message]) -> (Vec<Message>, Vec<Step>) {
                     (call.clone(), shown)
                 })
                 .collect(),
-            after: joined(at + 1),
+            after: (joined(at + 1), None),
             unrebuilt: None,
         })
         .collect();
@@ -1096,8 +1094,8 @@ struct Walk<'a> {
     /// its words and the files attached to it.
     said_meanwhile: BTreeMap<u64, (String, Option<Vec<log::RecordedFile>>)>,
     /// What joined each turn after its ask and before its first step (v53),
-    /// and why an attachment among it could not be read back.
-    joined_the_ask: BTreeMap<u32, (Vec<Message>, Option<String>)>,
+    /// what they said during the steps a refill compacted among it.
+    joined_the_ask: BTreeMap<u32, Joined>,
     /// The turn whose latest message is one that joined it (v53): the notes
     /// after it ride in that message, and not in the ask's.
     joined: Option<u32>,
@@ -1155,11 +1153,15 @@ struct Step {
     calls: Vec<(ToolCall, Option<Message>)>,
     /// What the operator said while it ran, which joined the turn after its
     /// results (v53).
-    after: Vec<Message>,
+    after: Joined,
     /// Why a result's image could not be read back, from the first that
     /// could not: every head that carries the step names it (#557).
     unrebuilt: Option<String>,
 }
+
+/// What the operator said while a turn ran and joined it at one place (v53),
+/// and why an attachment among it could not be read back.
+type Joined = (Vec<Message>, Option<String>);
 
 impl Step {
     /// The messages the session sent after this step: the assistant's call
@@ -1170,8 +1172,14 @@ impl Step {
         said.tool_calls = self.calls.iter().map(|(call, _)| call.clone()).collect();
         let mut messages = vec![said];
         messages.extend(self.calls.iter().filter_map(|(_, shown)| shown.clone()));
-        messages.extend(self.after.iter().cloned());
+        messages.extend(self.after.0.iter().cloned());
         messages
+    }
+
+    /// Why one of [`Step::messages`] could not be rebuilt, when one could
+    /// not.
+    fn unrebuilt(&self) -> Option<&String> {
+        self.unrebuilt.as_ref().or(self.after.1.as_ref())
     }
 
     /// The step as a refill that kept it collapsed carries it
@@ -1975,7 +1983,13 @@ impl<'a> Walk<'a> {
             && let Some(steps) = self.steps.get_mut(&at_turn)
         {
             let compacted = usize::try_from(compacted).unwrap_or(usize::MAX);
-            let out: Vec<Step> = steps.drain(..compacted.min(steps.len())).collect();
+            let mut out: Vec<Step> = steps.drain(..compacted.min(steps.len())).collect();
+            // What the operator said during them rides on behind the ask.
+            let (joined, unrebuilt) = self.joined_the_ask.entry(at_turn).or_default();
+            for (said, why) in out.iter_mut().map(|step| std::mem::take(&mut step.after)) {
+                joined.extend(said);
+                *unrebuilt = unrebuilt.take().or(why);
+            }
             if !self.compaction_persists {
                 self.compacted.entry(at_turn).or_default().extend(out);
             }
@@ -2216,7 +2230,7 @@ impl<'a> Walk<'a> {
                     .get(&turn)
                     .into_iter()
                     .flatten()
-                    .find_map(|step| step.unrebuilt.clone())
+                    .find_map(|step| step.unrebuilt().cloned())
             });
         let asked = asked.unwrap_or_else(|_| Message::new(Role::User, String::new()));
         messages.extend(self.with_notes(asked, notes));
@@ -2239,11 +2253,9 @@ impl<'a> Walk<'a> {
         let mut message = read.unwrap_or_else(|_| Message::new(Role::User, text));
         message.steered = true;
         let last = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut());
-        let (joined, unrebuilt) = if let Some(step) = last {
-            (&mut step.after, &mut step.unrebuilt)
-        } else {
-            let (joined, unrebuilt) = self.joined_the_ask.entry(turn).or_default();
-            (joined, unrebuilt)
+        let (joined, unrebuilt) = match last {
+            Some(step) => &mut step.after,
+            None => self.joined_the_ask.entry(turn).or_default(),
         };
         joined.push(message);
         if unrebuilt.is_none() {
@@ -2256,8 +2268,9 @@ impl<'a> Walk<'a> {
     /// last (v53), or in its ask.
     fn noted(&mut self, turn: u32, text: &str) {
         let joined = if self.joined == Some(turn) {
-            match self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
-                Some(step) => step.after.last_mut(),
+            let last = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut());
+            match last {
+                Some(step) => step.after.0.last_mut(),
                 None => self
                     .joined_the_ask
                     .get_mut(&turn)
@@ -2541,7 +2554,7 @@ impl<'a> Walk<'a> {
                 request: to_request,
                 said,
                 calls: Vec::new(),
-                after: Vec::new(),
+                after: Joined::default(),
                 unrebuilt: None,
             });
             return;
@@ -2584,7 +2597,7 @@ impl<'a> Walk<'a> {
             .chain(self.steps.remove(&turn).unwrap_or_default())
             .collect();
         for step in taken.iter().take(steps) {
-            if let Some(why) = &step.unrebuilt {
+            if let Some(why) = step.unrebuilt() {
                 self.trunk_unrebuilt
                     .get_or_insert_with(|| format!("the trunk carries turn {turn}'s {why}"));
             }

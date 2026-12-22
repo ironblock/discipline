@@ -147,12 +147,14 @@ pub fn flagged(note: &str) -> String {
 /// never reduced.
 #[must_use]
 pub fn rendered(object: &WorkingObject, phase: Option<&str>, budget: Option<Budget>) -> Rendered {
-    rendered_marked(object, phase, budget, &Marks::new())
+    rendered_marked(object, phase, budget, &Marks::new(), &[])
 }
 
 /// [`rendered`], each entry in `marks` carrying its marker after its line
 /// (#150) -- whole, tiered or elided -- or, for a pin, a row or the plan,
-/// after its text. With no mark, [`rendered`]'s bytes.
+/// after its text. A pin that a message of `riding` still tells the model of
+/// is left to it ([`super::pins::section`]). With no mark and nothing riding,
+/// [`rendered`]'s bytes.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn rendered_marked(
@@ -160,6 +162,7 @@ pub fn rendered_marked(
     phase: Option<&str>,
     budget: Option<Budget>,
     marks: &Marks,
+    riding: &[Message],
 ) -> Rendered {
     let head = head(object, phase);
     let mark = |id: &crate::object::EntryId| marks.get(id).map_or("", String::as_str);
@@ -176,7 +179,7 @@ pub fn rendered_marked(
         )
     };
     let over = budget.map_or(OverBudget::Tier, |budget| budget.over);
-    let kept = super::pins::section(object, marks) + &super::rows::section(object, marks);
+    let kept = super::pins::section(object, marks, riding) + &super::rows::section(object, marks);
     // The render with `reduced` shortened or elided, and how many were.
     let compose = |reduced: &std::collections::BTreeSet<&crate::object::EntryId>| {
         let mut out = head.clone();

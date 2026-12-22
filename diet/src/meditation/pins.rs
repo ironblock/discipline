@@ -70,13 +70,19 @@ fn item(id: &EntryId, text: &str) -> String {
 /// with its id, its words as they were written, and the operator's marker
 /// from `marks` after them (#150). Empty when there is none. A row or the
 /// plan that the operator pinned is not among them: [`super::rows::section`]
-/// writes those as they were written, and never reduced.
+/// writes those as they were written, and never reduced. Nor is a pin that
+/// a message of `riding`, what stays in the conversation after the rebuild,
+/// still tells the model of: it would be said twice, for as long as that
+/// message rides. One with a marker is, since the note has none.
 #[must_use]
-pub fn section(object: &WorkingObject, marks: &Marks) -> String {
-    let kept =
-        |entry: &&Entry| super::rows::is_row(object, entry) || super::rows::is_plan(object, entry);
+pub fn section(object: &WorkingObject, marks: &Marks, riding: &[Message]) -> String {
+    let elsewhere = |entry: &&Entry| {
+        super::rows::is_row(object, entry)
+            || super::rows::is_plan(object, entry)
+            || (!marks.contains_key(&entry.id) && says(riding, entry))
+    };
     let mut out = String::new();
-    for pin in live(object).filter(|entry| !kept(entry)) {
+    for pin in live(object).filter(|entry| !elsewhere(entry)) {
         if out.is_empty() {
             let _ = writeln!(out, "\n{HEADER}{SENTENCE}");
         }
@@ -84,6 +90,31 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
         let _ = writeln!(out, "\n{}{mark}", item(&pin.id, &pin.content));
     }
     out
+}
+
+/// Whether `sent`, read back from its newest message, last said that the pin
+/// `entry` holds: in a note, or in the section of a rebuilt context.
+fn says(sent: &[Message], entry: &Entry) -> bool {
+    let (holds, over) = (pinned(&entry.content), unpinned(&entry.content));
+    let shown = item(&entry.id, &entry.content);
+    sent.iter()
+        .rev()
+        .find_map(|message| {
+            message
+                .notes
+                .iter()
+                .rev()
+                .find_map(|note| match note {
+                    note if *note == holds => Some(true),
+                    note if *note == over => Some(false),
+                    _ => None,
+                })
+                .or_else(|| {
+                    (message.content.contains(HEADER) && message.content.contains(&shown))
+                        .then_some(true)
+                })
+        })
+        .unwrap_or(false)
 }
 
 /// What the next message of the operator's tells the model of their pins,
@@ -97,28 +128,7 @@ pub fn section(object: &WorkingObject, marks: &Marks) -> String {
 /// it already.
 #[must_use]
 pub fn notes(object: &WorkingObject, sent: &[Message]) -> Vec<String> {
-    let last_said = |entry: &Entry| {
-        let (holds, over) = (pinned(&entry.content), unpinned(&entry.content));
-        let shown = item(&entry.id, &entry.content);
-        sent.iter()
-            .rev()
-            .find_map(|message| {
-                message
-                    .notes
-                    .iter()
-                    .rev()
-                    .find_map(|note| match note {
-                        note if *note == holds => Some(true),
-                        note if *note == over => Some(false),
-                        _ => None,
-                    })
-                    .or_else(|| {
-                        (message.content.contains(HEADER) && message.content.contains(&shown))
-                            .then_some(true)
-                    })
-            })
-            .unwrap_or(false)
-    };
+    let last_said = |entry: &Entry| says(sent, entry);
     let held: Vec<&Entry> = live(object).collect();
     let mut notes: Vec<String> = Vec::new();
     for over in object.entries().filter(|entry| {
@@ -246,8 +256,30 @@ mod tests {
             "{text}"
         );
         let marks = Marks::from([(entry, EDITED.to_owned())]);
-        let text = rendered_marked(&object, None, None, &marks).text;
+        let text = rendered_marked(&object, None, None, &marks, &[]).text;
         assert!(text.ends_with(&format!("{TEXT}{EDITED}\n")), "{text}");
+    }
+
+    /// A rebuild leaves a pin to the note that still tells the model of it, in
+    /// a message that rides after it. A pin that no riding note tells of is
+    /// carried, and so is one whose note was taken back or carries the
+    /// operator's marker.
+    #[test]
+    fn a_rebuild_leaves_a_pin_to_the_note_that_rides() {
+        let mut object = object();
+        let told = pin(&mut object, 1, "use pnpm");
+        pin(&mut object, 2, "the port is 5182");
+        let rendered = |marks: &Marks, riding: &[Message]| {
+            rendered_marked(&object, None, None, marks, riding).text
+        };
+        let riding = [ask(vec![pinned("use pnpm")])];
+        let text = rendered(&Marks::new(), &riding);
+        assert!(!text.contains("use pnpm"), "{text}");
+        assert!(text.contains("## user-pin-2\nthe port is 5182\n"), "{text}");
+        let marks = Marks::from([(told, EDITED.to_owned())]);
+        assert!(rendered(&marks, &riding).contains(&format!("use pnpm{EDITED}\n")));
+        let taken_back = [&riding[..], &[ask(vec![unpinned("use pnpm")])]].concat();
+        assert!(rendered(&Marks::new(), &taken_back).contains("## user-pin-1\nuse pnpm\n"));
     }
 
     /// No budget reduces a pin, whatever it does to the entries around it:

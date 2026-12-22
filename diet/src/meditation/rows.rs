@@ -999,7 +999,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let text = rendered_marked(&object, None, None, &marks).text;
+        let text = rendered_marked(&object, None, None, &marks, &[]).text;
         assert!(
             text.contains(
                 "1. found = one\n   see = none\n   then = none\n\

@@ -275,7 +275,9 @@
 //! user message after the results of the turn's latest step, which the
 //! turn's next trunk `request` is the first to carry. A `notice` between
 //! the two rides in that message. Messages join in the order they were
-//! taken, and never between a call and its result. A turn that ends before
+//! taken, and never between a call and its result. A refill made under the
+//! turn compacts none: what joined after a step that it compacts rides on
+//! behind the turn's `ask`, in order. A turn that ends before
 //! another request starts the next one with the oldest: an `ask` that names
 //! it as its `steer`, in its words, and a `steered` line for each other one
 //! before that turn's first request. A `steer.returned`

@@ -2873,6 +2873,9 @@ struct State {
     /// What the operator said while a turn ran that no request carries yet,
     /// in the order taken.
     steers: Vec<HeldSteer>,
+    /// What the operator had said in the resumed turn, after its ask, before
+    /// it was carried here ([`Session::resume`]): this log has no line of it.
+    rode: Vec<String>,
     /// How many times the trunk has been refilled: a fork cut before the
     /// latest shares no prefix with the trunk now.
     refills: u64,
@@ -3067,6 +3070,7 @@ impl State {
             trunk_waiting: None,
             queued_fork: None,
             steers: Vec::new(),
+            rode: Vec::new(),
             refills: 0,
             operator_note_due: None,
             proposal_ends_turn: None,
@@ -3509,7 +3513,7 @@ impl State {
     /// lost. A turn that failed on its first request keeps nothing.
     fn keep_ran_steps(&mut self) {
         let ran = std::mem::take(&mut self.ran);
-        if ran.len() > 1 {
+        if steps_in(&ran) > 0 {
             self.trunk.extend(ran);
             self.trunk_tokens = self.step_tokens.take();
         }
@@ -4211,6 +4215,10 @@ impl<S: Streaming + 'static> Session<S> {
         // as a trunk is, so a reader of this log rebuilds the turn's heads
         // from them.
         let steps_json = crate::client::shape::messages_json(&riding[1..]);
+        state.rode = user_texts(&riding[1..])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let steps_sha256 = state
             .recording
             .as_deref()
@@ -4433,13 +4441,31 @@ impl<S: Streaming + 'static> Session<S> {
     /// # Errors
     ///
     /// As [`Session::ask_marked`].
-    #[allow(clippy::too_many_lines)]
     pub fn ask_for(
         &self,
         attached: super::attach::Attached,
         gap: Option<IdleGap>,
         (scoping, task): (bool, Option<String>),
     ) -> Result<Admitted, Rejected> {
+        match self.say(attached, gap, (scoping, task), false)? {
+            Said::Asked(admitted) => Ok(admitted),
+            Said::Held { .. } => unreachable!("an ask is refused where a message is held"),
+        }
+    }
+
+    /// What the operator said: an ask, where the session takes one. While a
+    /// turn or its gap runs, `held` says whether it is held for it
+    /// ([`Session::steer`]) or refused ([`Session::ask_for`]). One lock
+    /// decides it, so that of two messages sent at once with no turn running,
+    /// one is the ask and the other is held for the turn that ask begins.
+    #[allow(clippy::too_many_lines)]
+    fn say(
+        &self,
+        attached: super::attach::Attached,
+        gap: Option<IdleGap>,
+        (scoping, task): (bool, Option<String>),
+        held: bool,
+    ) -> Result<Said, Rejected> {
         // What the operator said while the last turn ran is the next ask, and
         // an ask that comes before it is sent does not go ahead of it: it is
         // sent now, unless something else runs first.
@@ -4481,6 +4507,9 @@ impl<S: Streaming + 'static> Session<S> {
                 return Err(Rejected::Refused(refused));
             }
             Settlement::Awaiting if state.steers.is_empty() => {}
+            Settlement::Awaiting | Settlement::Turn | Settlement::Capture if held => {
+                return self.held(state, attached);
+            }
             Settlement::Awaiting | Settlement::Turn | Settlement::Capture => {
                 let refused = state.refuse(CommandKind::Ask, Refusal::InFlight);
                 self.shared.changed.notify_all();
@@ -4493,12 +4522,13 @@ impl<S: Streaming + 'static> Session<S> {
             }
         }
         state.admit()?;
-        Ok(begin_turn(
+        let begun = (scoping, task, None);
+        Ok(Said::Asked(begin_turn(
             &self.shared,
             state,
             attached,
-            (scoping, task, None),
-        ))
+            begun,
+        )))
     }
 
     /// Say something to the model while a turn runs. It is held, and joins
@@ -4515,19 +4545,16 @@ impl<S: Streaming + 'static> Session<S> {
     /// Refused, and logged: [`Refusal::NoVision`] for an image the engine
     /// cannot see; and, when no turn runs, whatever refuses an ask.
     pub fn steer(&self, attached: super::attach::Attached) -> Result<Said, Rejected> {
-        let mut state = self.shared.lock();
-        // A pre-warm gives way to an ask, and nothing the operator said
-        // before is waiting: no turn runs.
-        let running = match state.settlement {
-            Settlement::Turn => true,
-            Settlement::Capture => state.warming.is_none(),
-            Settlement::Awaiting => !state.steers.is_empty(),
-            Settlement::Ended => false,
-        };
-        if !running {
-            drop(state);
-            return self.ask_attached(attached, None, false).map(Said::Asked);
-        }
+        self.say(attached, None, (false, None), true)
+    }
+
+    /// `attached` held for the running turn's next request, or for the next
+    /// turn.
+    fn held(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        attached: super::attach::Attached,
+    ) -> Result<Said, Rejected> {
         if !attached.message.images.is_empty() && state.blind.is_some() {
             let refused = state.refuse(CommandKind::Steer, Refusal::NoVision);
             drop(state);
@@ -5141,8 +5168,13 @@ impl<S: Streaming + 'static> Session<S> {
             .tangent
             .as_ref()
             .map(|(tangent, ..)| tangent.id().to_owned());
-        let (Ok(voids), Some(new)) = (crate::object::EntryId::new(id), edited_id(&state, id))
-        else {
+        // By the entry's own id, where `id` is another that a note restating
+        // it was given: the log names what is edited, and a pin by its own.
+        let voids = crate::object::EntryId::new(id)
+            .ok()
+            .zip(state.interview.as_ref())
+            .and_then(|(id, interview)| Some(interview.object.entry(&id)?.id.clone()));
+        let (Some(voids), Some(new)) = (voids, edited_id(&state, id)) else {
             unreachable!("an id the object holds, and one this session coins");
         };
         let patch = Patch::Supersede {
@@ -6270,46 +6302,37 @@ impl<S: Streaming + 'static> Session<S> {
     pub fn refill_preview(&self) -> Option<Value> {
         let state = self.shared.lock();
         let interview = state.interview.as_ref()?;
-        let rendered = marked_render(&state, interview, interview.meditations.render_budget);
         // The operator's asks it would carry after the render (N3): those the
-        // regimen's tail would not keep, nor a running turn.
+        // regimen's tail would not keep, nor a running turn. All they said in
+        // a running turn rides after a refill made under it, and tells the
+        // model of the pins it told it of.
         let turns = state
             .trunk
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
         let kept = crate::meditation::render::tail(turns, interview.meditations.tail_tokens);
-        let mut on_trunk: Vec<&str> = kept
-            .iter()
-            .filter(|message| message.role == Role::User)
-            .map(|message| message.content.as_str())
-            .collect();
-        // A running turn's ask rides after a refill made under it, and so
-        // does what the operator said during the steps it keeps.
+        let mut after = kept.to_vec();
+        let said = said_by_the_operator(&state.log, &state.rode);
         if state.settlement == Settlement::Turn {
-            let own = &state.ran;
-            let budgets = riding_budgets(&self.shared.template, interview);
-            let split = split_turn(own, budgets);
-            on_trunk.extend(
-                own[..split.ask]
+            let running = said.iter().filter(|(turn, _)| *turn == state.turns);
+            after.extend(running.map(|(_, text)| Message::new(Role::User, *text)));
+            if let Some(last) = after.last_mut() {
+                last.notes = state
+                    .log
                     .iter()
-                    .chain(&own[split.collapse_from..])
-                    .filter(|message| message.role == Role::User)
-                    .map(|message| message.content.as_str()),
-            );
-            // Before its first step it holds only what began it.
-            if own.is_empty() {
-                on_trunk.extend(state.log.iter().filter_map(|logged| match &logged.event {
-                    Event::Asked { turn, text, .. } | Event::Steered { turn, text, .. }
-                        if *turn == state.turns =>
-                    {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                }));
+                    .filter_map(|logged| match &logged.event {
+                        Event::Notified { turn, text } if *turn == state.turns => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
             }
         }
+        let budget = interview.meditations.render_budget;
+        let rendered = marked_render(&state, interview, budget, &after);
         let asks = (!carries_native(&state))
-            .then(|| compacted_asks(&state.log, &on_trunk))
+            .then(|| compacted_asks(said, &user_texts(&after)))
             .flatten();
         // The tool outputs it would carry of the turns the tail drops, and
         // the background commands still running, as the refill reads them:
@@ -10306,21 +10329,6 @@ fn refilled(
     let Some(interview) = state.interview.as_ref() else {
         unreachable!("a meditation is refused or not due when the session keeps no working memory");
     };
-    // The render, under the regimen's budget when it declares one (#565).
-    let budget = interview.meditations.render_budget;
-    let mut rendered = marked_render(state, interview, budget);
-    let mut render_budget = budget.map(|budget| log::RenderBudget {
-        tokens: budget.tokens,
-        over: match budget.over {
-            crate::meditation::render::OverBudget::Tier => "tier",
-            crate::meditation::render::OverBudget::Elide => "elide",
-        }
-        .to_owned(),
-        rendered: rendered.tokens,
-        reduced: rendered.reduced,
-        fits: Some(rendered.fits),
-        window_line: None,
-    });
     // Under a native summary (#936) working memory is not carried.
     let carried_entries = if native.is_some() {
         0
@@ -10350,6 +10358,22 @@ fn refilled(
     // rides on and names their calls, then the results.
     let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
+    let after = [&kept, riding].concat();
+    // The render, under the regimen's budget when it declares one (#565).
+    let budget = interview.meditations.render_budget;
+    let mut rendered = marked_render(state, interview, budget, &after);
+    let mut render_budget = budget.map(|budget| log::RenderBudget {
+        tokens: budget.tokens,
+        over: match budget.over {
+            crate::meditation::render::OverBudget::Tier => "tier",
+            crate::meditation::render::OverBudget::Elide => "elide",
+        }
+        .to_owned(),
+        rendered: rendered.tokens,
+        reduced: rendered.reduced,
+        fits: Some(rendered.fits),
+        window_line: None,
+    });
     let carried_tokens = kept
         .iter()
         .map(crate::meditation::render::estimated_tokens)
@@ -10384,13 +10408,10 @@ fn refilled(
     let asks = native
         .is_none()
         .then(|| {
-            let on_trunk: Vec<&str> = kept
-                .iter()
-                .chain(riding)
-                .filter(|message| message.role == Role::User)
-                .map(|message| message.content.as_str())
-                .collect();
-            compacted_asks(&state.log, &on_trunk)
+            compacted_asks(
+                said_by_the_operator(&state.log, &state.rode),
+                &user_texts(&after),
+            )
         })
         .flatten();
     let (head, phase_document) = state.phase_head(&template.messages);
@@ -10426,7 +10447,7 @@ fn refilled(
                 over: crate::meditation::render::OverBudget::Elide,
             };
             let interview = state.interview.as_ref().expect("held above");
-            rendered = marked_render(state, interview, Some(fitted));
+            rendered = marked_render(state, interview, Some(fitted), &after);
             render_budget = Some(log::RenderBudget {
                 tokens: room,
                 over: "elide".to_owned(),
@@ -10440,17 +10461,16 @@ fn refilled(
     // A native summary (#936) is carried in the render's place, Pi's path
     // lists appended (#1012); nothing after it but the operator's pins, no
     // acknowledgement (#1009) and no restored files or images (#1012).
-    let render = native.map_or(rendered.text, |summary| {
-        let marks = operator_marks(&state.operator_pending);
-        match state
-            .interview
-            .as_ref()
-            .map(|interview| crate::meditation::pins::section(&interview.object, &marks))
-        {
-            Some(pins) if !pins.is_empty() => format!("{}\n{pins}", summary.text),
-            _ => summary.text.clone(),
-        }
-    });
+    let render =
+        native.map_or(rendered.text, |summary| {
+            let marks = operator_marks(&state.operator_pending);
+            match state.interview.as_ref().map(|interview| {
+                crate::meditation::pins::section(&interview.object, &marks, &after)
+            }) {
+                Some(pins) if !pins.is_empty() => format!("{}\n{pins}", summary.text),
+                _ => summary.text.clone(),
+            }
+        });
     // The files the model changed (N5), then the working directory, said
     // again: the first ask's note is gone with the trunk this replaces. In
     // the render, so the meditation's line logs them and a log rebuilds them.
@@ -10634,33 +10654,59 @@ fn refill_sent(render: &str, outputs: Option<&(String, u64)>, asks: Option<&str>
     sent
 }
 
-/// The section of the operator's asks a refill compacts away (N3), verbatim
-/// and in the order asked, from `log`'s `ask` lines, and from its `steered`
-/// lines what they said while a turn ran; `None` when there is none. The
-/// asks still on the trunk after it are counted by the asks themselves,
-/// never by role: an ask whose own text is among the user messages
-/// `on_trunk` rides there, and every other is carried -- so a user-role
-/// message that is no ask cannot push a real ask out.
-fn compacted_asks(log: &[Logged], on_trunk: &[&str]) -> Option<String> {
-    let mut asks: Vec<(u32, &str)> = log
+/// The text of each user message in `messages`.
+fn user_texts(messages: &[Message]) -> Vec<&str> {
+    messages
         .iter()
-        .filter_map(|logged| match &logged.event {
-            Event::Asked { turn, text, .. } | Event::Steered { turn, text, .. } => {
-                Some((*turn, text.as_str()))
+        .filter(|message| message.role == Role::User)
+        .map(|message| message.content.as_str())
+        .collect()
+}
+
+/// Everything the operator said, each with its turn, in the order they said
+/// it: `log`'s asks, and what they said while a turn ran. A resumed turn's
+/// ask is followed by `rode`, what they said in that turn before it was
+/// carried, which `log` holds no line of ([`Session::resume`]).
+fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, &'a str)> {
+    let mut said = Vec::new();
+    for logged in log {
+        match &logged.event {
+            Event::Asked {
+                turn,
+                text,
+                resumed,
+                ..
+            } => {
+                said.push((*turn, text.as_str()));
+                if resumed.is_some() {
+                    said.extend(rode.iter().map(|text| (*turn, text.as_str())));
+                }
             }
-            _ => None,
-        })
-        .collect();
-    // Each message on the trunk accounts for one ask, the newest of its
-    // words: two asks of the same words, the newer kept, leave the older
-    // carried. A split turn's ask rides where what the operator said during
-    // its dropped steps does not, so one that is carried stops nothing.
-    let mut on_trunk = on_trunk.to_vec();
-    for at in (0..asks.len()).rev() {
-        if let Some(held) = on_trunk.iter().rposition(|held| *held == asks[at].1) {
-            on_trunk.remove(held);
-            asks.remove(at);
+            Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
+            _ => {}
         }
+    }
+    said
+}
+
+/// The section of the operator's asks a refill compacts away (N3), verbatim
+/// and in the order asked, from everything they `said`
+/// ([`said_by_the_operator`]); `None` when there is none. The asks still on
+/// the trunk after it are counted by the asks themselves, never by role: the
+/// newest asks whose own text is among the user messages `on_trunk` ride
+/// there, and every ask before the first one that is not is carried -- so a
+/// user-role message that is no ask cannot push a real ask out.
+fn compacted_asks(said: Vec<(u32, &str)>, on_trunk: &[&str]) -> Option<String> {
+    let mut asks = said;
+    // Each message on the trunk accounts for one ask: two asks of the same
+    // words, the newer kept, leave the older carried.
+    let mut on_trunk = on_trunk.to_vec();
+    while let Some(at) = asks
+        .last()
+        .and_then(|(_, text)| on_trunk.iter().rposition(|held| held == text))
+    {
+        on_trunk.remove(at);
+        asks.pop();
     }
     crate::meditation::asks::section(&asks)
 }
@@ -12078,12 +12124,14 @@ fn marked_render(
     state: &State,
     interview: &Interview,
     budget: Option<crate::meditation::render::Budget>,
+    riding: &[Message],
 ) -> crate::meditation::render::Rendered {
     crate::meditation::render::rendered_marked(
         &interview.object,
         state.phase.as_deref(),
         budget,
         &operator_marks(&state.operator_pending),
+        riding,
     )
 }
 
@@ -13760,6 +13808,7 @@ fn meditation_due(
 /// [`split_turn`] keeps, riding after the render, the oldest of them
 /// collapsed; the steps before them compacted. A result a collapsed step
 /// loses is archived, and its output carried, as a compacted step's is.
+/// Nothing that the operator said in the turn is compacted.
 fn refill_mid_turn(
     template: &RequestShape,
     state: &mut State,
@@ -13776,7 +13825,14 @@ fn refill_mid_turn(
     let mut own = shape.messages.split_off(state.trunk.len());
     let whole = own.split_off(split.keep_from);
     let collapsing = own.split_off(split.collapse_from);
-    let dropped = own.split_off(split.ask);
+    // What the operator said during a step it compacts rides on behind the
+    // ask, where the step was. Carried in the refill instead, a correction
+    // would read as older than the ask that it corrects.
+    let (said, dropped): (Vec<Message>, Vec<Message>) = own
+        .split_off(split.ask)
+        .into_iter()
+        .partition(|message| message.steered);
+    own.extend(said);
     let turn_steps = log::TurnSteps {
         kept: split.steps - steps_in(&dropped),
         compacted: steps_in(&dropped),
@@ -32158,7 +32214,7 @@ pub(in crate::drive) mod tests {
         assert_eq!(patch.kept_from.as_deref(), Some("answer"));
         let state = session.shared.lock();
         let interview = state.interview.as_ref().expect("memory");
-        let rendered = marked_render(&state, interview, None).text;
+        let rendered = marked_render(&state, interview, None, &[]).text;
         assert!(
             rendered.contains(&format!(
                 "{entry}\tuser kept, from your answer [schema]\ttwo tables, users and orders\n"
@@ -32190,7 +32246,7 @@ pub(in crate::drive) mod tests {
             .expect("kept");
         let state = session.shared.lock();
         let interview = state.interview.as_ref().expect("memory");
-        let rendered = marked_render(&state, interview, None).text;
+        let rendered = marked_render(&state, interview, None, &[]).text;
         assert!(
             rendered.contains(&format!(
                 "{entry}\tuser said\tkeep the schema to two tables\n"
@@ -32336,7 +32392,7 @@ pub(in crate::drive) mod tests {
         // endorsement is the authority that counts.
         let state = session.shared.lock();
         let interview = state.interview.as_ref().expect("memory");
-        let rendered = marked_render(&state, interview, None).text;
+        let rendered = marked_render(&state, interview, None, &[]).text;
         assert!(
             rendered.contains("r3/call-1/note\tuser kept, from your answer [schema]\ttwo tables\n"),
             "{rendered}"
@@ -32382,7 +32438,7 @@ pub(in crate::drive) mod tests {
         )));
         let state = session.shared.lock();
         let interview = state.interview.as_ref().expect("memory");
-        let rendered = marked_render(&state, interview, None).text;
+        let rendered = marked_render(&state, interview, None, &[]).text;
         assert!(
             rendered.contains(&format!(
                 "{entry}\tuser kept, from tool output\tport 5182 is free\n"
@@ -33403,7 +33459,7 @@ pub(in crate::drive) mod tests {
         assert!(notes_sent(&session, 2).contains(&told));
         let state = session.shared.lock();
         let interview = state.interview.as_ref().expect("memory");
-        let rendered = marked_render(&state, interview, None).text;
+        let rendered = marked_render(&state, interview, None, &[]).text;
         drop(state);
         assert!(
             rendered.contains(&format!("## {note}\n{SAID}\n")),
@@ -33970,14 +34026,29 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A rebuild of the context keeps every word the operator said while the
-    /// turn ran. What they said during a step it drops is in the refill's
-    /// section of their messages, in order, under the turn. What they said
-    /// during the step it keeps joins the turn after the refill, and is not
-    /// repeated there. A session carried from that refill sends the request
-    /// the first one sent after it.
+    /// The section of the operator's messages that the last refill in `log`
+    /// carries.
+    fn asks_carried(log: &[Logged]) -> Option<String> {
+        log.iter().rev().find_map(|logged| match &logged.event {
+            Event::Meditated { asks, .. } => Some(asks.clone().unwrap_or_default()),
+            _ => None,
+        })
+    }
+
+    /// A rebuild inside a turn keeps what the operator said in it, and its
+    /// place. What they said during a step it compacts rides on behind the
+    /// turn's ask, so a correction stays newer than what it corrects. What
+    /// they said during the step before the rebuild joins the turn after it.
+    /// The refill repeats neither. A session carried from that refill sends
+    /// the request that the first one sent after it. Once the turn is over,
+    /// the next rebuild carries all of it, in order, in both sessions.
     #[test]
     fn a_rebuild_keeps_what_was_said_while_the_turn_ran() {
+        const SAID: [(&str, bool); 3] = [
+            ("Install the packages with npm.", true),
+            ("No. Use pnpm, never npm.", false),
+            ("And be brief.", false),
+        ];
         let (first, second) = (scratch("steer-refill-a"), scratch("steer-refill-b"));
         let mut acts = one_long_turn(18);
         // Two steps into the turn, and at the step the refill comes after.
@@ -33986,34 +34057,36 @@ pub(in crate::drive) mod tests {
         let served = crate::meditation::policy::Served::default;
         // The step whose boundary refills first, read off an undisturbed run.
         let plain = windowed(one_long_turn(18), 100_000, served());
-        plain.ask("build it", None).expect("accepted");
+        plain.ask(SAID[0].0, None).expect("accepted");
         let log = wait_until(&plain, "the long turn", settled);
         let at = sent_before(&log, mid_turn_refills(&log)[0]) - 1;
         acts[at].insert(0, Step::Hold(late.clone()));
         let session = windowed(acts, 100_000, served());
         session.keep_recording_in(first.clone());
-        session.ask("build it", None).expect("accepted");
+        session.ask(SAID[0].0, None).expect("accepted");
         assert!(early.wait_for_a_waiter(Duration::from_secs(10)), "step two");
-        let _ = held(&session, "use pnpm");
+        let _ = held(&session, SAID[1].0);
         early.open();
         assert!(late.wait_for_a_waiter(Duration::from_secs(10)), "step {at}");
-        let kept = held(&session, "and be brief");
+        let Some(Value::Object(preview)) = session.refill_preview() else {
+            panic!("a preview");
+        };
+        assert!(
+            !preview.contains_key("asks"),
+            "what is said in a running turn rides: {preview:?}"
+        );
+        let kept = held(&session, SAID[2].0);
         late.open();
         let log = wait_until(&session, "the turn", settled);
         let refill = mid_turn_refills(&log)[0];
-        let next = session.shared.transport.sent()[sent_before(&log, refill)].clone();
-        let said = said_in(&next.messages);
-        assert_eq!(
-            said[said.len() - 2..],
-            [("build it", true), ("and be brief", false)],
-            "{said:?}"
-        );
-        let Event::Meditated { asks, .. } = &log[refill].event else {
-            unreachable!("a refill");
-        };
-        let asks = asks.as_deref().expect("a section of the user's messages");
-        assert!(asks.ends_with("\n## turn 1\nuse pnpm\n"), "{asks}");
-        assert!(!asks.contains("build it") && !asks.contains("and be brief"));
+        let sent = session.shared.transport.sent();
+        let next = sent[sent_before(&log, refill)].clone();
+        // On the request after the refill, and on the turn's last one.
+        for request in [&next, sent.last().expect("a request")] {
+            let said = said_in(&request.messages);
+            assert_eq!(said[1..], SAID, "{said:?}");
+            assert!(!said[0].0.contains("pnpm"), "not in the refill too");
+        }
         let joins = seq_of(
             &log,
             |event| matches!(event, Event::Steered { steer, .. } if *steer == kept),
@@ -34028,26 +34101,157 @@ pub(in crate::drive) mod tests {
         let carry =
             crate::drive::carry::read_at(&first.join("session.log"), &[], Some(log[refill].seq))
                 .expect("it carries");
-        let carried = windowed(
-            vec![deltas(&["Done."]), deltas(&["Yes."])],
-            100_000,
-            served(),
-        )
-        .with_carry(carry)
-        .expect("it carries");
+        let carried = windowed(one_long_turn(18), 100_000, served())
+            .with_carry(carry)
+            .expect("it carries");
         carried.keep_recording_in(second.clone());
         carried.resume().expect("the cut turn resumes");
-        wait_until(&carried, "the resumed turn", settled);
+        let log = wait_until(&carried, "the resumed turn", settled);
+        assert!(!mid_turn_refills(&log).is_empty(), "it refills again");
+        let sent = carried.shared.transport.sent();
         assert_eq!(
-            carried.shared.transport.sent()[0].messages,
-            next.messages,
+            sent[0].messages, next.messages,
             "the request the first session sent after its refill"
         );
-        carried.ask("is it?", None).expect("accepted");
-        let log = wait_until(&carried, "turn two", |log| turns_settled(log) == 2);
-        assert_eq!(unrebuilt_heads(&log, &second), Vec::<u64>::new());
-        reads_whole(&carried);
+        let said = said_in(&sent.last().expect("a request").messages);
+        assert_eq!(said[1..], SAID, "what rode in rides on: {said:?}");
+
+        // The turn over, the next rebuild carries what was said in it.
+        for (session, recording) in [(&session, &first), (&carried, &second)] {
+            session.declare_meditation(None).expect("declared");
+            let log = wait_until(session, "the refill", |log| {
+                log.last()
+                    .is_some_and(|logged| matches!(logged.event, Event::Meditated { .. }))
+            });
+            let asks = asks_carried(&log).expect("a refill");
+            let turn = SAID.map(|(text, _)| format!("\n## turn 1\n{text}\n"));
+            assert!(asks.ends_with(&turn.concat()), "{asks}");
+            assert_eq!(unrebuilt_heads(&log, recording), Vec::<u64>::new());
+            reads_whole(session);
+        }
         tidy(&[&first, &second]);
+    }
+
+    /// A pin that a turn's own ask told the model of is said once after a
+    /// rebuild inside that turn, in the note that still rides, and not in the
+    /// refill too. The turn over, the next rebuild carries it.
+    #[test]
+    fn a_rebuild_inside_a_turn_does_not_repeat_the_pin_its_ask_told_of() {
+        const FACT: &str = "the port is 5182";
+        let session = windowed(
+            one_long_turn(18),
+            100_000,
+            crate::meditation::policy::Served::default(),
+        );
+        session.pin(FACT).expect("pinned");
+        session.ask("build it", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let refills = mid_turn_refills(&log);
+        assert!(refills.len() > 1, "more than one refill in the turn");
+        let sent = session.shared.transport.sent();
+        for refill in refills {
+            let next = &sent[sent_before(&log, refill)];
+            let times: usize = next
+                .messages
+                .iter()
+                .flat_map(|message| message.notes.iter().chain([&message.content]))
+                .map(|text| text.matches(FACT).count())
+                .sum();
+            assert_eq!(times, 1);
+        }
+        session.declare_meditation(None).expect("declared");
+        let log = wait_until(&session, "the refill", |log| {
+            log.last()
+                .is_some_and(|logged| matches!(logged.event, Event::Meditated { .. }))
+        });
+        let refill = session.trunk().pop().expect("the refill").content;
+        assert_eq!(refill.matches(FACT).count(), 1, "{refill}");
+        reads_whole(&session);
+        heads_rebuild(&log);
+    }
+
+    /// A turn that held messages began, whose first request overflowed, was
+    /// sent again on a rebuilt context, and failed or was stopped before a
+    /// word: it took no step, so nothing of it is kept, as the log rebuilds
+    /// it.
+    #[test]
+    fn a_turn_two_messages_began_that_fails_on_its_retry_keeps_neither() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        for cancelled in [false, true] {
+            let (gate, retry) = (Gate::new(), Gate::new());
+            let mut acts = two_turns_measuring(1_000);
+            acts.truncate(2);
+            acts[1].insert(0, Step::Hold(gate.clone()));
+            acts.push(vec![Step::Reject(400, TYPED.to_owned())]);
+            acts.push(if cancelled {
+                vec![Step::Hold(retry.clone()), Step::Delta("x".to_owned())]
+            } else {
+                vec![Step::Reject(503, "busy".to_owned())]
+            });
+            acts.push(deltas(&["after"]));
+            let session = windowed(
+                acts,
+                1_000_000,
+                crate::meditation::policy::Served::default(),
+            );
+            session
+                .ask("how are blank lines treated?", None)
+                .expect("accepted");
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "turn one");
+            let _ = held(&session, "first");
+            let _ = held(&session, "second");
+            gate.open();
+            if cancelled {
+                assert!(retry.wait_for_a_waiter(Duration::from_secs(10)), "again");
+                session.cancel(2, None).expect("stop asked");
+            }
+            wait_until(&session, "turn two", |log| {
+                turns_settled(log) == 2 && settled(log)
+            });
+            session.ask("third", None).expect("accepted");
+            let log = wait_until(&session, "turn three", |log| turns_settled(log) == 3);
+            let sent = session.shared.transport.sent();
+            let said = said_in(&sent.last().expect("a request").messages);
+            assert_eq!(said[1..], [("third", true)], "{said:?}");
+            reads_whole(&session);
+            heads_rebuild(&log);
+        }
+    }
+
+    /// Two messages sent at once with no turn running: one is the ask, and
+    /// the other is held for the turn it begins, or is the ask after it.
+    /// Neither is refused.
+    #[test]
+    fn of_two_said_at_once_with_no_turn_running_neither_is_refused() {
+        for _ in 0..100 {
+            let session = Arc::new(Session::open(
+                Canned::new(vec![deltas(&["one"]); 2]),
+                template(),
+            ));
+            let together = Arc::new(std::sync::Barrier::new(2));
+            let threads: Vec<_> = ["a", "b"]
+                .into_iter()
+                .map(|text| {
+                    let (session, together) = (Arc::clone(&session), Arc::clone(&together));
+                    std::thread::spawn(move || {
+                        together.wait();
+                        session.steer(crate::drive::attach::Attached::plain(text))
+                    })
+                })
+                .collect();
+            for thread in threads {
+                let said = thread.join().expect("no panic");
+                assert!(said.is_ok(), "{said:?}");
+            }
+            wait_until(&session, "both turns", |log| {
+                settled(log) && turns_settled(log) == 2
+            });
+            let trunk = session.trunk();
+            let mut said = user_texts(&trunk);
+            said.sort_unstable();
+            assert_eq!(said, ["a", "b"]);
+            reads_whole(&session);
+        }
     }
 
     /// A turn cancelled while the model writes its first answer keeps every
@@ -37076,7 +37280,9 @@ pub(in crate::drive) mod tests {
             asked(2, "continue"),
             asked(3, "continue"),
         ];
-        let carried = |on_trunk: &[&str]| compacted_asks(&log, on_trunk).unwrap_or_default();
+        let carried = |on_trunk: &[&str]| {
+            compacted_asks(said_by_the_operator(&log, &[]), on_trunk).unwrap_or_default()
+        };
         // The tail keeps turn three's ask and a notice: turn two is carried.
         let section = carried(&["continue", "a background job ended"]);
         assert!(section.contains("## turn 1\nbuild it\n"), "{section}");
@@ -37085,30 +37291,40 @@ pub(in crate::drive) mod tests {
         // A notice alone keeps no ask: all three are carried.
         assert!(carried(&["a background job ended"]).contains("## turn 3"));
         // Every ask on the trunk: none is.
-        assert_eq!(
-            compacted_asks(&log, &["build it", "continue", "continue"]),
-            None
-        );
-        // Under a running turn its ask rides, and so does what the operator
-        // said during the step it keeps; what they said during a step it
-        // drops is carried, and keeps no ask off the trunk.
-        let said = |seq: u64, text: &str| Logged {
-            seq,
+        assert_eq!(carried(&["build it", "continue", "continue"]), "");
+        // What they said while turn three ran is said after its ask, and
+        // rides with it. In a resumed turn, so is what rode in with the ask,
+        // which the log has no line of.
+        let mut log = log.to_vec();
+        if let Event::Asked { resumed, .. } = &mut log[2].event {
+            *resumed = Some(log::Resumed {
+                meditation_seq: 9,
+                turn_steps_kept: 1,
+                steps_sha256: "a".repeat(64),
+            });
+        }
+        log.push(Logged {
+            seq: 4,
             t: 0,
             event: Event::Steered {
                 turn: 3,
-                steer: seq,
-                text: text.to_owned(),
+                steer: 4,
+                text: "and be brief".to_owned(),
             },
+        });
+        let rode = ["use pnpm".to_owned()];
+        let carried = |on_trunk: &[&str]| {
+            compacted_asks(said_by_the_operator(&log, &rode), on_trunk).unwrap_or_default()
         };
-        let mut split = log.to_vec();
-        split.extend([said(4, "use pnpm"), said(5, "continue")]);
-        let section = compacted_asks(&split, &["continue", "continue"]).expect("a section");
         assert!(
-            section
-                .ends_with("\n## turn 1\nbuild it\n\n## turn 2\ncontinue\n\n## turn 3\nuse pnpm\n"),
-            "{section}"
+            carried(&[]).ends_with(
+                "\n## turn 3\ncontinue\n\n## turn 3\nuse pnpm\n\n## turn 3\nand be brief\n"
+            ),
+            "{}",
+            carried(&[])
         );
+        let section = carried(&["continue", "use pnpm", "and be brief"]);
+        assert!(section.ends_with("\n## turn 2\ncontinue\n"), "{section}");
     }
 
     /// #813 with #814: a window meditation under a running turn, over a
