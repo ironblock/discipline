@@ -160,11 +160,19 @@ impl Emptied {
     }
 }
 
+/// How soon a comment follows the last line of a stream. WebKit's network
+/// stack, which the desktop app reads through, may hold a write back when it
+/// comes within a millisecond of the one before it, until more comes. A turn's
+/// last lines come that close together, so the page got them a heartbeat late
+/// and showed the turn as running until then.
+const AFTER_A_LINE: Duration = Duration::from_millis(50);
+
 /// How a server behaves at its edges.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// How long a stream may be silent before a comment line is sent. The
-    /// write is also how a reader that left is noticed.
+    /// write is also how a reader that left is noticed. After a line, the
+    /// first one comes sooner ([`AFTER_A_LINE`]).
     pub heartbeat: Duration,
     /// How long a request may take to arrive, head and body together: one
     /// deadline for the whole request, not a bound on each read, so a client
@@ -614,6 +622,7 @@ impl<S: Streaming + 'static> Serving<S> {
         // The prompt this stream last showed: a waiting prompt is shown once
         // per stream, after the lines before it.
         let mut shown: Option<Prompt> = None;
+        let mut patience = self.config.heartbeat;
         while !self.stopping.load(Ordering::SeqCst) {
             // Once ended, nothing more is logged (#291): a stream past the
             // last line, `ended`, is done, and closes -- at once, not after
@@ -624,9 +633,7 @@ impl<S: Streaming + 'static> Serving<S> {
             {
                 return;
             }
-            let (batch, prompt, decided) =
-                self.session
-                    .wait_for(next, self.config.heartbeat, shown.as_ref());
+            let (batch, prompt, decided) = self.session.wait_for(next, patience, shown.as_ref());
             let fresh = prompt.is_some() && prompt != shown;
             // The prompt this stream showed is over: `answered` when the
             // operator decided it (#389 5982826097 point 3), before the
@@ -643,6 +650,9 @@ impl<S: Streaming + 'static> Serving<S> {
             }
             if batch.is_empty() && !fresh && answered.is_none() {
                 out.push_str(":\n\n");
+                patience = self.config.heartbeat;
+            } else {
+                patience = AFTER_A_LINE.min(self.config.heartbeat);
             }
             for logged in &batch {
                 next = logged.seq + 1;
@@ -3571,6 +3581,26 @@ mod tests {
         eventually("the stream's thread to let the reader go", || {
             server.connections() == 0
         });
+    }
+
+    #[test]
+    fn a_comment_follows_the_last_line_at_once_and_then_only_heartbeats_do() {
+        // What a client's network stack holds back comes out with it.
+        let config = Config {
+            heartbeat: Duration::from_secs(30),
+            ..quick()
+        };
+        let (_session, server) = serve(Canned::new([]), config);
+        let mut reader = Client::send(&server, &events_request(&server, "", ""));
+        assert!(
+            reader.read_until(Duration::from_secs(5), |read| {
+                read.contains("Started") && read.ends_with("\n\n:\n\n")
+            }),
+            "{}",
+            reader.read
+        );
+        reader.read_until(Duration::from_millis(500), |_| false);
+        assert_eq!(reader.read.matches("\n:\n").count(), 1, "{}", reader.read);
     }
 
     #[test]
