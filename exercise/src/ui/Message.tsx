@@ -253,6 +253,11 @@ function AssistantBody({
           <span className="ex-caret" aria-hidden="true" />
         </p>
       ) : null}
+      {node.heldBack ? (
+        <p className="ex-heldback" role="status">
+          {`The model server limits how fast it is asked (HTTP ${node.heldBack.status}). This request waits ${took(node.heldBack.waitMs)} and is sent again: retry ${node.heldBack.attempt}.`}
+        </p>
+      ) : null}
       {node.text !== '' ? <Prose text={node.text} kind="answer" caret={streamingInto === 'answer'} /> : null}
       {node.failure ? (
         // What failed is the footer's to name; here, what the server said.

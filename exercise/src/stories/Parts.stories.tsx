@@ -336,6 +336,22 @@ export const AssistantPrefill: Story = {
   },
 };
 
+/** The server limits how fast it is asked: the request waits and is sent again, and the block says so (#555). */
+export const AssistantHeldBack: Story = {
+  name: 'Message · assistant, held back by a rate limit',
+  render: () => {
+    const unread = variantAt({ beat: 2, t: 5_000 }, (e) => (e['kind'] === 'progress' ? [] : e));
+    const node = unread.eras.flatMap((era) => era.nodes).find((n) => n.id === unread.idOf('q/3') && n.kind === 'assistant');
+    if (node?.kind !== 'assistant') throw new Error('no assistant q/3 in prefill');
+    return <AssistantMessage node={{ ...node, heldBack: { status: 429, waitMs: 8_000, attempt: 2 } }} />;
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-heldback[role="status"]')?.textContent).toBe(
+      'The model server limits how fast it is asked (HTTP 429). This request waits 8.0 s and is sent again: retry 2.',
+    );
+  },
+};
+
 /**
  * A 16k-token prompt, half read: the header says how many of how many new,
  * over how much warm, how fast and how long is left, and the top edge fills
