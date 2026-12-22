@@ -6197,6 +6197,14 @@ impl<S: Streaming + 'static> Session<S> {
         object(status)
     }
 
+    /// The files of the session's project
+    /// ([`super::standard::project_files`]), or why they could not be
+    /// listed; `None` when the session has no project folder.
+    pub fn project_files(&self, stop: &dyn Fn() -> bool) -> Option<Result<Vec<String>, String>> {
+        let tools = self.shared.tools.as_ref()?;
+        Some(super::standard::project_files(tools, stop))
+    }
+
     /// Working memory as the session holds it, as `GET /memory` answers it
     /// (#756): `entries`, each as the object's dump writes it (`id`,
     /// `content`, `state`, `provenances`, and its links), the live ones

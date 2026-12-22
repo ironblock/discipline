@@ -112,6 +112,7 @@ pub mod operator_script;
 pub mod output;
 pub mod own_server;
 pub mod pair;
+pub mod paths;
 pub mod probe;
 pub mod profile;
 pub mod projection;

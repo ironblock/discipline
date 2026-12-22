@@ -1188,6 +1188,73 @@ fn newest_first(found: &mut [(PathBuf, Option<std::time::SystemTime>)]) {
     });
 }
 
+/// How a command that lists files begins: ripgrep's, or the system `find`'s
+/// under `root`. Hidden files are listed (#734): Pi and `OpenCode` 2 differ,
+/// so Qwen Code's `dot: true`. `.git` is left out, as `OpenCode` 2 leaves it.
+fn files_command(rg: Option<&Path>, root: &str) -> Vec<String> {
+    match rg {
+        Some(rg) => vec![
+            rg.to_string_lossy().into_owned(),
+            "--files".to_owned(),
+            "--hidden".to_owned(),
+            "--glob".to_owned(),
+            "!**/.git/**".to_owned(),
+        ],
+        None => [
+            "/usr/bin/find",
+            root,
+            "-type",
+            "f",
+            "-not",
+            "-path",
+            "*/.git/*",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    }
+}
+
+/// The files of the session's project, each by its path from the project's
+/// folder, as [`GLOB`] finds them: with ripgrep, all but those the project's
+/// own ignore rules name. A `stop` ends the reading, and what it had listed
+/// by then is the answer, so a folder of any size has one.
+///
+/// # Errors
+///
+/// Why the files could not be listed.
+pub fn project_files(tools: &Tools, stop: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+    listed(tools, ripgrep(), stop)
+}
+
+fn listed(
+    tools: &Tools,
+    rg: Option<&Path>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<String>, String> {
+    let mut command = files_command(rg, ".");
+    if rg.is_some() {
+        command.extend(["--", "."].map(str::to_owned));
+    }
+    let ran = tools
+        .confinement
+        .run_with_input(&tools.policy, &tools.worktree, &command, None, stop)
+        .map_err(|why| why.to_string())?;
+    let mut text = whole_text(&ran)?;
+    if ran.cancelled {
+        // The last line may be half a path.
+        text.truncate(text.rfind('\n').map_or(0, |end| end + 1));
+    }
+    // A folder it may not read ends it with a failure, beside every file it
+    // did list (#734).
+    if text.is_empty() && !ran.cancelled && ran.exit.is_none_or(|code| code > 1) {
+        return Err(said(&ran));
+    }
+    Ok(text
+        .lines()
+        .map(|line| line.strip_prefix("./").unwrap_or(line).to_owned())
+        .collect())
+}
+
 fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let (pattern, path, limit) = match (
         required(args, "pattern"),
@@ -1211,44 +1278,15 @@ fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         Ok(under) => (under.to_string_lossy().into_owned(), pattern.to_owned()),
         Err(_) => (root_text.clone(), pattern.to_owned()),
     };
-    let ran = match ripgrep() {
-        Some(rg) => confined(
-            tools,
-            &[
-                &rg.to_string_lossy(),
-                "--files",
-                // Hidden files listed (#734): Pi and `OpenCode` 2 differ, so
-                // Qwen Code's `dot: true`; `.git` left out, as `OpenCode` 2
-                // leaves it.
-                "--hidden",
-                "--glob",
-                "!**/.git/**",
-                "--glob",
-                &anchored,
-                "--",
-                &searched,
-            ],
-            None,
-            stop,
-        ),
-        None => confined(
-            tools,
-            &[
-                "/usr/bin/find",
-                &root_text,
-                "-type",
-                "f",
-                "-not",
-                "-path",
-                "*/.git/*",
-                "-path",
-                &format!("*{pattern}"),
-            ],
-            None,
-            stop,
-        ),
-    };
-    let ran = match ran {
+    let rg = ripgrep();
+    let mut command = files_command(rg, &root_text);
+    if rg.is_some() {
+        command.extend(["--glob", &anchored, "--", &searched].map(str::to_owned));
+    } else {
+        command.extend(["-path".to_owned(), format!("*{pattern}")]);
+    }
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let ran = match confined(tools, &command, None, stop) {
         Ok(ran) => ran,
         Err(why) => {
             return failed(why, Failure::Search, |why| {
@@ -1838,6 +1876,71 @@ mod tests {
             "{grepped}"
         );
         assert!(!grepped.contains(".git/config"), "{grepped}");
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// The project's files are the ones `glob` finds: a hidden file, never
+    /// `.git`'s, and with ripgrep none that the project's ignore rules name.
+    #[test]
+    fn the_projects_files_are_the_ones_glob_finds() {
+        let tree = scratch("project-files");
+        let tools = unconfined(&tree);
+        for (file, text) in [
+            (".git/config", ""),
+            (".github/ci.yml", "on: push\n"),
+            (".gitignore", "dist/\n"),
+            ("dist/out.js", ""),
+            ("my notes/a b.md", ""),
+            ("src/main.rs", ""),
+        ] {
+            let at = tree.join(file);
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, text).expect("written");
+        }
+        let sorted = |rg| {
+            let mut files = listed(&tools, rg, &|| false).expect("the files are listed");
+            files.sort();
+            files
+        };
+        let ignored = "dist/out.js";
+        let every = [
+            ".github/ci.yml",
+            ".gitignore",
+            ignored,
+            "my notes/a b.md",
+            "src/main.rs",
+        ];
+        assert_eq!(sorted(None), every);
+        if let Some(rg) = ripgrep() {
+            assert_eq!(
+                sorted(Some(rg)),
+                every
+                    .map(str::to_owned)
+                    .into_iter()
+                    .filter(|file| file != ignored)
+                    .collect::<Vec<_>>()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A reading that is stopped answers with the paths it had listed, and
+    /// leaves out the one it was in the middle of.
+    #[test]
+    fn a_reading_that_is_stopped_answers_with_the_paths_it_had() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = scratch("project-files-stopped");
+        let tools = unconfined(&tree);
+        let slow = tree.join("slow");
+        std::fs::write(
+            &slow,
+            "#!/bin/sh\nprintf 'src/main.rs\\nsrc/hal'\ntouch listed\nexec sleep 60\n",
+        )
+        .expect("written");
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let listing = tree.join("listed");
+        let files = listed(&tools, Some(&slow), &|| listing.exists());
+        assert_eq!(files, Ok(vec!["src/main.rs".to_owned()]));
         let _ = std::fs::remove_dir_all(&tree);
     }
 
