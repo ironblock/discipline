@@ -9324,9 +9324,7 @@ fn spawn_turn<S: Streaming + 'static>(
                 let mut shape = shape;
                 let first = first
                     .or_else(|| {
-                        arrival.and_then(|forked| {
-                            on_arrival(&shared, &forked, turn, &opening, &mut shape)
-                        })
+                        arrival.and_then(|forked| on_arrival(&shared, &forked, turn, &mut shape))
                     })
                     .or_else(|| {
                         deferred
@@ -9359,13 +9357,12 @@ fn spawn_turn<S: Streaming + 'static>(
 /// The operator's arrival fork `forked` (#904), streamed and settled on the
 /// turn's thread; then the fork that follows it there, when one does
 /// ([`after_on_arrival`]); then the turn's first trunk request, which waited.
-/// A stop meanwhile ends the turn there, cancelled, the ask on the trunk with
-/// no answer, as a stopped trunk call leaves it.
+/// A stop meanwhile ends the turn there, cancelled, with nothing of it on the
+/// trunk, as a trunk call stopped before its first word leaves it (#575).
 fn on_arrival<S: Streaming>(
     shared: &Shared<S>,
     forked: &Fired,
     turn: u32,
-    opening: &[Message],
     shape: &mut RequestShape,
 ) -> Option<(u64, Cancel)> {
     let run = stream_fork(shared, forked);
@@ -9374,10 +9371,6 @@ fn on_arrival<S: Streaming>(
     state.forking = None;
     let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     let first = if outcome == log::ForkOutcome::Cancelled {
-        state.trunk.extend(opening.iter().cloned());
-        state
-            .trunk
-            .push(Message::new(Role::Assistant, String::new()));
         state.push(Event::TurnSettled {
             turn,
             reason: SettleReason::Cancelled,
@@ -9387,7 +9380,7 @@ fn on_arrival<S: Streaming>(
     } else if let Some(next) = after_on_arrival(shared, &mut state, forked, shape) {
         drop(state);
         shared.changed.notify_all();
-        return on_arrival(shared, &next, turn, opening, shape);
+        return on_arrival(shared, &next, turn, shape);
     } else {
         trunk_opening(&shared.template, &mut state, turn, shape)
     };
@@ -38656,6 +38649,56 @@ pub(in crate::drive) mod tests {
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
         assert!(rebuilds(&log).is_empty());
         assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A stop that reaches the interview asked when a message arrives ends
+    /// the turn before its first request, and leaves nothing of it on the
+    /// conversation, as a stop before the answer's first word does (#575).
+    /// The heads after it rebuild.
+    #[test]
+    fn a_turn_stopped_at_the_interview_on_arrival_leaves_nothing_of_it() {
+        let tree = scratch("interview-stopped-on-arrival");
+        let gate = Gate::new();
+        let first = vec![
+            Step::Delta("the cache is in src/cache.rs".to_owned()),
+            measured(90_000),
+        ];
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                first,
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+                deltas(&["NONE"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("never mind", None).expect("accepted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        session.cancel(2, None).expect("stop asked");
+        gate.open();
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Cancelled), "{log:#?}");
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| {
+            turns_settled(log) == 3 && settled(log)
+        });
+        let sent = session.shared.transport.sent();
+        assert!(
+            sent[2..]
+                .iter()
+                .flat_map(|shape| &shape.messages)
+                .all(|message| message.content != "never mind"),
+            "{sent:#?}"
+        );
+        every_head_rebuilds(&log);
         reads_whole(&session);
         tidy(&[&tree]);
     }
