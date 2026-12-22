@@ -38,3 +38,30 @@ export function letGo(steer: number, text: string): boolean {
   keep(rest);
   return true;
 }
+
+const GIVEN = 'exercise.composer.given-back';
+
+/** For a page with no session storage: as long as the page. */
+let given = '';
+
+/**
+ * Whether what the session this one goes on from gave back (log v54), on the line LINE of the session that opened at
+ * OPENED, goes into this page's box: true once, so a reload does not put it there again beside the draft that holds it.
+ */
+export function takeGiven(opened: number, line: number): boolean {
+  let last = given;
+  try {
+    last = sessionStorage.getItem(GIVEN) ?? '';
+  } catch {
+    // No session storage here: `given` holds it.
+  }
+  const [session, taken] = last.split(':');
+  if (session === String(opened) && Number(taken) >= line) return false;
+  given = `${opened}:${line}`;
+  try {
+    sessionStorage.setItem(GIVEN, given);
+  } catch {
+    // The same.
+  }
+  return true;
+}
