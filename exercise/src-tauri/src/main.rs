@@ -54,6 +54,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod login_path;
 mod setup;
 
 use std::io::{Read as _, Write as _};
@@ -655,6 +656,8 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         })
         .transpose()?;
     let titlebar = now(app).titlebar;
+    // Before the handover, since the person's shell may take a while to answer.
+    let path = login_path::login_path();
     let events = {
         let shell = app.state::<Shell>();
         let _handover = locked(&shell.handover);
@@ -677,7 +680,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
             }
         };
         let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
-        spawn(app, mine, args, stdin.as_deref(), authorization)?
+        spawn(app, mine, args, path, stdin.as_deref(), authorization)?
     };
     match sidecar(app, mine, events) {
         Ok(url) => page(&url, titlebar),
@@ -944,13 +947,15 @@ fn profile_args(profile: &str, auth: Option<&Auth>) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN its first line
-/// there; what it will say. It is held from here on, so that a quit or another
-/// start ends it whatever it is at. The caller holds the handover.
+/// `diet-drive` with ARGS as the sidecar of start MINE, PATH its `PATH` when the
+/// app's own will not do, STDIN its first line there; what it will say. It is
+/// held from here on, so that a quit or another start ends it whatever it is at.
+/// The caller holds the handover.
 fn spawn(
     app: &AppHandle,
     mine: u64,
     args: Vec<String>,
+    path: Option<&str>,
     stdin: Option<&str>,
     authorization: Option<String>,
 ) -> Result<Receiver<CommandEvent>, String> {
@@ -959,6 +964,7 @@ fn spawn(
         .sidecar("diet-drive")
         .map_err(|why| why.to_string())?
         .args(args)
+        .envs(path.map(|path| ("PATH", path)))
         .spawn()
         .map_err(|why| format!("diet-drive could not be started: {why}"))?;
     if let Some(pair) = stdin {
