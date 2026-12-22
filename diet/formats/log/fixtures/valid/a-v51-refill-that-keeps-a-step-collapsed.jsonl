@@ -1,0 +1,19 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tools":["bash","read","update_record"],"version":51}
+{"kind":"ask","seq":1,"t":5,"text":"which part took the longest to build and test","turn":1}
+{"from":"awaiting","kind":"settlement","seq":2,"t":10,"to":"turn"}
+{"kind":"request","lane":"trunk","seq":3,"t":15,"turn":1}
+{"finish_reason":"stop","kind":"response","reasoning":"Each file holds one half of a part's time, so I need both.","seq":4,"t":20,"text":"The times are in builds.log and tests.log.","to_request":3}
+{"call":"call-1","entries":["r3/call-1/fact"],"kind":"capture","outcome":"recorded","request":3,"seq":5,"t":25,"tool":"update_record"}
+{"entry":{"id":"r3/call-1/fact","text":"The times are in builds.log and tests.log."},"kind":"patch","lane":"self-capture","op":"add","seq":6,"t":30}
+{"arguments":"{\"content\":\"The times are in builds.log and tests.log.\",\"field\":\"fact\"}","id":"call-1","kind":"tool_call","name":"update_record","outcome":"ran","request":3,"seq":7,"shown":"recorded: r3/call-1/fact","t":35,"turn":1}
+{"kind":"request","lane":"trunk","seq":8,"t":40,"turn":1}
+{"finish_reason":"stop","kind":"response","reasoning":"The builds first. I will add each part's tests to its build.","seq":9,"t":45,"text":"Reading builds.log.","to_request":8}
+{"arguments":"{\"path\":\"builds.log\"}","id":"call-2","kind":"tool_call","name":"read","outcome":"ran","request":8,"seq":10,"shown":"08:00 the build of part 1 took 31 seconds\n09:00 the build of part 2 took 32 seconds\n10:00 the build of part 3 took 33 seconds\n11:00 the build of part 4 took 34 seconds\n12:00 the build of part 5 took 35 seconds\n13:00 the build of part 6 took 36 seconds\n14:00 the build of part 7 took 37 seconds\n15:00 the build of part 8 took 38 seconds\n16:00 the build of part 9 took 39 seconds\n17:00 the build of part 10 took 40 seconds\n18:00 the build of part 11 took 41 seconds\n","t":50,"turn":1}
+{"kind":"request","lane":"trunk","seq":11,"t":55,"turn":1}
+{"finish_reason":"stop","kind":"response","reasoning":"The builds rise from 31 seconds by one a part. Now the tests.","seq":12,"t":60,"text":"Reading tests.log.","to_request":11}
+{"arguments":"{\"path\":\"tests.log\"}","id":"call-3","kind":"tool_call","name":"read","outcome":"ran","request":11,"seq":13,"shown":"08:30 the tests of part 1 took 51 seconds\n09:30 the tests of part 2 took 49 seconds\n10:30 the tests of part 3 took 47 seconds\n11:30 the tests of part 4 took 45 seconds\n12:30 the tests of part 5 took 43 seconds\n13:30 the tests of part 6 took 41 seconds\n14:30 the tests of part 7 took 39 seconds\n15:30 the tests of part 8 took 37 seconds\n16:30 the tests of part 9 took 35 seconds\n17:30 the tests of part 10 took 33 seconds\n18:30 the tests of part 11 took 31 seconds\n","t":65,"turn":1}
+{"at_turn":1,"carried_entries":1,"carried_turns":0,"carry":"render","frame":"2","kind":"meditation","native_reserve":33000,"placement":"message","prefix_hash_after":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","prefix_hash_before":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","prompt_tokens":112000,"reason":"window","render":"# regime\ndogma_version: 0\nphase: -\nframe_version: 2\n\n# working set\nr3/call-1/fact\tyou noted\tThe times are in builds.log and tests.log.\n","seq":14,"t":70,"tool_outputs":"evict","turn_steps_collapsed":1,"turn_steps_compacted":1,"turn_steps_kept":2,"window":131072}
+{"kind":"request","lane":"trunk","seq":15,"t":75,"turn":1}
+{"finish_reason":"stop","kind":"response","reasoning":"The builds rise by one and the tests fall by two, so part 1 is the longest: 31 and 51.","seq":16,"t":80,"text":"Part 1, at 82 seconds.","to_request":15}
+{"kind":"turn.settled","reason":"final","seq":17,"t":85,"turn":1}
+{"from":"turn","kind":"settlement","seq":18,"t":90,"to":"awaiting"}

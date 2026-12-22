@@ -1,10 +1,10 @@
 {"scenario":"meditation-interview","regimen":"meditation-interview.toml","head":"../drive/heads/floor.md"}
 {"reply":{"when":"Build the parser","text":"The lexer first.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"echo the lexer splits on whitespace\"}"}],"prompt_tokens":1200}}
-{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":4200}}
+{"reply":{"when":"the lexer splits on whitespace","text":"Then the parser.","calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo the parser reads one token ahead\"}"}],"prompt_tokens":24200}}
 {"reply":{"when":"If there is nothing new, write NONE.\nThen write PLAN","text":"found = the lexer splits on whitespace, and nothing else\nsee = echo the lexer splits on whitespace\nthen = keep the token type a plain string\n\nfound = the parser reads one token ahead\nsee = none\nthen = write the printer against one token of lookahead\n\nPLAN\n- tokens are plain strings\n1. write the printer\n2. print a sample\n"}}
 {"reply":{"when":"the parser reads one token ahead","text":"The parser is built.","prompt_tokens":1500}}
 {"reply":{"when":"1. found = the lexer splits on whitespace, and nothing else","text":"Since those lines:\n\ndrop 1\n\nfound = the printer writes one node a line\nsee = none\nthen = print a sample with it\n\nPLAN\n- tokens are plain strings\n- one node a line\n1. print a sample\n"}}
-{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":4300}}
+{"reply":{"when":"Now print a sample","text":"Printed.","prompt_tokens":24300}}
 {"reply":{"when":"1. found = the parser reads one token ahead","text":"NONE\n\nPLAN\n- tokens are plain strings\n- one node a line\n1. print a sample\n"}}
 {"reply":{"when":"And the docs","text":"Documented."}}
 {"step":"ask","text":"Build the parser, one piece per step."}

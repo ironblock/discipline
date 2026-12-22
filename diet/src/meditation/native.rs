@@ -79,7 +79,7 @@ pub const DIRECTIVE: &str =
 pub const OUTPUT_CAP: u64 = 20_000;
 
 /// What the cap leaves of the window below the prompt (`:69`).
-const OUTPUT_MARGIN: u64 = 1_024;
+pub const OUTPUT_MARGIN: u64 = 1_024;
 
 /// What a native summary's refill carries (#936): the summary, its analysis
 /// stripped, then Pi's path lists (#1012).

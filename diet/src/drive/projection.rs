@@ -1136,6 +1136,18 @@ impl Step {
         messages.extend(self.calls.iter().filter_map(|(_, shown)| shown.clone()));
         messages
     }
+
+    /// The step as a refill that kept it collapsed carries it
+    /// ([`crate::meditation::render::collapsed`]).
+    fn collapse(&mut self) {
+        for shown in self
+            .calls
+            .iter_mut()
+            .filter_map(|(_, shown)| shown.as_mut())
+        {
+            *shown = crate::meditation::render::collapsed(shown);
+        }
+    }
 }
 
 /// The template variables `session.start` says every request sent (R1), as
@@ -1889,23 +1901,35 @@ impl<'a> Walk<'a> {
         // still held the compacted steps, and they rejoined the trunk with
         // the turn when it settled.
         // The steps that rode into a resumed turn (#1151) are its first, so
-        // a compaction takes them first.
+        // a compaction takes them first, and those it leaves are the oldest
+        // of the ones that ride collapsed (v51).
         let compacted_steps = turn_steps.map(|steps| {
             let ridden = self.ridden.entry(at_turn).or_default();
             let from_ridden = (*ridden).min(steps.compacted);
             *ridden -= from_ridden;
             log::TurnSteps {
                 compacted: steps.compacted - from_ridden,
+                collapsed: steps.collapsed.saturating_sub(*ridden),
                 ..steps
             }
         });
-        if let Some(log::TurnSteps { compacted, .. }) = compacted_steps.as_ref()
+        if let Some(log::TurnSteps {
+            compacted,
+            collapsed,
+            ..
+        }) = compacted_steps
             && let Some(steps) = self.steps.get_mut(&at_turn)
         {
-            let compacted = usize::try_from(*compacted).unwrap_or(usize::MAX);
+            let compacted = usize::try_from(compacted).unwrap_or(usize::MAX);
             let out: Vec<Step> = steps.drain(..compacted.min(steps.len())).collect();
             if !self.compaction_persists {
                 self.compacted.entry(at_turn).or_default().extend(out);
+            }
+            // The kept steps that ride collapsed, by the session's own
+            // function: every later head carries them so.
+            let collapsed = usize::try_from(collapsed).unwrap_or(usize::MAX);
+            for step in steps.iter_mut().take(collapsed) {
+                step.collapse();
             }
         }
         // Every change addressed is the log's `unaddressed: []` and the
@@ -3247,6 +3271,55 @@ mod tests {
             .expect("a meditation row");
         assert_eq!(row, (Some(10_000), Some(1), true));
         validates(&projection);
+    }
+
+    /// The steps a refill kept collapsed (v51) are the oldest it kept. In a
+    /// resumed turn those are first the steps that rode in from the log it
+    /// was carried from, which this log may not hold (#1151). Here two rode:
+    /// the refill compacts one, and of the three it collapses the other is
+    /// one. So this log's first two steps are collapsed, and its last is not.
+    #[test]
+    fn a_refills_collapsed_steps_count_those_this_log_does_not_hold_first() {
+        let mut lines = log::parse(include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        ))
+        .expect("the fixture");
+        for line in &mut lines {
+            match &mut line.event {
+                Line::Request { head_sha256, .. } => *head_sha256 = Some(head()),
+                Line::Meditation { turn_steps, .. } => {
+                    *turn_steps = Some(log::TurnSteps {
+                        kept: 4,
+                        compacted: 1,
+                        collapsed: 3,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let refill = lines
+            .iter()
+            .position(|line| matches!(line.event, Line::Meditation { .. }))
+            .expect("its refill");
+        let mut walk = walk_of(&lines, (String::new(), None), None).expect("a walk");
+        walk.ridden.insert(1, 2);
+        for line in &lines[1..=refill] {
+            walk.line(line).expect("a line");
+        }
+        let results: Vec<String> = walk.steps[&1]
+            .iter()
+            .flat_map(Step::messages)
+            .filter(|message| message.role == crate::client::shape::Role::Tool)
+            .map(|message| message.content)
+            .collect();
+        assert_eq!(
+            results[..2],
+            [
+                "recorded: r3/call-1/fact",
+                "(Output not kept: 464 characters, 11 lines. The same call shows it again.)"
+            ]
+        );
+        assert!(results[2].starts_with("08:30 the tests of part 1"));
     }
 
     #[test]
