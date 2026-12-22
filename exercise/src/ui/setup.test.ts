@@ -75,12 +75,14 @@ describe('the setup page’s fields', () => {
       const { asked } = after([...from, ...answered({ ok: false, error: 'give one (--key-file)', kind })]);
       return asked.state === 'failed' ? asked.why : undefined;
     };
-    expect(why('refused', [])).toBe('The server asks for a key. Type it in the field for the API key.');
-    expect(why('refused', [{ kind: 'key', key: 'typed' }])).toBe('The server refused the key. Type the key again.');
-    expect(why('refused', [{ kind: 'opened', kept: KEPT }])).toBe('The server refused the key. Type the key again.');
+    expect(why('refused', [])).toMatch(/^The server asks for a key\. Type it in the field for the API key\./);
+    expect(why('refused', [{ kind: 'key', key: 'typed' }])).toMatch(/^The server refused the key\. Type the key again\./);
+    expect(why('refused', [{ kind: 'opened', kept: KEPT }])).toMatch(/^The server refused the key\./);
+    // A company's gateway refuses a request in the same way.
+    expect(why('refused', [])).toMatch(/If a gateway stands in front of the server, it may want a header of its own\./);
     // The kept key is another server's, so this one was sent none.
     const elsewhere: Happening[] = [{ kind: 'opened', kept: KEPT }, { kind: 'endpoint', endpoint: 'https://HOST/v1' }];
-    expect(why('refused', elsewhere)).toBe('The server asks for a key. Type it in the field for the API key.');
+    expect(why('refused', elsewhere)).toMatch(/^The server asks for a key\./);
     expect(why('unreachable', [])).toBe('give one (--key-file)');
   });
 

@@ -121,7 +121,7 @@ pub struct Model {
 /// Why there is no model list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoList {
-    /// Nothing answered at the address.
+    /// Nothing answered at the address, or it could not be asked.
     Unreachable,
     /// The server refused the key, or asked for one.
     Refused,

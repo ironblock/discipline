@@ -116,7 +116,7 @@ const failing = (error: string, kind: string, field: string, said = error): Pick
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
     await ask(canvasElement);
-    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toBe(said));
+    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toContain(said));
     await expect(contrast(page.getByRole('alert'))).toBeGreaterThan(4.5);
     await expect(page.getByLabelText(field)).toHaveAttribute('aria-invalid', 'true');
     await userEvent.type(page.getByLabelText('Model'), 'by-hand');
@@ -147,7 +147,7 @@ export const StartedUnasked: Story = {
     await userEvent.type(page.getByLabelText('API key'), 'wrong');
     await userEvent.type(page.getByLabelText('Model'), 'my-model');
     await userEvent.click(page.getByRole('button', { name: 'Start session' }));
-    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toBe('The server refused the key. Type the key again.'));
+    await waitFor(async () => expect((await page.findByRole('alert')).textContent).toMatch(/^The server refused the key\. Type the key again\./));
     await expect(args.shell.listModels).toHaveBeenCalledWith('http://localhost:8000/v1', 'wrong');
     await expect(args.shell.start).not.toHaveBeenCalled();
     // Not every server lists its models, so the person may go on.

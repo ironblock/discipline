@@ -74,8 +74,11 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
 /** A refused key's next step is a field on this page. `diet-drive`'s own sentence names a flag, for a person at a prompt. */
 function refusedKey(now: Fields): string {
   const sent = now.key !== '' || keyIsHere(now);
-  return sent ? 'The server refused the key. Type the key again.' : 'The server asks for a key. Type it in the field for the API key.';
+  return `${sent ? 'The server refused the key. Type the key again.' : 'The server asks for a key. Type it in the field for the API key.'} ${GATEWAY}`;
 }
+
+/** What else may have refused: a company's gateway answers as a server without a key does. */
+const GATEWAY = 'If a gateway stands in front of the server, it may want a header of its own. The app’s README says how to give one.';
 
 /** MODEL chosen: its context window with it, when the server says one, for the person to edit. */
 function modelled(now: Fields, model: string): Fields {
