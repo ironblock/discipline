@@ -1,8 +1,9 @@
 name: build-app
 
-# The desktop app (`exercise/src-tauri`), built when a person asks for it, for
-# Apple silicon and for Intel, each on a runner of that processor, and kept as
-# a download of the run. The steps are the ones the shell's README lists.
+# The desktop app (`exercise/src-tauri`), built when a person asks for it and
+# for each release, for Apple silicon and for Intel, each on a runner of that
+# processor, and kept as a download of the run. The steps are the ones the
+# shell's README lists.
 #
 # The app is not notarized, so macOS holds back a copy that a browser
 # downloaded. `gh run download` leaves no such mark on it.
@@ -11,6 +12,7 @@ name: build-app
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
