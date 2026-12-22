@@ -230,3 +230,21 @@ test('a list that failed as the page opened is asked for again after a turn, and
   await expect.element(name()).toBeVisible();
   expect(asked).toBe(2);
 });
+
+test('a turn that failed at once, within one drawing of the page, has the list asked for again too', async () => {
+  const answers: (readonly Model[])[] = [[], MANY.slice(0, 2)];
+  let asked = 0;
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const picking = { list: async () => answers[asked++] ?? [], change: async (): Promise<Ack> => ({ ok: true }) };
+  const show = (session: { readonly lastSettled?: number }) =>
+    act(async () => root!.render(<ModelName session={{ model: 'vendor-0/model-0', state: 'awaiting', opened: 1, ...session }} picking={picking} />));
+  await show({});
+  await expect.poll(() => asked).toBe(1);
+  expect(document.querySelector('button')).toBe(null);
+  // The page never drew the turn: only what it settled as says that there was one.
+  await show({ lastSettled: 7 });
+  await expect.element(name()).toBeVisible();
+  expect(asked).toBe(2);
+});
