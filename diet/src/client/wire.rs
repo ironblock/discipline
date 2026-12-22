@@ -146,6 +146,9 @@ struct Written<'a> {
     /// The field an earlier answer's thinking goes back in; none leaves it
     /// out.
     thinking: Option<&'a str>,
+    /// Whether that field goes with every earlier answer, empty where it had
+    /// no thinking.
+    owed: bool,
     /// Whether the texts of a message go as one string, and as parts only
     /// beside an image: some servers of this surface take no parts.
     joined: bool,
@@ -156,6 +159,7 @@ struct Written<'a> {
 /// How every request's head is written.
 const CANONICAL: Written<'static> = Written {
     thinking: Some("reasoning_content"),
+    owed: false,
     joined: false,
     images: true,
 };
@@ -249,6 +253,7 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
     let written = Written {
         thinking: takes.thinking_field(),
+        owed: takes.thinking_owed,
         joined: true,
         images: takes.images,
     };
@@ -400,7 +405,10 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
         string(&message.content, out);
         out.push_str("}]");
     }
-    if let Some((field, reasoning)) = written.thinking.zip(message.reasoning.as_ref()) {
+    let reasoning = message.reasoning.as_deref().or_else(|| {
+        (written.owed && message.role == super::shape::Role::Assistant).then_some("")
+    });
+    if let Some((field, reasoning)) = written.thinking.zip(reasoning) {
         out.push(',');
         string(field, out);
         out.push(':');

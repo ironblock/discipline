@@ -25,7 +25,9 @@
 //!   image, since some servers take no parts.
 //! * **Thinking sent back** goes in the field it came in, as Pi sends it
 //!   (line 1343): `reasoning_content` or `reasoning`. A server that refuses
-//!   it there is sent none.
+//!   it there is sent none. One that refuses an answer without the field is
+//!   sent it with every answer, empty where a step had no thinking, as Pi
+//!   sends it to `DeepSeek` (line 1387).
 //! * **Images** go as `image_url` parts. A model that reads none refuses the
 //!   request, and every later one that carries the image, so a server that
 //!   refuses one is sent words in its place ([`UNSEEN`]), as `OpenCode` 2
@@ -67,6 +69,9 @@ pub struct Takes {
     thinks_in: Option<&'static str>,
     /// Whether thinking goes back at all.
     thinking_back: bool,
+    /// Whether its field goes with every earlier answer, empty where that
+    /// had none.
+    pub thinking_owed: bool,
     /// Whether an image goes as one, and not as [`UNSEEN`].
     pub images: bool,
 }
@@ -83,6 +88,7 @@ impl Default for Takes {
             usage: true,
             thinks_in: None,
             thinking_back: true,
+            thinking_owed: false,
             images: true,
         }
     }
@@ -144,8 +150,15 @@ impl Takes {
             return Some(Self { cap, ..self });
         }
         if self.thinking_field().is_some_and(names) {
+            // `DeepSeek`: "reasoning_content is missing in assistant tool call
+            // message", and "must be passed back to the API".
+            let owed = !self.thinking_owed
+                && ["missing", "must be passed"]
+                    .iter()
+                    .any(|said| complaint.to_lowercase().contains(said));
             return Some(Self {
-                thinking_back: false,
+                thinking_owed: self.thinking_owed || owed,
+                thinking_back: owed,
                 ..self
             });
         }
@@ -940,6 +953,57 @@ mod tests {
         for body in &bodies[1..] {
             assert_eq!(content(body), format!("{UNSEEN}\n\nhi"));
         }
+    }
+
+    /// `DeepSeek`'s rule: while the model thinks, no earlier answer goes
+    /// without the field. A step without thinking is sent it empty, and no
+    /// thinking is dropped.
+    #[test]
+    fn a_server_that_misses_the_thinking_field_is_sent_it_empty() {
+        let missing = || {
+            Act::Status(
+                400,
+                "{\"error\":{\"message\":\"thinking is enabled but reasoning_content is missing in \
+                 assistant tool call message at index 2\"}}"
+                    .to_owned(),
+            )
+        };
+        let mut thought = Message::new(Role::Assistant, "one");
+        thought.reasoning = Some("hm".to_owned());
+        let mut talk = asking(false);
+        talk.messages.push(thought);
+        talk.messages.push(Message::new(Role::Assistant, "two"));
+        talk.messages.push(Message::new(Role::User, "go on"));
+        let answer = || streamed("{\"content\":\"yes\"}");
+        let (ended, delivered, bodies) =
+            sent(vec![missing(), answer(), answer()], &[talk.clone(), talk.clone()]);
+        assert!(
+            ended
+                .iter()
+                .all(|ended| matches!(ended, Ended::Finished { .. })),
+            "{ended:?}"
+        );
+        assert_eq!(delivered, ["400"]);
+        let fields = |body: &Value| -> Vec<Value> {
+            let messages = body["messages"].as_array().expect("messages");
+            messages.iter().map(|m| m["reasoning_content"].clone()).collect()
+        };
+        let none = Value::Null;
+        assert_eq!(fields(&bodies[0])[2..4], ["hm".into(), none.clone()]);
+        for body in &bodies[1..] {
+            assert_eq!(
+                fields(body),
+                [none.clone(), none.clone(), "hm".into(), "".into(), none.clone()]
+            );
+        }
+        // One that still refuses it is sent none, and then the refusal stands.
+        let (ended, _, bodies) = sent(vec![missing(), missing(), missing()], &[talk]);
+        assert!(
+            matches!(&ended[..], [Ended::Rejected { status: 400, .. }]),
+            "{ended:?}"
+        );
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(fields(&bodies[2]), vec![none; 5]);
     }
 
     #[test]
