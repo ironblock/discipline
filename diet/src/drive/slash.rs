@@ -256,7 +256,7 @@ fn cut(description: &str) -> String {
 /// and the control characters but a line break, a tab and a carriage return.
 /// The two joiners are none of these, U+200C and U+200D: Persian is written
 /// with the one, and many an emoji with the other.
-fn unseen(c: char) -> bool {
+pub(super) fn unseen(c: char) -> bool {
     matches!(
         c,
         '\u{e0000}'..='\u{e007f}'

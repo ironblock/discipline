@@ -32,8 +32,9 @@
 //!   folder, a folder with a slash at its end. `like` may be given again,
 //!   with the same text in another normal form. `missing` says why files may
 //!   be missing: `reading` while the project is read for the first time, and
-//!   `cut` when it was too large to read whole. `404` when the session has
-//!   no project folder. It logs nothing.
+//!   `cut` when it was too large to read whole. A file whose name holds a
+//!   character that does not show is not among them. `404` when the session
+//!   has no project folder. It logs nothing.
 //! * `GET /slash-commands` answers the person's own commands and the
 //!   project's, read from their files now ([`super::slash`]), as
 //!   `{"commands": [{"name", "description"?, "text", "from"}], "left_out":
