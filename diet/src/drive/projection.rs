@@ -1053,6 +1053,10 @@ struct Walk<'a> {
     asks: BTreeMap<u32, String>,
     /// Each trunk request's turn, by `seq`.
     turn_of: BTreeMap<u64, u32>,
+    /// The turns whose last trunk request the server would not take.
+    not_taken: BTreeSet<u32>,
+    /// What each `notice` told of a command of the operator's.
+    shell_notes: BTreeSet<String>,
     /// The trunk's last request: its logged digest, and its head rebuilt
     /// from the log when that gave the same digest.
     last_head: Option<(String, Option<Head>)>,
@@ -1363,6 +1367,8 @@ impl<'a> Walk<'a> {
             head: Vec::new(),
             asks: BTreeMap::new(),
             turn_of: BTreeMap::new(),
+            not_taken: BTreeSet::new(),
+            shell_notes: BTreeSet::new(),
             last_head: None,
             forks: BTreeSet::new(),
             captures: BTreeMap::new(),
@@ -1610,11 +1616,19 @@ impl<'a> Walk<'a> {
                 request, partial, ..
             } => self.cancelled_call(line.seq, *request, partial),
             Line::RequestFailed {
+                request,
                 reason,
                 message,
                 overflow,
                 ..
-            } => self.failed(line.seq, *reason, message, *overflow),
+            } => {
+                if let Some(turn) = self.turn_of.get(request)
+                    && super::shell::not_taken(&line.event)
+                {
+                    self.not_taken.insert(*turn);
+                }
+                self.failed(line.seq, *reason, message, *overflow);
+            }
             // A fork (v5, #374): its row, and its patches as one capture row.
             Line::Fork { .. } => self.fork(line),
             Line::Patch {
@@ -1642,10 +1656,14 @@ impl<'a> Walk<'a> {
             Line::Delivered { turn, text, .. }
             | Line::Recalled { turn, text, .. }
             | Line::Reminded { turn, text }
-            // What the operator's own commands printed: a notice too.
-            | Line::Notice { turn, text, .. }
+            | Line::Notice { turn, text, shell: None }
             // A phase's ground rules (v8, #787), entered with no meditation.
             | Line::PhaseNoted { turn, text } => self.noted(*turn, text),
+            // What the operator's own commands printed: a notice too.
+            Line::Notice { turn, text, shell: Some(_) } => {
+                self.shell_notes.insert(text.clone());
+                self.noted(*turn, text);
+            }
             // Facts the record has no row for at all, named once per kind.
             Line::IdleGap { .. }
             | Line::Refused { .. }
@@ -2170,6 +2188,7 @@ impl<'a> Walk<'a> {
         if lane == Lane::Trunk {
             self.joined = None;
             self.turn_of.insert(seq, turn);
+            self.not_taken.remove(&turn);
             self.head_change(seq, turn, head_sha256);
         } else if lane == Lane::Warm {
             // Its head is the refilled trunk, which the meditation's line
@@ -2647,6 +2666,9 @@ impl<'a> Walk<'a> {
             return;
         }
         self.onto_the_trunk(turn, completed);
+        if self.not_taken.contains(&turn) {
+            super::shell::withhold(&mut self.trunk, |note| self.shell_notes.contains(note));
+        }
     }
 
     /// A turn that settled short of an answer: what of it joins the trunk,

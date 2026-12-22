@@ -15,15 +15,18 @@
 //! message out leaves the note out too, since an output grows old, and
 //! working memory never holds one. A message that never joined the
 //! conversation, because its turn failed on its first request, told the
-//! model nothing, so the next message tells it again; but not when that
-//! message was too long for the context window, or each message after it
-//! would be too.
+//! model nothing, so the next message tells it again.
+//!
+//! **What the server would not take is not sent again** ([`not_taken`]), or
+//! it would take no later message either. The note is not told again, and
+//! one that joined a turn which had already taken steps is taken out of the
+//! message that carried it ([`withhold`]), whose words stay.
 
 use std::fmt::Write as _;
 
 use crate::client::shape::Message;
 use crate::client::stream::Cancel;
-use crate::formats::log::{RecordedFile, ShellOutcome};
+use crate::formats::log::{self, RecordedFile, ShellOutcome};
 
 /// How a command ended, and what it printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,13 +147,13 @@ impl Shells {
 
     /// What the operator's message on turn `turn` tells the model, which
     /// joins the conversation `sent`: a note for each command that has ended
-    /// and that nothing told of, by its line's `seq`. `too_long` says
-    /// whether a turn's message was longer than the context window holds.
+    /// and that nothing told of, by its line's `seq`. `refused` says whether
+    /// the server would not take what a turn sent it.
     pub fn told(
         &mut self,
         turn: u32,
         sent: &[Message],
-        too_long: impl Fn(u32) -> bool,
+        refused: impl Fn(u32) -> bool,
     ) -> Vec<(u64, String)> {
         let mut due = Vec::new();
         for shell in &mut self.0 {
@@ -159,7 +162,7 @@ impl Shells {
             };
             if shell
                 .told
-                .is_some_and(|told| holds(sent, note) || too_long(told))
+                .is_some_and(|told| holds(sent, note) || refused(told))
             {
                 continue;
             }
@@ -176,6 +179,35 @@ impl Shells {
             let told = shell.told.is_some();
             !(told && shell.note.as_ref().is_some_and(|note| holds(trunk, note)))
         });
+    }
+}
+
+/// Whether `event` says that the server would not take what a request held,
+/// and so would not take it again: it was longer than the context window, the
+/// model declined it, or a filter, a gateway or the server refused it by its
+/// status. A gateway that moderates answers `403`.
+#[must_use]
+pub fn not_taken(event: &log::Event) -> bool {
+    use log::FailReason::{ContextOverflow, Refusal};
+    matches!(
+        event,
+        log::Event::RequestFailed {
+            reason: ContextOverflow | Refusal,
+            ..
+        } | log::Event::RequestFailed {
+            status: Some(400 | 403 | 413 | 422),
+            ..
+        }
+    )
+}
+
+/// Take each note that `tells` of a command out of the messages that joined
+/// the conversation `trunk` last: a turn ended on a request that the server
+/// would not take, and no other had carried them.
+pub fn withhold(trunk: &mut [Message], tells: impl Fn(&String) -> bool) {
+    let joined = trunk.iter_mut().rev().take_while(|message| message.steered);
+    for message in joined {
+        message.notes.retain(|note| !tells(note));
     }
 }
 
@@ -262,8 +294,8 @@ mod tests {
     }
 
     /// Two runs of one command that printed the same are two notes, each told
-    /// once; and one whose message is gone is told again, but not when that
-    /// message was too long.
+    /// once; and one whose message is gone is told again, but not when the
+    /// server would not take that message.
     #[test]
     fn each_run_is_told_once_even_when_two_printed_the_same() {
         let note = "the same".to_owned();

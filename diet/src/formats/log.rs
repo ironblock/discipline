@@ -276,7 +276,10 @@
 //! the model is `shown` it, and the `files` that hold the whole when that is
 //! capped. A command may start and end while a turn runs, and each has ended
 //! before the session does. The model is told with the operator's next
-//! message, in a `notice` that names the command as its `shell`. The commands
+//! message, in a `notice` that names the command as its `shell`. Where a turn
+//! that took steps ends on a request that the server would not take, the
+//! conversation keeps the messages which only that request carried, and not
+//! these notices of theirs. The commands
 //! `shell` and `stop-shell` arrive, and the refusal `no-commands`. Each is
 //! refused in an older log. For a reader of earlier logs, the migration is
 //! nothing: no session ran one.

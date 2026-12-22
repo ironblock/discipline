@@ -3439,7 +3439,7 @@ impl State {
     /// as turn `turn`'s `notice` line.
     fn shells_told(&mut self, turn: u32, sent: &[Message]) -> Vec<String> {
         let mut shells = std::mem::take(&mut self.shells);
-        let told = shells.told(turn, sent, |turn| self.overflowed(turn));
+        let told = shells.told(turn, sent, |turn| self.not_taken(turn));
         self.shells = shells;
         let mut notes = Vec::new();
         for (shell, text) in told {
@@ -3449,34 +3449,18 @@ impl State {
         notes
     }
 
-    /// Whether a trunk request of turn `turn` was longer than the context
-    /// window holds.
-    fn overflowed(&self, turn: u32) -> bool {
-        self.log.iter().any(|logged| {
-            let request = match &logged.event {
-                Event::Rejected {
-                    request,
-                    class: Some(Rejection::ContextOverflow),
-                    ..
-                }
-                | Event::Rejected {
-                    request,
-                    overflow: Some(_),
-                    ..
-                }
-                | Event::Failed {
-                    request,
-                    overflow: Some(_),
-                    ..
-                } => *request,
-                _ => return false,
-            };
-            usize::try_from(request).is_ok_and(|request| {
-                matches!(
-                    self.log.get(request).map(|logged| &logged.event),
-                    Some(Event::Requested { turn: of, lane: Lane::Trunk, .. }) if *of == turn
-                )
-            })
+    /// Whether the server would not take what the last trunk request of turn
+    /// `turn` held ([`super::shell::not_taken`]).
+    fn not_taken(&self, turn: u32) -> bool {
+        let trunk = |logged: &&Logged| matches!(&logged.event, Event::Requested { turn: of, lane: Lane::Trunk, .. } if *of == turn);
+        let Some(last) = self.log.iter().rev().find(trunk) else {
+            return false;
+        };
+        self.log.iter().rev().any(|logged| match &logged.event {
+            Event::Rejected { request, .. } | Event::Failed { request, .. } => {
+                *request == last.seq && super::shell::not_taken(&line_of(logged).event)
+            }
+            _ => false,
         })
     }
 
@@ -3630,12 +3614,22 @@ impl State {
     /// A turn that settled `failed` or `timeout` after at least one step
     /// keeps those steps on the trunk -- the ask, each call and its results
     /// -- as a `max_steps` settle does (#29): the commands it ran are not
-    /// lost. A turn that failed on its first request keeps nothing.
+    /// lost. A turn that failed on its first request keeps nothing. What the
+    /// last request alone told of the operator's commands goes when the server
+    /// would not take that request.
     fn keep_ran_steps(&mut self) {
         let ran = std::mem::take(&mut self.ran);
         if steps_in(&ran) > 0 {
             self.trunk.extend(ran);
             self.trunk_tokens = self.step_tokens.take();
+            if self.not_taken(self.turns) {
+                let told = |note: &String| {
+                    self.log.iter().any(|logged| {
+                        matches!(&logged.event, Event::ShellTold { text, .. } if text == note)
+                    })
+                };
+                super::shell::withhold(&mut self.trunk, told);
+            }
         }
     }
 
@@ -34934,13 +34928,24 @@ pub(in crate::drive) mod tests {
     }
 
     /// A message whose turn failed on its first request told the model
-    /// nothing: the next one tells it of the command again. But when it was
-    /// too long for the context window it is not sent again, or no message
-    /// after it could be sent either.
+    /// nothing: the next one tells it of the command again. But when the
+    /// server would not take what the message held, it is not sent again, or
+    /// no message after it could be sent either.
     #[test]
-    fn a_message_that_never_joined_is_told_again_unless_it_was_too_long() {
+    fn a_message_that_never_joined_is_told_again_unless_the_server_would_not_take_it() {
         const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
-        for (status, body, again) in [(503, "busy", true), (400, TYPED, false)] {
+        const DECLINED: &str = "the model declined to answer";
+        for (status, body, again) in [
+            (503, "busy", true),
+            (401, "no such key", true),
+            (200, "the stream was cut", true),
+            (400, TYPED, false),
+            (400, "a filter blocked the content", false),
+            (403, "the input was flagged", false),
+            (413, "the body is too large", false),
+            (422, "the input is not processable", false),
+            (200, DECLINED, false),
+        ] {
             let tree = scratch("shell-failed");
             let acts = vec![
                 vec![Step::Reject(status, body.to_owned())],
@@ -34951,13 +34956,136 @@ pub(in crate::drive) mod tests {
             let (command, _) = shelled(&session, "cat notes.md");
             session.ask("look", None).expect("accepted");
             wait_until(&session, "the failure", settled);
+            // The client reads this one off the stream, and not off words.
+            for logged in &mut session.shared.lock().log {
+                if let Event::Rejected { class, .. } = &mut logged.event
+                    && body == DECLINED
+                {
+                    *class = Some(Rejection::Refusal);
+                }
+            }
             session.ask("look again", None).expect("accepted");
             wait_until(&session, "turn two", |log| turns_settled(log) == 2);
             session.ask("and?", None).expect("accepted");
             let log = wait_until(&session, "turn three", |log| turns_settled(log) == 3);
             let told: Vec<(u32, u64)> =
                 [(1, command), (2, command)][..=usize::from(again)].to_vec();
-            assert_eq!(told_of(&log), told, "{status}");
+            assert_eq!(told_of(&log), told, "{status} {body}");
+            reads_whole(&session);
+            heads_rebuild(&log);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// A turn is judged by its last request. One that was too long, was sent
+    /// again after a rebuild and met a busy server then told the model
+    /// nothing, so the next message tells it again. And what was told in a
+    /// turn that had taken a step stays with its message after such a
+    /// rebuild, whether the server was busy then or the turn was cancelled.
+    #[test]
+    fn a_turn_that_was_refused_once_is_judged_by_its_last_request() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let too_long = || vec![Step::Reject(400, TYPED.to_owned())];
+        let busy = || vec![Step::Reject(503, "busy".to_owned())];
+        for cancelled in [true, false] {
+            let tree = scratch("shell-last-request");
+            std::fs::write(tree.join("notes.md"), "a note\n").expect("a note");
+            let (step, last) = (Gate::new(), Gate::new());
+            let acts = Canned::new([
+                deltas(&["One."]),
+                too_long(),
+                busy(),
+                deltas(&["Three."]),
+                vec![Step::Hold(step.clone()), bash("call-1", "cat notes.md")],
+                too_long(),
+                if cancelled {
+                    vec![Step::Hold(last.clone())]
+                } else {
+                    busy()
+                },
+                deltas(&["Five."]),
+            ]);
+            let mut shape = looping();
+            shape.limits.context_window = Some(100_000);
+            let tools = tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            );
+            let interview = Some(interviewing(&[]));
+            let session = Session::open_with(acts, shape, None, Some(tools), None, interview);
+            session.pin("use pnpm").expect("pinned");
+            session.ask("one", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            let (first, _) = shelled(&session, "echo with-the-ask");
+            session.ask("look", None).expect("accepted");
+            wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+            session.ask("look again", None).expect("accepted");
+            wait_until(&session, "turn three", |log| turns_settled(log) == 3);
+            session.ask("go on", None).expect("accepted");
+            assert!(step.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            let (second, _) = shelled(&session, "echo in-the-turn");
+            let _ = held(&session, "see that?");
+            step.open();
+            if cancelled {
+                assert!(last.wait_for_a_waiter(Duration::from_secs(10)), "again");
+                session.cancel(4, None).expect("it is cancelled");
+            }
+            wait_until(&session, "turn four", |log| turns_settled(log) == 4);
+            session.ask("and?", None).expect("accepted");
+            let log = wait_until(&session, "turn five", |log| turns_settled(log) == 5);
+            assert_eq!(window_meditations(&log).len(), 2, "each was sent again");
+            assert_eq!(told_of(&log), [(2, first), (3, first), (4, second)]);
+            let sent = session.shared.transport.sent().pop().expect("turn five's");
+            let notes = sent.messages.iter().flat_map(|message| &message.notes);
+            let stayed = notes.filter(|note| note.contains("in-the-turn")).count();
+            assert_eq!(stayed, 1, "cancelled: {cancelled}");
+            reads_whole(&session);
+            heads_rebuild(&log);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// What is said during a turn stays in the conversation when the turn
+    /// fails after a step. An output that went with it stays too when the
+    /// server was busy, and goes when the server would not take it, or no
+    /// later message could be sent. It is not told again either way.
+    #[test]
+    fn an_output_the_server_would_not_take_does_not_stay_with_what_was_said_in_the_turn() {
+        for (status, stays) in [(503, 1), (400, 0)] {
+            let tree = scratch("shell-refused-in-a-turn");
+            let gate = Gate::new();
+            let acts = vec![
+                vec![Step::Hold(gate.clone()), bash("call-1", "cat notes.md")],
+                vec![Step::Reject(status, "not now, or not this".to_owned())],
+                deltas(&["Two."]),
+                deltas(&["Three."]),
+            ];
+            let session = in_project(&tree, acts, |_| {});
+            let _ = shelled(&session, "echo told-with-the-ask");
+            session.ask("look", None).expect("accepted");
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "step one");
+            let (command, _) = shelled(&session, "echo told-in-the-turn");
+            let _ = held(&session, "see that?");
+            gate.open();
+            wait_until(&session, "the failure", settled);
+            session.ask("look again", None).expect("accepted");
+            wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+            session.ask("and?", None).expect("accepted");
+            let log = wait_until(&session, "turn three", |log| turns_settled(log) == 3);
+            assert_eq!(told_of(&log)[1..], [(1, command)]);
+            for sent in &session.shared.transport.sent()[2..] {
+                let carried = |text: &str| {
+                    let notes = sent.messages.iter().flat_map(|message| &message.notes);
+                    notes.filter(|note| note.contains(text)).count()
+                };
+                assert_eq!(carried("told-in-the-turn"), stays, "{status}");
+                assert_eq!(carried("told-with-the-ask"), 1, "the server took this one");
+                let said = |message: &Message| message.content == "see that?";
+                assert!(sent.messages.iter().any(said), "the words stay");
+            }
             reads_whole(&session);
             heads_rebuild(&log);
             tidy(&[&tree]);
