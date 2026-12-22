@@ -82,6 +82,15 @@
   font: var(--size-chrome) / 1.4 var(--font-chrome);
 }
 
+/* The person's own commands that a message told the model of, each a link to where it ran. */
+.ex-harness-note__ran {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--size-tool) / 1.5 var(--font-tool);
+  overflow-wrap: anywhere;
+}
+
 /* An overflow's sizes and who told it (#628). */
 .ex-overflow {
   margin: 0.3rem 0 0;

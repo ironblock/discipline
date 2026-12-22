@@ -29,6 +29,7 @@ import { callOf, laneStyle } from './sets.ts';
 import { ClockContext, HotEntriesContext, SurfaceContext, TargetContext } from './surface.tsx';
 import type { Room, Surface } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
+import { OwnCommand } from './OwnCommand.tsx';
 import { ApprovalContext, ApprovalPrompt } from './Approval.tsx';
 import { GestureContext, GestureMomentContext } from './Gestures.tsx';
 import { capturingOf } from './stateWords.ts';
@@ -219,9 +220,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const unseen = session.memory.filter((m) => isUnseen(m, seenThrough)).length;
 
   // The clock: in the live app (`follow`), session time advances between events
-  // while something runs, a tick a second; otherwise it is the last event's time.
+  // while something runs, the model's work or a command of the person's own, a
+  // tick a second; otherwise it is the last event's time.
   const receivedAt = useMemo(() => performance.now(), [session.events]);
-  const running = session.state === 'turn' || session.state === 'capture' || session.state === 'ratify';
+  const commanded = useMemo(() => session.eras.some((era) => era.nodes.some((node) => node.kind === 'shell' && node.running)), [session]);
+  const running = commanded || session.state === 'turn' || session.state === 'capture' || session.state === 'ratify';
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!follow || !running) return;
@@ -637,7 +640,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                           data-hot={hot.nodes.has(node.id) ? '' : undefined}
                           data-kind={node.kind}
                         >
-                          <TrunkBlock node={node} era={era.nodes} />
+                          <TrunkBlock node={node} era={era.nodes} {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
                           {!curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -814,7 +817,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
  * (ToolBlock); the assistant message that wrote the call is found by it, as the calls it
  * ended in are found by the message, among the era's nodes.
  */
-function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[] }) {
+function TrunkBlock({ node, era, act }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly act?: ComposerProps['dispatch'] }) {
   switch (node.kind) {
     case 'user':
       return <UserMessage node={node} />;
@@ -827,6 +830,8 @@ function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: rea
     }
     case 'settled':
       return <TurnEnd node={node} />;
+    case 'shell':
+      return <OwnCommand node={node} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;

@@ -366,6 +366,10 @@ export type Steer = V0.SteerLine;
 export type Steered = V0.SteeredLine;
 /** It came back unsent: taken back, or its turn was cancelled or failed (v53). */
 export type SteerReturned = V0.SteerReturnedLine;
+/** A command the person ran in the project folder, as it starts. */
+export type Shell = V0.ShellLine;
+/** How that command ended, and what it printed as the model is told of it. */
+export type ShellEnded = V0.ShellEndedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -421,6 +425,8 @@ export type LogLine =
   | Steer
   | Steered
   | SteerReturned
+  | Shell
+  | ShellEnded
   | Correction
   | RequestRetried
   | Grade

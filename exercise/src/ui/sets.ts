@@ -277,7 +277,9 @@ export const refusalOf = registry<Refusal>({
   'unknown-entry': { label: 'not taken: working memory has no such entry', level: 'warn' },
   'not-live': { label: 'not taken: that entry is no longer live', level: 'quiet' },
   'no-proposal': { label: 'not taken: no phase proposal waits on a ruling', level: 'quiet' },
-  'nothing-running': { label: 'not taken: no command is running to move', level: 'quiet' },
+  'nothing-running': { label: 'not taken: no such command is running', level: 'quiet' },
+  // A command of the person's own.
+  'no-commands': { label: 'not taken: this session has no project folder, so it runs no commands', level: 'quiet' },
   // The reconcile gate's (#150, #698).
   'meditation-held': { label: 'not taken: the meditation is held until your changes are addressed -- edit, flag, refill again, or refill anyway', level: 'warn' },
   'nothing-held': { label: 'not taken: no meditation is held', level: 'quiet' },

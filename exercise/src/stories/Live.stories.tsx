@@ -32,6 +32,7 @@ import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-ke
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
 import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1519,6 +1520,54 @@ export const ServedRefillCommand: Story = {
     const [typed, pressed] = posted as Record<string, unknown>[];
     await expect({ ...typed, idle_gap: undefined }).toEqual({ ...pressed, idle_gap: undefined });
     await expect(typed).toMatchObject({ kind: 'declare-meditation' });
+  },
+};
+
+/** The fixture of a person's own commands, up to the line at SEQ. */
+const commandedTo = (seq: number) => ownCommands.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+
+/** `?drive`: a command that runs is drawn where it was run, under the person's own name, and can be stopped. Until they
+ * say something, the model knows nothing of it. */
+export const ServedCommandRuns: Story = {
+  name: '?drive: a command you ran stands in the conversation, and can be stopped',
+  args: { drive: true, web: posting(commandedTo(3)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk__node')).toHaveLength(2), { timeout: 5_000 });
+    const [over, runs] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-trunk__node .ex-block')] as [HTMLElement, HTMLElement];
+    for (const block of [over, runs]) {
+      await expect(block.getAttribute('data-tone')).toBe('user');
+      await expect(block.querySelector('.ex-block__head')?.textContent).toContain('you ran');
+      await expect(block.textContent).toContain('sent with your next message');
+    }
+    await expect(over.querySelector('.ex-tool__call')?.textContent).toBe('$ git status --short');
+    await expect(over.querySelector('.ex-tool__output')?.textContent).toBe(' M src/main.rs');
+    await expect(over.textContent).toContain('exit 0');
+    await expect(within(over).queryByRole('button', { name: /^Stop command/ })).toBeNull();
+    await expect(runs.textContent).toContain('running · ');
+    // Its time goes on while the model is idle.
+    await waitFor(async () => expect(runs.querySelector('.ex-elapsed')?.textContent).toMatch(/^running · [1-9]/), { timeout: 3_000 });
+    posted.length = 0;
+    await userEvent.click(within(runs).getByRole('button', { name: 'Stop command 3' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'stop-shell', shell: 3 }]));
+  },
+};
+
+/** `?drive`: a message names the commands whose output the model was sent with it, and each command the message; one run
+ * during the turn went with what was said then. */
+export const ServedCommandTold: Story = {
+  name: '?drive: a message says which of your commands the model was sent with it',
+  args: { drive: true, web: serving(ownCommands) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    const sentWith = (id: string) => [...canvasElement.querySelectorAll(`[id="${id}"] .ex-harness-note[data-note="ran"] a`)].map((link) => `${link.getAttribute('href')} ${link.textContent}`);
+    await expect(sentWith('6')).toEqual(['#1 git status --short', '#4 cat notes.txt']);
+    await expect(sentWith('15')).toEqual(['#13 npm test']);
+    const block = (id: string) => canvasElement.querySelector<HTMLElement>(`[id="${id}"]`)!;
+    await expect(within(block('13')).getByRole('link', { name: 'sent with your message' }).getAttribute('href')).toBe('#15');
+    // The model's own call stands under its own name, between the two.
+    await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'))).toEqual(['shell', 'shell', 'shell', 'user', 'assistant', 'tool', 'shell', 'user', 'assistant', 'shell', 'shell', 'shell']);
+    const ended = { 3: 'stopped after 2m 00s, the longest a command may run', 26: 'stopped', 28: 'ended by a signal', 30: 'could not be run' };
+    for (const [id, how] of Object.entries(ended)) await expect(block(id).querySelector('.ex-exit--bad')?.textContent).toBe(how);
   },
 };
 

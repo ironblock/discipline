@@ -389,6 +389,8 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 
 After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
 
+`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
+
 **An agent driving it reads the state, not the log.** Three routes beside `/events`, under the same `Host`, `Origin` and auth rules, log nothing:
 
 - **`GET /state`** answers what the session is doing now, as one JSON object:

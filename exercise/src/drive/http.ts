@@ -333,6 +333,10 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'steer', text: command.text, ...(command.files ? { files: command.files } : {}) };
       case 'take-back':
         return { kind: 'take-back', steer: command.steer };
+      case 'shell':
+        return { kind: 'shell', command: command.command };
+      case 'stop-shell':
+        return { kind: 'stop-shell', shell: command.shell };
       case 'suggestion':
         return { kind: 'suggestion', shadow: command.shadow, answer: command.answer };
       case 'wrap':

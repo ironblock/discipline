@@ -597,6 +597,9 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                     "a message sent mid-turn has no step: a scripted step runs between turns",
                 ));
             }
+            "shell" => {
+                return Err(refused(line, "a command of the operator's own has no step"));
+            }
             "refused" => {
                 if text(line, "command") != Some("ask") {
                     return Err(refused(
@@ -1304,6 +1307,20 @@ mod tests {
             );
             assert!(mid_turn.to_string().contains("mid-turn"), "{mid_turn}");
         }
+    }
+
+    /// A command that the operator ran in the project folder has no step: it
+    /// is refused, naming its line, so a script never leaves out what it told
+    /// the model.
+    #[test]
+    fn a_command_the_operator_ran_is_refused_naming_its_line() {
+        let ran = json!({"kind": "shell", "command": "npm test", "cwd": "~/projects/my-app"});
+        let refused = refusal(&[ran]);
+        assert_eq!(
+            (refused.seq, refused.kind.as_deref()),
+            (Some(1), Some("shell"))
+        );
+        assert!(refused.to_string().contains("no step"), "{refused}");
     }
 
     /// Audit 14: the model's proposal ruled derives as a ruling on the

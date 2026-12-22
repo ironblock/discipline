@@ -77,6 +77,8 @@ export interface UserNode extends Provenance {
    * whatever else the model was told with it, in the order it was.
    */
   readonly noticed?: string;
+  /** The commands of the person's own whose output the model was sent with this message, each by its `shell` line. */
+  readonly ran?: readonly { readonly id: string; readonly command: string }[];
   /** Self-capture's reminder after this ask (log v7's `reminded`, #619): a note the model was sent, the harness's words. */
   readonly reminded?: string;
   /** A phase's ground rules on this ask (log v8's `phase.noted`, #787): the phase entered with no meditation, first among the notes. */
@@ -298,7 +300,32 @@ export interface SettledNode extends Provenance {
   readonly endedAt: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode>;
+/** A command the person ran in the project folder (the log's `shell` line), apart from the model's own calls. */
+export interface ShellNode extends Provenance {
+  readonly kind: 'shell';
+  /** The `seq` of its `shell` line: what a stop names. */
+  readonly id: string;
+  readonly command: string;
+  readonly cwd: string;
+  readonly isolation: IsolationWord;
+  readonly network: NetworkWord;
+  readonly startedAt: number;
+  readonly running: boolean;
+  /** How it ended; absent while it runs. */
+  readonly outcome?: LineOf<'shell.ended'>['outcome'];
+  readonly exit?: number;
+  readonly timeoutMs?: number;
+  /** What it printed, as the model is told of it. */
+  readonly output?: string;
+  /** The whole of that, by reference, when it is capped. */
+  readonly files?: readonly FileRef[];
+  /** The message that told the model of it, by its node's id: none yet, and the next one will. */
+  readonly told?: string;
+  readonly ms?: number;
+  readonly endedAt?: number;
+}
+
+export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ShellNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -810,11 +837,15 @@ export function fold(written: readonly LogLine[]): Session {
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
+  // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
+  const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: number }>();
+  const toldWith = new Map<number, number[]>();
 
   type Slot =
     | { kind: 'user'; turn: number; steer?: number }
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
+    | { kind: 'shell'; shell: number }
     | { kind: 'settled'; line: LineOf<'turn.settled'> };
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
@@ -1093,8 +1124,23 @@ export function fold(written: readonly LogLine[]): Session {
       case 'recalled':
         recalls.set(e.turn, e);
         break;
+      case 'shell':
+        shells.set(e.seq, { line: e });
+        era().slots.push({ kind: 'shell', shell: e.seq });
+        break;
+      case 'shell.ended': {
+        const shell = shells.get(e.shell);
+        if (shell) shell.end = e;
+        break;
+      }
       case 'notice':
-        if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
+        if (e.shell !== undefined) {
+          const message = joined ?? asks.get(e.turn)?.seq;
+          const shell = shells.get(e.shell);
+          if (message === undefined || !shell) break;
+          shell.told = message;
+          toldWith.set(message, [...(toldWith.get(message) ?? []), e.shell]);
+        } else if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
         else notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
         break;
       // A background job's end (#614): onto the call that started it; what it said reaches the model as the next ask's
@@ -1350,6 +1396,7 @@ export function fold(written: readonly LogLine[]): Session {
         if (request === undefined) return steps.length > 1 ? undefined : why;
         return request === steps.at(-1) ? why : undefined;
       };
+      const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
       switch (slot.kind) {
         case 'user': {
           const said = slot.steer !== undefined ? steers.get(slot.steer) : undefined;
@@ -1365,6 +1412,7 @@ export function fold(written: readonly LogLine[]): Session {
               ...(outOf(slot.turn) ? { outOfContext: outOf(slot.turn)! } : {}),
               ...(said.files && said.files.length > 0 ? { files: said.files } : {}),
               ...(joinedNotices.has(said.seq) ? { noticed: joinedNotices.get(said.seq)!.join('\n\n') } : {}),
+              ...ranWith(said.seq),
               ...provenance(said),
             });
           const ask = asks.get(slot.turn)!;
@@ -1389,6 +1437,7 @@ export function fold(written: readonly LogLine[]): Session {
               ? { recalled: { recall: recalls.get(slot.turn)!.recall, text: recalls.get(slot.turn)!.text } }
               : {}),
             ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.join('\n\n') } : {}),
+            ...ranWith(ask.seq),
             ...(reminders.has(slot.turn) ? { reminded: reminders.get(slot.turn)!.text } : {}),
             ...(phaseNotes.has(slot.turn) ? { phaseNoted: phaseNotes.get(slot.turn)!.text } : {}),
             ...provenance(ask, first?.response),
@@ -1469,6 +1518,32 @@ export function fold(written: readonly LogLine[]): Session {
                 }
               : {}),
             ...provenance(c.first, line),
+          });
+        }
+        case 'shell': {
+          const { line, end, told } = shells.get(slot.shell)!;
+          return brand<ShellNode>({
+            kind: 'shell',
+            id: id(line.seq),
+            command: line.command,
+            cwd: line.cwd,
+            isolation: line.isolation,
+            network: line.network,
+            startedAt: line.t,
+            running: end === undefined,
+            ...(end
+              ? {
+                  outcome: end.outcome,
+                  output: end.shown,
+                  ms: Math.max(0, end.t - line.t),
+                  endedAt: end.t,
+                  ...(end.exit !== undefined ? { exit: end.exit } : {}),
+                  ...(end.timeout_ms !== undefined ? { timeoutMs: end.timeout_ms } : {}),
+                  ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
+                }
+              : {}),
+            ...(told !== undefined ? { told: id(told) } : {}),
+            ...provenance(line, end),
           });
         }
         case 'settled':

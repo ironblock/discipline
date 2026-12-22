@@ -139,6 +139,19 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
       {node.recalled ? <HarnessNote note="recalled" label={`harness · recall · ${node.recalled.recall}`} text={node.recalled.text} /> : null}
       {node.reminded ? <HarnessNote note="reminded" label="harness · self-capture reminder" text={node.reminded} /> : null}
       {node.noticed ? <HarnessNote note="notice" label="harness · notice" text={node.noticed} /> : null}
+      {/* The person's own commands that this message told the model of: each is drawn whole where it ran (OwnCommand.tsx). */}
+      {node.ran ? (
+        <section className="ex-harness-note" data-note="ran" aria-label="your commands sent with this message" title="the model was sent each of these commands, its exit code and its output, ahead of your words">
+          <span className="ex-harness-note__label">sent with it: the output of</span>
+          <ul className="ex-harness-note__ran">
+            {node.ran.map(({ id, command }) => (
+              <li key={id}>
+                <a href={`#${id}`}>{command}</a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </Block>
   );
 }

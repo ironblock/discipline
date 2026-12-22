@@ -1481,32 +1481,10 @@ impl<'a> Walk<'a> {
 
     /// A fact the record has no row for at all, named once per kind.
     fn no_row(&mut self, line: &log::Line) {
-        let kind = match &line.event {
-            Line::IdleGap { .. } => log::Kind::IdleGap,
-            Line::Refused { .. } => log::Kind::Refused,
-            Line::Capture { .. } => log::Kind::Capture,
-            Line::PhaseRuled { .. } => log::Kind::PhaseRuled,
-            Line::PhaseProposed { .. } => log::Kind::PhaseProposed,
-            Line::PhaseAnswered { .. } => log::Kind::PhaseAnswered,
-            Line::PhaseStarted { .. } => log::Kind::PhaseStarted,
-            Line::BackgroundEnded { .. } => log::Kind::BackgroundEnded,
-            Line::TimeoutNear { .. } => log::Kind::TimeoutNear,
-            Line::ForkSkipped { .. } => log::Kind::ForkSkipped,
-            Line::ForkShadowed { .. } => log::Kind::ForkShadowed,
-            Line::Suggestion { .. } => log::Kind::Suggestion,
-            Line::Correction { .. } => log::Kind::Correction,
-            Line::Wrapped { .. } => log::Kind::Wrapped,
-            Line::WrapAccepted { .. } => log::Kind::WrapAccepted,
-            Line::OperatorNote { .. } => log::Kind::OperatorNote,
-            Line::Flag { .. } => log::Kind::Flag,
-            Line::MeditationHeld { .. } => log::Kind::MeditationHeld,
-            Line::MeditationSkipped { .. } => log::Kind::MeditationSkipped,
-            Line::PatchRefused { .. } => log::Kind::PatchRefused,
-            // The trunk's own self-capture patch (#609), fork-less.
-            Line::Patch { .. } => log::Kind::Patch,
-            _ => log::Kind::Progress,
-        }
-        .tag();
+        let kind = log::kind_of(line).and_then(|kind| log::Kind::from_tag(&kind));
+        let Some(kind) = kind.map(log::Kind::tag) else {
+            return;
+        };
         if self.named_kinds.insert(kind) {
             self.name(
                 line.seq,
@@ -1664,7 +1642,8 @@ impl<'a> Walk<'a> {
             Line::Delivered { turn, text, .. }
             | Line::Recalled { turn, text, .. }
             | Line::Reminded { turn, text }
-            | Line::Notice { turn, text }
+            // What the operator's own commands printed: a notice too.
+            | Line::Notice { turn, text, .. }
             // A phase's ground rules (v8, #787), entered with no meditation.
             | Line::PhaseNoted { turn, text } => self.noted(*turn, text),
             // Facts the record has no row for at all, named once per kind.
@@ -1688,6 +1667,9 @@ impl<'a> Walk<'a> {
             | Line::ForkQueued { .. }
             // What they said while one ran and the conversation never took.
             | Line::SteerReturned { .. }
+            // A command of theirs, which no call of the model's made.
+            | Line::Shell { .. }
+            | Line::ShellEnded { .. }
             | Line::Capture { .. }
             // The operator's ruling on a phase proposal (#124): a meditation it
             // declares has its own row.

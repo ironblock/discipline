@@ -1277,6 +1277,14 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
+            Command::Shell(command) => match self.session.shell(&command) {
+                Ok(seq) => (200, BTreeMap::from([("shell".to_owned(), integer(seq))])),
+                Err(rejection) => rejected(rejection),
+            },
+            Command::StopShell(shell) => match self.session.stop_shell(shell) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err(rejection) => rejected(rejection),
+            },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -1422,6 +1430,10 @@ enum Command {
     Steer(String, Vec<String>),
     /// Take back what was said at the `steer` line with this seq.
     TakeBack(u64),
+    /// Run this command in the project folder.
+    Shell(String),
+    /// Stop the one whose `shell` line this is.
+    StopShell(u64),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1536,6 +1548,14 @@ impl Command {
             }
             CommandKind::TakeBack => match object.get("steer") {
                 Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::TakeBack),
+                _ => None,
+            },
+            CommandKind::Shell => match object.get("command") {
+                Some(Value::String(command)) => Some(Self::Shell(command.clone())),
+                _ => None,
+            },
+            CommandKind::StopShell => match object.get("shell") {
+                Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::StopShell),
                 _ => None,
             },
             CommandKind::Cancel => match object.get("turn") {
@@ -1826,6 +1846,9 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // back.
         CommandKind::Steer => &["kind", "text", "files"],
         CommandKind::TakeBack => &["kind", "steer"],
+        // Nor does a command of the operator's own, or a stop of one.
+        CommandKind::Shell => &["kind", "command"],
+        CommandKind::StopShell => &["kind", "shell"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -4973,6 +4996,69 @@ mod tests {
         assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
         let (_session, folderless) = serve(Canned::new([]), quick());
         assert_eq!(get_json(&folderless, "/paths?like=main").0, 404);
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A command of the operator's own answers with its line's `seq`, runs in
+    /// the project folder, and is stopped by that `seq`. A session with no
+    /// project folder refuses it, and one that is malformed or carries a key
+    /// it does not take is `400`.
+    #[test]
+    fn a_command_of_the_operators_runs_and_stops_over_http() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-shell");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("written");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        let send = |server: &Server, json: &str| {
+            let reply = post(server, json, "");
+            (status(&reply), body(&reply).to_owned())
+        };
+        let ended = |seq: u64| {
+            let (_, state) = get_json(
+                &server,
+                &format!("/wait?until=shell.ended&after={seq}&timeout=30"),
+            );
+            state["event"].clone()
+        };
+        let (code, answer) = send(&server, r#"{"kind":"shell","command":"cat notes.md"}"#);
+        assert_eq!((code, answer.as_str()), (200, r#"{"shell":1}"#));
+        let event = ended(1);
+        assert_eq!(event["shell"], 1, "{event}");
+        assert_eq!(event["exit"], 0, "{event}");
+        assert_eq!(event["shown"], "a note\n", "{event}");
+        let (_, answer) = send(&server, r#"{"kind":"shell","command":"sleep 60"}"#);
+        assert_eq!(answer, r#"{"shell":3}"#);
+        let stop = r#"{"kind":"stop-shell","shell":3}"#;
+        assert_eq!(send(&server, stop).0, 200);
+        assert_eq!(ended(3)["outcome"], "stopped");
+        assert_eq!(
+            send(&server, stop),
+            (409, r#"{"refused":"nothing-running"}"#.to_owned())
+        );
+        for bad in [
+            r#"{"kind":"shell"}"#,
+            r#"{"kind":"shell","command":7}"#,
+            r#"{"kind":"shell","command":"ls","cwd":"/"}"#,
+            r#"{"kind":"stop-shell"}"#,
+        ] {
+            assert_eq!(send(&server, bad).0, 400, "{bad}");
+        }
+        let (_session, folderless) = serve(Canned::new([]), quick());
+        assert_eq!(
+            send(&folderless, r#"{"kind":"shell","command":"ls"}"#),
+            (409, r#"{"refused":"no-commands"}"#.to_owned())
+        );
         let _ = std::fs::remove_dir_all(&tree);
     }
 

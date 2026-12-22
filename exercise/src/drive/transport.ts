@@ -73,6 +73,9 @@ export type Command =
   | { readonly kind: 'steer'; readonly text: string; readonly files?: readonly string[] }
   /** The operator takes back what they said before it is sent, by its `steer` line. */
   | { readonly kind: 'take-back'; readonly steer: number }
+  /** Run COMMAND in the project folder, as the model's own commands run; and stop the one whose `shell` line SHELL is. */
+  | { readonly kind: 'shell'; readonly command: string }
+  | { readonly kind: 'stop-shell'; readonly shell: number }
   /** The operator answers a shadow offered as a suggestion (#1031): by its `fork.shadowed` line, accept or reject. */
   | { readonly kind: 'suggestion'; readonly shadow: number; readonly answer: 'accept' | 'reject' }
   /**
