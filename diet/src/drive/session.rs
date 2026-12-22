@@ -10489,13 +10489,15 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// interview lever. A meditation's interview
 /// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) is a fork too, and
 /// its room is held the same way: its ask as it stands, over the rows kept,
-/// and its output cap. No native summary is written where one is asked, so of
-/// the native reserve the 20,000 that hold one's output
-/// ([`crate::meditation::native::OUTPUT_CAP`]) are released: on a window
-/// between 33,000 and 220,000 tokens 13,000 is held, the clamp's margin of
-/// 10,000 ([`margin`]) and 3,000 for the step that ends past the line before
-/// the interview is cut from it. With both on, the larger room is held; with
-/// neither, none, and a session reserves exactly the native room.
+/// and its output cap. No native summary is written where one is asked, so on
+/// a window above 33,000 tokens the 20,000 of the native reserve that hold
+/// one's output ([`crate::meditation::native::OUTPUT_CAP`]) are released: up
+/// to 220,000 tokens 13,000 is held, the clamp's margin of 10,000
+/// ([`margin`]) and 3,000 for the step that ends past the line before the
+/// interview is cut from it. On a smaller window the native reserve is 15% of
+/// the window, which holds no summary's output, and it is held whole. With
+/// both on, the larger room is held; with neither, none, and a session
+/// reserves exactly the native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
@@ -10526,12 +10528,17 @@ fn reserve_of(
         Some(with_its_cap(tokens(&ask), interview))
     });
     let native = crate::meditation::policy::native_reserve(window);
-    let native = if asking.is_some() {
-        native.saturating_sub(crate::meditation::native::OUTPUT_CAP)
-    } else {
+    let released = if asking.is_some() {
+        // A summary's output stands above the 13,000 that are beside it in
+        // the native reserve's least.
+        let summary = crate::meditation::native::OUTPUT_CAP;
         native
+            .saturating_sub(crate::meditation::policy::NATIVE_RESERVE_MIN - summary)
+            .min(summary)
+    } else {
+        0
     };
-    (native, fork_room.max(asked_first))
+    (native - released, fork_room.max(asked_first))
 }
 
 /// The window's line (#617, #814): the window less its reserve
@@ -36685,6 +36692,28 @@ pub(in crate::drive) mod tests {
         // Under a native summary nothing is asked, and nothing is held.
         interview.meditations.carry = log::MeditationCarry::NativeSummary;
         assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
+    }
+
+    /// Where the interview is asked, the 20,000 of a native summary's output
+    /// are released only where the native reserve holds them: a reserve of
+    /// 33,000 becomes 13,000 and one of 39,322 becomes 19,322, while a small
+    /// window's 4,916, which holds none, stays.
+    #[test]
+    fn the_reserve_releases_a_summarys_output_only_where_it_holds_one() {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        for (window, native, held) in [
+            (131_072, 33_000, 13_000),
+            (262_144, 39_322, 19_322),
+            (32_768, 4_916, 4_916),
+        ] {
+            assert_eq!(crate::meditation::policy::native_reserve(window), native);
+            assert_eq!(
+                reserve_of(window, &template(), Some(&interview)).0,
+                held,
+                "{window}"
+            );
+        }
     }
 
     /// #617: with room in the window no meditation fires; turned off by the

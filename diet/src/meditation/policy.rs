@@ -64,9 +64,10 @@ levers! {
     /// every trunk request a served session that keeps working memory and knows
     /// its window refills the trunk when the prompt would leave less than the
     /// [`native_reserve`] of the window -- plus, with interview forks on, a
-    /// fork's room (#931), or with [`MEDITATION_INTERVIEW`] on its fork's,
-    /// which writes no native summary and so releases the 20,000 of the
-    /// native reserve that hold one's output.
+    /// fork's room (#931), or with [`MEDITATION_INTERVIEW`] on its fork's.
+    /// Under that key no native summary is written, so on a window above
+    /// 33,000 tokens the 20,000 of the native reserve that hold one's output
+    /// are released.
     pub MEDITATION_WINDOW = "meditation_window";
 
     /// A meditation's audit (#504): `"on"` (or `true`) puts the dogma's pinned audit
