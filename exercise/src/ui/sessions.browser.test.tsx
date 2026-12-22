@@ -23,7 +23,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, running: false, ...over });
+const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, running: false, waits: false, ...over });
 const SESSIONS = [
   session('now', 'Write the release notes', { running: true }),
   session('two', 'Fix the parser for an empty line'),
