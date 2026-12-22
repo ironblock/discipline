@@ -8201,7 +8201,7 @@ fn step<S: Streaming + 'static>(
     // keeps the answer as the model wrote it; the trunk carries what is left
     // of it, with the recovered calls.
     let mut said_text = None;
-    let mut recovered = BTreeMap::new();
+    let mut recovered: BTreeMap<u64, String> = BTreeMap::new();
     if let Ok(StreamEnded::Finished {
         finish_reason: Some(reason),
         ..
@@ -8215,26 +8215,37 @@ fn step<S: Streaming + 'static>(
         && crate::client::xml_fallback::contains_xml_tool_calls(&partial)
         && let Some(recovery) = crate::client::xml_fallback::try_recover(&partial)
     {
-        for (index, call) in recovery.calls.iter().enumerate() {
+        for (index, call) in (0..).zip(&recovery.calls) {
             let id = format!("recovered-{request}-{index}");
             let arguments = serde_json::Value::Object(call.arguments.clone()).to_string();
-            calls.piece(index as u64, Some(&id), Some(&call.name), &arguments);
-            recovered.insert(id, call.source.clone());
+            calls.piece(index, Some(&id), Some(&call.name), &arguments);
+            recovered.insert(index, call.source.clone());
         }
         said_text = Some(recovery.remaining);
     }
+    let calls = calls.into_calls(request, &shape.messages);
     let mut state = shared.lock();
     state.flight = None;
-    state.recovered.extend(recovered);
+    state.recovered.extend(
+        calls
+            .iter()
+            .filter_map(|call| Some((call.id.clone(), recovered.remove(&call.index)?))),
+    );
     let mut forked = None;
     match result {
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
         }) if calls.is_empty() || capped(finish_reason.as_deref()) => {
+            // An answer that its output cap ended runs no call. Each that it
+            // had begun leaves its line all the same (#431).
+            let cut = calls
+                .iter()
+                .map(|call| cancelled_line(shared, (turn, request), call))
+                .collect();
             if settle_finished(
                 &mut state,
-                std::mem::take(exchange),
+                (std::mem::take(exchange), cut),
                 (request, turn),
                 (partial, reasoning),
                 (finish_reason, timings, hosted),
@@ -8274,7 +8285,6 @@ fn step<S: Streaming + 'static>(
                 request,
                 cancel: cancel.clone(),
             });
-            let calls = calls.into_calls();
             let reasoning = Some(reasoning).filter(|thought| !thought.is_empty());
             let mut said = Message::new(
                 Role::Assistant,
@@ -8797,8 +8807,9 @@ fn network_word(network: crate::isolation::Network) -> log::Network {
     }
 }
 
-/// A call left unanswered by a stop: `cancelled`, with its confinement and,
-/// where its command parsed, its argv.
+/// A call that a stop, or its answer's output cap (#431), left with no
+/// outcome: `cancelled`, with its confinement and, where its command parsed,
+/// its argv.
 fn cancelled_line<S: Streaming>(
     shared: &Shared<S>,
     (turn, request): (u32, u64),
@@ -13846,7 +13857,7 @@ fn aside<S: Streaming>(
         partial,
         reasoning,
         called,
-        calls: calls.into_calls(),
+        calls: calls.into_calls(request, &shape.messages),
         hosted,
     }
 }
@@ -15841,14 +15852,15 @@ fn trunk_tokens_of(timings: &Timings) -> Option<u64> {
 
 /// A call that finished. One its output cap ended is not an answer: off the
 /// trunk, settled `failed` (#290, ruled 5969297103), as a failed or
-/// cancelled call is (D13). On the floor a loop on a literal `</think>`
+/// cancelled call is (D13), with a line for each tool call that it had begun,
+/// `cut`: none of them ran (#431). On the floor a loop on a literal `</think>`
 /// followed truncated reasoning re-sent as history; whether that was the
 /// cause, the template, or both is unmeasured (#94). Any other is the
 /// turn's answer, and the session moves to `capture`: whether it settled
 /// `final`, and so whether its gap is the caller's to run.
 fn settle_finished(
     state: &mut State,
-    exchange: Vec<Message>,
+    (exchange, cut): (Vec<Message>, Vec<ToolLine>),
     (request, turn): (u64, u32),
     (partial, reasoning): (String, String),
     (finish_reason, timings, hosted): (Option<String>, Option<Timings>, Hosted),
@@ -15865,6 +15877,9 @@ fn settle_finished(
             timings,
             hosted,
         });
+        for line in cut {
+            state.push(Event::ToolCalled(Box::new(line)));
+        }
         state.keep_ran_steps();
         state.push(Event::TurnSettled {
             turn,
@@ -17786,7 +17801,7 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
         tools,
         hosted,
     } = run;
-    let calls = calls.into_calls();
+    let calls = calls.into_calls(request, &forked.shape.messages);
     // A refutation fork is answered through its tool alone (#878), whatever
     // the session's modality: its prose is never read.
     let refuting = refutation_pointer(&state.log, fork).is_some();

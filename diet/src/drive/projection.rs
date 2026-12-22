@@ -2835,6 +2835,8 @@ impl<'a> Walk<'a> {
             return (None, false);
         };
         let (mut settled, mut unanswered, mut ran) = (false, false, false);
+        // The answers that their output cap ended: none of their calls ran.
+        let mut capped = BTreeSet::new();
         for line in lines {
             match line.event {
                 Line::TurnSettled { turn: of, reason } if of == turn => {
@@ -2846,7 +2848,16 @@ impl<'a> Walk<'a> {
                 }
                 // The conversation went back to before the turn.
                 Line::TangentClose { .. } => unanswered = false,
-                Line::ToolCall { turn: of, .. } => ran |= of == turn,
+                Line::Response {
+                    to_request,
+                    capped: Some(true),
+                    ..
+                } => {
+                    capped.insert(to_request);
+                }
+                Line::ToolCall {
+                    turn: of, request, ..
+                } => ran |= of == turn && !capped.contains(&request),
                 _ => {}
             }
         }
@@ -2862,12 +2873,16 @@ impl<'a> Walk<'a> {
         if settled || !ran {
             return (Some(turn), false);
         }
+        let (sent, _) = self.request_messages(turn);
         if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
-            for call in streamed_calls(lines, step.request) {
-                if !step.calls.iter().any(|(held, _)| held.id == call.id) {
-                    step.calls.push((call, None));
-                }
-            }
+            // Each call's line is written before the next call begins.
+            let begun = streamed_calls(lines, step.request, &sent);
+            step.calls.extend(
+                begun
+                    .into_iter()
+                    .skip(step.calls.len())
+                    .map(|call| (call, None)),
+            );
             for (call, result) in &mut step.calls {
                 result.get_or_insert_with(|| {
                     Message::tool_result(call.id.clone(), super::session::UNRECORDED_CALL)
@@ -3160,10 +3175,11 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The calls that `request`'s answer streamed, in the order it made them:
-/// each one's id and name, and its arguments as they were assembled.
-fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
-    let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
+/// The calls that `request`'s answer streamed, put together as the session
+/// puts them together, in the order it runs them. `sent` is the conversation
+/// that they came in, which their ids are told apart from.
+fn streamed_calls(lines: &[log::Line], request: u64, sent: &[Message]) -> Vec<ToolCall> {
+    let mut calls = super::tool_loop::Calls::default();
     for line in lines {
         let Line::Delta {
             request: of,
@@ -3178,23 +3194,19 @@ fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
         else {
             continue;
         };
-        if *of != request {
-            continue;
+        if *of == request {
+            calls.piece(*index, id.as_deref(), name.as_deref(), arguments);
         }
-        let call = calls.entry(*index).or_insert_with(|| ToolCall {
-            id: String::new(),
-            name: String::new(),
-            arguments: String::new(),
-        });
-        if let Some(id) = id {
-            call.id.clone_from(id);
-        }
-        if let Some(name) = name {
-            call.name.clone_from(name);
-        }
-        call.arguments.push_str(arguments);
     }
-    calls.into_values().collect()
+    calls
+        .into_calls(request, sent)
+        .into_iter()
+        .map(|call| ToolCall {
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+        })
+        .collect()
 }
 
 /// `read` over `prompt` to four places, half up, as a record decimal; none

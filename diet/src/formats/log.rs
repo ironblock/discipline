@@ -1346,7 +1346,8 @@ vocabulary! {
         /// The command failed under its confinement's policy (#29's I5).
         CommandFailed => "command_failed",
         /// Its outcome never arrived: the turn was cancelled, or the session
-        /// ended, mid-command.
+        /// ended, mid-command. Or the answer that made it hit its output cap
+        /// (its `response` says `capped`), and the drive ran no call of it.
         Cancelled => "cancelled",
     }
 }
@@ -2097,7 +2098,10 @@ pub enum Event {
         request: u64,
         /// The turn.
         turn: u32,
-        /// The call's id, as streamed.
+        /// The call's id, as streamed; or the one that the drive gave it,
+        /// where the server sent none, or one that an earlier call has. Its
+        /// `delta` lines keep what the server sent. A request's calls have
+        /// their lines in the order of their `index`.
         id: String,
         /// The function's name.
         name: String,

@@ -120,6 +120,8 @@ export const callOutcomeOf = registry<ToolOutcome>({
   cancelled: { label: 'cancelled', level: 'quiet' },
   // An old session's log says nothing of its end: the program stopped first.
   cut: { label: 'the session stopped', level: 'quiet' },
+  // The answer that made it hit its output cap, and the drive runs no call of such an answer (#431).
+  capped: { label: 'cut off at max tokens', level: 'warn' },
   // A result over the cap (#94): a file too large to carry is this outcome too, its sibling (#372 5983588781).
   output_too_large: { label: 'output too large', level: 'warn' },
 });

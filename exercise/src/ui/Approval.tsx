@@ -18,10 +18,13 @@ export interface Approving {
 
 export const ApprovalContext = createContext<Approving>({ waiting: undefined });
 
-/** The prompt NODE waits on, if one does: found by its request and id, as its line will be. */
+/**
+ * The prompt NODE waits on, if one does. An answer's calls run one at a time, so a prompt is about the one that runs, by
+ * whatever id the drive names it (#431).
+ */
 export function usePromptOf(node: ToolNode): Prompt | undefined {
   const { waiting } = useContext(ApprovalContext);
-  return waiting && node.call && node.outcome === undefined && waiting.request === node.call.request && waiting.id === node.call.id ? waiting : undefined;
+  return waiting && node.running && node.after === String(waiting.request) ? waiting : undefined;
 }
 
 /** The four answers, in the order offered: the narrowest scope first, and decline apart (#389). */
