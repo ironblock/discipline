@@ -11251,6 +11251,33 @@ mod tests {
         assert_eq!(settled_as_written(&lines), SETTLED);
     }
 
+    /// v51: a meditation's collapsed steps are from 1 to one less than the
+    /// steps it kept. None is the key's absence, and the turn's last step
+    /// rides whole.
+    #[test]
+    fn a_meditations_collapsed_steps_are_from_1_to_one_less_than_those_it_kept() {
+        const LOG: &str = include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        );
+        const NAMED: &str =
+            r#""turn_steps_collapsed":1,"turn_steps_compacted":1,"turn_steps_kept":2"#;
+        assert_eq!(LOG.matches(NAMED).count(), 1);
+        let read = |named: &str| super::parse(&LOG.replace(NAMED, named)).map(|_| ());
+        assert_eq!(read(NAMED), Ok(()));
+        assert_eq!(
+            read(r#""turn_steps_compacted":1,"turn_steps_kept":2"#),
+            Ok(())
+        );
+        for refused in [
+            r#""turn_steps_collapsed":0,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":2,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":1"#,
+        ] {
+            let why = read(refused).expect_err(refused).why;
+            assert!(why.starts_with("`turn_steps_collapsed` is "), "{why}");
+        }
+    }
+
     /// #1094: a v43 `fork.settled` whose every call ran writes the list
     /// empty: the key is required from v43, so `[]` and "unknown" differ.
     #[test]

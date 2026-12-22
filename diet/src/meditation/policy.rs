@@ -33,12 +33,13 @@ levers! {
     /// its last one whatever its size. Absent or 0 is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
-    /// How many estimated tokens of a running turn's steps before those
-    /// [`MEDITATION_TAIL_TOKENS`] keeps ride a rebuild with their outputs
-    /// collapsed, from the newest back, counted as collapsed
-    /// ([`super::render::collapsed`]): the model's thinking, words and calls
-    /// as they were, and one line in place of each long output, which the
-    /// same call shows again. Absent or 0, none does.
+    /// Under a running turn, how many estimated tokens of its older steps a
+    /// meditation keeps with their outputs collapsed. They are the steps
+    /// before the ones [`MEDITATION_TAIL_TOKENS`] keeps whole, taken from the
+    /// newest back and counted as collapsed. A collapsed step
+    /// ([`super::render::collapsed`]) holds the model's thinking, words and
+    /// calls as they were, and one line in place of each long output, which
+    /// the same call shows again. Absent or 0, no step is kept this way.
     pub MEDITATION_COLLAPSED_TOKENS = "meditation_collapsed_tokens";
 
     /// What a served meditation's refill carries of the tool outputs it compacts away
@@ -443,8 +444,8 @@ pub struct Served {
     /// The compaction depth: estimated tokens of recent whole turns a meditation
     /// keeps after the refill ([`MEDITATION_TAIL_TOKENS`]); 0, the total refill.
     pub tail_tokens: u64,
-    /// Estimated tokens of a running turn's steps before those kept whole
-    /// that ride with their outputs collapsed
+    /// Under a running turn, the estimated tokens of its older steps a
+    /// meditation keeps with their outputs collapsed
     /// ([`MEDITATION_COLLAPSED_TOKENS`]); 0, none.
     pub collapsed_tokens: u64,
     /// What a meditation carries of the tool outputs it compacts away

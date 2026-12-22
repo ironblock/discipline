@@ -3273,6 +3273,55 @@ mod tests {
         validates(&projection);
     }
 
+    /// The steps a refill kept collapsed (v51) are the oldest it kept. In a
+    /// resumed turn those are first the steps that rode in from the log it
+    /// was carried from, which this log may not hold (#1151). Here two rode:
+    /// the refill compacts one, and of the three it collapses the other is
+    /// one. So this log's first two steps are collapsed, and its last is not.
+    #[test]
+    fn a_refills_collapsed_steps_count_those_this_log_does_not_hold_first() {
+        let mut lines = log::parse(include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        ))
+        .expect("the fixture");
+        for line in &mut lines {
+            match &mut line.event {
+                Line::Request { head_sha256, .. } => *head_sha256 = Some(head()),
+                Line::Meditation { turn_steps, .. } => {
+                    *turn_steps = Some(log::TurnSteps {
+                        kept: 4,
+                        compacted: 1,
+                        collapsed: 3,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let refill = lines
+            .iter()
+            .position(|line| matches!(line.event, Line::Meditation { .. }))
+            .expect("its refill");
+        let mut walk = walk_of(&lines, (String::new(), None), None).expect("a walk");
+        walk.ridden.insert(1, 2);
+        for line in &lines[1..=refill] {
+            walk.line(line).expect("a line");
+        }
+        let results: Vec<String> = walk.steps[&1]
+            .iter()
+            .flat_map(Step::messages)
+            .filter(|message| message.role == crate::client::shape::Role::Tool)
+            .map(|message| message.content)
+            .collect();
+        assert_eq!(
+            results[..2],
+            [
+                "recorded: r3/call-1/fact",
+                "(Output not kept: 464 characters, 11 lines. The same call shows it again.)"
+            ]
+        );
+        assert!(results[2].starts_with("08:30 the tests of part 1"));
+    }
+
     #[test]
     fn a_response_with_the_servers_usage_counts_by_it() {
         let mut events = vec![start()];

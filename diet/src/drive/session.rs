@@ -34881,12 +34881,13 @@ pub(in crate::drive) mod tests {
                     collapsed: collapsed.len() as u64,
                 }
             );
-            let spent: u64 = sent[taken].messages[sent[taken].messages.len() - 3 * rode.len()..]
-                [..3 * collapsed.len()]
+            let messages = &sent[taken].messages;
+            let first = messages.len() - 3 * rode.len();
+            let tokens: u64 = messages[first..first + 3 * collapsed.len()]
                 .iter()
                 .map(crate::meditation::render::estimated_tokens)
                 .sum();
-            assert!(spent <= SEVEN_COLLAPSED, "{spent}");
+            assert!(tokens <= SEVEN_COLLAPSED, "{tokens}");
             let shown = crate::drive::shown_files::shown(
                 &sent[taken].messages,
                 &calls,
