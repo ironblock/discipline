@@ -1922,10 +1922,7 @@ impl<'a> Walk<'a> {
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
         let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
-        let carried_turns = kept
-            .iter()
-            .filter(|message| message.role == Role::User)
-            .count() as u64;
+        let carried_turns = kept.iter().filter(|message| message.begins_turn()).count() as u64;
         let carried_tokens = kept
             .iter()
             .map(crate::meditation::render::estimated_tokens)

@@ -545,10 +545,11 @@ pub fn estimated_tokens(message: &Message) -> u64 {
 
 /// The recent tail of `turns` -- the trunk after its head -- a meditation keeps
 /// after the refill (#552): whole turns, from the newest back, while their
-/// estimated tokens stay within `budget`. A turn starts at its user message:
-/// the tail never starts at an assistant reply or a tool result, so no call
-/// is parted from its result, and the chat template driven here refuses a
-/// conversation with no user message after the system one. The turn that
+/// estimated tokens stay within `budget`. A turn starts at its user message
+/// ([`Message::begins_turn`]): the tail never starts at an assistant reply or
+/// a tool result, so no call is parted from its result, and the chat template
+/// driven here refuses a conversation with no user message after the system
+/// one. The turn that
 /// would cross the budget is not kept (the budget is a ceiling); with no
 /// whole turn within it, or a budget of 0, the tail is empty -- the total
 /// refill (#505).
@@ -559,7 +560,7 @@ pub fn tail(turns: &[Message], budget: u64) -> &[Message] {
     let mut since = 0_u64;
     for (at, message) in turns.iter().enumerate().rev() {
         since = since.saturating_add(estimated_tokens(message));
-        if message.role == Role::User {
+        if message.begins_turn() {
             if spent.saturating_add(since) > budget {
                 break;
             }
@@ -576,9 +577,7 @@ pub fn tail(turns: &[Message], budget: u64) -> &[Message] {
 /// no turn (#693): what a tail that kept nothing could not fit.
 #[must_use]
 pub fn newest_turn_tokens(turns: &[Message]) -> Option<u64> {
-    let start = turns
-        .iter()
-        .rposition(|message| message.role == Role::User)?;
+    let start = turns.iter().rposition(Message::begins_turn)?;
     Some(turns[start..].iter().map(estimated_tokens).sum())
 }
 
@@ -592,7 +591,7 @@ pub fn last_turns(turns: &[Message], n: usize) -> &[Message] {
     }
     let mut seen = 0;
     for (at, message) in turns.iter().enumerate().rev() {
-        if message.role == Role::User {
+        if message.begins_turn() {
             seen += 1;
             if seen == n {
                 return &turns[at..];
@@ -601,7 +600,7 @@ pub fn last_turns(turns: &[Message], n: usize) -> &[Message] {
     }
     let first = turns
         .iter()
-        .position(|message| message.role == Role::User)
+        .position(Message::begins_turn)
         .unwrap_or(turns.len());
     &turns[first..]
 }
@@ -843,7 +842,7 @@ mod refill_tests {
 
 #[cfg(test)]
 mod tail_tests {
-    use super::{Message, Role, estimated_tokens, tail};
+    use super::{Message, Role, estimated_tokens, last_turns, newest_turn_tokens, tail};
     use crate::client::shape::ToolCall;
 
     fn user(text: &str) -> Message {
@@ -902,6 +901,23 @@ mod tail_tests {
         assert_eq!(kept.len(), 8);
         assert_eq!(kept[0], user("two"));
         assert_eq!(tail(&turns, u64::MAX).len(), turns.len());
+    }
+
+    /// What the operator sent while a turn ran is part of that turn: the tail
+    /// keeps it with the turn or not at all, and it is no turn to count.
+    #[test]
+    fn a_message_sent_while_a_turn_ran_begins_none() {
+        let mut steered = user("use pnpm");
+        steered.steered = true;
+        let mut long = turn("two", 400);
+        long.insert(3, steered);
+        let turns = [turn("one", 400), long.clone()].concat();
+        let after = tokens(&long[3..]);
+        assert!(tail(&turns, after).is_empty(), "no half of a turn");
+        assert_eq!(tail(&turns, tokens(&long)), long);
+        assert_eq!(newest_turn_tokens(&turns), Some(tokens(&long)));
+        assert_eq!(last_turns(&turns, 1), long);
+        assert_eq!(last_turns(&turns, 2), turns);
     }
 
     /// Turns that start mid-way (a trunk whose first kept message is not an

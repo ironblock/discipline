@@ -10615,10 +10615,7 @@ fn estimated_chars(outputs: &str, background: &str) -> u64 {
 /// turn's estimated tokens, for the operator's warning -- "you got what you
 /// asked for".
 fn tail_kept(kept: &[Message], turns: &[Message], tail_tokens: u64) -> (u64, Option<u64>) {
-    let carried_turns = kept
-        .iter()
-        .filter(|message| message.role == Role::User)
-        .count() as u64;
+    let carried_turns = kept.iter().filter(|message| message.begins_turn()).count() as u64;
     let unkept = (tail_tokens > 0 && carried_turns == 0)
         .then(|| crate::meditation::render::newest_turn_tokens(turns))
         .flatten();
