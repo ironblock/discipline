@@ -19,12 +19,33 @@ export function fileWord(text: string, caret: number): Word | undefined {
   return { from, to, typed: text.slice(from + 1, to) };
 }
 
+/** PATH as a message names it. One that holds a space stands in backticks, more of them than it holds, so that its end is seen. */
+function named(path: string): string {
+  if (!/\s/.test(path)) return path;
+  const ticks = '`'.repeat(1 + Math.max(0, ...(path.match(/`+/g) ?? []).map((run) => run.length)));
+  // Next to a tick of the path's own, a space keeps the two apart.
+  const pad = /^`|`$/.test(path) ? ' ' : '';
+  return `${ticks}${pad}${path}${pad}${ticks}`;
+}
+
 /**
- * TEXT with PATH and a space in place of WORD, and where the caret goes. The `@` goes away, as nothing tells the model
- * what it means. A path that holds a space stands in backticks, so that its end is seen.
+ * What stands in the box in place of WORD of TEXT once PATH is taken, and up to where: the path and one space. The `@`
+ * goes away, as nothing tells the model what it means.
  */
-export function withPath(text: string, word: Word, path: string): { readonly text: string; readonly caret: number } {
-  const named = /\s/.test(path) ? `\`${path}\`` : path;
-  const after = text.slice(word.to);
-  return { text: `${text.slice(0, word.from)}${named}${after.startsWith(' ') ? '' : ' '}${after}`, caret: word.from + named.length + 1 };
+export function pathFor(text: string, word: Word, path: string): { readonly to: number; readonly text: string } {
+  return { to: text[word.to] === ' ' ? word.to + 1 : word.to, text: `${named(path)} ` };
+}
+
+/**
+ * Put TEXT in FIELD, in place of what stands between FROM and TO, as a person's own typing would: the caret goes after
+ * it, and Cmd-Z takes it back. To set the field's value ends all that Cmd-Z could take back. The text goes in as HTML that
+ * holds no tag, since a browser puts plain text in a line at a time, and is seconds over a long one.
+ */
+export function putIn(field: HTMLTextAreaElement, from: number, to: number, text: string): void {
+  field.focus();
+  field.setSelectionRange(from, to);
+  if (document.execCommand('insertHTML', false, text.replaceAll('&', '&amp;').replaceAll('<', '&lt;'))) return;
+  // Firefox has no such command for a field.
+  field.setRangeText(text, from, to, 'end');
+  field.dispatchEvent(new InputEvent('input', { bubbles: true }));
 }

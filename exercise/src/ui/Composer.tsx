@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
@@ -8,7 +8,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { fileWord, withPath } from './completion.ts';
+import { fileWord, pathFor, putIn } from './completion.ts';
 import type { Word } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
@@ -32,7 +32,7 @@ export interface ComposerProps {
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
   readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
-  readonly paths?: ((typed: string) => Promise<Paths | undefined>) | undefined;
+  readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
   readonly tangents?: boolean;
   /** The tangent open now and the live entries born in it, with their text; and the id the next one opens as. */
@@ -86,6 +86,13 @@ const STEER_LINE = 'working · enter sends after this step · esc cancels';
 
 /** The same line while the list of files is open: whose keys Enter and Esc are now. */
 const LIST_LINE = 'enter takes the path · esc closes the list';
+
+/** What the list says when it can offer nothing, and why files may be missing from it. */
+function saidOf(found: Paths): { readonly none: string; readonly beside?: string } {
+  if ('why' in found) return { none: `the project’s files could not be listed: ${found.why}` };
+  if (found.missing === 'reading') return { none: 'the project’s files are still being read' };
+  return { none: 'no file or folder is like that', ...(found.missing === 'cut' ? { beside: 'the project was too large to read whole, so files are missing here' } : {}) };
+}
 
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
@@ -283,27 +290,25 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
 
   // `@` begins a file's name (`useCompletion.ts`): the path taken stands in the message, and the caret goes after it.
   const input = useRef<HTMLTextAreaElement>(null);
-  const caret = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (caret.current !== undefined) input.current?.setSelectionRange(caret.current, caret.current);
-    caret.current = undefined;
-  });
   const typeable = state !== 'ended' && state !== 'connecting';
   const list = useCompletion({
     input,
     wordAt: fileWord,
     find: typeable && link === 'live' ? paths : undefined,
     take: (path: string, word: Word) => {
-      const next = withPath(draft, word, path);
-      caret.current = next.caret;
-      setDraft(next.text);
+      if (!input.current) return;
+      const put = pathFor(input.current.value, word, path);
+      putIn(input.current, word.from, put.to, put.text);
     },
     send: () => void send(),
   });
   const listId = useId();
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!list.key(e) && sends(e)) void send(e);
+    if (list.key(e) || !sends(e)) return;
+    // A held Enter repeats: the press that took a path sends nothing after it.
+    if (e.repeat) return e.preventDefault();
+    void send(e);
   };
 
   // Esc, from anywhere on the page, arms a cancel of the running turn, and a second one sends it (the app audit's page
@@ -454,7 +459,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
           id={listId}
           label="files of the project"
           choices={list.choices}
-          none={'why' in list.found ? `the project's files could not be listed: ${list.found.why}` : 'no file or folder is like that'}
+          {...saidOf(list.found)}
           active={list.active}
           onPick={list.pick}
         />

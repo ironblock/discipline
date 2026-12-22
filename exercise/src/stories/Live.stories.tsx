@@ -1330,14 +1330,14 @@ export const ServedMessageAtItsPlace: Story = {
 /** Some files of a project and the folders that hold them, as `serve` answers them. */
 const PROJECT = ['docs/', 'src/', 'README.md', 'src/main.rs', 'docs/guide.md', 'src/drive/', 'docs/a plan.md', 'src/drive/mod.rs', 'src/drive/serve.rs', 'src/drive/session.rs', 'tests/drive_serves_a_page.rs'];
 
-/** `posting`, in a session whose project holds PROJECT: `/paths` answers those that hold the letters typed. */
-function inProject(log: string): Web {
+/** `posting`, in a session whose project holds PROJECT: `/paths` answers those that hold the letters typed, and MORE. */
+function inProject(log: string, more: { readonly missing?: 'cut' } = {}): Web {
   const web = posting(log);
   return {
     ...web,
     fetch: async (url, init) => {
       const typed = /(?:^|\/)paths\?like=(.*)$/.exec(url)?.[1];
-      return typed === undefined ? web.fetch(url, init) : Response.json({ paths: PROJECT.filter((path) => path.includes(decodeURIComponent(typed))) });
+      return typed === undefined ? web.fetch(url, init) : Response.json({ paths: PROJECT.filter((path) => path.includes(decodeURIComponent(typed))), ...more });
     },
   };
 }
@@ -1397,6 +1397,20 @@ export const ServedFileListNarrowed: Story = {
   },
 };
 
+/** `?drive`: a project that was too large to read whole. */
+export const ServedFileListCut: Story = {
+  name: '?drive: the list says when files are missing from it',
+  args: { drive: true, web: inProject(steeredTo(0), { missing: 'cut' }) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(2));
+    const beside = canvasElement.querySelector('.ex-choices__beside')!;
+    await expect(beside.textContent).toBe('the project was too large to read whole, so files are missing here');
+    await expect(contrast(beside)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
 /** `?drive`: a word that no file is like. */
 export const ServedFileListNoMatch: Story = {
   name: '?drive: the list says when no file is like the word',
@@ -1419,8 +1433,8 @@ export const ServedFileTaken: Story = {
     await waitFor(async () => expect(box).toHaveValue('Read src/drive/serve.rs '));
     await expect(offered(canvasElement)).toEqual([]);
     posted.length = 0;
-    await userEvent.keyboard('and say what it does.{Enter}');
-    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Read src/drive/serve.rs and say what it does.' })]));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Read src/drive/serve.rs' })]));
   },
 };
 

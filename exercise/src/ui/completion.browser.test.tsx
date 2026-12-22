@@ -23,7 +23,7 @@ const FILES = ['src/', 'README.md', 'src/main.rs', 'src/drive/', 'my notes/a b.m
 const like = async (typed: string): Promise<Paths> => ({ paths: FILES.filter((path) => path.includes(typed)) });
 
 /** The box of a driven session in STATE, whose drive answers PATHS: what it posts, and what was asked of the drive. */
-async function mount(state: SessionState = 'awaiting', paths: ((typed: string) => Promise<Paths | undefined>) | undefined = like) {
+async function mount(state: SessionState = 'awaiting', paths: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined = like) {
   sessionStorage.clear();
   const sent: Command[] = [];
   const asked: string[] = [];
@@ -31,7 +31,7 @@ async function mount(state: SessionState = 'awaiting', paths: ((typed: string) =
   host.style.marginTop = '24rem';
   document.body.append(host);
   root = createRoot(host);
-  const find = paths && ((typed: string) => (asked.push(typed), paths(typed)));
+  const find = paths && ((typed: string, signal?: AbortSignal) => (asked.push(typed), paths(typed, signal)));
   await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents paths={find} />));
   const box = page.getByLabelText('your ask');
   await userEvent.click(box);
@@ -42,6 +42,7 @@ const listed = () => [...document.querySelectorAll('[role="option"]')].map((opti
 const marked = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
 const value = () => document.querySelector('textarea')?.value;
 const says = () => document.querySelector('.ex-composer__state')?.textContent;
+const status = () => document.querySelector('.ex-choices [role="status"]')?.textContent;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 
 test('typing @ lists the files of the project, and by the keyboard alone one of them stands in the message', async () => {
@@ -118,7 +119,7 @@ test('Esc closes the list while a turn runs and arms no cancel; the letters afte
 test('nothing like the word: the box says so, and Enter sends the text as it stands', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('Ask @nobody');
-  await expect.poll(() => document.querySelector('.ex-choices[role="status"]')?.textContent).toBe('no file or folder is like that');
+  await expect.poll(status).toBe('no file or folder is like that');
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Ask @nobody' }]);
   expect(document.querySelector('.ex-choices')).toBeNull();
@@ -127,7 +128,7 @@ test('nothing like the word: the box says so, and Enter sends the text as it sta
 test('files that could not be listed are said to be, with the reason', async () => {
   await mount('awaiting', async () => ({ why: 'the folder is gone' }));
   await userEvent.keyboard('@');
-  await expect.poll(() => document.querySelector('.ex-choices')?.textContent).toBe("the project's files could not be listed: the folder is gone");
+  await expect.poll(status).toBe('the project’s files could not be listed: the folder is gone');
 });
 
 test('the list closes when the caret leaves the word, or the focus the box; an @ within a word opens none', async () => {
@@ -184,4 +185,91 @@ test('where the drive has no files to list, @ is a letter like any other', async
   await expect.poll(() => folderless.sent).toEqual([{ kind: 'ask', text: 'Ask @main' }]);
   expect(folderless.asked).toEqual(['']);
   expect(document.querySelector('.ex-choices')).toBeNull();
+});
+
+test('Cmd-Z takes back a path that was taken, and then what was typed before it', async () => {
+  await mount();
+  await userEvent.keyboard('Ask @main');
+  await expect.poll(listed).toEqual(['src/main.rs']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(value).toBe('Ask src/main.rs ');
+  // The command that Cmd-Z gives the page.
+  const undo = () => act(async () => void document.execCommand('undo'));
+  await undo();
+  await expect.poll(value).toBe('Ask @main');
+  expect(listed()).toEqual([]);
+  // Each letter that was typed is one more.
+  for (let letter = 0; letter < 'Ask @main'.length; letter += 1) await undo();
+  await expect.poll(value).toBe('');
+});
+
+test('a held Enter takes the file and sends nothing after it', async () => {
+  const { sent } = await mount();
+  await userEvent.keyboard('Read @main');
+  await expect.poll(listed).toEqual(['src/main.rs']);
+  await userEvent.keyboard('{Enter>5/}');
+  await expect.poll(value).toBe('Read src/main.rs ');
+  await settle();
+  expect(sent).toEqual([]);
+  // Pressed anew, it sends, once however long it is held.
+  await userEvent.keyboard('{Enter>5/}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Read src/main.rs' }]);
+});
+
+test('Down moves in the list that has just come, and does not bring the one before it back', async () => {
+  let answer: (paths: Paths) => void = () => undefined;
+  await mount('awaiting', (typed) => (typed === '' ? like('') : new Promise((resolve) => (answer = resolve))));
+  await userEvent.keyboard('@');
+  await expect.poll(listed).toEqual(FILES);
+  await userEvent.keyboard('drive');
+  await settle();
+  // The answer comes, and the key right after it, before the page has drawn.
+  const field = document.querySelector('textarea')!;
+  answer(await like('drive'));
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  expect(listed()).toEqual(FILES);
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  await expect.poll(listed).toEqual(['src/drive/', 'src/drive/serve.rs', 'src/drive/session.rs']);
+  expect(marked()).toBe('src/drive/serve.rs');
+});
+
+test('while the project is read for the first time the list says so, and fills once it is read', async () => {
+  let read = false;
+  const { sent } = await mount('awaiting', async (typed) => (read ? like(typed) : { paths: [], missing: 'reading' }));
+  await userEvent.keyboard('@main');
+  await expect.poll(status).toBe('the project’s files are still being read');
+  read = true;
+  await expect.poll(listed, { timeout: 3_000 }).toEqual(['src/main.rs']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(value).toBe('src/main.rs ');
+  expect(sent).toEqual([]);
+});
+
+test('a project too large to read whole: the list says that files are missing, with a match and without', async () => {
+  await mount('awaiting', async (typed) => ({ ...(await like(typed)), missing: 'cut' }));
+  const beside = () => document.querySelector('.ex-choices__beside')?.textContent;
+  await userEvent.keyboard('@main');
+  await expect.poll(listed).toEqual(['src/main.rs']);
+  expect(beside()).toBe('the project was too large to read whole, so files are missing here');
+  await userEvent.keyboard('nobody');
+  await expect.poll(status).toBe('no file or folder is like that');
+  expect(beside()).toBe('the project was too large to read whole, so files are missing here');
+});
+
+test('an answer that does not come holds no message, and the next word is asked for', async () => {
+  let slow = true;
+  const signals: AbortSignal[] = [];
+  const { sent, asked } = await mount('awaiting', (typed, signal) => {
+    if (signal) signals.push(signal);
+    return slow ? new Promise(() => undefined) : like(typed);
+  });
+  await userEvent.keyboard('Read @main{Enter}');
+  const pressed = performance.now();
+  await expect.poll(() => sent, { timeout: 3_000 }).toEqual([{ kind: 'ask', text: 'Read @main' }]);
+  expect(performance.now() - pressed).toBeLessThan(1_500);
+  // Nobody waits for the letters before the last, nor now for the last.
+  expect(signals.map((signal) => signal.aborted)).toEqual(asked.map(() => true));
+  slow = false;
+  await userEvent.keyboard('@serve');
+  await expect.poll(listed).toEqual(['src/drive/serve.rs']);
 });

@@ -14,9 +14,11 @@
  *                             digest when it has none (#372, 5976915436). The
  *                             page checks the bytes (`files.ts`).
  *   GET  /paths?like=<text>   the project's files and folders like the text, the
- *                             best first: `{"paths": [<path>, ...]}`; 404 in a
- *                             session with no project folder, 500 with the
- *                             `reason` when they could not be listed.
+ *                             best first: `{"paths": [<path>, ...]}`, with
+ *                             `missing` when files may be missing: `reading` or
+ *                             `cut`; 404 in a session with no project folder,
+ *                             500 with the `reason` when they could not be
+ *                             listed.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
@@ -153,11 +155,13 @@ export class HttpTransport implements DriveTransport {
   };
 
   /** The project's files and folders like TYPED, or why they could not be listed (`GET /paths`). */
-  readonly paths = async (typed: string): Promise<Paths | undefined> => {
+  readonly paths = async (typed: string, signal?: AbortSignal): Promise<Paths | undefined> => {
+    // An accent is one letter or two: a file's name holds it as whoever named the file did, so it is sought as both.
+    const forms = [...new Set([typed.normalize('NFC'), typed.normalize('NFD')])];
     try {
-      const reply = await this.#web.fetch(`${this.#base}paths?like=${encodeURIComponent(typed)}`);
-      const said = (await reply.json()) as { readonly paths?: unknown; readonly reason?: unknown };
-      if (Array.isArray(said.paths)) return { paths: said.paths.map(String) };
+      const reply = await this.#web.fetch(`${this.#base}paths?${forms.map((form) => `like=${encodeURIComponent(form)}`).join('&')}`, signal ? { signal } : undefined);
+      const said = (await reply.json()) as { readonly paths?: unknown; readonly missing?: unknown; readonly reason?: unknown };
+      if (Array.isArray(said.paths)) return { paths: said.paths.map(String), ...(said.missing === 'reading' || said.missing === 'cut' ? { missing: said.missing } : {}) };
       return typeof said.reason === 'string' ? { why: said.reason } : undefined;
     } catch {
       return undefined;

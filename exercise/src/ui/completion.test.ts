@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { fileWord, withPath } from './completion.ts';
+import { fileWord, pathFor } from './completion.ts';
 
 /** The word at the caret, `|` in TEXT. */
 const at = (text: string) => {
@@ -12,8 +12,9 @@ const at = (text: string) => {
 const taken = (text: string, path: string) => {
   const caret = text.indexOf('|');
   const plain = text.replace('|', '');
-  const next = withPath(plain, fileWord(plain, caret)!, path);
-  return `${next.text.slice(0, next.caret)}|${next.text.slice(next.caret)}`;
+  const word = fileWord(plain, caret)!;
+  const put = pathFor(plain, word, path);
+  return `${plain.slice(0, word.from)}${put.text}|${plain.slice(put.to)}`;
 };
 
 describe('the word that `@` begins', () => {
@@ -40,5 +41,8 @@ describe('the word that `@` begins', () => {
 
   it('gives way to a path in backticks when the path holds a space', () => {
     expect(taken('read @no|', 'my notes/a b.md')).toBe('read `my notes/a b.md` |');
+    expect(taken('read @no|', 'my `own` notes.md')).toBe('read ``my `own` notes.md`` |');
+    expect(taken('read @no|', '`a b`')).toBe('read `` `a b` `` |');
+    expect(taken('read @no|', 'a`b.md')).toBe('read a`b.md |');
   });
 });
