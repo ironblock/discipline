@@ -1,6 +1,6 @@
 # The native shell (#719)
 
-The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts: the setup page, and the folder that each session is kept in.
+The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts: the setup page, the menu, and the folder that each session is kept in.
 
 This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. CI does not build it: it is built and checked by hand, as below.
 
@@ -50,7 +50,14 @@ With no settings the app opens on a setup page. The page asks for five things:
 
 **Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
 
-The app asks you first when the model is working on a turn, because that turn is lost.
+| menu | key | what it does |
+|---|---|---|
+| File, New Session | Cmd-N | It ends this session and starts another in the same folder. |
+| File, Open Folder… | Cmd-O | It does the same in a folder that you pick. The next launch opens that folder. |
+| exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
+| Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
+
+The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it.
 
@@ -81,6 +88,8 @@ The first of these that is set:
   - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint`, `model` and `context_window`, each named as `serve`'s flag is, as in a profile.
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
+
+New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first.
 
 ## The credential
 

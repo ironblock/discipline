@@ -16,9 +16,10 @@
 //! which asks for a project folder, a model server and its key, a model and its
 //! context window. The shell keeps them as `serve`, the key in a file of its
 //! own (`setup.rs`), and runs `serve` on them as the sidecar, with a credential
-//! made for that start and a folder of its own for its log and record. One
-//! start at a time is heard ([`Now`]): a later one takes the sidecar and the
-//! window from the one before it.
+//! made for that start and a folder of its own for its log and record. The menu
+//! starts another session, in the same folder or another, and opens the setup
+//! page again. One start at a time is heard ([`Now`]): a later one takes the
+//! sidecar, the window and the menu from the one before it.
 //!
 //! The page names no path. The project folder is the one that the person picks
 //! in the system's own panel, which the shell opens, and every file that the
@@ -67,7 +68,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 use tauri::async_runtime::{Receiver, spawn_blocking};
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
@@ -168,6 +170,13 @@ fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 /// [`Shell::now`].
 fn now(app: &AppHandle) -> MutexGuard<'_, Now> {
     locked(&app.state::<Shell>().inner().now)
+}
+
+/// The menu's items that can be chosen only at times ([`refresh_menu`]).
+struct Items {
+    new: MenuItem<Wry>,
+    open: MenuItem<Wry>,
+    folder: MenuItem<Wry>,
 }
 
 /// The sidecar, held so its session is ended when the app exits or another
@@ -428,6 +437,8 @@ fn main() {
         .manage(Sidecar(Mutex::new(None)))
         .manage(Credential(Mutex::new(None)))
         .manage(Shell::default())
+        .menu(menu)
+        .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             drive_authorization,
             notify,
@@ -469,6 +480,114 @@ fn main() {
 /// The sidecar, taken from the shell's state by the one who ends it.
 fn sidecar_held(app: &AppHandle) -> Option<Held> {
     locked(&app.state::<Sidecar>().inner().0).take()
+}
+
+/// Tauri's own menu, with the shell's items in it: New Session and Open Folder…
+/// in File, Settings… where the platform keeps it, and the session's folder in
+/// Help.
+fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    // All but Settings… are off until there is something for them to act on.
+    let item = |id, text, on, key| MenuItem::with_id(app, id, text, on, key);
+    let new = item("new", "New Session", false, Some("CmdOrCtrl+N"))?;
+    let open = item("open", "Open Folder…", false, Some("CmdOrCtrl+O"))?;
+    let settings = item("settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let folder = item("folder", "Show Session Folder", false, None)?;
+    let line = || PredefinedMenuItem::separator(app);
+
+    let menu = Menu::default(app)?;
+    let submenus: Vec<Submenu<Wry>> = menu
+        .items()?
+        .iter()
+        .filter_map(|item| item.as_submenu().cloned())
+        .collect();
+    let file = submenus
+        .iter()
+        .find(|submenu| submenu.text().is_ok_and(|text| text == "File"));
+    let file = match file {
+        Some(file) => file.clone(),
+        None => {
+            let file = Submenu::new(app, "File", true)?;
+            menu.prepend(&file)?;
+            file
+        }
+    };
+    file.insert_items(&[&new, &open, &line()?], 0)?;
+    // On macOS, in the app's own menu under About; elsewhere, in File.
+    if cfg!(target_os = "macos")
+        && let Some(own) = submenus.first()
+    {
+        own.insert_items(&[&settings, &line()?], 2)?;
+    } else {
+        file.insert(&settings, 2)?;
+    }
+    if let Some(help) = submenus
+        .iter()
+        .find(|submenu| submenu.id() == HELP_SUBMENU_ID)
+    {
+        help.append(&folder)?;
+    }
+    app.manage(Items { new, open, folder });
+    Ok(menu)
+}
+
+/// The menu as things are: a session is started again, in this folder or
+/// another, from what the setup page keeps, and a session of the app's own has
+/// a folder to show.
+fn refresh_menu(app: &AppHandle) {
+    let (own, folder) = {
+        let now = now(app);
+        (now.setup.is_some(), now.folder.is_some())
+    };
+    let items = app.state::<Items>();
+    let _ = items.new.set_enabled(own);
+    let _ = items.open.set_enabled(own);
+    let _ = items.folder.set_enabled(folder);
+}
+
+/// A menu item was chosen. What asks the person or waits for the drive does so
+/// on a thread of its own, since this one draws the window.
+fn chosen(app: &AppHandle, item: &str) {
+    match item {
+        "settings" => to_settings(app),
+        "folder" => {
+            let folder = now(app).folder.clone();
+            if let Some(folder) = folder
+                && let Err(why) = tauri_plugin_opener::open_path(folder, None::<&str>)
+            {
+                eprintln!("exercise: {why}");
+            }
+        }
+        "new" | "open" => {
+            let app = app.clone();
+            let elsewhere = item == "open";
+            std::thread::spawn(move || another_session(&app, elsewhere));
+        }
+        _ => {}
+    }
+}
+
+/// End this session and start another: in the same project folder, or, when
+/// ELSEWHERE, in one that the person picks, which is kept in the first's place.
+fn another_session(app: &AppHandle, elsewhere: bool) {
+    let setup = now(app).setup.clone();
+    let Some(mut setup) = setup else { return };
+    if elsewhere {
+        let Some(folder) = pick_folder(app, Some(&setup.folder)) else {
+            return;
+        };
+        setup.folder = folder;
+    }
+    if !may_end(app) {
+        return;
+    }
+    if elsewhere && let Err(why) = keep(app, &setup, None) {
+        app.dialog()
+            .message(why)
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        return;
+    }
+    begin(app, Some(setup));
 }
 
 /// A panel or a question of the shell's, while it is open ([`ASKING`]).
@@ -593,6 +712,7 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         _ => None,
     };
     let mine = now(&handle).begin(setup.clone());
+    refresh_menu(&handle);
     drive(&handle, mine, setup);
     Ok(())
 }
@@ -602,6 +722,7 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// once.
 fn begin(app: &AppHandle, setup: Option<Setup>) {
     let mine = now(app).begin(setup.clone());
+    refresh_menu(app);
     show(app, |now| now.page.clone().filter(|_| now.start == mine));
     drive(app, mine, setup);
 }
@@ -612,6 +733,7 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let page = drive_page(&app, mine, setup).unwrap_or_else(|why| failed(&why));
+        refresh_menu(&app);
         show(&app, |now| now.come_to(mine, page));
     });
 }
