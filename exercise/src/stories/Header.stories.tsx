@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import { contrast } from './contrast.ts';
 import { MOMENTS, variantAt } from './moments.ts';
@@ -11,8 +11,8 @@ import type { Session } from '../session/fold.ts';
 import { SessionHeader } from '../ui/SessionHeader.tsx';
 
 /**
- * What the header says of the model's work: the files this session changed through `edit` and `write`, and how full
- * the context is. The calls are the specimen's own `bash` calls with the tool, its arguments and its result swapped for
+ * What the header says of the model and its work: its name, where another of the server's models can be taken, the files
+ * this session changed through `edit` and `write`, and how full the context is. The calls are the specimen's own `bash` calls with the tool, its arguments and its result swapped for
  * what `diet` logs for a standard tool: the text the model was shown, and no exit.
  */
 const meta = {
@@ -134,5 +134,79 @@ export const GaugeNoWindow: Story = {
     await expect(gauge.querySelector('.ex-gauge__bar')).toBeNull();
     await expect(gauge.getAttribute('role')).toBe('group');
     await expect(gauge.querySelector('.ex-gauge__why')?.textContent).toMatch(/does not name the model’s window\.$/);
+  },
+};
+
+/** A gateway's list, as `GET /models` gives it: a window where the server says one. */
+const LISTED = [
+  { id: 'claude-sonnet-5', context: 200_000 },
+  { id: 'vendor/coder-32b', context: 131_072 },
+  { id: 'vendor/coder-7b', context: 32_768 },
+  { id: 'vendor/writer-32b', context: null },
+];
+const PICKING = { list: async () => LISTED, change: async () => ({ ok: true }) as const };
+/** The header over the list, opened: the field that narrows it has the focus. */
+const opened = async (canvasElement: HTMLElement) => {
+  const session = within(canvasElement);
+  await userEvent.click(await session.findByRole('button', { name: /change the model$/ }));
+  const field = await session.findByRole('combobox', { name: 'Find a model' });
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  return { session, field };
+};
+const names = (canvasElement: HTMLElement) => [...canvasElement.querySelectorAll('.ex-models__name')].map((name) => name.textContent);
+const DONE = variantAt(MOMENTS.done, (e) => e);
+
+/** The server lists several models: the name opens them, each with its window where the server says one, the one in use marked. */
+export const ModelList: Story = {
+  name: 'Header · the model, and the server’s others',
+  render: () => <SessionHeader session={{ ...DONE, model: 'vendor/coder-32b', state: 'awaiting' }} surface={{ curtain: true, gaps: false }} picking={PICKING} />,
+  play: async ({ canvasElement }) => {
+    const { session, field } = await opened(canvasElement);
+    await expect(names(canvasElement)).toEqual(LISTED.map(({ id }) => id));
+    const inUse = session.getByRole('option', { name: /in use/ });
+    await expect(inUse.textContent).toBe('vendor/coder-32bin use131,072');
+    await expect(field.getAttribute('aria-activedescendant')).toBe(inUse.id);
+    await expect(contrast(inUse)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** Typed words narrow the list, in any order; the first that is left is the one Enter takes. */
+export const ModelListNarrowed: Story = {
+  name: 'Header · the server’s models, narrowed by typing',
+  render: ModelList.render!,
+  play: async ({ canvasElement }) => {
+    const { session, field } = await opened(canvasElement);
+    await userEvent.type(field, '32b vendor');
+    await expect(names(canvasElement)).toEqual(['vendor/coder-32b', 'vendor/writer-32b']);
+    await userEvent.clear(field);
+    await userEvent.type(field, 'gemini');
+    await expect(names(canvasElement)).toEqual([]);
+    await expect(session.getByRole('status').textContent).toBe('The server lists no model with that in its name.');
+  },
+};
+
+/** While a turn runs the list can be read, and says when a model can be taken. */
+export const ModelListInATurn: Story = {
+  name: 'Header · the server’s models, while a turn runs',
+  render: () => <SessionHeader session={{ ...DONE, model: 'vendor/coder-32b', state: 'turn' }} surface={{ curtain: true, gaps: false }} picking={PICKING} />,
+  play: async ({ canvasElement }) => {
+    const { session } = await opened(canvasElement);
+    await expect(session.getByRole('status').textContent).toBe('You can change the model when it is your turn again.');
+    await expect(session.getByRole('listbox').getAttribute('aria-disabled')).toBe('true');
+  },
+};
+
+/** A server of one model, and a replay: the model is a name. */
+export const ModelNameOnly: Story = {
+  name: 'Header · the model is only a name, with no other to take',
+  render: () => (
+    <>
+      <SessionHeader session={{ ...DONE, state: 'awaiting' }} surface={{ curtain: true, gaps: false }} picking={{ ...PICKING, list: async () => LISTED.slice(0, 1) }} />
+      <SessionHeader session={DONE} surface={{ curtain: true, gaps: false }} />
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-header__model')].map((name) => name.textContent)).toEqual([DONE.model, DONE.model]);
+    await expect(within(canvasElement).queryByRole('button', { name: /change the model$/ })).toBeNull();
   },
 };

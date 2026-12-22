@@ -13,12 +13,24 @@
  *   GET  /files/<sha256>      a file the log names, its bytes; 404 naming the
  *                             digest when it has none (#372, 5976915436). The
  *                             page checks the bytes (`files.ts`).
+ *   GET  /paths?like=<text>   the project's files and folders like the text, the
+ *                             best first: `{"paths": [<path>, ...]}`, with
+ *                             `missing` when files may be missing: `reading` or
+ *                             `cut`; 404 in a session with no project folder,
+ *                             500 with the `reason` when they could not be
+ *                             listed.
+ *   GET  /slash-commands      a person's own commands, as their files say now:
+ *                             `{"commands": [{name, description?, text, from}],
+ *                             "left_out": [{file, reason}]}`.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
  *                             {path, check, reason}}`, nothing logged.
+ *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
+ *                             `{"ok": true, "models": [{"id", "context"}]}`, or `{"ok": false, "error"}`. 404 where
+ *                             the session keeps the model it started with.
  *   POST /approve             the operator's answer to the call waiting on them,
  *                             `{"call": <id>, "scope": "once" | "session" |
  *                             "workspace" | "decline"}`: 204, or 409
@@ -45,8 +57,9 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
-import type { Ack, Command, DriveTransport, Link, Prompt, Uploaded } from './transport.ts';
+import type { Ack, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
+import type { Model, Models } from './shell.ts';
 
 /** What the transport needs from the browser: injectable, so a test can stand in for the server. */
 export interface Web {
@@ -148,6 +161,31 @@ export class HttpTransport implements DriveTransport {
     return { kind: 'bytes', bytes: new Uint8Array(await reply.arrayBuffer()) };
   };
 
+  /** The project's files and folders like TYPED, or why they could not be listed (`GET /paths`). */
+  readonly paths = async (typed: string, signal?: AbortSignal): Promise<Paths | undefined> => {
+    // An accent is one letter or two: a file's name holds it as whoever named the file did, so it is sought as both.
+    const forms = [...new Set([typed.normalize('NFC'), typed.normalize('NFD')])];
+    try {
+      const reply = await this.#web.fetch(`${this.#base}paths?${forms.map((form) => `like=${encodeURIComponent(form)}`).join('&')}`, signal ? { signal } : undefined);
+      const said = (await reply.json()) as { readonly paths?: unknown; readonly missing?: unknown; readonly reason?: unknown };
+      if (Array.isArray(said.paths)) return { paths: said.paths.map(String), ...(said.missing === 'reading' || said.missing === 'cut' ? { missing: said.missing } : {}) };
+      return typeof said.reason === 'string' ? { why: said.reason } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The person's own slash commands (`GET /slash-commands`). */
+  readonly slashCommands = async (signal?: AbortSignal): Promise<SlashCommands | undefined> => {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}slash-commands`, signal ? { signal } : undefined);
+      const said = (await reply.json()) as Partial<SlashCommands>;
+      return said.commands && said.left_out ? { commands: said.commands, left_out: said.left_out } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** The operator's PNG, sent ahead of the ask that names it (`POST /files`). */
   async upload(bytes: Uint8Array): Promise<Uploaded> {
     let reply: Response;
@@ -161,6 +199,18 @@ export class HttpTransport implements DriveTransport {
     if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
     const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
+  }
+
+  /** The server's models, each once; none when it has no list to give, or there is no asking for one. */
+  async models(): Promise<readonly Model[]> {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}models`);
+      const said = (await reply.json()) as Partial<Models>;
+      const listed = 'models' in said && said.models ? said.models : [];
+      return [...new Map(listed.map((model) => [model.id, model])).values()];
+    } catch {
+      return [];
+    }
   }
 
   watchPrompt(listener: (prompt: Prompt | undefined) => void): () => void {
@@ -308,6 +358,8 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'correction', refused: command.refused, answer: command.answer };
       case 'retire-entry':
         return { kind: 'retire-entry', id: command.id };
+      case 'change-model':
+        return { kind: 'change-model', model: command.model };
     }
   }
 

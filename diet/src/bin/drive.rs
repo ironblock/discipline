@@ -1312,10 +1312,11 @@ fn serve(args: &[String]) -> ExitCode {
     let declared = read_at_start
         .as_ref()
         .and_then(|read| read.context_window.as_ref());
+    let declared_window = declared
+        .map(|(tokens, by, _)| (*tokens, *by))
+        .or_else(|| context_window.map(|tokens| (tokens, "flag")));
     let (window, in_force_word) = diet::drive::served::in_force(
-        declared
-            .map(|(tokens, by, _)| (*tokens, *by))
-            .or_else(|| context_window.map(|tokens| (tokens, "flag"))),
+        declared_window,
         confirmed.as_ref().and_then(|confirmed| confirmed.window),
     );
     // The operator's own server, silent on its window: one is assumed, and
@@ -1409,6 +1410,9 @@ fn serve(args: &[String]) -> ExitCode {
                 .is_ok_and(|identity| !diet::drive::served::takes_images(&identity))
         })
         .map(str::to_owned);
+    // The models of a server that nobody registered are asked for with what
+    // the session's own requests carry (#1182).
+    let own = unregistered.then(|| own_server::Own::new(transport.clone(), declared_window));
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1474,6 +1478,8 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         credential,
         ui,
+        own_server: own,
+        slash: diet::drive::slash::persons(),
         ..Config::default()
     };
     let running = match started(
@@ -2532,6 +2538,12 @@ fn written_record(
         .iter()
         .map(diet::drive::session::line_of)
         .collect();
+    // Its operator may have changed the model since the start (#1182).
+    let regime = &own_server::naming(
+        regime.clone(),
+        registry(),
+        &own_server::models_asked(&lines),
+    );
     let mut projected = projection::project_in(&lines, regime, engine, recording)?;
     // The levers come from the log's `session.start` (#573), so the record
     // and the log say the same.
@@ -3186,10 +3198,17 @@ fn scrubbed(args: &[String]) -> ExitCode {
     // it; a command is given only its policy's variables, never this one.
     // So does how a server of the operator's own is reached: where the
     // system's certificate authorities are, and the proxy, refused where it
-    // holds a password (`client::proxy`).
-    for name in [diet::drive::probe::SECRETS, "SSL_CERT_FILE", "SSL_CERT_DIR"]
-        .into_iter()
-        .chain(diet::client::proxy::VARIABLES)
+    // holds a password (`client::proxy`). And so does where the operator keeps
+    // their configuration, and OpenCode's (`drive::slash`).
+    for name in [
+        diet::drive::probe::SECRETS,
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "XDG_CONFIG_HOME",
+        diet::drive::slash::FOLDER,
+    ]
+    .into_iter()
+    .chain(diet::client::proxy::VARIABLES)
     {
         if !names.iter().any(|named| named == name) {
             names.push(name.to_owned());
@@ -3779,7 +3798,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let regime = own_server::naming(regime, registry(), model_asked(&lines));
+    let regime = own_server::naming(regime, registry(), &own_server::models_asked(&lines));
     let recording = recording.map_or_else(
         || {
             std::path::Path::new(&log_path)
@@ -3864,14 +3883,6 @@ fn record_from_log(args: &[String]) -> ExitCode {
         return ExitCode::from(EXIT_OUTPUT);
     }
     ExitCode::SUCCESS
-}
-
-/// The model a log's session asked for, by its first line.
-fn model_asked(lines: &[diet::formats::log::Line]) -> &str {
-    match lines.first().map(|line| &line.event) {
-        Some(diet::formats::log::Event::SessionStart { model, .. }) => model,
-        _ => "",
-    }
 }
 
 /// A log that stopped before its `ended` (#230): a crash, or a signal sent

@@ -32,6 +32,7 @@ import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-ke
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
 import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -43,6 +44,7 @@ import { respelled } from '../drive/spelling.ts';
 import { tokens } from '../ui/format.ts';
 import { outcomeOf } from '../ui/sets.ts';
 import { png } from '../drive/png.ts';
+import { contrast } from './contrast.ts';
 import type { EventSourceLike, Web } from '../drive/http.ts';
 import rehearsal from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
@@ -1323,6 +1325,282 @@ export const ServedMessageAtItsPlace: Story = {
     const said = canvasElement.querySelector<HTMLElement>('[id="6"]')!;
     await expect(said.textContent).toContain('sent while it worked');
     await expect(said.querySelector('.ex-harness-note[data-note="notice"]')?.textContent).toContain('The user pinned a fact: The port is 5182.');
+  },
+};
+
+/** The fixture's session up to its first change of model, behind a server that lists two. The change that the page asks
+ * for is logged, as serve logs it, and the lines after it come when the story lets them. */
+function changing(): { readonly web: Web; readonly rest: () => void } {
+  const lines = changedModel.trimEnd().split('\n');
+  const at = lines.findIndex((line) => line.includes('"kind":"model.changed"'));
+  const { EventSource: Served } = serving(lines.slice(0, at).join('\n'));
+  const sources: EventSourceLike[] = [];
+  const more = (from: number, to: number) => {
+    for (const data of lines.slice(from, to)) sources.at(-1)?.onmessage?.(new MessageEvent('message', { data }));
+  };
+  const web: Web = {
+    EventSource: class extends Served {
+      constructor(url: string) {
+        super(url);
+        sources.push(this);
+      }
+    },
+    fetch: async (url, init) => {
+      if (/(^|\/)models$/.test(url)) return new Response('{"ok": true, "models": [{"id": "my-model", "context": 65536}, {"id": "small-model", "context": 16384}]}');
+      if (typeof init?.body === 'string') {
+        posted.push(JSON.parse(init.body));
+        more(at, at + 1);
+      }
+      return new Response('{}', { status: 200 });
+    },
+  };
+  return { web, rest: () => more(at + 1, lines.length) };
+}
+const CHANGING = changing();
+
+/** `?drive` (#1182): another of the server's models, taken from the header. The name changes when the log says so. The
+ * page says once what the change costs, until a message has gone to the new model, and marks where the change was made. */
+export const ServedChangeOfModel: Story = {
+  name: '?drive: another of the server’s models, for the next message',
+  args: { drive: true, web: CHANGING.web },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    posted.length = 0;
+    await userEvent.click(await page.findByRole('button', { name: 'my-model: change the model' }, slow));
+    const field = await page.findByRole('combobox', { name: 'Find a model' });
+    // Over the minimap, which stands where the list opens.
+    const { left, top, height } = field.getBoundingClientRect();
+    await expect(document.elementFromPoint(left + 4, top + height / 2)).toBe(field);
+    await userEvent.type(field, 'small{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'change-model', model: 'small-model' }]), slow);
+    await expect(await page.findByRole('button', { name: 'small-model: change the model' }, slow)).toBeTruthy();
+    const change = canvasElement.querySelector<HTMLElement>('.ex-model-change')!;
+    await expect(change.textContent).toContain('the model is small-model from here on · it can take 16,384 tokens');
+    const cost = 'The next message is read from the start by small-model, because the server has nothing of the conversation ready for it.';
+    await expect(change.textContent).toContain(cost);
+    CHANGING.rest();
+    // The next message has gone, so the cost is no longer said. The page is at the model that the log changed to last.
+    await waitFor(async () => expect(canvasElement.textContent).not.toContain(cost), slow);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-header__model')?.textContent).toBe('my-model'), slow);
+    // The bound of `--context-window` is this session's, and the server gives the window that is read again.
+    const marks = [...canvasElement.querySelectorAll('.ex-model-change .ex-turnend')].map((mark) => mark.textContent);
+    await expect(marks.slice(1)).toEqual([
+      'the model is my-model from here on · this session sends it 65,536 tokens at most',
+      'the model is still my-model · it can take 32,768 tokens',
+    ]);
+    // The question before the rebuild went to the model that had read the conversation, and says so.
+    await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
+  },
+};
+
+/** Some files of a project and the folders that hold them, as `serve` answers them. */
+const PROJECT = ['docs/', 'src/', 'README.md', 'src/main.rs', 'docs/guide.md', 'src/drive/', 'docs/a plan.md', 'src/drive/mod.rs', 'src/drive/serve.rs', 'src/drive/session.rs', 'tests/drive_serves_a_page.rs'];
+
+/** `posting`, in a session whose project holds PROJECT: `/paths` answers those that hold the letters typed, and MORE. */
+function inProject(log: string, more: { readonly missing?: 'cut' } = {}): Web {
+  const web = posting(log);
+  return {
+    ...web,
+    fetch: async (url, init) => {
+      const typed = /(?:^|\/)paths\?like=(.*)$/.exec(url)?.[1];
+      return typed === undefined ? web.fetch(url, init) : Response.json({ paths: PROJECT.filter((path) => path.includes(decodeURIComponent(typed))), ...more });
+    },
+  };
+}
+
+/** What the list at the box offers now. */
+const offered = (root: HTMLElement) => [...root.querySelectorAll('[role="option"]')].map((option) => option.textContent);
+/** Type WORDS into the box of a session that has drawn. */
+const typeInBox = async (root: HTMLElement, words: string) => {
+  await waitFor(async () => expect(says(root)).toMatch(/^(your turn|working · )/), { timeout: 5_000 });
+  const box = within(root).getByRole('textbox', { name: 'your ask' });
+  await userEvent.click(box);
+  await userEvent.keyboard(words);
+  return box;
+};
+
+/** The list at the box, and whether all of it is on the page and none of it on the box. */
+const listInView = (root: HTMLElement) => {
+  const list = root.querySelector('.ex-choices')!.getBoundingClientRect();
+  const box = root.querySelector('.ex-composer')!.getBoundingClientRect();
+  return { above: list.bottom <= box.top, below: list.top >= box.bottom, whole: list.top >= 0 && list.bottom <= window.innerHeight };
+};
+
+/** `?drive`: `@` opens the project's files, the first of them marked for Enter. A session begins with the box at the top of
+ * the page, so the list opens below it. */
+export const ServedFileList: Story = {
+  name: '?drive: @ lists the files of the project',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: false, below: true, whole: true });
+    const list = within(canvasElement).getByRole('listbox', { name: 'files of the project' });
+    await expect(list.querySelector('[aria-selected="true"]')?.textContent).toBe('docs/');
+    for (const text of list.querySelectorAll('[role="option"], .ex-choices__folder')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(says(canvasElement)).toBe('enter takes the path · esc closes the list');
+  },
+};
+
+/** `?drive`: in a session that fills the page the box is at its bottom, and the list opens above it. */
+export const ServedFileListAboveTheBox: Story = {
+  name: '?drive: the list of files opens above a box at the bottom of the page',
+  args: { drive: true, web: inProject(rehearsalTo()) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: true, below: false, whole: true });
+  },
+};
+
+/** `?drive`: what is typed after the `@` narrows the list. */
+export const ServedFileListNarrowed: Story = {
+  name: '?drive: the letters after @ narrow the list',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/drive/serve.rs', 'tests/drive_serves_a_page.rs']));
+  },
+};
+
+/** `?drive`: a project that was too large to read whole. */
+export const ServedFileListCut: Story = {
+  name: '?drive: the list says when files are missing from it',
+  args: { drive: true, web: inProject(steeredTo(0), { missing: 'cut' }) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(2));
+    const beside = canvasElement.querySelector('.ex-choices__beside')!;
+    await expect(beside.textContent).toBe('the project was too large to read whole, so files are missing here');
+    await expect(contrast(beside)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a word that no file is like. */
+export const ServedFileListNoMatch: Story = {
+  name: '?drive: the list says when no file is like the word',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Ask @nobody');
+    await waitFor(async () => expect(within(canvasElement).getByText('no file or folder is like that')).toBeInTheDocument());
+    await expect(offered(canvasElement)).toEqual([]);
+  },
+};
+
+/** `?drive`: by the keyboard alone, a file's path goes into the message, without the `@`, and the message is sent. */
+export const ServedFileTaken: Story = {
+  name: '?drive: a file taken by the keyboard stands in the message as its path',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Read @drive');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(5));
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Read src/drive/serve.rs '));
+    await expect(offered(canvasElement)).toEqual([]);
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Read src/drive/serve.rs' })]));
+  },
+};
+
+/** `?drive`: while a turn runs the list opens too, and the Esc that closes it does not begin a cancel of the turn. */
+export const ServedFileListClosedInATurn: Story = {
+  name: '?drive: Esc closes the list during a turn, and cancels nothing',
+  args: { drive: true, web: inProject(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Then read @main');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/main.rs']));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual([]));
+    await expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels');
+    await expect(box).toHaveValue('Then read @main');
+  },
+};
+
+/** `posting`, for a person with commands of their own, one file of which did not read. */
+function withCommands(log: string): Web {
+  const web = posting(log);
+  const held = {
+    commands: [
+      { name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged. Say in one line what is now true.', from: 'person' },
+      { name: 'team/review', description: 'Review a file for the team', text: 'Review $1.\n\nLook for: $2', from: 'project' },
+    ],
+    left_out: [{ file: '.opencode/commands/long.md', reason: 'it is longer than 64 KB' }],
+  };
+  return { ...web, fetch: async (url, init) => (/(?:^|\/)slash-commands$/.test(url) ? Response.json(held) : web.fetch(url, init)) };
+}
+
+/** `?drive`: `/` in an empty box lists a person's own commands and the project's, what each is for, and what did not read. */
+export const ServedCommandList: Story = {
+  name: '?drive: / lists the commands, and the file that did not read',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, '/');
+    await waitFor(async () =>
+      expect(offered(canvasElement)).toEqual([
+        '/commit Commit what is staged',
+        '/team/review from the project · Review a file for the team',
+        '/refill rebuilds the context from working memory, as the refill button does',
+      ]),
+    );
+    const list = canvasElement.querySelector('.ex-choices')!;
+    await expect(list.querySelector('.ex-choices__beside')?.textContent).toBe('.opencode/commands/long.md is left out: it is longer than 64 KB');
+    for (const text of list.querySelectorAll('[role="option"], span, p')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a command's text stands in the box with the words typed after its name in it, and goes as any message. */
+export const ServedCommandTaken: Story = {
+  name: '?drive: a command puts its text in the box, and the person sends it',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/team/review src/main.rs missing tests');
+    await waitFor(async () => expect(says(canvasElement)).toBe('enter puts the text of /team/review in the box'));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Review src/main.rs.\n\nLook for: missing tests'));
+    await expect(posted).toEqual([]);
+    // Not before it could be read.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Review src/main.rs.\n\nLook for: missing tests' })]));
+  },
+};
+
+/** `?drive`: `/refill` posts what the refill button posts. */
+export const ServedRefillCommand: Story = {
+  name: '?drive: /refill does what the refill button does',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/refill');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(1));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toHaveLength(1));
+    await expect(box).toHaveValue('');
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'refill' }));
+    await waitFor(async () => expect(posted).toHaveLength(2));
+    const [typed, pressed] = posted as Record<string, unknown>[];
+    await expect({ ...typed, idle_gap: undefined }).toEqual({ ...pressed, idle_gap: undefined });
+    await expect(typed).toMatchObject({ kind: 'declare-meditation' });
+  },
+};
+
+/** A recording has no project to list, and takes no command. */
+export const ReplayListsNothing: Story = {
+  name: 'a replay: @ and / list nothing',
+  args: { recording: 'first-drive', speed: 100_000 },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await userEvent.keyboard(' @main');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await expect(box).toHaveValue('/ @main');
   },
 };
 

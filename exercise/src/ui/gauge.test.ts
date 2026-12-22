@@ -33,6 +33,13 @@ describe('how full the context is', () => {
     expect(gaugeOf(session(LIMITS, { nodes: [answered(10)] }))?.rebuildAt).toBeUndefined();
   });
 
+  it('reads the window of the model the operator changed to, and what is kept free of that one alone (#1182)', () => {
+    const changed = (...eras: Era[]) => ({ ...(session(LIMITS, ...eras) as object), window: 16_384 }) as never;
+    const fired = (window: number) => ({ size: { promptTokens: 9000, window, reserve: 4000 } });
+    expect(gaugeOf(changed({ nodes: [answered(10)], meditation: fired(37_615) }))).toEqual({ used: 10, from: 'request', window: 16_384 });
+    expect(gaugeOf(changed({ nodes: [answered(10)], meditation: fired(16_384) }))?.rebuildAt).toBe(12_384);
+  });
+
   it('shows the size a meditation rebuilt the context to, until a request has used it', () => {
     const rebuilt = { prefixAfter: 900 };
     expect(gaugeOf(session(LIMITS, { nodes: [answered(30000)] }, { nodes: [], meditation: rebuilt }))).toMatchObject({ used: 900, from: 'rebuilt' });

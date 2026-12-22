@@ -7,6 +7,8 @@ import type { Link } from '../drive/transport.ts';
 import type { Levers, Session } from '../session/fold.ts';
 import { ChangedFiles } from './Changed.tsx';
 import { ContextGauge } from './Gauge.tsx';
+import { ModelName } from './Models.tsx';
+import type { Picking } from './Models.tsx';
 import { Settings } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { laneStyle } from './sets.ts';
@@ -26,6 +28,8 @@ export interface SessionHeaderProps {
   /** What the row has room for beside the trunk (SessionView): the curtain can draw no more than that. */
   readonly room?: Room;
   readonly onSurface?: (next: Surface) => void;
+  /** How the operator changes to another of the server's models (#1182). Absent: the model is only a name. */
+  readonly picking?: Picking;
 }
 
 /** How far behind the curtain to look: not at all, each side call as a bar, or every side call whole. */
@@ -50,7 +54,7 @@ const LEVERS: readonly { readonly lever: Exclude<keyof Levers, 'table'>; readonl
 ];
 
 /** One quiet line: what is running this session, where it is, and the switches for seeing more. */
-export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, surface, room = 'whole', onSurface }: SessionHeaderProps) {
+export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, surface, room = 'whole', onSurface, picking }: SessionHeaderProps) {
   const unavailable = CURTAIN.filter((c) => (room === 'bars' && c === 'open') || (room === 'none' && c !== 'closed'));
   const drawn = !surface.curtain || room === 'none' ? 'closed' : surface.condensed === true || room === 'bars' ? 'condensed' : 'open';
   // Under the macOS shell's overlay title bar the header is the window's drag region, clear of the traffic lights.
@@ -69,7 +73,7 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
           <span className="ex-header__k">arm</span> {session.arm}
         </span>
       ) : null}
-      <span className="ex-header__item ex-header__model">{session.model}</span>
+      <ModelName session={session} {...(picking ? { picking } : {})} />
       {/* Every lever's state, as the session's first line declares the table (#623): the whole of it, on asking. */}
       {session.levers.table ? (
         <details className="ex-header__item ex-header__levers">

@@ -26,7 +26,7 @@ function startedWith(table: Readonly<Record<string, string>> | undefined): numbe
   return found ? Number(found[1]) : undefined;
 }
 
-export function gaugeOf(session: Pick<Session, 'eras' | 'levers'>): Gauge | undefined {
+export function gaugeOf(session: Pick<Session, 'eras' | 'levers' | 'window'>): Gauge | undefined {
   let used: number | undefined;
   let from: Gauge['from'] = 'request';
   // The newest answered trunk request; a meditation after it has rebuilt the context since, to a size its line names.
@@ -48,8 +48,9 @@ export function gaugeOf(session: Pick<Session, 'eras' | 'levers'>): Gauge | unde
   if (used === undefined) return undefined;
   const meditations = session.eras.flatMap((era) => (era.meditation?.size ? [era.meditation.size] : []));
   const sized = meditations.at(-1);
-  const window = startedWith(session.levers.table) ?? sized?.window;
-  const reserved = meditations.findLast((size) => size.reserve !== undefined);
+  // Since a change of model, the window its line names; what is kept free of the one before it says nothing of this one.
+  const window = session.window ?? startedWith(session.levers.table) ?? sized?.window;
+  const reserved = meditations.findLast((size) => size.reserve !== undefined && (session.window === undefined || size.window === session.window));
   return {
     used,
     from,

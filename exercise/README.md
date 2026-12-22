@@ -136,6 +136,47 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it stands at its place in the turn, or it is the next turn's ask. Until
   then `take back` puts it back in the box. A turn that is cancelled or
   fails puts it back too. Esc twice cancels the turn.
+- **The model's name** stands in the header. Where the session runs on a
+  person's own server and that server lists another model, the name opens the
+  list, by the mouse or the keyboard. Typing narrows it. The next message goes
+  to the model that is taken. The page marks where the model was changed, and
+  says how much the model can take or that the server does not say it. Until a
+  message has gone, it says that the new model reads the conversation from the
+  start. The model in use can be taken again. The session then reads again how
+  much it can take. While a turn runs the list says when a model can be taken.
+  On any other session, and on a replay, the name is only a name.
+- **`@` in the box completes the name of a project file.** Typed at the start
+  of the text or after a space, it opens a list of the project's files and
+  folders, and the letters after it narrow the list. Enter or Tab takes the
+  marked entry, a click takes any entry, and Esc closes the list. The message
+  then holds the path from the project's folder, without the `@`. The model
+  gets the path and not the text of the file, and reads the file with its own
+  tools. The list holds what the model's `glob` tool finds. Where the machine
+  has ripgrep, that leaves out what the project's ignore rules name. The list
+  says so when files may be missing from it: while a large project is read for
+  the first time, and when it was too large to read whole. A replay lists
+  nothing, and neither does a session with no project folder.
+- **`/` in an empty box lists commands.** `/refill` is built in and does what
+  the refill button does. The others are the person's own. They are the
+  Markdown files that OpenCode 2 reads: those under `commands/` or `command/`
+  in the project's `.opencode`, and in `~/.config/opencode` or the folder that
+  `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
+  person sends it with Enter as any message, so they see what goes to the
+  model. The words typed after a command's name stand where its text says
+  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
+  left out has a line under the list that says why.
+  - **A project's command was written by whoever wrote the project.** It is
+    only text, and a person sees it before they send it. The box grows with
+    its text, up to a part of the window, and says when it holds more than it
+    shows. A file that holds a character that does not show is left out.
+  - **Some of what OpenCode 2 does with these files is not done here.** A
+    shell command in the text (`` !`git diff` ``) is not run, and a file's
+    name (`@README.md`) is not replaced by the file: both stay as they are
+    written. The fields that name an agent or a model are ignored. The
+    commands in an `opencode.json` are not read.
+  - **A new session and the settings have no command.** They stay in the
+    desktop app's menu (Cmd-N and Cmd-,). This page draws what a model wrote,
+    so it must not be able to start a session on another server.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation
