@@ -6,7 +6,7 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [0.4.0] - 2026-12-22
 
-This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 13.3 or newer. Until now it was tried on macOS 26 alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
 
 ### Open the app
 
@@ -15,13 +15,17 @@ This is the first version with an app to download. The app is called `exercise`,
 3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
 4. Fill in the setup page. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
 
-The model's commands run in a sandbox, and the app does not ask before each one. A command can write only in the project folder and in a temporary folder, and it can use the network.
+The model's commands run in a sandbox, and the app does not ask before each one.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
 
 ### Added
 
 - **A session on any server that speaks the OpenAI API.** Nothing has to be registered, and no file has to be written. ([#1189](https://github.com/ironblock/discipline/pull/1189), [#1190](https://github.com/ironblock/discipline/pull/1190))
 - **A rebuilt context that keeps the work.** Before the context is full, the session asks the model what it knows that stands nowhere else. The new context holds those notes, your messages, the model's last steps, and older steps without their long outputs. ([#1167](https://github.com/ironblock/discipline/pull/1167), [#1188](https://github.com/ironblock/discipline/pull/1188))
-- **In the ask box,** `@` completes the name of a file in the project, and `/` opens your own commands. A message that you send while the model works reaches it after its current step. ([#1193](https://github.com/ironblock/discipline/pull/1193), [#1194](https://github.com/ironblock/discipline/pull/1194), [#1191](https://github.com/ironblock/discipline/pull/1191))
+- **In the ask box,** `@` completes the name of a file in the project, and `/` opens your own commands from the folder `.opencode`. A message that you send while the model works reaches it after its current step. ([#1193](https://github.com/ironblock/discipline/pull/1193), [#1194](https://github.com/ironblock/discipline/pull/1194), [#1191](https://github.com/ironblock/discipline/pull/1191))
 - **Within a session,** you can pin a fact so that no rebuild loses it, and change to another model of the same server. ([#1191](https://github.com/ironblock/discipline/pull/1191), [#1196](https://github.com/ironblock/discipline/pull/1196))
 - **The page shows** each edit as a diff, the files that changed, and how full the context is. ([#1185](https://github.com/ironblock/discipline/pull/1185))
 - **Old sessions.** The app lists them, and opens one to read. ([#1195](https://github.com/ironblock/discipline/pull/1195))

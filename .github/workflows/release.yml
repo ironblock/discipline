@@ -5,7 +5,9 @@ name: release
 # `CHANGELOG.md` as its notes. Only people who can write here see a draft.
 # Publishing it makes the tag, and that is the maintainer's.
 #
-# A push whose version has a tag already ends after the first job.
+# A push whose version has a tag already ends after the first job. GitHub may
+# refuse the draft when the default branch's workflow files changed since this
+# commit: run it again once the two branches hold the same ones.
 
 on:
   push:
@@ -88,12 +90,16 @@ jobs:
         with:
           merge-multiple: true
 
-      # No tag has this name yet, so a release that has it is an older draft.
+      # An older draft of the version makes room. A published release never does:
+      # it can appear while this builds, or before a failed job is run again.
       - name: Draft the release
         run: |
           set -euo pipefail
           mv exercise-aarch64.tar.gz "exercise-$VERSION-apple-silicon.tar.gz"
           mv exercise-x86_64.tar.gz "exercise-$VERSION-intel.tar.gz"
-          if gh release view "$TAG" > /dev/null 2>&1; then gh release delete "$TAG" --yes; fi
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)" in
+            true) gh release delete "$TAG" --yes ;;
+            false) echo "$TAG is published already"; exit 0 ;;
+          esac
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md \
             "exercise-$VERSION-apple-silicon.tar.gz" "exercise-$VERSION-intel.tar.gz"
