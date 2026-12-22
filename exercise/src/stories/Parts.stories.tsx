@@ -778,7 +778,7 @@ export const MemoryEmpty: Story = {
   render: () => lane(<Memory entries={sessionAt(MOMENTS.opened).memory} />),
   play: async ({ canvasElement }) => {
     await expect(entriesOf(canvasElement)).toEqual([]);
-    await expect(canvasElement.querySelector('.ex-memory__empty')).not.toBeNull();
+    await expect(canvasElement.querySelector('.ex-memory__empty')?.textContent).toBe('The facts here stay with the model when its context is rebuilt.');
   },
 };
 

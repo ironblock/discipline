@@ -175,6 +175,32 @@
   margin: 0;
 }
 
-.ex-memory__actions input {
+.ex-memory__actions input,
+.ex-memory__actions textarea {
   flex: 1 1 100%;
+}
+
+.ex-memory__actions textarea,
+.ex-memory__pin textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font: var(--size-aside) / 1.45 var(--font-memory);
+}
+
+/* The operator's own fact, written here: its field, then its button on the right edge. */
+.ex-memory__pin {
+  display: grid;
+  gap: 0.3rem;
+  justify-items: end;
+  margin: 0;
+}
+
+.ex-memory__pin label {
+  justify-self: start;
+}
+
+/* A pin's line breaks are the operator's: shown as they wrote them. */
+.ex-memory__entry[data-pinned] .ex-memory__text {
+  white-space: pre-wrap;
 }

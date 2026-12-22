@@ -251,6 +251,24 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.lane])).toEqual([['r3/call-1/fact', 'The parser drops blank lines before it tokenizes.', 'live', 'self-capture']]);
   });
 
+  it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v51)', () => {
+    const session = fold(logOf('a-v51-the-operators-pin-told-edited-and-retired.jsonl'));
+    expect([...session.unknown.keys()]).toEqual([]);
+    expect(session.keepsMemory).toBe(true);
+    expect(session.memory.map((e) => [e.id, e.text, e.state, e.pinned])).toEqual([
+      ['user-pin-1', 'The port is 5182.\nNever 5173.', 'superseded', true],
+      ['user-pin-10', 'The port is 5183.', 'retired', true],
+    ]);
+    const noticed = session.eras[0]?.nodes.flatMap((n) => (n.kind === 'user' ? [n.noticed] : []));
+    expect(noticed).toEqual([
+      'The user pinned a fact: The port is 5182.\nNever 5173.',
+      'The user no longer pins this: The port is 5182.\nNever 5173.\n\nThe user pinned a fact: The port is 5183.',
+    ]);
+    // A keep is the operator's too, and no pin; and a session that forks nothing and records nothing keeps no memory.
+    expect(fold(logOf('a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl')).memory.filter((e) => e.pinned)).toEqual([]);
+    expect(fold(logOf('an-answered-turn.jsonl')).keepsMemory).toBe(false);
+  });
+
   it('folds an overflow with its sizes and who told it, a window meditation with its size, and a fork refused for the pool (#628, #633, #637)', () => {
     const answerOf = (file: string) => fold(logOf(file)).eras.flatMap((e) => e.nodes).find((n) => n.kind === 'assistant');
     const inferred = answerOf('a-v7-overflow-told-from-the-prompts-size.jsonl');

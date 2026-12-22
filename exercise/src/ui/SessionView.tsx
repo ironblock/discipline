@@ -770,6 +770,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 onSeen={() => setSeenThrough(session.events - 1)}
                 // The served drive takes the operator's edits and flags (#150); the canned script and a replay do not.
                 {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                pinnable={session.keepsMemory && session.state !== 'ended'}
               />
               <Receipt receipt={session.receipt} />
             </div>

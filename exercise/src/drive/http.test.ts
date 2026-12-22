@@ -346,6 +346,13 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"entry":"user-pin-3"}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'pin', text: 'Use pnpm.\nNever npm.' })).resolves.toEqual({ ok: true, answer: { entry: 'user-pin-3' } });
+    expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]);
+  });
+
   it('posts the operator\u2019s fork and keep as serve takes them (#1021), and reads what serve answered', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({

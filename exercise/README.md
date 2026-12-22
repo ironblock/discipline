@@ -134,7 +134,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   then a side call opens under the message it came from.
 - **Working memory** is always on the right: a column when the row has
   room, a drawer on the right edge when it does not. Each side call on
-  screen has a line into every entry it wrote.
+  screen has a line into every entry it wrote. While a session that keeps
+  working memory is driven, its field **Pin a fact** takes a fact in the
+  person's own words: Enter pins it, and Shift+Enter starts a new line.
+  The model learns it with the next ask, and each rebuild of the context
+  carries it. A pin is marked `pinned by you`, and `edit` and `retire`
+  work on it.
 - **Lines** -- the trunk's cables to its side calls, and those into working
   memory -- are traces by default, routed as a wiring harness
   (`src/ui/harness.ts`): each net on its own track in a gutter, forking to

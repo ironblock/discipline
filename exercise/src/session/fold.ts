@@ -73,8 +73,8 @@ export interface UserNode extends Provenance {
    */
   readonly recalled?: { readonly recall: string; readonly text: string };
   /**
-   * Ended background commands' notifications delivered after this ask (log v7's `notice`, #614): the note the model
-   * was sent at the tail of the turn's first request. Folded, not yet drawn.
+   * The harness's notices on this ask (log v7's `notice`): the operator's pins, ended background commands (#614), and
+   * whatever else the model was told with it, in the order it was.
    */
   readonly noticed?: string;
   /** Self-capture's reminder after this ask (log v7's `reminded`, #619): a note the model was sent, the harness's words. */
@@ -435,6 +435,8 @@ export interface MemoryEntry extends Provenance {
   /** Where it came from, in a word (the app audit's page walk, F8): the trunk's lane that wrote it, or the lane of the
    * fork that did -- `interview`, say. Absent only where neither is logged. */
   readonly source?: string;
+  /** The operator pinned it, in their own words (a patch entry's `pinned`, v51), or edited what they pinned. */
+  readonly pinned?: true;
   /** The tangent it was born in (a patch's `tangent`, #608): what that tangent's close rules on. */
   readonly tangent?: string;
   /** The operator's flag on it (log v7's `flag`, #150): their note, kept until a meditation addresses it. Folded, not yet drawn. */
@@ -517,6 +519,8 @@ export interface Session {
   /** Branches keyed by the trunk node they came from. */
   readonly branches: ReadonlyMap<string, readonly Folded<BranchNode>[]>;
   readonly memory: readonly Folded<MemoryEntry>[];
+  /** Whether the session keeps working memory: its start line names how a fork's result reaches it exactly when it does. */
+  readonly keepsMemory: boolean;
   /** The tangent open now (#608), and the live entries born in it: what its close must rule on, no more and no fewer. */
   readonly tangent?: { readonly id: string; readonly entries: readonly string[] };
   /** How many tangents the session has opened: the next one's id is `t/<this + 1>`. */
@@ -717,6 +721,7 @@ export function fold(written: readonly LogLine[]): Session {
       gaps: [],
       branches: new Map(),
       memory: [],
+      keepsMemory: false,
       occupancy: [],
       now: 0,
       events: lines.length,
@@ -734,7 +739,7 @@ export function fold(written: readonly LogLine[]): Session {
   const asks = new Map<number, LineOf<'ask'>>();
   const deliveries = new Map<number, LineOf<'delivered'>>();
   const recalls = new Map<number, LineOf<'recalled'>>();
-  const notices = new Map<number, LineOf<'notice'>>();
+  const notices = new Map<number, string[]>();
   // Background jobs' ends, by job (#614); calls warned near their timeout, by `<request>/<call id>` (#613).
   const backgroundEnds = new Map<string, LineOf<'background.ended'>>();
   const nearTimeouts = new Map<string, LineOf<'timeout.near'>>();
@@ -995,6 +1000,7 @@ export function fold(written: readonly LogLine[]): Session {
             ...(e.tangent !== undefined ? { tangent: e.tangent } : {}),
             ...(e.lane !== undefined ? { lane: e.lane } : {}),
             ...(source !== undefined ? { source } : {}),
+            ...(e.entry.pinned === true ? { pinned: true as const } : {}),
           });
           break;
         }
@@ -1035,7 +1041,7 @@ export function fold(written: readonly LogLine[]): Session {
         recalls.set(e.turn, e);
         break;
       case 'notice':
-        notices.set(e.turn, e);
+        notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
         break;
       // A background job's end (#614): onto the call that started it; what it said reaches the model as the next ask's
       // notice.
@@ -1310,7 +1316,7 @@ export function fold(written: readonly LogLine[]): Session {
             ...(recalls.has(slot.turn)
               ? { recalled: { recall: recalls.get(slot.turn)!.recall, text: recalls.get(slot.turn)!.text } }
               : {}),
-            ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.text } : {}),
+            ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.join('\n\n') } : {}),
             ...(reminders.has(slot.turn) ? { reminded: reminders.get(slot.turn)!.text } : {}),
             ...(phaseNotes.has(slot.turn) ? { phaseNoted: phaseNotes.get(slot.turn)!.text } : {}),
             ...provenance(ask, first?.response),
@@ -1568,6 +1574,7 @@ export function fold(written: readonly LogLine[]): Session {
     eras: builtEras,
     branches,
     memory,
+    keepsMemory: start.fork_delivery !== undefined,
     occupancy,
     now: lines.at(-1)?.t ?? 0,
     events: lines.length,

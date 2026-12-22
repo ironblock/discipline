@@ -30,6 +30,7 @@ import toolCallRan from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call
 import forks from '../../../diet/formats/log/fixtures/valid/a-v5-scoping-fork-that-patched-and-a-read-fork-that-declined.jsonl?raw';
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
+import pins from '../../../diet/formats/log/fixtures/valid/a-v51-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1079,8 +1080,8 @@ export const ServedOperableByName: Story = {
     const id = entry.id.replace('memory/', '');
     // One query, one control, however long the list.
     await userEvent.click(page.getByRole('button', { name: `Edit ${id}` }));
-    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLInputElement;
-    await expect(field.tagName).toBe('INPUT');
+    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLTextAreaElement;
+    await expect(field.tagName).toBe('TEXTAREA');
     await expect(document.activeElement).toBe(field);
     await expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
     await userEvent.keyboard('a tracker for two teams');
@@ -1164,6 +1165,84 @@ export const ServedKeepFromTheRawText: Story = {
     await userEvent.click(page.getByRole('button', { name: 'Keep the selection from call call-1' }));
     await waitFor(async () => expect(posted).toEqual([{ kind: 'keep', from: 6, span: 'a note', tag: 'notes' }]), slow);
     await waitFor(async () => expect(page.queryByLabelText('What call call-1 logged')).toBeNull(), slow);
+  },
+};
+
+/** The v51 fixture's session as it stood awaiting: a pin of two lines, told to the model, then edited. */
+const pinned = pins
+  .trimEnd()
+  .split('\n')
+  .filter((line) => (JSON.parse(line) as { seq: number }).seq <= 19)
+  .join('\n');
+
+/** `?drive`: the operator pins a fact in their own words, from the keyboard -- Shift+Enter is a new line, Enter pins it,
+ * and an empty field pins nothing. What they pinned before shows as theirs, edited or not, and the turn it was told
+ * with shows what the model was told. */
+export const ServedPinAFact: Story = {
+  name: '?drive: pin a fact in your own words, over two lines, from the keyboard',
+  args: { drive: true, web: posting(pinned) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    posted.length = 0;
+    await userEvent.click(field);
+    await expect(page.getByRole('button', { name: 'pin' })).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    await expect(posted).toEqual([]);
+    await userEvent.keyboard('Use pnpm.{Shift>}{Enter}{/Shift}Never npm.');
+    await expect(field).toHaveValue('Use pnpm.\nNever npm.');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]), slow);
+    await waitFor(async () => expect(field).toHaveValue(''), slow);
+    // The pin as it stands, and the words it replaced, struck: both the operator's.
+    const entry = canvasElement.querySelector<HTMLElement>('[id="memory/user-pin-10"]')!;
+    await expect(entry.querySelector('.ex-memory__authority')?.textContent).toBe('pinned by you');
+    await expect(entry.querySelector('.ex-memory__source')).toBeNull();
+    await expect(page.getByRole('button', { name: 'Edit user-pin-10' })).toBeTruthy();
+    await expect(page.getByRole('button', { name: 'Retire user-pin-10' })).toBeTruthy();
+    await expect(canvasElement.querySelector('[id="memory/user-pin-1"]')?.getAttribute('data-state')).toBe('superseded');
+    // Both of the second ask's notices, in the order the model was sent them.
+    const notes = [...canvasElement.querySelectorAll('.ex-harness-note[data-note="notice"]')].map((note) => note.textContent);
+    await expect(notes).toHaveLength(2);
+    await expect(notes[1]).toMatch(/The user no longer pins this: The port is 5182\..*The user pinned a fact: The port is 5183\./s);
+  },
+};
+
+/** `?drive`: what the drive refuses to pin is said beside the field, and the words stay there. */
+export const ServedPinRefused: Story = {
+  name: '?drive: a refused pin says why, and keeps the words',
+  args: { drive: true, web: refusing(pinned, 'restates') },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    await userEvent.type(field, 'The port is 5183.');
+    await userEvent.click(page.getByRole('button', { name: 'pin' }));
+    await waitFor(async () => expect(page.getByRole('alert').textContent).toBe('not taken: working memory already holds that text'), slow);
+    await expect(field).toHaveValue('The port is 5183.');
+  },
+};
+
+/** `?drive`: a session that keeps no working memory has nowhere to pin a fact, so no field is offered; nor is one once the
+ * session has ended. */
+export const ServedNoPinWithoutWorkingMemory: Story = {
+  name: '?drive: no pin field where the session keeps no working memory',
+  args: { drive: true, web: serving(answeredTurn) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
+    await expect(canvasElement.querySelector('.ex-memory')).not.toBeNull();
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
+  },
+};
+export const ServedNoPinOnceEnded: Story = {
+  name: '?drive: no pin field once the session has ended',
+  args: { drive: true, web: serving(pins) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
   },
 };
 
@@ -1387,7 +1466,7 @@ export const ServedEditAndFlag: Story = {
     });
     const id = entry.id.replace('memory/', '');
     await userEvent.click(entry.querySelector<HTMLButtonElement>('button[data-action="edit"]')!);
-    const field = entry.querySelector<HTMLInputElement>('input[aria-label^="Edit"]')!;
+    const field = entry.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Edit"]')!;
     await userEvent.clear(field);
     await userEvent.type(field, 'a tracker for two teams');
     posted.length = 0;

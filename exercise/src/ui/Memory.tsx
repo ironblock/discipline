@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import type { Ack, Command } from '../drive/transport.ts';
 import type { Folded, MemoryEntry } from '../session/fold.ts';
@@ -15,6 +15,8 @@ export interface MemoryProps {
   readonly onSeen?: () => void;
   /** Where the operator's edits and flags go (#150): absent where the drive takes none (the canned script, a replay). */
   readonly act?: (command: Command) => Promise<Ack>;
+  /** The operator can pin a fact here now: the session keeps working memory, and has not ended. */
+  readonly pinnable?: boolean;
   /** The entries a mounted block or side call is wired to: kept mounted past a category's cap, so its lines reach them. */
   readonly linked?: ReadonlySet<string>;
 }
@@ -30,14 +32,14 @@ export function isUnseen(entry: MemoryEntry, seenThrough = -1): boolean {
  * what was superseded or retired kept visible, struck -- evicted from the
  * next render, never deleted.
  */
-export function Memory({ entries, seenThrough = -1, onSeen, act, linked }: MemoryProps) {
+export function Memory({ entries, seenThrough = -1, onSeen, act, pinnable = false, linked }: MemoryProps) {
   const target = useTarget();
   const hot = useHotEntries();
   // A long session's categories hold hundreds of entries (a three-hour drive: 163 mechanical `files:` lines), and every
-  // entry mounted is input latency. Each category shows its newest MEMORY_SHOWN, and any entry lit, linked to or wired, until
-  // the person asks for the rest.
+  // entry mounted is input latency. Each category shows its newest MEMORY_SHOWN, and any entry lit, linked to, wired or
+  // pinned, until the person asks for the rest.
   const [whole, setWhole] = useState<ReadonlySet<string>>(new Set());
-  const kept = (e: MemoryEntry) => hot.has(e.id) || target === `memory/${e.id}` || linked?.has(e.id) === true;
+  const kept = (e: MemoryEntry) => hot.has(e.id) || target === `memory/${e.id}` || linked?.has(e.id) === true || (e.pinned === true && e.state === 'live');
   const live = entries.filter((e) => e.state === 'live').length;
   const fresh = entries.filter((e) => isUnseen(e, seenThrough)).length;
   const categories = [...new Set(entries.map((e) => e.category))];
@@ -53,7 +55,8 @@ export function Memory({ entries, seenThrough = -1, onSeen, act, linked }: Memor
           </button>
         ) : null}
       </header>
-      {entries.length === 0 ? <p className="ex-memory__empty">Nothing yet. Interviews write here as the session goes.</p> : null}
+      {entries.length === 0 ? <p className="ex-memory__empty">The facts here stay with the model when its context is rebuilt.</p> : null}
+      {act && pinnable ? <PinField act={act} /> : null}
       {categories.map((category) => {
         const listed = entries.filter((e) => e.category === category);
         const shown = shownOf(listed, whole.has(category ?? ''), kept);
@@ -75,6 +78,7 @@ export function Memory({ entries, seenThrough = -1, onSeen, act, linked }: Memor
                     data-from={e.from.join(' ')}
                     data-needs={e.needs.join(' ')}
                     data-lane={e.lane}
+                    data-pinned={e.pinned}
                     title={`${e.state}${e.authority ? ` · ${e.authority}` : ''} · last changed at log line ${e.by}`}
                   >
                     <span className="ex-memory__id">#{e.id}</span>
@@ -82,10 +86,15 @@ export function Memory({ entries, seenThrough = -1, onSeen, act, linked }: Memor
                       {e.text}
                       {e.op !== undefined ? <span className="ex-memory__op">{opOf(e.op).label}</span> : null}
                       {/* Who vouches for it (the app audit, finding 7): observed, the model's own words, yours. */}
-                      {e.authority !== undefined ? <span className="ex-memory__authority">{authorityOf(e.authority).label}</span> : null}
+                      {e.pinned ? (
+                        <span className="ex-memory__authority">pinned by you</span>
+                      ) : e.authority !== undefined ? (
+                        <span className="ex-memory__authority">{authorityOf(e.authority).label}</span>
+                      ) : null}
                       {/* Where it came from, for every entry (the app audit's page walk, F8): the trunk's lane, or a fork's. An entry
-                          whose authority is the operator's already says "kept by you", so its source word would say it twice. */}
-                      {e.source !== undefined && e.authority !== 'operator' ? (
+                          whose authority is the operator's already says "kept by you", so its source word would say it twice; so
+                          does a pin's. */}
+                      {e.source !== undefined && e.authority !== 'operator' && !e.pinned ? (
                         <span className="ex-memory__source" title={sourceTitle(e.source)}>
                           {e.source}
                         </span>
@@ -149,6 +158,54 @@ function sourceTitle(source: string): string {
   }
 }
 
+/** Enter submits a form of the operator's words, and Shift+Enter is a new line. Not while an input method composes. */
+function onEnter(submit: () => void) {
+  return (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    submit();
+  };
+}
+
+/**
+ * Pin a fact: the operator writes it here in their own words, over as many lines as they like, and it is an entry of
+ * theirs. The model is told of it with their next ask. What the drive refuses is said in place, and the words stay.
+ */
+function PinField({ act }: { readonly act: (command: Command) => Promise<Ack> }) {
+  const field = useId();
+  const [text, setText] = useState('');
+  const [refused, setRefused] = useState<string>();
+  // One out and not yet answered: a second Enter pins nothing until it is.
+  const sending = useRef(false);
+  const pin = async () => {
+    if (text.trim() === '' || sending.current) return;
+    sending.current = true;
+    try {
+      const ack = await act({ kind: 'pin', text: text.trimEnd() });
+      if (ack.ok) {
+        setText('');
+        setRefused(undefined);
+      } else setRefused(refusalOf(ack.refused).label);
+    } finally {
+      sending.current = false;
+    }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void pin();
+  };
+  return (
+    <form className="ex-memory__pin" onSubmit={submit}>
+      <label htmlFor={field}>Pin a fact</label>
+      <textarea id={field} rows={2} value={text} placeholder="The model learns it with your next ask, and keeps it until you retire it." onChange={(e) => setText(e.target.value)} onKeyDown={onEnter(() => void pin())} />
+      <button type="submit" disabled={text.trim() === ''} title="Enter pins it, and Shift+Enter starts a new line">
+        pin
+      </button>
+      {refused ? <span className="ex-memory__refusal" role="alert">{refused}</span> : null}
+    </form>
+  );
+}
+
 /** How long "retire it?" shows before a press answers it. */
 const RETIRE_CONFIRM_AFTER_MS = 500;
 
@@ -171,9 +228,10 @@ function EntryActions({ id, text, act, yours }: { readonly id: string; readonly 
     } else setRefused(refusalOf(ack.refused).label);
   };
   // A form, so Return submits whichever mode is open; each control is named with its entry, so one query finds one.
+  const save = () => void send({ kind: 'edit-entry', id, content: draft.trim() });
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (mode === 'edit') void send({ kind: 'edit-entry', id, content: draft.trim() });
+    if (mode === 'edit') save();
     else if (mode === 'flag') void send({ kind: 'flag-entry', id, note: note.trim() });
   };
   return (
@@ -182,13 +240,15 @@ function EntryActions({ id, text, act, yours }: { readonly id: string; readonly 
           the same position, and the click that opened the mode submitted an empty flag. */}
       {mode === 'edit' ? (
         <Fragment key="edit">
-          <input
-            type="text"
+          {/* As many lines as the entry has: a one-line field would drop its line breaks. */}
+          <textarea
             aria-label={`Edit ${id}`}
+            rows={Math.min(8, draft.split('\n').length)}
             value={draft}
             autoFocus
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onEnter(save)}
           />
           <button type="submit" data-action="save" aria-label={`Save edit ${id}`}>
             save
