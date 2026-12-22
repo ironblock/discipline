@@ -550,6 +550,23 @@ describe('HttpTransport: the project’s files like what was typed', () => {
   });
 });
 
+describe('HttpTransport: a person’s own slash commands', () => {
+  it('reads them from serve each time, and answers nothing where there is no such route or no drive', async () => {
+    const held = { commands: [{ name: 'ship', text: 'Ship $1.', from: 'project' }], left_out: [{ file: '.opencode/commands/x.md', reason: 'it is not text' }] };
+    const asked: string[] = [];
+    let reply = () => Response.json(held);
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    expect(await transport.slashCommands()).toEqual(held);
+    reply = () => new Response('{}', { status: 404 });
+    expect(await transport.slashCommands()).toBeUndefined();
+    reply = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await transport.slashCommands()).toBeUndefined();
+    expect(asked).toEqual(['slash-commands', 'slash-commands', 'slash-commands']);
+  });
+});
+
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
   const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
   const watched = (transport: HttpTransport) => {

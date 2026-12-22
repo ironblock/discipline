@@ -167,15 +167,20 @@ impl Library {
     }
 }
 
+/// Where a person's programs keep their configuration: `$XDG_CONFIG_HOME`,
+/// or `~/.config` when that is unset.
+pub(crate) fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
 /// The user's library directory: `$XDG_CONFIG_HOME/discipline/phases`, or
 /// `~/.config/discipline/phases` when that is unset.
 #[must_use]
 pub fn user_dir() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(config.join("discipline").join("phases"))
+    Some(config_home()?.join("discipline").join("phases"))
 }
 
 /// The library a regimen's `phase_library` names: `starter`, `user`, or a

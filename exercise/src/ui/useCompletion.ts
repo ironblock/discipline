@@ -1,29 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 
-import type { Paths } from '../drive/transport.ts';
-import type { Word } from './completion.ts';
+import { begun, wordAt } from './completion.ts';
+import type { Choice, Found, Word } from './completion.ts';
 import { composes, sends } from './typing.ts';
+import { within } from './within.ts';
 
 /** The list open at the box. */
 interface Listing {
   /** The word it is for, as typed so far. */
   readonly typed: string;
   /** What was found, and for which letters: older ones, until the answer to the last is here. */
-  readonly found?: Paths & { readonly like: string };
+  readonly found?: Found & { readonly like: string };
   /** The choice that Enter takes. */
   readonly active: number;
 }
 
-const NONE: readonly string[] = [];
-
-/** What FOUND offers. */
-const choicesOf = (found: Paths | undefined) => (found && 'paths' in found ? found.paths : NONE);
+const NONE: readonly Choice[] = [];
 
 /** How long an answer may take: a drive that is slower offers no list. */
 const ANSWERS_WITHIN_MS = 3_000;
 
-/** How long after an answer that says the project is still being read it is asked again. */
+/** How long after an answer that is not whole yet it is asked again. */
 const ASK_AGAIN_MS = 500;
 
 /** How long an Enter that came before its answer waits for it: no answer holds a message for longer. */
@@ -32,19 +30,18 @@ const EARLY_MS = 400;
 /**
  * The list that completes a word in the box INPUT: it opens as the word's sign is typed, each letter narrows it, and
  * TAKE is told the choice and the word it stands for. The focus stays in the box, whose keys, changes and caret this
- * reads. FIND answers what is like the letters until its signal says that nobody waits, or nothing where there is no list
- * to offer; without FIND there is none.
+ * reads. FIND answers what is like the word until its signal says that nobody waits, or nothing where there is no list to
+ * offer; without FIND there is none.
  */
-export function useCompletion({ input, wordAt, find, take, send }: {
+export function useCompletion({ input, find, take, send }: {
   readonly input: RefObject<HTMLTextAreaElement | null>;
-  readonly wordAt: (text: string, caret: number) => Word | undefined;
-  readonly find: ((typed: string, signal: AbortSignal) => Promise<Paths | undefined>) | undefined;
-  readonly take: (choice: string, word: Word) => void;
+  readonly find: ((word: Word, signal: AbortSignal) => Promise<Found | undefined>) | undefined;
+  readonly take: (choice: Choice, word: Word) => void;
   /** What Enter does with no list open. */
   readonly send: () => void;
 }) {
   const [listing, setListing] = useState<Listing | undefined>();
-  const choices = choicesOf(listing?.found);
+  const choices = listing?.found?.choices ?? NONE;
   /** The question whose answer is still to come: the last letter's alone, as each one ends the question before it. */
   const question = useRef<AbortController | undefined>(undefined);
   /** The Enter or Tab that came before the answer. */
@@ -78,19 +75,16 @@ export function useCompletion({ input, wordAt, find, take, send }: {
     if (choice !== undefined && word) take(choice, word);
   };
 
-  /** Ask what is like TYPED. */
-  const ask = async (typed: string) => {
+  /** Ask what is like WORD. */
+  const ask = async (word: Word) => {
     if (!find) return;
     question.current?.abort();
     const mine = (question.current = new AbortController());
-    const late = setTimeout(() => mine.abort(), ANSWERS_WITHIN_MS);
-    const over = new Promise<undefined>((nothing) => mine.signal.addEventListener('abort', () => nothing(undefined)));
-    const found = await Promise.race([find(typed, mine.signal), over]);
-    clearTimeout(late);
+    const found = await within(ANSWERS_WITHIN_MS, mine, (signal) => find(word, signal));
     if (question.current !== mine) return;
     if (!found) return without();
-    setListing((now) => now && { ...now, found: { ...found, like: typed }, active: 0 });
-    if ('paths' in found && found.missing === 'reading') setTimeout(() => question.current === mine && void ask(typed), ASK_AGAIN_MS);
+    setListing((now) => now && { ...now, found: { ...found, like: word.typed }, active: 0 });
+    if (found.again) setTimeout(() => question.current === mine && void ask(word), ASK_AGAIN_MS);
   };
 
   // A fast hand's Enter comes before the answer to its last letter: it takes the best of that answer, and never of an
@@ -111,11 +105,10 @@ export function useCompletion({ input, wordAt, find, take, send }: {
     /** The text changed under the person's hand. */
     typed: () => {
       const word = find && here();
-      // It opens at the sign, and at no word that was pasted, or whose list was closed.
-      if (!word || !(listing || input.current?.selectionStart === word.from + 1)) return shut();
+      if (!word || !input.current || !(listing || begun(input.current.value, input.current.selectionStart, word))) return shut();
       early.current = undefined;
       setListing((now) => ({ active: 0, ...now, typed: word.typed }));
-      void ask(word.typed);
+      void ask(word);
     },
     /** The focus left the box: the list closes, and an Enter that waited for its answer does what it does without one. */
     left: () => (early.current === undefined ? shut() : without()),
@@ -139,7 +132,7 @@ export function useCompletion({ input, wordAt, find, take, send }: {
         const by = e.key === 'ArrowDown' ? 1 : -1;
         // From the list as it stands now: an answer may have come since it was drawn.
         setListing((now) => {
-          const count = choicesOf(now?.found).length;
+          const count = now?.found?.choices.length ?? 0;
           return now && { ...now, active: count === 0 ? 0 : (now.active + by + count) % count };
         });
       } else {
