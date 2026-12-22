@@ -4456,7 +4456,7 @@ impl<S: Streaming + 'static> Session<S> {
         // wait for it; the first request is opened there, after it.
         let deferred = arrival.is_none()
             && carries_native(&state)
-            && window_split(&self.shared.template, &state, &shape, false).is_some();
+            && window_split(&self.shared.template, &state, &shape, Forced::No).is_some();
         let first = (arrival.is_none() && !deferred)
             .then(|| trunk_opening(&self.shared.template, &mut state, turn, &mut shape))
             .flatten();
@@ -7675,7 +7675,7 @@ fn step<S: Streaming + 'static>(
             // #617: an overflow meditates once and goes again; under a native
             // summary (#936), its request first, waited for.
             if overflow.is_some() && state.overflow_retried != Some(turn) {
-                let (again, summary) = window_summary(shared, state, shape, true);
+                let (again, summary) = window_summary(shared, state, shape, Forced::Overflow);
                 state = again;
                 let Ok(summary) = summary else {
                     summary_failed(&mut state, turn);
@@ -7725,7 +7725,7 @@ fn step<S: Streaming + 'static>(
             // #617: an overflow meditates once and goes again; under a native
             // summary (#936), its request first, waited for.
             if overflow.is_some() && state.overflow_retried != Some(turn) {
-                let (again, summary) = window_summary(shared, state, shape, true);
+                let (again, summary) = window_summary(shared, state, shape, Forced::Overflow);
                 state = again;
                 let Ok(summary) = summary else {
                     summary_failed(&mut state, turn);
@@ -8013,15 +8013,21 @@ fn run_calls<S: Streaming + 'static>(
     }
     // The automatic meditation (#617), between the turn's steps too; under
     // a native summary (#936) its request first, waited for.
-    let (mut state, summary) = window_summary(shared, state, shape, false);
+    let (mut state, summary) = window_summary(shared, state, shape, Forced::No);
     let Ok(summary) = summary else {
         summary_failed(&mut state, turn);
         drop(state);
         shared.changed.notify_all();
         return None;
     };
-    let asked = asked == Some(crate::meditation::Reason::Window);
-    if window_meditation(&shared.template, &mut state, shape, asked, summary.as_ref()) {
+    let forced = Forced::by_its_interview(asked == Some(crate::meditation::Reason::Window));
+    if window_meditation(
+        &shared.template,
+        &mut state,
+        shape,
+        forced,
+        summary.as_ref(),
+    ) {
         compacted_out(&mut state, shape, exchange);
     }
     // A refill made at this boundary is the stop's too (#1151): the request
@@ -8912,8 +8918,8 @@ fn trunk_opening(
     // interview asked on arrival, the meditation is made whatever the
     // answer did to the window's line.
     if state.resuming != Some(turn) {
-        let asked = asked_on_arrival(&state.log, turn);
-        window_meditation(template, state, shape, asked, None);
+        let forced = Forced::by_its_interview(asked_on_arrival(&state.log, turn));
+        window_meditation(template, state, shape, forced, None);
     }
     // A refill just made is the stop's too.
     if state.stop_due() {
@@ -9969,7 +9975,7 @@ fn refill_trunk(
     meditation: (crate::meditation::Reason, Option<log::MeditationFired>),
     to: Option<String>,
 ) {
-    let meditated = refilled(template, state, meditation, to, (&[], &[], &[]), None);
+    let meditated = refilled(template, state, meditation, to, (&[], &[], &[]), None, None);
     state.push(meditated);
     state.withdraw_off_the_trunk();
 }
@@ -9983,6 +9989,7 @@ fn refilled(
     (reason, fired): (crate::meditation::Reason, Option<log::MeditationFired>),
     to: Option<String>,
     (steps, lost, riding): (&[Message], &[Message], &[Message]),
+    held_tail: Option<u64>,
     native: Option<&crate::meditation::native::Summary>,
 ) -> Event {
     // The move the graph allowed, made before the render, so the refill
@@ -10032,12 +10039,8 @@ fn refilled(
     let prefix_hash_before = digest(&state.trunk);
     // The compaction depth (#552): the most recent whole turns, within the
     // regimen's budget, kept after the refill as they sat on the trunk. Under
-    // a running turn, whose ask rides, the budget is held as its steps' is.
-    let tail_tokens = if riding.is_empty() {
-        interview.meditations.tail_tokens
-    } else {
-        riding_budgets(template, interview).0
-    };
+    // a running turn the budget is the one its steps were split by.
+    let tail_tokens = held_tail.unwrap_or(interview.meditations.tail_tokens);
     let turns = state
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
@@ -11941,6 +11944,7 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
         (reason, None),
         to,
         (&[], &[], &[]),
+        None,
         summary.as_ref(),
     );
     if let Event::Meditated {
@@ -11982,9 +11986,15 @@ fn native_opening<S: Streaming>(
     shape: &mut RequestShape,
 ) -> Option<(u64, Cancel)> {
     let state = shared.lock();
-    let (mut state, summary) = window_summary(shared, state, shape, false);
+    let (mut state, summary) = window_summary(shared, state, shape, Forced::No);
     let opened = if let Ok(summary) = summary {
-        window_meditation(&shared.template, &mut state, shape, false, summary.as_ref());
+        window_meditation(
+            &shared.template,
+            &mut state,
+            shape,
+            Forced::No,
+            summary.as_ref(),
+        );
         trunk_opening(&shared.template, &mut state, turn, shape)
     } else {
         summary_failed(&mut state, turn);
@@ -12136,7 +12146,7 @@ fn window_summary<'a, S: Streaming>(
     shared: &'a Shared<S>,
     state: MutexGuard<'a, State>,
     shape: &RequestShape,
-    forced: bool,
+    forced: Forced,
 ) -> (
     MutexGuard<'a, State>,
     Result<Option<crate::meditation::native::Summary>, String>,
@@ -13096,6 +13106,28 @@ fn audit_folded(
     (outcome, written)
 }
 
+/// What makes a window meditation whatever its prompt's size
+/// ([`window_split`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Forced {
+    /// Nothing does: it is made when the prompt passes the window's line.
+    No,
+    /// Its interview was asked for it.
+    Asked,
+    /// The server refused the request as an overflow (#616). The turn has one
+    /// retry, and the server's window may be smaller than serve was told, so
+    /// the retry carries as little as it can: its budgets are 0
+    /// ([`retried`]).
+    Overflow,
+}
+
+impl Forced {
+    /// [`Forced::Asked`] when its interview was `asked`.
+    fn by_its_interview(asked: bool) -> Self {
+        if asked { Self::Asked } else { Self::No }
+    }
+}
+
 /// Where a window meditation due on `shape` falls (#617, #813): the window,
 /// the reserve's two parts (#931), the running turn's split, and the prompt
 /// that fired it.
@@ -13113,7 +13145,7 @@ fn window_split(
     template: &RequestShape,
     state: &State,
     shape: &RequestShape,
-    forced: bool,
+    forced: Forced,
 ) -> Option<WindowSplit> {
     let window = shape.limits.context_window?;
     let interview = state.interview.as_ref()?;
@@ -13136,7 +13168,10 @@ fn window_split(
     let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
     let own = &shape.messages[state.trunk.len()..];
-    let budgets = riding_budgets(template, interview);
+    let budgets = match forced {
+        Forced::Overflow => (0, 0),
+        Forced::No | Forced::Asked => riding_budgets(template, interview),
+    };
     let split = split_turn(own, budgets);
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
@@ -13150,7 +13185,7 @@ fn window_split(
         return None;
     }
     let prompt = state.prompt_of(shape);
-    if !forced && prompt <= window.saturating_sub(reserve) {
+    if forced == Forced::No && prompt <= window.saturating_sub(reserve) {
         return None;
     }
     Some(WindowSplit {
@@ -13175,7 +13210,7 @@ fn window_meditation(
     template: &RequestShape,
     state: &mut State,
     shape: &mut RequestShape,
-    forced: bool,
+    forced: Forced,
     summary: Option<&crate::meditation::native::Summary>,
 ) -> bool {
     // Under a native summary the refill carries it, made before (#936):
@@ -13275,7 +13310,7 @@ fn meditation_due(
     if state.move_after_turn.is_some() && phase_meditates_here(state, shape) {
         return Some(crate::meditation::Reason::Phase);
     }
-    window_split(template, state, shape, false).map(|_| crate::meditation::Reason::Window)
+    window_split(template, state, shape, Forced::No).map(|_| crate::meditation::Reason::Window)
 }
 
 /// The refill a meditation makes between a turn's steps (#617, and a move's,
@@ -13324,6 +13359,7 @@ fn refill_mid_turn(
         meditation,
         to,
         (&dropped, &lost, &riding),
+        Some(split.tail_tokens),
         summary,
     );
     if let Event::Meditated {
@@ -13378,6 +13414,9 @@ struct TurnSplit {
     collapse_from: usize,
     /// Where the steps that ride whole start.
     keep_from: usize,
+    /// The tail budget it was split by, which the whole turns before it are
+    /// kept by too.
+    tail_tokens: u64,
 }
 
 /// Where the running turn's own messages `own` -- its ask, then its steps,
@@ -13436,6 +13475,7 @@ fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
         steps: starts.len() as u64,
         collapse_from,
         keep_from,
+        tail_tokens: tail,
     }
 }
 
@@ -13443,9 +13483,11 @@ fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
 /// meditation once more and the request again (#617), as Pi, `OpenCode` 2 and Qwen
 /// Code each compact and retry once after an overflow: the meditation forced,
 /// whatever the sizing said, and the same messages sent on the refilled
-/// trunk. Once per turn; and not when the meditation has nothing to refill from
-/// or nothing to drop, when the turn fails as it would have. The next
-/// request's sequence number when it was sent.
+/// trunk, which keeps no earlier turn and of this one only its ask and its
+/// last step ([`Forced::Overflow`]). Once per turn; and not when the
+/// meditation has nothing to refill from or nothing to drop, when the turn
+/// fails as it would have. The next request's sequence number when it was
+/// sent.
 fn retried(
     template: &RequestShape,
     state: &mut State,
@@ -13464,7 +13506,7 @@ fn retried(
     if state.stop_due()
         || state.overflow_retried == Some(turn)
         || nothing_held
-        || !window_meditation(template, state, shape, true, summary)
+        || !window_meditation(template, state, shape, Forced::Overflow, summary)
         || state.stop_due()
     {
         return None;
@@ -15533,7 +15575,7 @@ fn interview_on_arrival<S>(
         return None;
     }
     apply_wraps(state, shape, None, turn);
-    window_split(&shared.template, state, shape, false)?;
+    window_split(&shared.template, state, shape, Forced::No)?;
     let firing = interview_firing(state, crate::meditation::Reason::Window)?;
     fire_on(
         shared,
@@ -35041,6 +35083,65 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree, &dir]);
     }
 
+    /// The retry after an overflow carries as little as it can (#616): the
+    /// server refused the request though serve saw room, so its window may be
+    /// smaller than declared, and the turn has no second retry. The refill
+    /// keeps the turn's ask and its last step alone, no earlier turn, whatever
+    /// the budgets. A later refill of the same turn keeps by the budgets
+    /// again.
+    #[test]
+    fn the_retry_after_an_overflow_keeps_the_last_step_alone() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let (tree, dir) = (scratch("overflow-tree"), scratch("overflow-recording"));
+        let mut acts = vec![deltas(&["The tree holds logs."])];
+        acts.extend(one_reading_turn(&tree, 0..15, &[12]));
+        // After six steps, 0 to 5, the seventh request is refused.
+        acts.insert(7, vec![Step::Reject(400, TYPED.to_owned())]);
+        let session = windowed_reading(&tree, acts, log::MeditationToolOutputs::Evict);
+        session.keep_recording_in(dir.clone());
+        session.ask("what is here?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("read them", None).expect("accepted");
+        let log = wait_until(&session, "the long turn", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let refills = mid_turn_refills(&log);
+        let kept: Vec<(u64, log::TurnSteps, u64)> = refills
+            .iter()
+            .filter_map(|at| match &log[*at].event {
+                Event::Meditated {
+                    tail_tokens,
+                    carried_turns,
+                    turn_steps: Some(steps),
+                    ..
+                } => Some((*tail_tokens, *steps, *carried_turns)),
+                _ => None,
+            })
+            .collect();
+        let steps = |kept, compacted, collapsed| log::TurnSteps {
+            kept,
+            compacted,
+            collapsed,
+        };
+        assert_eq!(
+            kept,
+            [(0, steps(1, 5, 0), 0), (3_000, steps(8, 0, 5), 0)],
+            "the retry's, then the one at the line"
+        );
+        let sent = session.shared.transport.sent();
+        let (refused, retry) = (&sent[7], &sent[8]);
+        assert!(refused.messages.len() > 20, "six steps and turn one");
+        assert_eq!(steps_ridden(retry), [(5, true)]);
+        assert!(
+            !retry
+                .messages
+                .iter()
+                .any(|message| message.content == "The tree holds logs.")
+        );
+        assert_eq!(unrebuilt_heads(&log, &dir), Vec::<u64>::new());
+        reads_whole(&session);
+        tidy(&[&tree, &dir]);
+    }
+
     /// Each output a refill lists is named by its own step's call, where a
     /// server gives every response's calls the same ids and commands show the
     /// same text: here `call_0` prints nothing, and `call_1` prints what every
@@ -35306,7 +35407,8 @@ pub(in crate::drive) mod tests {
                 .push(Message::new(Role::User, "read them".to_owned()));
             shape.messages.extend(step("call-1", first));
             shape.messages.extend(step("call-2", &long));
-            window_split(&session.shared.template, &state, &shape, true).map(|due| due.split)
+            window_split(&session.shared.template, &state, &shape, Forced::Asked)
+                .map(|due| due.split)
         };
         let split = split_over(&long).expect("an output to collapse");
         assert_eq!((split.ask, split.collapse_from, split.keep_from), (1, 1, 3));
