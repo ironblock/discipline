@@ -54,7 +54,7 @@ It's primarily a library, but exists primarily to apply a `regimen` - a fixed co
   - Before a window meditation due at a turn's first request: as the user's message arrives, after a refutation fork if there is one. The request waits.
   - Before a meditation made between turns, whatever fired it, when the latest turn settled `final` and no meditation has rebuilt the context since: in the gap, after its audit.
   - Not after a turn that settled otherwise, and not before the meditation made after a request overflowed: those are made with no interview.
-  - Once it is asked, the meditation it was asked for is made, whatever the answer did to the window's line.
+  - Once it is asked, the meditation it was asked for is made, whatever the answer did to the window's line. One case differs. An answer that drops rows raises the line, and with it the budgets for what rides under a running turn. When everything then fits, there is nothing left to drop, no meditation is made, and the request goes as it is.
 - **The ask** is the dogma's `MEDITATION_INTERVIEW` (dogma 22): at most five rows of `found`, `see` and `then`, or `NONE`, then the plan under `PLAN`. Over rows already kept it is `MEDITATION_INTERVIEW_KEPT`, which shows them numbered, asks for what is new since them, and takes `drop N`.
 - **Its line** is a `fork` on the `interview` lane with `why: meditation`, `trigger` `meditation:<reason>`, `ask` the template's name in lower case, and `offered` the rows it showed, by entry id in the order it numbered them. Under a turn it carries `cut` and `timing: during_turn`; on arrival, `timing: arrival`. The log's version does not change.
 - **Its answer** is read by the `rows` format, on either capture route.

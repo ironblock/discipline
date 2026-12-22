@@ -108,7 +108,10 @@ levers! {
     /// made between turns, when the latest turn settled `final` and no
     /// meditation has rebuilt the context since. Not before the meditation
     /// of the retry after an overflow. Once it is asked, the meditation is
-    /// made, whatever the answer did to the window's line. Its answer is
+    /// made, whatever the answer did to the window's line, unless it has
+    /// nothing left to drop: an answer that drops rows raises the line, and
+    /// with it what [`MEDITATION_TAIL_TOKENS`] and
+    /// [`MEDITATION_COLLAPSED_TOKENS`] keep under a running turn. Its answer is
     /// read by the `rows` format and folded into working memory
     /// ([`super::rows`]), and the rebuilt context opens with one sentence
     /// saying whose record it is. With it on, an empty working memory stops

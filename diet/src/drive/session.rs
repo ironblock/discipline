@@ -7984,7 +7984,9 @@ fn run_calls<S: Streaming + 'static>(
     // The interview a meditation due at this boundary asks before it
     // rebuilds the context: cut as the conversation stands after the step's
     // results, and answered before the context is rebuilt. Once it is asked
-    // the meditation is made, whatever its answer did to the window's line.
+    // the meditation is made, whatever its answer did to the window's line,
+    // unless it has nothing left to drop: an answer that drops rows raises
+    // the line, and with it the budgets for what rides.
     let mut asked = None;
     if let Some((reason, firing)) = meditation_due(&shared.template, &state, shape)
         .and_then(|reason| Some((reason, interview_firing(&state, reason)?)))
@@ -8916,7 +8918,7 @@ fn trunk_opening(
     // thread before this (#936); here it refills with none. A resumed
     // turn's first request was sent after a refill, never before one. Its
     // interview asked on arrival, the meditation is made whatever the
-    // answer did to the window's line.
+    // answer did to the window's line, unless it has nothing left to drop.
     if state.resuming != Some(turn) {
         let forced = Forced::by_its_interview(asked_on_arrival(&state.log, turn));
         window_meditation(template, state, shape, forced, None);
@@ -36571,11 +36573,11 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// Once its interview is asked, the meditation it was asked for is
-    /// made, whatever the answer does to the window's line: here it drops
-    /// every row, so the ask, and the reserve that holds its room, shrink,
-    /// and the prompt of 84,000 tokens is under the line again. Under a
-    /// turn, and on arrival.
+    /// Once its interview is asked, the meditation it was asked for is made
+    /// while it has something to drop, whatever the answer does to the
+    /// window's line: here it drops every row, so the ask, and the reserve
+    /// that holds its room, shrink, and the prompt of 84,000 tokens is under
+    /// the line again. Under a turn, and on arrival.
     #[test]
     fn the_meditation_an_interview_was_asked_for_is_made() {
         let tree = scratch("interview-then-the-meditation");
