@@ -1379,6 +1379,48 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
     }
 }
 
+/// An address that holds a password is refused by each command that takes
+/// one, and no command repeats it, nor a key in an address's query.
+#[test]
+fn a_drive_command_shows_no_secret_that_an_address_holds() {
+    let gone = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| TcpListener::local_addr(&listener))
+        .expect("loopback");
+    let desk = Desk::new();
+    let run = |subcommand: &str, endpoint: &str| {
+        let mut args = if subcommand == "models" {
+            vec![String::new(), "--endpoint".to_owned(), endpoint.to_owned()]
+        } else {
+            desk.flags(endpoint, &[])
+        };
+        subcommand.clone_into(&mut args[0]);
+        let out = desk.command(&args).output().expect("diet-drive runs");
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+    };
+    let me = "me:hunter2";
+    for subcommand in ["models", "serve", "check"] {
+        for endpoint in [format!("https://{me}@{gone}/v1"), format!("http://{me}@{gone}")] {
+            let said = run(subcommand, &endpoint);
+            assert!(
+                said.contains("holds a name or a password") && !said.contains("hunter2"),
+                "{subcommand}: {said}"
+            );
+        }
+        let said = run(subcommand, &format!("http://{gone}/v1?key=hunter2"));
+        assert!(
+            said.contains("did not answer") && !said.contains("hunter2"),
+            "{subcommand}: {said}"
+        );
+    }
+    // A server that answers with no list is named without the query too.
+    let server = StandIn::answering(|_| answer_json(404, &json!({"detail": "Not Found"})));
+    let said = run("models", &format!("http://{}/v1?key=hunter2", server.address));
+    assert!(
+        said.contains("not a list of models") && !said.contains("hunter2"),
+        "{said}"
+    );
+}
+
 /// A named regimen still names its head: nothing built in stands in for a
 /// part of it. Neither a regimen nor a worktree is the start it always was.
 #[test]

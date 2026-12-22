@@ -155,7 +155,7 @@ The block is in the result's shown text, so the log carries it and the projectio
 - **A rate limit is waited out.** A `429` or `529` is tried again under the policy that a hosted API has (#555), as often as the regimen's `api_retries` says and with no wait longer than its `api_retry_after_max_seconds`. The built-in regimen says 5 and 60. The session's first log line names both, each try is a `request.retried` line, and a stop ends the wait.
 - **An image is sent** and a server that refuses it is sent words in its place, so a picture that the model reads does not end the session.
 
-`--header-file FILE` names a file of `Name: value` lines that go with every request to the model server, on any substrate, for a gateway that asks for more than a key. The values are secrets, as the key is.
+`--header-file FILE` names a file of `Name: value` lines that go with every request to the model server, on any substrate, for a gateway that asks for more than a key. The values are secrets, as the key is. When a refusal repeats the key or a header's value, `[hidden]` stands in its place in the events, the log and the record.
 
 `diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]` prints the models that a server lists and the window of each, as one JSON line.
 

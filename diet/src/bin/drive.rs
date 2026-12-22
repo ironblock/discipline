@@ -40,7 +40,7 @@ use diet::client::shape::{
 };
 use diet::client::stream::{Bearer, Headers, HttpStream};
 use diet::client::stub::Stub;
-use diet::client::transport::{Endpoint, Http};
+use diet::client::transport::{Endpoint, Http, printable};
 use diet::drive::attach::Attaching;
 use diet::drive::own_server;
 use diet::drive::regimen::{SUBSTRATE_KEYS, regime_of};
@@ -876,7 +876,12 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let (endpoint, written) = match Endpoint::parse(&endpoint) {
         Ok(endpoint) => (endpoint.clone().for_chat(), endpoint),
-        Err(why) => return fail(EXIT_INPUT, &format!("{endpoint} is not an endpoint: {why}")),
+        Err(why) => {
+            return fail(
+                EXIT_INPUT,
+                &format!("{} is not an endpoint: {why}", printable(&endpoint)),
+            );
+        }
     };
     let system = match head.as_deref().map(|head| {
         std::fs::read_to_string(head).map_err(|why| format!("{head} cannot be read: {why}"))
@@ -4315,8 +4320,9 @@ fn models_at(
         (
             own_server::NoList::Unreachable,
             format!(
-                "{endpoint} is not an address that a server can have ({why}), so give one such \
-                 as http://localhost:8000/v1."
+                "{} is not an address that a server can have ({why}). Give one such as \
+                 http://localhost:8000/v1.",
+                printable(endpoint)
             ),
         )
     })?;
@@ -4382,7 +4388,10 @@ fn check(args: &[String]) -> ExitCode {
                 credentialed(transport, (key_file.as_deref(), header_file.as_deref()))
             })
         }
-        Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
+        Err(why) => Err(format!(
+            "{} is not an endpoint: {why}",
+            printable(&endpoint)
+        )),
     };
     // The endpoint, and the models it lists beside its chat requests.
     let list = transport.as_ref().map_or_else(
@@ -4398,7 +4407,13 @@ fn check(args: &[String]) -> ExitCode {
                     &list,
                     std::time::Instant::now() + std::time::Duration::from_secs(10),
                 )
-                .map_err(|why| format!("{endpoint} did not answer GET {list}: {why}"))
+                .map_err(|why| {
+                    format!(
+                        "{} did not answer GET {}: {why}",
+                        printable(&endpoint),
+                        printable(&list)
+                    )
+                })
         });
     said(
         "endpoint",
@@ -4407,7 +4422,12 @@ fn check(args: &[String]) -> ExitCode {
             (Ok(reply), Ok(transport)) if matches!(reply.status, 401 | 403) => Err(
                 diet::client::compatible::refused_key(reply.status, transport.is_keyed()),
             ),
-            (Ok(reply), _) => Ok(format!("{endpoint} answered GET {list} {}", reply.status)),
+            (Ok(reply), _) => Ok(format!(
+                "{} answered GET {} {}",
+                printable(&endpoint),
+                printable(&list),
+                reply.status
+            )),
             (Err(why), _) => Err(why.clone()),
         },
     );
@@ -4764,7 +4784,12 @@ fn answering(given: Option<&String>) -> Result<(Option<Stub>, Endpoint), (u8, St
         (Some(stub), url)
     };
     let endpoint = Endpoint::parse(&url)
-        .map_err(|why| (EXIT_INPUT, format!("`{url}` is not an endpoint: {why:?}")))?;
+        .map_err(|why| {
+            (
+                EXIT_INPUT,
+                format!("`{}` is not an endpoint: {why:?}", printable(&url)),
+            )
+        })?;
     Ok((served, endpoint))
 }
 

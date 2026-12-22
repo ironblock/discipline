@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::client::compatible;
 use crate::client::stream::{HttpStream, RetryPolicy};
-use crate::client::transport::{Endpoint, TransportFailure};
+use crate::client::transport::{Endpoint, TransportFailure, printable};
 use crate::formats::record::{Regime, Weights};
 
 /// What stands where a regimen's path does when `serve` runs under the one
@@ -185,7 +185,12 @@ pub fn listing(models: Result<Vec<Model>, (NoList, String)>) -> (String, u8) {
 pub fn models(transport: &HttpStream) -> Result<Vec<Model>, (NoList, String)> {
     let endpoint = transport.endpoint();
     let path = endpoint.models_path();
-    let at = format!("{}://{}{path}", endpoint.scheme(), endpoint.authority());
+    let at = format!(
+        "{}://{}{}",
+        endpoint.scheme(),
+        endpoint.authority(),
+        printable(&path)
+    );
     let reply = transport
         .get(&path, Instant::now() + LIST_DEADLINE)
         .map_err(|why| (NoList::Unreachable, unreachable(endpoint, &why)))?;

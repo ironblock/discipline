@@ -34,6 +34,8 @@ pub enum EndpointError {
     Scheme(String),
     /// No host between the scheme and the path.
     NoHost,
+    /// The URL holds a name or a password before an `@`.
+    Credentials,
     /// A port that is not a number, or is zero.
     Port(String),
 }
@@ -46,6 +48,10 @@ impl fmt::Display for EndpointError {
                 "`{scheme}` is not a scheme this client speaks: it speaks `http` and `https`"
             ),
             Self::NoHost => f.write_str("the URL names no host"),
+            Self::Credentials => f.write_str(
+                "it holds a name or a password before an `@`, which would be shown wherever the \
+                 address is, so leave them out and give a key with --key-file",
+            ),
             Self::Port(text) => write!(f, "`{text}` is not a port"),
         }
     }
@@ -75,12 +81,20 @@ impl Endpoint {
         if authority.is_empty() {
             return Err(EndpointError::NoHost);
         }
+        if authority.contains('@') {
+            return Err(EndpointError::Credentials);
+        }
 
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, text)) => {
-                let port: u16 = text
-                    .parse()
-                    .map_err(|_| EndpointError::Port(text.to_owned()))?;
+                // A password with a `/` in it reads as a port up to there.
+                let port: u16 = text.parse().map_err(|_| {
+                    if rest.contains('@') {
+                        EndpointError::Credentials
+                    } else {
+                        EndpointError::Port(text.to_owned())
+                    }
+                })?;
                 if port == 0 {
                     return Err(EndpointError::Port(text.to_owned()));
                 }
@@ -133,6 +147,13 @@ impl Endpoint {
             )
     }
 
+    /// Its path as it may be shown: without its query, where some gateways
+    /// take a key.
+    #[must_use]
+    pub fn path_shown(&self) -> &str {
+        split_query(&self.path).0
+    }
+
     /// Its host and port as a URL and a `Host` header write them: the port
     /// left out where it is the scheme's own, as every client leaves it. A
     /// gateway that routes by the `Host` it was configured with matches
@@ -150,6 +171,18 @@ impl Endpoint {
     #[must_use]
     pub fn scheme(&self) -> &'static str {
         if self.tls { "https" } else { "http" }
+    }
+}
+
+/// `url`, an address that a person gave, as it may be shown: without its
+/// query, where some gateways take a key. One with an `@` in it may hold a
+/// password, and is not repeated.
+#[must_use]
+pub fn printable(url: &str) -> &str {
+    if url.contains('@') {
+        "the address"
+    } else {
+        split_query(url).0
     }
 }
 
@@ -333,7 +366,7 @@ impl Transport for Http {
             self.endpoint.scheme(),
             self.endpoint.host,
             self.endpoint.port,
-            self.endpoint.path
+            self.endpoint.path_shown()
         )
     }
 }
@@ -662,7 +695,31 @@ pub(super) fn status_of(headers: &str) -> Result<u16, TransportFailure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing};
+    use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing, printable};
+
+    /// A name or a password in an address is refused and not repeated, and
+    /// neither is a query, where some gateways take a key.
+    #[test]
+    fn an_address_with_a_password_is_refused_and_no_secret_in_one_is_shown() {
+        let me = "me:hunter2";
+        for url in [
+            format!("https://{me}@HOST/v1"),
+            format!("http://{me}@HOST:8000/v1"),
+            format!("https://{me}/5@HOST/v1"),
+            "https://hunter2@HOST".to_owned(),
+        ] {
+            let refused = Endpoint::parse(&url).expect_err("a password");
+            assert_eq!(refused, EndpointError::Credentials, "{url}");
+            for shown in [refused.to_string(), printable(&url).to_owned()] {
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+        }
+        assert_eq!(printable("https://HOST/v1?key=hunter2"), "https://HOST/v1");
+        let keyed = Endpoint::parse("https://HOST/v1?key=hunter2").expect("an endpoint");
+        assert_eq!(keyed.for_chat().path_shown(), "/v1/chat/completions");
+        // A path may hold an `@` of its own.
+        assert!(Endpoint::parse("https://HOST/@team/v1").is_ok());
+    }
 
     /// A gateway that routes by the `Host` it knows itself under is sent no
     /// port that the scheme implies, and any other port.

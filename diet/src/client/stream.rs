@@ -576,7 +576,52 @@ impl fmt::Debug for Headers {
     }
 }
 
+/// What stands where a server repeated a secret.
+const HIDDEN: &str = "[hidden]";
+
 impl HttpStream {
+    /// `ended` with the key and the headers' values hidden in what the server
+    /// said: a refusal may repeat what it was sent, and it is logged.
+    fn hiding(&self, ended: Ended) -> Ended {
+        match ended {
+            Ended::Rejected {
+                status,
+                body,
+                class,
+            } => Ended::Rejected {
+                status,
+                body: self
+                    .secrets()
+                    .iter()
+                    .fold(body, |body, secret| body.replace(secret, HIDDEN)),
+                class,
+            },
+            ended => ended,
+        }
+    }
+
+    /// The key and each header's value, the longest first, as a server may
+    /// repeat them: whole, without the scheme before one (`Basic`), and as
+    /// JSON writes either. One of three characters or fewer is no secret, and
+    /// would hide half of a sentence.
+    fn secrets(&self) -> Vec<String> {
+        let mut secrets: Vec<String> = self
+            .bearer
+            .iter()
+            .map(|Bearer(key)| key.as_str())
+            .chain(self.headers.0.iter().map(|(_, value)| value.as_str()))
+            .flat_map(|value| [Some(value), value.split_once(' ').map(|(_, bare)| bare)])
+            .flatten()
+            .flat_map(|value| {
+                let written = Value::from(value).to_string();
+                [value.to_owned(), written.trim_matches('"').to_owned()]
+            })
+            .filter(|value| value.len() > 3)
+            .collect();
+        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        secrets
+    }
+
     /// A streaming transport pointed at `endpoint`, reading at most
     /// [`transport::MAX_REPLY_BYTES`].
     #[must_use]
@@ -1024,11 +1069,11 @@ impl HttpStream {
                 server.takes()
             };
             let mut seen = None;
-            let ended = self.attempt(
+            let ended = self.hiding(self.attempt(
                 (shape, Some(sent), deadline, cancel),
                 on_delta,
                 (false, &mut seen),
-            )?;
+            )?);
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
                     let again = server.learned(*status, body, sent);
@@ -1098,11 +1143,11 @@ impl Streaming for HttpStream {
         let mut attempt = 0;
         loop {
             let mut seen = None;
-            let ended = self.attempt(
+            let ended = self.hiding(self.attempt(
                 (shape, None, deadline, cancel),
                 on_delta,
                 (taken, &mut seen),
-            )?;
+            )?);
             let Some((status, wait)) = self.tried_again(&ended, (attempt, seen), deadline) else {
                 return Ok(ended);
             };
@@ -1129,7 +1174,7 @@ impl Streaming for HttpStream {
             self.endpoint.scheme(),
             self.endpoint.host,
             self.endpoint.port,
-            self.endpoint.path,
+            self.endpoint.path_shown(),
             match self.wire {
                 Wire::OpenAi => "",
                 Wire::Anthropic(_) => ", anthropic-messages",
@@ -2048,6 +2093,40 @@ mod tests {
             !without.heads()[0].contains("Authorization"),
             "a transport with no key sent a credential"
         );
+    }
+
+    /// A refusal that repeats what it was sent carries no secret on, on any
+    /// server: the whole value, the part after its scheme, and as JSON
+    /// writes it.
+    #[test]
+    fn a_refusal_that_repeats_a_secret_has_it_hidden() {
+        let headers = "X-Gateway: Basic Z2F0ZXdheQ==\nX-Quoted: say \"when\"\nX-Short: abc\n";
+        for own in [false, true] {
+            let said = "{\"error\":{\"message\":\"got k3y-for-the-endpoint, Basic Z2F0ZXdheQ==, \
+                        Z2F0ZXdheQ== and say \\\"when\\\", for abc\"}}";
+            let stub = Stub::serving(vec![Act::Status(400, said.to_owned())]).expect("loopback");
+            let mut transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
+                .with_bearer(Bearer::new("k3y-for-the-endpoint").expect("a usable key"))
+                .with_headers(Headers::read(headers).expect("headers"));
+            if own {
+                transport = transport.compatible();
+            }
+            let ended = transport
+                .stream(
+                    &shape(),
+                    Instant::now() + Duration::from_secs(10),
+                    &Cancel::new(),
+                    &mut |_| {},
+                )
+                .expect("it answered");
+            let Ended::Rejected { body, .. } = ended else {
+                panic!("a refusal: {ended:?}");
+            };
+            assert!(
+                body.contains("got [hidden], [hidden], [hidden] and [hidden], for abc"),
+                "{body}"
+            );
+        }
     }
 
     #[test]
