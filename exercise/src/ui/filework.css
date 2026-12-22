@@ -1,0 +1,81 @@
+/*
+ * An `edit` drawn as a diff and a `write` drawn as the file it made (FileWork.tsx). The sign carries the meaning
+ * and the colour backs it: a taken-out line is `--bad`, a put-in line `--ok`, over a faint tint of the same.
+ */
+.ex-diff,
+.ex-written {
+  margin: 0;
+  max-height: 22rem;
+  overflow: auto;
+  font: var(--size-tool) / 1.5 var(--font-tool);
+  color: var(--ink-tool);
+  white-space: pre;
+}
+
+.ex-diff__line {
+  position: relative;
+  display: block;
+  /* As wide as the widest line, so a tint runs the whole width of what scrolls. */
+  width: max-content;
+  min-width: 100%;
+  padding: 0 0.5rem 0 0;
+  text-decoration: none;
+}
+
+.ex-diff__sign {
+  display: inline-block;
+  width: 1.6ch;
+  padding-left: 0.4rem;
+  text-align: center;
+  color: var(--ink-faint);
+  user-select: none;
+}
+
+.ex-diff__line[data-sign='add'] {
+  background: color-mix(in oklab, var(--ok) 14%, transparent);
+}
+.ex-diff__line[data-sign='add'] .ex-diff__sign {
+  color: var(--ok);
+}
+.ex-diff__line[data-sign='del'] {
+  background: color-mix(in oklab, var(--bad) 14%, transparent);
+}
+.ex-diff__line[data-sign='del'] .ex-diff__sign {
+  color: var(--bad);
+}
+
+.ex-diff__skip {
+  width: max-content;
+  min-width: 100%;
+  padding: 0 0.5rem 0 2.4ch;
+  color: var(--ink-faint);
+}
+
+/* For a screen reader: the word the sign stands for, which a sighted reader has as the sign and the tint. */
+.ex-diff__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The file's path, in the header beside the tool's name. */
+.ex-tool__path {
+  color: var(--ink-tool);
+  overflow-wrap: anywhere;
+}
+
+/* What an edit that did not land says, in full: the tool's own error. */
+.ex-tool__why {
+  margin: 0.35rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--size-tool) / 1.5 var(--font-tool);
+  color: var(--bad);
+}
+
+.ex-tool__added { color: var(--ok); }
+.ex-tool__removed { color: var(--bad); }
+.ex-tool__delta { color: var(--ink-faint); }

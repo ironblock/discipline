@@ -6,6 +6,9 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
+import { diffLines, tally, withContext } from './diff.ts';
+import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
+import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { usePromptOf } from './Approval.tsx';
 import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
@@ -46,13 +49,45 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
   const policyFailed = node.outcome === 'command_failed';
   const script = call.text.split('\n');
   const output = node.output ?? '';
+  // An `edit` is drawn as the lines it changed and a `write` as the file it made (FileWork.tsx); both read their arguments, not their result.
+  const edit = node.tool === 'edit' ? editOf(node.args) : undefined;
+  const write = node.tool === 'write' ? writeOf(node.args) : undefined;
+  const filework = edit ?? write;
+  const landed = filework ? landing(node) : undefined;
+  // Taken apart once per call, not per render, as the output is: a diff of a long edit is not cheap.
+  const diff = useMemo(() => (edit ? diffLines(edit.before, edit.after) : undefined), [edit?.before, edit?.after]);
+  const diffRows = useMemo(() => (diff ? withContext(diff, AROUND) : []), [diff]);
+  const changed = diff ? tally(diff) : undefined;
+  const written = useMemo(() => (write ? write.content.replace(/\n$/, '').split('\n') : []), [write?.content]);
+  const wrote = write ? overwrote(node.output) : undefined;
   // What it printed, taken apart once per output, not once per render: every block re-renders on every event
   // of a session, and splitting and encoding a long output each time was most of a replay's script (scripts/perf.mjs).
   const printed = useMemo(() => (output === '' ? [] : output.replace(/\n$/, '').split('\n')), [output]);
   const said = useMemo(() => (output === '' ? 'no output' : `${count(lines(output))} ${lines(output) === 1 ? 'line' : 'lines'} · ${bytes(output)}`), [output]);
-  const hidden = Math.max(0, script.length - PEEK) + Math.max(0, printed.length - PEEK);
+  const hidden = filework ? Math.max(0, (edit ? diffRows.length : written.length) - FILE_PEEK) : Math.max(0, script.length - PEEK) + Math.max(0, printed.length - PEEK);
   const apart = first && caller ? writtenApart(caller) : undefined;
   const whole = first && caller && !apart ? writingOf(caller, 0) : undefined;
+  // The file's path, first in the header, and what the call did to it.
+  const where = filework ? (
+    <span className="ex-tool__where">
+      <span className="ex-tool__path" title={filework.path}>
+        {filework.path}
+      </span>
+      {changed ? (
+        <span className="ex-tool__delta" aria-label={`${changed.added} lines added, ${changed.removed} lines taken out`}>
+          {' · '}
+          <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
+          {edit?.replaceAll ? ' · every occurrence' : ''}
+        </span>
+      ) : null}
+      {write ? (
+        <span className="ex-tool__delta">
+          {` · ${count(lines(write.content))} ${lines(write.content) === 1 ? 'line' : 'lines'} · ${bytes(write.content)}`}
+          {wrote === undefined ? '' : wrote ? ' · replaced the file' : ' · new file'}
+        </span>
+      ) : null}
+    </span>
+  ) : undefined;
   const exit = node.exit !== undefined && {
     value: <span className={node.exit === 0 && !policyFailed ? 'ex-exit ex-exit--ok' : 'ex-exit ex-exit--bad'}>exit {node.exit}</span>,
     title: 'the exit status',
@@ -68,6 +103,15 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       ),
       title: refused ? 'the drive refused the call: it did not run' : policyFailed ? `it ran, and failed under its policy: ${node.policy ?? 'the log names none'}` : 'what became of the call',
     };
+  // An `edit` or `write` whose result is an error: the tool changed nothing, and its error is under the call.
+  const failedChip = landed === 'failed' && {
+    value: (
+      <span className="ex-call-outcome" data-outcome="failed" data-level="bad">
+        failed
+      </span>
+    ),
+    title: `the tool changed nothing: ${edit ? 'the file is as it was' : 'the file was not written'}; its error is under the call`,
+  };
   // What it ran under: the operator's decision and why the gate held it, or the pre-seeded set.
   const approval = node.approval && approvalOf(node.approval.scope);
   const approved = node.approval &&
@@ -92,11 +136,13 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
     <Block
       tone="tool"
       label={call.label}
-      {...(apart ? { input: <Flowing flow={apart.calls} title="tokens written for the tool calls" /> } : {})}
+      {...(where && !apart && !whole ? { input: where } : {})}
+      {...(apart ? { input: <>{where}<Flowing flow={apart.calls} title="tokens written for the tool calls" /></> } : {})}
       {...(whole
         ? {
             input: (
               <>
+                {where}
                 <Flowing flow={whole} title="tokens written, the message above and its calls together: the drive did not say where the calls began" />
                 <span className="ex-tool__both" title="written as one: the drive did not say where the calls began">
                   {' · message and call'}
@@ -106,7 +152,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           }
         : {})}
       live={node.running}
-      alarm={prompt ? 'warn' : refused || policyFailed ? alarmOf(outcome!.level) : node.exit !== undefined && node.exit !== 0 ? 'bad' : undefined}
+      alarm={prompt ? 'warn' : refused || policyFailed ? alarmOf(outcome!.level) : landed === 'failed' || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
       output={
         prompt ? (
           <span className="ex-elapsed" data-level="slow">
@@ -124,17 +170,23 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           'did not run'
         ) : node.outcome === 'cancelled' ? (
           'cut off before it finished'
+        ) : landed === 'failed' ? (
+          `no change made in ${took(node.ms ?? 0)}`
+        ) : landed === 'landed' && write ? (
+          `${wrote ? 'replaced' : 'created'} in ${took(node.ms ?? 0)}`
+        ) : landed === 'landed' && changed ? (
+          `${count(changed.added)} added, ${count(changed.removed)} taken out in ${took(node.ms ?? 0)}`
         ) : (
           `${said} in ${took(node.ms ?? 0)}`
         )
       }
-      stats={[became, approved, confined, exit]}
+      stats={[became, failedChip, approved, confined, exit]}
       provenance={node}
       id={node.id}
       actions={
         <>
-          <Copy text={call.text} label={call.prompt === '$' ? 'copy command' : 'copy call'} />
-          {output !== '' ? <Copy text={output} label="copy output" /> : null}
+          <Copy text={diff ? diff.map((l) => `${l.sign}${l.text}`).join('\n') : write ? write.content : call.text} label={call.prompt === '$' ? 'copy command' : diff ? 'copy diff' : write ? 'copy text' : 'copy call'} />
+          {output !== '' && !filework ? <Copy text={output} label="copy output" /> : null}
           {/* The operator's gestures (#1021): fork at this result, or keep a span of it as the model was shown it. */}
           {node.logged ? <ForkAction at={node.logged} label={`call ${node.call?.id ?? node.id}`} /> : null}
           {node.logged && node.logged.text !== '' ? <KeepAction logged={node.logged} label={`call ${node.call?.id ?? node.id}`} /> : null}
@@ -147,12 +199,19 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {node.approval?.why !== undefined ? <div className="ex-tool__held" title={`held: ${node.approval.why}`}>held: {heldOf(node.approval.why).label}</div> : null}
       {/* What the gate read, re-derived from the logged argv: the live prompt's rows, in a replay (#389). */}
       {node.argv && !prompt && (node.approval?.why !== undefined || node.refusal === 'denylist' || node.refusal === 'declined') ? <JudgedSegments argv={node.argv} /> : null}
-      <pre className="ex-tool__call">
-        {call.prompt ? <span className="ex-tool__prompt">{call.prompt} </span> : null}
-        {open ? call.text : script.slice(0, PEEK).join('\n')}
-        {!open && script.length > PEEK ? <span className="ex-tool__clip">{'\n'}…</span> : null}
-      </pre>
-      {printed.length > 0 ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
+      {edit ? (
+        <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} />
+      ) : write ? (
+        <Written lines={written} shown={open ? Infinity : FILE_PEEK} path={write.path} />
+      ) : (
+        <pre className="ex-tool__call">
+          {call.prompt ? <span className="ex-tool__prompt">{call.prompt} </span> : null}
+          {open ? call.text : script.slice(0, PEEK).join('\n')}
+          {!open && script.length > PEEK ? <span className="ex-tool__clip">{'\n'}…</span> : null}
+        </pre>
+      )}
+      {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
+      {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}
       {node.files ? <FileResults files={node.files} /> : null}
       {/* What a self-capture call did to working memory (#619): its outcome, and the entries it wrote or why not. */}
