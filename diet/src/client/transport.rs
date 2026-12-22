@@ -74,14 +74,16 @@ impl Endpoint {
             None => return Err(EndpointError::Scheme(String::new())),
         };
 
-        let (authority, path) = match rest.find('/') {
-            Some(index) => (&rest[..index], &rest[index..]),
-            None => (rest, "/"),
-        };
+        // The host ends where a path, a query or a fragment begins (RFC 3986,
+        // 3.2). Read past one, a key could go to another server than the one
+        // that a reader of the address sees. A fragment is never sent.
+        let sent = rest.split_once('#').map_or(rest, |(sent, _)| sent);
+        let (authority, path) = sent.split_at(sent.find(['/', '?']).unwrap_or(sent.len()));
         if authority.is_empty() {
             return Err(EndpointError::NoHost);
         }
-        if authority.contains('@') {
+        // Looked for past a `?` and a `#` too, which a password may hold.
+        if rest.split('/').next().unwrap_or_default().contains('@') {
             return Err(EndpointError::Credentials);
         }
 
@@ -109,7 +111,11 @@ impl Endpoint {
         Ok(Self {
             host: host.to_owned(),
             port,
-            path: path.to_owned(),
+            path: if path.starts_with('/') {
+                path.to_owned()
+            } else {
+                format!("/{path}")
+            },
             tls,
         })
     }
@@ -891,6 +897,23 @@ mod tests {
             "no port means the scheme's port, and no path means the root"
         );
         assert_eq!(Endpoint::parse("http:///v1"), Err(EndpointError::NoHost));
+        // The host ends at a query or a fragment as it does at a path.
+        for (url, path) in [
+            ("http://host:28910?x.host:28911/v1", "/?x.host:28911/v1"),
+            ("http://host:28910#x.host:28911/v1", "/"),
+            ("http://host:28910/v1?x=1#y", "/v1?x=1"),
+        ] {
+            let read = Endpoint::parse(url).expect(url);
+            assert_eq!(
+                (read.host.as_str(), read.port, read.path.as_str()),
+                ("host", 28910, path),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            Endpoint::parse("http://me:pa?ss@host/v1"),
+            Err(EndpointError::Credentials)
+        );
         assert_eq!(
             Endpoint::parse("http://host:0/v1"),
             Err(EndpointError::Port("0".to_owned())),

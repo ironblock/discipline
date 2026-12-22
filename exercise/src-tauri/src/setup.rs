@@ -136,16 +136,16 @@ impl Setup {
     }
 }
 
-/// The model server's address as `diet-drive` takes it: what was TYPED, with no
-/// space around it.
+/// The model server's address as `diet-drive` takes it: what was TYPED, written
+/// as a reader of addresses reads it. A key is matched to a server by that
+/// reading, so what is passed on can name no other server.
 ///
 /// # Errors
 ///
 /// A sentence, when it is no http or https URL, or when it holds a password,
 /// which would be kept in settings.json and passed as an argument.
 pub fn address(typed: &str) -> Result<String, String> {
-    let typed = typed.trim();
-    let url = Url::parse(typed)
+    let url = Url::parse(typed.trim())
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or(
@@ -159,7 +159,7 @@ pub fn address(typed: &str) -> Result<String, String> {
                 .to_owned(),
         );
     }
-    Ok(typed.to_owned())
+    Ok(url.into())
 }
 
 /// `diet-drive models`' arguments for the server at ENDPOINT, asked with the
@@ -504,8 +504,18 @@ mod tests {
     fn an_address_is_an_http_url_that_holds_no_password() {
         assert_eq!(
             address(" https://HOST/v1\n").as_deref(),
-            Ok("https://HOST/v1")
+            Ok("https://host/v1")
         );
+        // What is passed on is what a key is matched by, however it was typed.
+        for typed in [
+            "http://localhost:28910?x.localhost:28911/v1",
+            "http://localhost:28910#x.localhost:28911/v1",
+            "http://localhost:28910\\x.localhost:28911/v1",
+        ] {
+            let read = address(typed).expect(typed);
+            assert!(read.starts_with("http://localhost:28910/"), "{read}");
+            assert_eq!(super::server(&read), super::server(typed), "{typed}");
+        }
         for refused in ["localhost:8000", "HOST", "file:///etc/hosts", ""] {
             assert!(address(refused).is_err(), "{refused}");
         }
