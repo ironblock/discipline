@@ -84,12 +84,15 @@ pub const TIER_CHARS: usize = 80;
 const BRIEF: &[&str] = &["goal: ", "constraint: "];
 
 /// The entries the working set shows, in id order: every live one but the
-/// rows and the plan a meditation's interview keeps, which are written after
-/// it ([`super::rows::section`]); and every voided one a refutation voided
-/// (#878), which stays as what was believed.
+/// operator's pins ([`super::pins::section`]) and the rows and the plan a
+/// meditation's interview keeps ([`super::rows::section`]), which are
+/// written after it; and every voided one a refutation voided (#878), which
+/// stays as what was believed.
 fn shown(object: &WorkingObject) -> impl Iterator<Item = &crate::object::Entry> {
     object.entries().filter(|entry| {
-        let kept = super::rows::is_row(object, entry) || super::rows::is_plan(object, entry);
+        let kept = super::pins::is_pin(object, entry)
+            || super::rows::is_row(object, entry)
+            || super::rows::is_plan(object, entry);
         (entry.state.is_live() && !kept) || entry.refuted.is_some()
     })
 }
@@ -138,17 +141,20 @@ pub fn flagged(note: &str) -> String {
 /// render whole; every other entry is kept whole newest first -- newest by
 /// its latest patch, the greatest of its provenances -- until the next would
 /// pass the budget, and that one and every older one is tiered or elided in
-/// place, with one line after the working set counting them. The rows and
-/// the plan a meditation's interview keeps are written after that, as
-/// written: they count toward the budget and are never reduced.
+/// place, with one line after the working set counting them. The operator's
+/// pins are written after that, then the rows and the plan a meditation's
+/// interview keeps, each as written: they count toward the budget and are
+/// never reduced.
 #[must_use]
 pub fn rendered(object: &WorkingObject, phase: Option<&str>, budget: Option<Budget>) -> Rendered {
-    rendered_marked(object, phase, budget, &Marks::new())
+    rendered_marked(object, phase, budget, &Marks::new(), &[])
 }
 
 /// [`rendered`], each entry in `marks` carrying its marker after its line
-/// (#150) -- whole, tiered or elided -- or, for a row or the plan, after its
-/// text ([`super::rows::section`]). With no mark, [`rendered`]'s bytes.
+/// (#150) -- whole, tiered or elided -- or, for a pin, a row or the plan,
+/// after its text. A pin that a message of `riding` still tells the model of
+/// is left to it ([`super::pins::section`]). With no mark and nothing riding,
+/// [`rendered`]'s bytes.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn rendered_marked(
@@ -156,6 +162,7 @@ pub fn rendered_marked(
     phase: Option<&str>,
     budget: Option<Budget>,
     marks: &Marks,
+    riding: &[Message],
 ) -> Rendered {
     let head = head(object, phase);
     let mark = |id: &crate::object::EntryId| marks.get(id).map_or("", String::as_str);
@@ -172,7 +179,7 @@ pub fn rendered_marked(
         )
     };
     let over = budget.map_or(OverBudget::Tier, |budget| budget.over);
-    let kept = super::rows::section(object, marks);
+    let kept = super::pins::section(object, marks, riding) + &super::rows::section(object, marks);
     // The render with `reduced` shortened or elided, and how many were.
     let compose = |reduced: &std::collections::BTreeSet<&crate::object::EntryId>| {
         let mut out = head.clone();
@@ -600,10 +607,11 @@ fn with_separators(n: usize) -> String {
 
 /// The recent tail of `turns` -- the trunk after its head -- a meditation keeps
 /// after the refill (#552): whole turns, from the newest back, while their
-/// estimated tokens stay within `budget`. A turn starts at its user message:
-/// the tail never starts at an assistant reply or a tool result, so no call
-/// is parted from its result, and the chat template driven here refuses a
-/// conversation with no user message after the system one. The turn that
+/// estimated tokens stay within `budget`. A turn starts at its user message
+/// ([`Message::begins_turn`]): the tail never starts at an assistant reply or
+/// a tool result, so no call is parted from its result, and the chat template
+/// driven here refuses a conversation with no user message after the system
+/// one. The turn that
 /// would cross the budget is not kept (the budget is a ceiling); with no
 /// whole turn within it, or a budget of 0, the tail is empty -- the total
 /// refill (#505).
@@ -614,7 +622,7 @@ pub fn tail(turns: &[Message], budget: u64) -> &[Message] {
     let mut since = 0_u64;
     for (at, message) in turns.iter().enumerate().rev() {
         since = since.saturating_add(estimated_tokens(message));
-        if message.role == Role::User {
+        if message.begins_turn() {
             if spent.saturating_add(since) > budget {
                 break;
             }
@@ -631,9 +639,7 @@ pub fn tail(turns: &[Message], budget: u64) -> &[Message] {
 /// no turn (#693): what a tail that kept nothing could not fit.
 #[must_use]
 pub fn newest_turn_tokens(turns: &[Message]) -> Option<u64> {
-    let start = turns
-        .iter()
-        .rposition(|message| message.role == Role::User)?;
+    let start = turns.iter().rposition(Message::begins_turn)?;
     Some(turns[start..].iter().map(estimated_tokens).sum())
 }
 
@@ -647,7 +653,7 @@ pub fn last_turns(turns: &[Message], n: usize) -> &[Message] {
     }
     let mut seen = 0;
     for (at, message) in turns.iter().enumerate().rev() {
-        if message.role == Role::User {
+        if message.begins_turn() {
             seen += 1;
             if seen == n {
                 return &turns[at..];
@@ -656,7 +662,7 @@ pub fn last_turns(turns: &[Message], n: usize) -> &[Message] {
     }
     let first = turns
         .iter()
-        .position(|message| message.role == Role::User)
+        .position(Message::begins_turn)
         .unwrap_or(turns.len());
     &turns[first..]
 }
@@ -898,7 +904,7 @@ mod refill_tests {
 
 #[cfg(test)]
 mod tail_tests {
-    use super::{Message, Role, estimated_tokens, tail};
+    use super::{Message, Role, estimated_tokens, last_turns, newest_turn_tokens, tail};
     use crate::client::shape::ToolCall;
 
     fn user(text: &str) -> Message {
@@ -957,6 +963,23 @@ mod tail_tests {
         assert_eq!(kept.len(), 8);
         assert_eq!(kept[0], user("two"));
         assert_eq!(tail(&turns, u64::MAX).len(), turns.len());
+    }
+
+    /// What the operator sent while a turn ran is part of that turn: the tail
+    /// keeps it with the turn or not at all, and it is no turn to count.
+    #[test]
+    fn a_message_sent_while_a_turn_ran_begins_none() {
+        let mut steered = user("use pnpm");
+        steered.steered = true;
+        let mut long = turn("two", 400);
+        long.insert(3, steered);
+        let turns = [turn("one", 400), long.clone()].concat();
+        let after = tokens(&long[3..]);
+        assert!(tail(&turns, after).is_empty(), "no half of a turn");
+        assert_eq!(tail(&turns, tokens(&long)), long);
+        assert_eq!(newest_turn_tokens(&turns), Some(tokens(&long)));
+        assert_eq!(last_turns(&turns, 1), long);
+        assert_eq!(last_turns(&turns, 2), turns);
     }
 
     /// Turns that start mid-way (a trunk whose first kept message is not an

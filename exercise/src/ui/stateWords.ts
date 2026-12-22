@@ -21,12 +21,17 @@ export function capturingOf(session: Pick<Session, 'occupancy' | 'branches'>): C
   return 'interview';
 }
 
-/** The composer's line for a capture. */
-export const CAPTURE_LINE: Readonly<Record<Capturing, string>> = {
-  fork: 'your fork is running · send when it settles',
-  refill: 'refilling · send when it settles',
-  interview: 'interview running · send when it settles',
+/** What a capture runs, in the composer's line. */
+const CAPTURE_RUNS: Readonly<Record<Capturing, string>> = {
+  fork: 'your fork is running',
+  refill: 'refilling',
+  interview: 'interview running',
 };
+
+/** The composer's line for a capture: what runs, and what sending does now -- held by the drive, where it takes that. */
+export function captureLine(capturing: Capturing, holds: boolean): string {
+  return `${CAPTURE_RUNS[capturing]} · ${holds ? 'enter sends' : 'send'} when it settles`;
+}
 
 /** The header's word for the state. */
 export function stateWord(state: SessionState, capturing: Capturing): string {

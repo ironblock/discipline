@@ -92,7 +92,7 @@ use std::time::{Duration, Instant};
 
 use super::attach::{self, Attaching, Unattachable, Upload};
 use super::session::{
-    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Session, Settlement,
+    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
 };
 use super::tool_loop::{Decision, Prompt};
 use crate::client::stream::Streaming;
@@ -1005,15 +1005,45 @@ impl<S: Streaming + 'static> Serving<S> {
         gap: Option<IdleGap>,
         (scoping, task): (bool, Option<String>),
     ) -> (u16, BTreeMap<String, Value>) {
-        let attached = self
-            .uploads_named(files)
-            .and_then(|uploads| attach::attached_with(text, &uploads, &self.config.attaching));
-        let attached = match attached {
-            Ok(attached) => attached,
-            Err(unattachable) => return (400, unattached(&unattachable)),
-        };
-        match self.session.ask_for(attached, gap, (scoping, task)) {
-            Ok(admitted) => (
+        match self.attached(text, files) {
+            Ok(attached) => self.said(
+                &self
+                    .session
+                    .ask_for(attached, gap, (scoping, task))
+                    .map(Said::Asked),
+            ),
+            Err(unattachable) => (400, unattached(&unattachable)),
+        }
+    }
+
+    /// Something the operator said while a turn runs: its words and the
+    /// uploads it names, as an ask's. Held, it is answered with its `steer`
+    /// line's seq, which takes it back; with no turn running it is an ask,
+    /// and answered as one.
+    fn steered(&self, text: &str, files: &[String]) -> (u16, BTreeMap<String, Value>) {
+        match self.attached(text, files) {
+            Ok(attached) => self.said(&self.session.steer(attached)),
+            Err(unattachable) => (400, unattached(&unattachable)),
+        }
+    }
+
+    /// `text` with the uploads `files` names, as a user message.
+    fn attached(&self, text: &str, files: &[String]) -> Result<attach::Attached, Unattachable> {
+        self.uploads_named(files)
+            .and_then(|uploads| attach::attached_with(text, &uploads, &self.config.attaching))
+    }
+
+    /// The answer to something the operator said, by what became of it.
+    fn said(&self, said: &Result<Said, Rejected>) -> (u16, BTreeMap<String, Value>) {
+        match said {
+            Ok(Said::Held { seq, turn }) => (
+                200,
+                BTreeMap::from([
+                    ("steer".to_owned(), integer(*seq)),
+                    ("turn".to_owned(), integer(u64::from(*turn))),
+                ]),
+            ),
+            Ok(Said::Asked(admitted)) => (
                 200,
                 BTreeMap::from([
                     ("seq".to_owned(), integer(admitted.seq)),
@@ -1025,7 +1055,7 @@ impl<S: Streaming + 'static> Serving<S> {
                     "refused".to_owned(),
                     Value::String(because.tag().to_owned()),
                 )]);
-                if because == Refusal::NoVision
+                if *because == Refusal::NoVision
                     && let Some(substrate) = self.session.blind()
                 {
                     body.insert("substrate".to_owned(), Value::String(substrate));
@@ -1051,8 +1081,8 @@ impl<S: Streaming + 'static> Serving<S> {
             .collect()
     }
 
-    /// The operator's fork and keep (#1021): the fork's seq, to read its
-    /// answer by, or the entry the keep wrote, by id; and an answer to a
+    /// The operator's fork, keep (#1021) and pin: the fork's seq, to read its
+    /// answer by, or the entry the keep or the pin wrote, by id; and an answer to a
     /// shadow's suggestion (#1031): accepted, the fork it fired.
     fn gesture(&self, command: Command) -> Result<BTreeMap<String, Value>, Rejected> {
         match command {
@@ -1078,6 +1108,10 @@ impl<S: Streaming + 'static> Serving<S> {
                         ("span".to_owned(), Value::String(span)),
                     ])
                 }),
+            Command::Pin(text) => self
+                .session
+                .pin(&text)
+                .map(|entry| BTreeMap::from([("entry".to_owned(), Value::String(entry))])),
             Command::Wrap(call, from, Some(span)) => self
                 .session
                 .wrap(call, from, &span)
@@ -1141,6 +1175,11 @@ impl<S: Streaming + 'static> Serving<S> {
         };
         match command {
             Command::Ask(text, files) => self.asked(&text, &files, gap, (scoping, task)),
+            Command::Steer(text, files) => self.steered(&text, &files),
+            Command::TakeBack(steer) => match self.session.take_back(steer) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err(rejection) => rejected(rejection),
+            },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -1186,6 +1225,7 @@ impl<S: Streaming + 'static> Serving<S> {
             // The operator's gestures (#1021).
             command @ (Command::Fork(..)
             | Command::Keep(..)
+            | Command::Pin(..)
             | Command::Suggestion(..)
             | Command::Wrap(..)
             | Command::Correction(..)
@@ -1279,6 +1319,12 @@ enum Command {
     /// Keep this span of the logged line with this seq as an operator
     /// entry, with an optional tag (#1021).
     Keep(u64, Span, Option<String>),
+    /// Pin this fact, the operator's own words, as an entry of theirs.
+    Pin(String),
+    /// Say this while a turn runs, with these uploads attached, by digest.
+    Steer(String, Vec<String>),
+    /// Take back what was said at the `steer` line with this seq.
+    TakeBack(u64),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1369,16 +1415,30 @@ impl Command {
             Some(_) => return None,
         };
         let command = match kind {
-            CommandKind::Ask => match (object.get("text"), object.get("files")) {
-                (Some(Value::String(text)), None) => Some(Self::Ask(text.clone(), Vec::new())),
-                (Some(Value::String(text)), Some(Value::Array(files))) => files
-                    .iter()
-                    .map(|file| match file {
-                        Value::String(digest) => Some(digest.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|files| Self::Ask(text.clone(), files)),
+            CommandKind::Ask | CommandKind::Steer => {
+                let files = match object.get("files") {
+                    None => Some(Vec::new()),
+                    Some(Value::Array(files)) => files
+                        .iter()
+                        .map(|file| match file {
+                            Value::String(digest) => Some(digest.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    Some(_) => None,
+                };
+                match (object.get("text"), files) {
+                    (Some(Value::String(text)), Some(files)) if kind == CommandKind::Steer => {
+                        Some(Self::Steer(text.clone(), files))
+                    }
+                    (Some(Value::String(text)), Some(files)) => {
+                        Some(Self::Ask(text.clone(), files))
+                    }
+                    _ => None,
+                }
+            }
+            CommandKind::TakeBack => match object.get("steer") {
+                Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::TakeBack),
                 _ => None,
             },
             CommandKind::Cancel => match object.get("turn") {
@@ -1505,6 +1565,10 @@ impl Command {
             }
             CommandKind::RetireEntry => match object.get("id") {
                 Some(Value::String(id)) if !id.is_empty() => Some(Self::RetireEntry(id.clone())),
+                _ => None,
+            },
+            CommandKind::Pin => match object.get("text") {
+                Some(Value::String(text)) => Some(Self::Pin(text.clone())),
                 _ => None,
             },
             CommandKind::Keep => {
@@ -1661,6 +1725,10 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
     // Any command may carry the idle gap it ended (#117, D13 (c)).
     match kind {
         CommandKind::Ask => &["kind", "text", "idle_gap", "scoping", "files", "task"],
+        // Said while a turn runs, it ends no idle gap; nor does taking it
+        // back.
+        CommandKind::Steer => &["kind", "text", "files"],
+        CommandKind::TakeBack => &["kind", "steer"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -1683,6 +1751,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         CommandKind::ProposePhase | CommandKind::MovePhase => &["kind", "to", "meditate", "note"],
         // #1021: the operator's keep ends no idle gap.
         CommandKind::Keep => &["kind", "from", "span", "start", "end", "tag", "note"],
+        // Nor does their pin.
+        CommandKind::Pin => &["kind", "text"],
         // #1021: the operator's fork ends no idle gap.
         CommandKind::Fork => &["kind", "at", "ask", "text", "note"],
         // #1031: the answer to a shadow's suggestion ends no idle gap.
@@ -2422,6 +2492,59 @@ mod tests {
             r#"{"kind":"ratify-phase","call":"call-p","choice":"maybe"}"#,
             r#"{"kind":"ratify-phase","choice":"meditation"}"#,
             r#"{"kind":"ratify-phase","call":"call-p","choice":"meditation","idle_gap":{}}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// The operator's `pin` is their own words, as they wrote them, and
+    /// nothing beside them.
+    #[test]
+    fn a_pin_reads_its_text_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"pin","text":"The port is 5182.\nNever 5173."}"#),
+            Some(Command::Pin(text)) if text == "The port is 5182.\nNever 5173."
+        ));
+        for refused in [
+            r#"{"kind":"pin"}"#,
+            r#"{"kind":"pin","text":7}"#,
+            r#"{"kind":"pin","text":"x","from":7}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// A `steer` takes its words and the files an ask takes, and a
+    /// `take-back` the line it names; neither takes an idle gap or a mark.
+    #[test]
+    fn a_steer_and_a_take_back_read_their_keys_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"steer","text":"Use pnpm."}"#),
+            Some(Command::Steer(text, files)) if text == "Use pnpm." && files.is_empty()
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"steer","text":"As here.","files":["ab"]}"#),
+            Some(Command::Steer(_, files)) if files == ["ab"]
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"take-back","steer":6}"#),
+            Some(Command::TakeBack(6))
+        ));
+        for refused in [
+            r#"{"kind":"steer"}"#,
+            r#"{"kind":"steer","text":"x","files":[7]}"#,
+            r#"{"kind":"steer","text":"x","scoping":true}"#,
+            r#"{"kind":"take-back"}"#,
+            r#"{"kind":"take-back","steer":-1}"#,
+            r#"{"kind":"take-back","steer":6,"text":"x"}"#,
         ] {
             assert!(read(refused).is_none(), "{refused}");
         }
@@ -3501,6 +3624,51 @@ mod tests {
         drop(server);
     }
 
+    /// While a turn runs, an ask is refused `in-flight` and a steer is
+    /// taken, answered with its line's seq, by which it is taken back. With
+    /// no turn running a steer is an ask, and answered as one.
+    #[test]
+    fn a_steer_over_http_is_held_taken_back_or_an_ask() {
+        let gate = Gate::new();
+        let (session, server) = serve(
+            Canned::new([
+                vec![
+                    Step::Delta("Hel".to_owned()),
+                    Step::Hold(gate.clone()),
+                    Step::Delta("lo".to_owned()),
+                ],
+                deltas(&["With pnpm."]),
+            ]),
+            quick(),
+        );
+        assert_eq!(
+            status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
+            200
+        );
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        let refused = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
+        assert_eq!(body(&refused), r#"{"refused":"in-flight"}"#);
+        let held = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
+        assert_eq!(status(&held), 200, "{held}");
+        let said: serde_json::Value = serde_json::from_str(body(&held)).expect("an object");
+        assert_eq!(said["turn"], 1, "{said}");
+        let back = format!(r#"{{"kind":"take-back","steer":{}}}"#, said["steer"]);
+        assert_eq!(status(&post(&server, &back, "")), 200);
+        let again = post(&server, &back, "");
+        assert_eq!(body(&again), r#"{"refused":"nothing-held"}"#);
+        gate.open();
+        wait_until(&session, "the turn to settle", settled);
+        let asked = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
+        let said: serde_json::Value = serde_json::from_str(body(&asked)).expect("an object");
+        assert_eq!(said["turn"], 2, "{said}");
+        assert!(said.get("steer").is_none(), "an ask: {said}");
+        wait_until(&session, "turn two", |log| {
+            log.iter().any(|logged| {
+                matches!(&logged.event, Event::Answered { text, .. } if text == "With pnpm.")
+            })
+        });
+    }
+
     #[test]
     fn a_refused_command_is_409_with_its_tag_and_is_in_the_log() {
         let gate = Gate::new();
@@ -4142,6 +4310,32 @@ mod tests {
         assert_eq!(preview["entries"], serde_json::json!([entry]));
         let (_bare, plain) = serve(Canned::new([]), quick());
         assert_eq!(get_json(&plain, "/refill-preview").0, 404);
+    }
+
+    /// A pin over HTTP answers its entry's id, as a keep does; one the
+    /// operator pinned already is refused `restates`, naming the entry that
+    /// holds it, and one with no words `empty`.
+    #[test]
+    fn a_pin_over_http_answers_its_entry() {
+        let (session, server) = serve_interviewing(vec![deltas(&["Noted."])], |_| {});
+        let pinned = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(pinned.starts_with("HTTP/1.1 200"), "{pinned}");
+        let (_, memory) = get_json(&server, "/memory");
+        let entry = memory["entries"][0]["id"].as_str().expect("an id");
+        assert!(
+            pinned.ends_with(&format!(r#"{{"entry":"{entry}"}}"#)),
+            "{pinned}"
+        );
+        assert_eq!(memory["entries"][0]["pinned"], true, "{memory}");
+        let again = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(again.starts_with("HTTP/1.1 409"), "{again}");
+        assert!(
+            again.contains(r#""refused":"restates""#) && again.contains(entry),
+            "{again}"
+        );
+        let empty = post(&server, r#"{"kind":"pin","text":" "}"#, "");
+        assert!(empty.contains(r#""refused":"empty""#), "{empty}");
+        drop(session);
     }
 
     /// #1086: `/refill-preview` is the next refill's render, byte for byte:

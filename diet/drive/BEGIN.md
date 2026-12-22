@@ -320,11 +320,13 @@ claude mcp add diet-drive -- /abs/path/to/target/debug/diet-drive mcp
 | `start`, `stop` | a profile launched as `serve`, with `phase` its `start-phase`; the session and that process ended |
 | `status`, `wait` | `GET /state`, with the current `phase` and a pending proposal and its evidence read from the log; `GET /wait` |
 | `ask` | the `ask` command: `text`, `scoping`, `files`; then waits for the turn (below) unless `wait` is false |
+| `steer` | the `steer` command: `text`, `files`; says something to the model while a turn runs, and returns at once |
 | `attach` | a local PNG uploaded to `POST /files`; returns its `sha256` for an ask's `files` |
 | `approve` | `POST /approve`: `call`, `scope` |
 | `cancel`, `end` | the matching commands; `cancel` takes the current turn when none is named |
 | `memory` | `GET /memory`, or `?all` |
 | `edit`, `flag` | `edit-entry`, `flag-entry` |
+| `pin` | the `pin` command: `text`, a fact in the operator's own words |
 | `declare_meditation`, `refill_anyway` | the matching commands |
 | `propose_phase`, `move_phase`, `rule_phase` | the operator's proposal (`propose-phase`), the operator's move alone (`move-phase`, refused `not-unilateral` under `operator_unilateral = false`), and a ruling on the model's (`ratify-phase`: `meditation`, `keep` or `stay`, the pending proposal when no `call` is named) |
 | `open_tangent`, `close_tangent` | the matching commands |
@@ -385,7 +387,7 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 7. `settlement` from `turn` back to `awaiting`;
 8. after `end`, `settlement` from `awaiting` to `ended`, the log's last line.
 
-After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`.
+After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
 
 **An agent driving it reads the state, not the log.** Three routes beside `/events`, under the same `Host`, `Origin` and auth rules, log nothing:
 

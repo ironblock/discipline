@@ -1226,7 +1226,7 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
         ]),
         "{start_line}"
     );
-    assert_eq!(start_line["version"], 51, "{start_line}");
+    assert_eq!(start_line["version"], 53, "{start_line}");
     // And its server speaks TabbyAPI's dialect, by name (#496).
     assert_eq!(start_line["serving"]["dialect"], "tabbyapi", "{start_line}");
 }
@@ -2948,6 +2948,100 @@ fn receipt_holds(receipt: &serde_json::Value, approvals: &serde_json::Value) {
 
 /// T1's path end to end, unconfined: I0's real streamed call, approved for
 /// the session, recorded, and the receipt whole.
+/// Said over HTTP while a call waits on the operator: the model server's next
+/// request has the call, its result, then the message, in the operator's own
+/// words. An ask sent then is refused. The log reads, and names the request
+/// that carries it.
+#[test]
+fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
+    let tree = Dir::new("steer-tree");
+    let state = Dir::new("steer-state");
+    let state_path = state.path();
+    let stub = Stub::serving_with_props(
+        vec![a_call("echo ready"), Act::Raw(ANSWERED.to_vec())],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let regimen = commands_regimen(
+        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+         approval_policy = \"approve what stays in the worktree\"\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let auth = file_holding("auth", "author:s3cret\n");
+    let log = file_holding("log", "");
+    let (regimen_path, auth_path, log_path) = (
+        regimen.0.to_string_lossy().into_owned(),
+        auth.0.to_string_lossy().into_owned(),
+        log.0.to_string_lossy().into_owned(),
+    );
+    let served = start_as_with(
+        "a-model",
+        &stub.url(),
+        &[
+            "--regimen",
+            &regimen_path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth_path,
+            "--log",
+            &log_path,
+        ],
+        &[("XDG_STATE_HOME", state_path.as_str())],
+    );
+    let address = served.listening.clone();
+    let commands = |json: &str| post_authed(&address, "/commands", json);
+    assert_eq!(status(&commands(r#"{"kind":"ask","text":"go"}"#)), 200);
+    events_authed(&address, |read| {
+        read.contains("event: waiting\ndata: ") && read.ends_with("\n\n")
+    });
+    assert_eq!(
+        status(&commands(r#"{"kind":"ask","text":"use pnpm"}"#)),
+        409
+    );
+    let reply = commands(r#"{"kind":"steer","text":"use pnpm"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    let reply = post_authed(&address, "/approve", r#"{"call":"call-1","scope":"once"}"#);
+    assert_eq!(status(&reply), 204, "{reply}");
+    events_authed(&address, |read| read.contains(r#""reason":"final""#));
+    assert_eq!(status(&commands(r#"{"kind":"end"}"#)), 200);
+    let bodies = stub.received();
+    let sent: serde_json::Value = serde_json::from_str(&bodies[1]).expect("a request's body");
+    let messages = sent["messages"].as_array().expect("its messages");
+    let [.., called, result, said] = messages.as_slice() else {
+        panic!("a step and a message: {sent}");
+    };
+    assert_eq!(called["tool_calls"][0]["id"], "call-1", "{sent}");
+    assert_eq!(result["role"], "tool", "{sent}");
+    assert_eq!(result["tool_call_id"], "call-1", "{sent}");
+    assert_eq!(said["role"], "user", "{sent}");
+    assert_eq!(said["content"], "use pnpm", "{sent}");
+    drop(served);
+    let checked = Command::new(DIET)
+        .arg("check-log")
+        .arg(&log.0)
+        .output()
+        .expect("diet runs");
+    assert_eq!(
+        checked.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+    let kinds: Vec<String> = std::fs::read_to_string(&log.0)
+        .expect("the log")
+        .lines()
+        .map(log_line_object)
+        .filter_map(|line| line["kind"].as_str().map(str::to_owned))
+        .filter(|kind| matches!(kind.as_str(), "steer" | "tool_call" | "steered" | "request"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["request", "steer", "tool_call", "steered", "request"]
+    );
+}
+
 #[test]
 fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
     let tree = Dir::new("loop-tree");
@@ -5074,7 +5168,7 @@ fn an_mcp_client_drives_a_served_session_to_a_held_meditation_and_refills_anyway
     let listed = mcp.request("tools/list", serde_json::json!({}));
     assert_eq!(
         listed["tools"].as_array().map(Vec::len),
-        Some(27),
+        Some(29),
         "{listed}"
     );
 

@@ -30,6 +30,8 @@ import toolCallRan from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call
 import forks from '../../../diet/formats/log/fixtures/valid/a-v5-scoping-fork-that-patched-and-a-read-fork-that-declined.jsonl?raw';
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
+import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
+import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1079,8 +1081,8 @@ export const ServedOperableByName: Story = {
     const id = entry.id.replace('memory/', '');
     // One query, one control, however long the list.
     await userEvent.click(page.getByRole('button', { name: `Edit ${id}` }));
-    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLInputElement;
-    await expect(field.tagName).toBe('INPUT');
+    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLTextAreaElement;
+    await expect(field.tagName).toBe('TEXTAREA');
     await expect(document.activeElement).toBe(field);
     await expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
     await userEvent.keyboard('a tracker for two teams');
@@ -1164,6 +1166,163 @@ export const ServedKeepFromTheRawText: Story = {
     await userEvent.click(page.getByRole('button', { name: 'Keep the selection from call call-1' }));
     await waitFor(async () => expect(posted).toEqual([{ kind: 'keep', from: 6, span: 'a note', tag: 'notes' }]), slow);
     await waitFor(async () => expect(page.queryByLabelText('What call call-1 logged')).toBeNull(), slow);
+  },
+};
+
+/** The v52 fixture's session as it stood awaiting: a pin of two lines, told to the model, then edited. */
+const pinned = pins
+  .trimEnd()
+  .split('\n')
+  .filter((line) => (JSON.parse(line) as { seq: number }).seq <= 19)
+  .join('\n');
+
+/** `?drive`: the operator pins a fact in their own words, from the keyboard -- Shift+Enter is a new line, Enter pins it,
+ * and an empty field pins nothing. What they pinned before shows as theirs, edited or not, and the turn it was told
+ * with shows what the model was told. */
+export const ServedPinAFact: Story = {
+  name: '?drive: pin a fact in your own words, over two lines, from the keyboard',
+  args: { drive: true, web: posting(pinned) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    posted.length = 0;
+    await userEvent.click(field);
+    await expect(page.getByRole('button', { name: 'pin' })).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    await expect(posted).toEqual([]);
+    await userEvent.keyboard('Use pnpm.{Shift>}{Enter}{/Shift}Never npm.');
+    await expect(field).toHaveValue('Use pnpm.\nNever npm.');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]), slow);
+    await waitFor(async () => expect(field).toHaveValue(''), slow);
+    // The pin as it stands, and the words it replaced, struck: both the operator's.
+    const entry = canvasElement.querySelector<HTMLElement>('[id="memory/user-pin-10"]')!;
+    await expect(entry.querySelector('.ex-memory__authority')?.textContent).toBe('pinned by you');
+    await expect(entry.querySelector('.ex-memory__source')).toBeNull();
+    await expect(page.getByRole('button', { name: 'Edit user-pin-10' })).toBeTruthy();
+    await expect(page.getByRole('button', { name: 'Retire user-pin-10' })).toBeTruthy();
+    await expect(canvasElement.querySelector('[id="memory/user-pin-1"]')?.getAttribute('data-state')).toBe('superseded');
+    // Both of the second ask's notices, in the order the model was sent them.
+    const notes = [...canvasElement.querySelectorAll('.ex-harness-note[data-note="notice"]')].map((note) => note.textContent);
+    await expect(notes).toHaveLength(2);
+    await expect(notes[1]).toMatch(/The user no longer pins this: The port is 5182\..*The user pinned a fact: The port is 5183\./s);
+  },
+};
+
+/** `?drive`: what the drive refuses to pin is said beside the field, and the words stay there. */
+export const ServedPinRefused: Story = {
+  name: '?drive: a refused pin says why, and keeps the words',
+  args: { drive: true, web: refusing(pinned, 'restates') },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    await userEvent.type(field, 'The port is 5183.');
+    await userEvent.click(page.getByRole('button', { name: 'pin' }));
+    await waitFor(async () => expect(page.getByRole('alert').textContent).toBe('not taken: working memory already holds that text'), slow);
+    await expect(field).toHaveValue('The port is 5183.');
+  },
+};
+
+/** `?drive`: a session that keeps no working memory has nowhere to pin a fact, so no field is offered; nor is one once the
+ * session has ended. */
+export const ServedNoPinWithoutWorkingMemory: Story = {
+  name: '?drive: no pin field where the session keeps no working memory',
+  args: { drive: true, web: serving(answeredTurn) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
+    await expect(canvasElement.querySelector('.ex-memory')).not.toBeNull();
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
+  },
+};
+export const ServedNoPinOnceEnded: Story = {
+  name: '?drive: no pin field once the session has ended',
+  args: { drive: true, web: serving(pins) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
+  },
+};
+
+/** The v53 fixture's session up to the line at SEQ. */
+const steeredTo = (seq: number) => steered.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+
+/** `?drive`: a turn runs, and the box stays open. Enter sends what is typed to the model, stopping nothing; the state
+ * line and the button say what it does; and the box is free for the next words. Esc twice still cancels. */
+export const ServedSaySomethingWhileItWorks: Story = {
+  name: '?drive: say something while the model works',
+  args: { drive: true, web: posting(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), slow);
+    const box = page.getByRole('textbox', { name: 'your ask' });
+    await expect(page.getByRole('button', { name: 'send after this step' })).toBeDisabled();
+    posted.length = 0;
+    await userEvent.click(box);
+    await userEvent.keyboard('Use pnpm.{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'steer', text: 'Use pnpm.' }]), slow);
+    await waitFor(async () => expect(box).toHaveValue(''), slow);
+    posted.length = 0;
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(says(canvasElement)).toBe('cancel the turn? esc again'), slow);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 1 }]), slow);
+  },
+};
+
+/** `?drive`: what was said stands under the running step, marked as waiting, until a request carries it, and can be
+ * taken back until then. */
+export const ServedMessageWaits: Story = {
+  name: '?drive: a message waits under the running step, and can be taken back',
+  args: { drive: true, web: posting(steeredTo(6)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const waits = await waitFor(async () => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk__node[data-kind="waiting"]');
+      await expect(found).not.toBeNull();
+      return found!;
+    });
+    await expect(waits.textContent).toContain('Use pnpm.');
+    await expect(waits.textContent).toContain('waiting · sent after this step');
+    // The last block of the trunk, under the call it waits on.
+    await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].at(-1)).toBe(waits);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Take back message 6' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'take-back', steer: 6 }]));
+  },
+};
+
+/** `?drive`: a message held since the last turn began this one, so no command of this page's ended the gap between them,
+ * and a cancel carries none: the drive would refuse the cancel with it. */
+export const ServedCancelOfATurnAMessageBegan: Story = {
+  name: '?drive: a turn that a held message began can be cancelled',
+  args: { drive: true, web: posting(steeredTo(23)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), { timeout: 5_000 });
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'cancel' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 2 }]));
+  },
+};
+
+/** `?drive`: read by the model, a message stands at its place in the turn, after the call it waited on, with the pin the
+ * model was told of beside it; and nothing waits. */
+export const ServedMessageAtItsPlace: Story = {
+  name: '?drive: a message the model has read stands at its place in the turn',
+  args: { drive: true, web: serving(steeredTo(13)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('[id="6"]')).not.toBeNull(), { timeout: 5_000 });
+    const kinds = [...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'));
+    await expect(kinds).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
+    const said = canvasElement.querySelector<HTMLElement>('[id="6"]')!;
+    await expect(said.textContent).toContain('sent while it worked');
+    await expect(said.querySelector('.ex-harness-note[data-note="notice"]')?.textContent).toContain('The user pinned a fact: The port is 5182.');
   },
 };
 
@@ -1387,7 +1546,7 @@ export const ServedEditAndFlag: Story = {
     });
     const id = entry.id.replace('memory/', '');
     await userEvent.click(entry.querySelector<HTMLButtonElement>('button[data-action="edit"]')!);
-    const field = entry.querySelector<HTMLInputElement>('input[aria-label^="Edit"]')!;
+    const field = entry.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Edit"]')!;
     await userEvent.clear(field);
     await userEvent.type(field, 'a tracker for two teams');
     posted.length = 0;
@@ -1485,7 +1644,7 @@ export const AuditForkQueuesDuringATurn: Story = {
   args: { drive: true, web: posting(inTurn(gestures)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     const fork = await page.findByRole('button', { name: 'Fork at step 7' });
     await expect(fork).toBeEnabled();
     await expect(fork.getAttribute('title')).toMatch(/^fork at the turn's next step/);
@@ -1504,7 +1663,7 @@ export const AuditQueuedForkSurvivesAReload: Story = {
   args: { drive: true, web: posting(queuedInTurn(gestures)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     await waitFor(async () => expect(canvasElement.querySelector('.ex-session__queued')?.textContent).toBe('fork queued for the next step: why that file?'));
     const fork = await page.findByRole('button', { name: 'Fork at step 7' });
     await expect(fork).toBeDisabled();
@@ -1519,7 +1678,7 @@ export const AuditAcceptWaitsForAwaiting: Story = {
   args: { drive: true, web: posting(asked(offering)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
-    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
     const accepts = await page.findAllByRole('button', { name: /^Accept: / });
     for (const accept of accepts) await expect(accept).toBeDisabled();
     for (const reject of page.getAllByRole('button', { name: /^Reject: / })) await expect(reject).toBeEnabled();
@@ -1553,7 +1712,7 @@ export const AuditOperatorForkIsNoInterview: Story = {
   name: 'audit 13: the operator’s own fork running is said as such, in the composer and the header',
   args: { drive: true, web: posting(operatorForkRunning) },
   play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(says(canvasElement)).toBe('your fork is running · send when it settles'));
+    await waitFor(async () => expect(says(canvasElement)).toBe('your fork is running · enter sends when it settles'));
     await expect(canvasElement.querySelector('.ex-header__state')?.textContent).toBe('your fork');
   },
 };

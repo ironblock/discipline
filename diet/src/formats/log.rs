@@ -268,6 +268,34 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v53 carries what the operator says while a turn runs. A `steer` line is
+//! their message as it was taken, its `turn` the latest, its `text` and its
+//! `files` as an `ask`'s: the conversation does not hold it yet. A
+//! `steered` line names one, by its `seq`, as the conversation takes it: a
+//! user message after the results of the turn's latest step, which the
+//! turn's next trunk `request` is the first to carry. A `notice` between
+//! the two rides in that message. Messages join in the order they were
+//! taken, and never between a call and its result. A refill made under the
+//! turn compacts none: what joined after a step that it compacts rides on
+//! behind the turn's `ask`, in order. A turn that ends before
+//! another request starts the next one with the oldest: an `ask` that names
+//! it as its `steer`, in its words, and a `steered` line for each other one
+//! before that turn's first request. A `steer.returned`
+//! line names one the conversation never took: its turn was cancelled or
+//! failed, the operator took it back, or the session ended. The commands
+//! `steer` and `take-back` arrive. Each is refused in a log that declares 52
+//! or less. For a reader of earlier logs, the migration is nothing: an ask
+//! sent while a turn ran was refused.
+//!
+//! v52 carries the operator's pins, facts they wrote in their own words. A
+//! `patch` entry's `pinned`, `true` or absent, says the entry is a pin: on
+//! the operator's `add` that wrote it, and on the operator's `supersede` of
+//! one, which is the pin from there. No other patch carries it. The next
+//! ask tells the model of it in a `notice`, and each refill's render
+//! carries it word for word. The command `pin` arrives. Each is refused in
+//! a log that declares 51 or less. For a reader of earlier logs, the
+//! migration is nothing: no session wrote one.
+//!
 //! v51 names the steps a refill under a running turn kept with their outputs
 //! collapsed (`meditation_collapsed_tokens`): a `meditation` line's
 //! `turn_steps_collapsed` is how many of its `turn_steps_kept` they are, the
@@ -567,13 +595,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 51;
+pub const VERSION: i64 = 53;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51,
+    50, 51, 52, 53,
 ];
 
 /// How recent an input event must be, at the moment a turn settles, for the
@@ -648,6 +676,13 @@ vocabulary! {
         /// The operator's fork posted while a turn runs, queued for the
         /// turn's next request boundary (v48, audit 7).
         ForkQueued => "fork.queued",
+        /// The operator's message taken while a turn runs, which the
+        /// conversation does not hold yet (v53).
+        Steer => "steer",
+        /// A held message joined the conversation (v53).
+        Steered => "steered",
+        /// A held message the conversation never took (v53).
+        SteerReturned => "steer.returned",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -952,6 +987,12 @@ vocabulary! {
         Correction => "correction",
         /// The operator retired an entry of their own (v41, #1050).
         RetireEntry => "retire-entry",
+        /// The operator pinned a fact in their own words (v52).
+        Pin => "pin",
+        /// The operator said something while a turn ran (v53).
+        Steer => "steer",
+        /// The operator took back what they said before it was sent (v53).
+        TakeBack => "take-back",
     }
 }
 
@@ -1003,7 +1044,8 @@ vocabulary! {
         Empty => "empty",
         /// An ask while a meditation is held for the operator (v7, #150's gate).
         MeditationHeld => "meditation-held",
-        /// A refill-anyway with no meditation held (v7, #150's gate).
+        /// A refill-anyway with no meditation held (v7, #150's gate), or a
+        /// take-back of a message that is not held (v53).
         NothingHeld => "nothing-held",
         /// An edit that restates an entry working memory holds (v8, #729).
         Restates => "restates",
@@ -1812,6 +1854,9 @@ pub enum Event {
         /// The turn a carried refill cut, resumed (v50, #1151): this ask is
         /// the one that rode after the kept trunk, its steps sent with it.
         resumed: Option<Resumed>,
+        /// The `steer` line it was taken on (v53), when the turn it was sent
+        /// during ended before the conversation took it.
+        steer: Option<u64>,
     },
     /// The state moved.
     Settlement {
@@ -2438,6 +2483,32 @@ pub enum Event {
         /// The question the fork will ask, as its `fork` line will carry it.
         question: String,
     },
+    /// The operator's message taken while a turn runs (v53), held until a
+    /// `steered` line, an `ask` or a `steer.returned` line names it.
+    Steer {
+        /// The latest turn: the one that runs, or the one whose gap does.
+        turn: u32,
+        /// What the operator said.
+        text: String,
+        /// The files the operator attached to it, as an ask's.
+        files: Option<Vec<RecordedFile>>,
+    },
+    /// A held message joined the conversation (v53): after the results of
+    /// the turn's latest step, or, before the turn's first request, after
+    /// its ask. The turn's next trunk request is the first to carry it.
+    Steered {
+        /// The turn it joined.
+        turn: u32,
+        /// Its `steer` line, by `seq`.
+        steer: u64,
+    },
+    /// A held message the conversation never took (v53): its turn was
+    /// cancelled or failed, the operator took it back, or the session
+    /// ended.
+    SteerReturned {
+        /// Its `steer` line, by `seq`.
+        steer: u64,
+    },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
     /// trunk, from the trunk request this names on, by a span the operator
     /// kept.
@@ -2825,6 +2896,9 @@ pub struct PatchEntry {
     /// The entry this note checks against tool output (v42, #1050): c4's
     /// `confirms`, on an `observed` note's line.
     pub confirms: Option<String>,
+    /// Whether it is the operator's pin (v52): `true`, or absent. Only on
+    /// the operator's own `add` or `supersede`.
+    pub pinned: Option<bool>,
 }
 
 /// A call's token counts as the server reported them in its `usage`
@@ -4405,6 +4479,10 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     // The operator's queued forks (v48, audit 7), by their line's `t`, not
     // yet named by the `fork` that fired: each with its question.
     let mut queued_forks: BTreeMap<u64, String> = BTreeMap::new();
+    // What the operator said while a turn ran (v53).
+    let mut steers = Steers::default();
+    // Each entry a patch wrote, and whether it is the operator's pin (v52).
+    let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
     let mut claimed = false;
     let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
@@ -4416,6 +4494,38 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
         match &line.event {
             Event::ForkQueued { question } => {
                 queued_forks.insert(line.t, question.clone());
+            }
+            Event::Steer { turn, text, files } => {
+                // Between a turn's end and the ask that a held message
+                // becomes, another is held behind it.
+                let runs = matches!(state, State::Turn | State::Capture)
+                    || (state == State::Awaiting && !steers.held.is_empty());
+                if !runs || *turn != turns {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a message held at turn {turn}, where the latest is {turns} and the \
+                             state is `{}`",
+                            state.tag()
+                        ),
+                    ));
+                }
+                steers.held.push((line.seq, text, files.as_ref()));
+            }
+            Event::Steered { turn, steer } => {
+                if state != State::Turn || *turn != turns {
+                    return Err(at(
+                        index,
+                        format!("a message joined turn {turn}, which does not run"),
+                    ));
+                }
+                steers
+                    .joins(*turn, trunk.get(turn).copied())
+                    .and_then(|()| steers.next(*steer))
+                    .map_err(|why| at(index, why))?;
+            }
+            Event::SteerReturned { steer } => {
+                steers.returned(*steer).map_err(|why| at(index, why))?;
             }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
@@ -4463,10 +4573,46 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ));
                 }
                 state = *to;
+                if let (State::Ended, Some((held, ..))) = (state, steers.held.first()) {
+                    return Err(at(
+                        index,
+                        format!(
+                            "the session ended with the message at seq {held} neither sent nor \
+                             returned"
+                        ),
+                    ));
+                }
             }
-            Event::Ask { turn, .. } => {
+            Event::Ask {
+                turn,
+                text,
+                files,
+                steer,
+                ..
+            } => {
                 if *turn != turns + 1 {
                     return Err(at(index, format!("turn {turn} follows turn {turns}")));
+                }
+                // The oldest message still held, sent as the ask it is (v53),
+                // which no other ask goes ahead of.
+                if let (None, Some((held, ..))) = (steer, steers.held.first()) {
+                    return Err(at(
+                        index,
+                        format!("an ask went ahead of the message held since seq {held}"),
+                    ));
+                }
+                if let Some(steer) = steer {
+                    let held = steers.next(*steer).map_err(|why| at(index, why))?;
+                    if held != (text.as_str(), files.as_ref()) {
+                        return Err(at(
+                            index,
+                            format!(
+                                "an ask names the message at seq {steer}, and its words or its \
+                                 files are not that message's"
+                            ),
+                        ));
+                    }
+                    steers.opened.insert(*turn);
                 }
                 turns = *turn;
                 forks.asks.insert(*turn, line.seq);
@@ -4514,6 +4660,10 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 if *reason == SettleReason::Final {
                     forks.finals.insert(*turn);
                 }
+                if !matches!(reason, SettleReason::Final | SettleReason::MaxSteps) {
+                    let held = steers.held.iter().map(|(held, ..)| *held);
+                    steers.cut_short.extend(held);
+                }
                 settlings.insert(line.seq);
                 latest_settling = Some(line.seq);
             }
@@ -4528,6 +4678,13 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             | Event::Cancelled { .. }
             | Event::RequestFailed { .. }) => {
                 cites(event, &requests, &mut ended).map_err(|why| at(index, why))?;
+                if let Event::Delta {
+                    request,
+                    piece: Piece::ToolCall { index: call, .. },
+                } = event
+                {
+                    steers.calls.entry(*request).or_default().0.insert(*call);
+                }
                 if let Event::Response {
                     to_request,
                     capped: Some(true),
@@ -4690,10 +4847,39 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     .settle(*fork, *outcome)
                     .map_err(|why| at(index, why))?;
             }
-            // The trunk's own patch (#609) answers to no fork.
             Event::Patch {
-                fork: Some(fork), ..
-            } => forks.patch(*fork).map_err(|why| at(index, why))?,
+                fork,
+                op,
+                entry,
+                supersedes,
+                ..
+            } => {
+                // The trunk's own patch (#609) answers to no fork.
+                if let Some(fork) = fork {
+                    forks.patch(*fork).map_err(|why| at(index, why))?;
+                }
+                // An edit is a pin where what it edits is one (v52). A
+                // carried session holds entries that this log did not write.
+                let pinned = entry.pinned == Some(true);
+                if let (true, Some(over)) = (pinned, supersedes) {
+                    let carried = matches!(
+                        lines[0].event,
+                        Event::SessionStart {
+                            carried_from: Some(_),
+                            ..
+                        }
+                    );
+                    if !pins.get(over.as_str()).copied().unwrap_or(carried) {
+                        return Err(at(
+                            index,
+                            format!("an edit of `{over}` is `pinned`, and that entry is no pin"),
+                        ));
+                    }
+                }
+                if matches!(op, PatchOp::Add | PatchOp::Supersede) {
+                    *pins.entry(&entry.id).or_default() |= pinned;
+                }
+            }
             Event::Meditation {
                 at_turn, reason, ..
             } => {
@@ -4799,11 +4985,91 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 called_once(*request, *turn, id, &request_turns, &mut calls)
                     .map_err(|why| at(index, why))?;
                 forks.tool_calls.insert(line.seq, *turn);
+                steers.calls.entry(*request).or_default().1 += 1;
             }
             _ => {}
         }
     }
     wraps(lines).map_err(|(index, why)| at(index, why))
+}
+
+/// The operator's messages sent while a turn ran (v53), and what each
+/// step's calls have come to, so that none joins between a call and its
+/// result.
+#[derive(Default)]
+struct Steers<'a> {
+    /// Each message no line has resolved yet, in the order taken: its
+    /// `steer` line's `seq`, its text and its files.
+    held: Vec<(u64, &'a str, Option<&'a Vec<RecordedFile>>)>,
+    /// The held messages whose turn was cut short: each is returned, and
+    /// never joins the conversation.
+    cut_short: BTreeSet<u64>,
+    /// Each request's streamed calls, by index, and how many have a line.
+    calls: BTreeMap<u64, (BTreeSet<u64>, usize)>,
+    /// The turns whose ask was a held message: what was held with it joins
+    /// before the turn's first request.
+    opened: BTreeSet<u32>,
+}
+
+impl<'a> Steers<'a> {
+    /// The oldest held message, which `named` must be: they join in the
+    /// order they were taken.
+    fn next(&mut self, named: u64) -> Result<(&'a str, Option<&'a Vec<RecordedFile>>), String> {
+        if self.cut_short.contains(&named) {
+            return Err(format!(
+                "the message at seq {named} went on after its turn was cut short"
+            ));
+        }
+        match self.held.first() {
+            Some((oldest, text, files)) if *oldest == named => {
+                let next = (*text, *files);
+                self.held.remove(0);
+                Ok(next)
+            }
+            Some((oldest, ..)) if self.held.iter().any(|(held, ..)| *held == named) => {
+                Err(format!(
+                    "the message at seq {named} taken by the conversation before the one at seq \
+                 {oldest}, which was sent first"
+                ))
+            }
+            _ => Err(format!(
+                "no message held from a `steer` line at seq {named}"
+            )),
+        }
+    }
+
+    /// The message at `named` returned, unsent.
+    fn returned(&mut self, named: u64) -> Result<(), String> {
+        let Some(at) = self.held.iter().position(|(held, ..)| *held == named) else {
+            return Err(format!(
+                "no message held from a `steer` line at seq {named}"
+            ));
+        };
+        self.held.remove(at);
+        Ok(())
+    }
+
+    /// Whether a message may join turn `turn` now, whose latest trunk
+    /// request is `latest`.
+    fn joins(&self, turn: u32, latest: Option<u64>) -> Result<(), String> {
+        let Some(latest) = latest else {
+            return if self.opened.contains(&turn) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "a message joined turn {turn} before its first request, and no held message \
+                     began it"
+                ))
+            };
+        };
+        match self.calls.get(&latest) {
+            Some((streamed, answered)) if *answered > 0 && *answered >= streamed.len() => Ok(()),
+            _ => Err(format!(
+                "a message joined turn {turn} while the step at seq {latest} had calls with no \
+                 result, or none"
+            )),
+        }
+    }
 }
 
 /// The operator's wraps (v35, #1030), each against what came before it. A
@@ -5218,6 +5484,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 }),
                 _ => None,
             },
+            steer: fields.optional_count("steer")?,
         },
         Kind::Settlement => Event::Settlement {
             from: fields.tag("from", State::from_tag)?,
@@ -5515,11 +5782,25 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     op.tag()
                 ));
             }
+            let entry = fields.entry("entry")?;
+            // The operator pins, and an edit of a pin is one (v52).
+            if entry.pinned.is_some()
+                && (lane.as_deref() != Some(crate::object::OPERATOR)
+                    || !matches!(op, PatchOp::Add | PatchOp::Supersede))
+            {
+                return Err(format!(
+                    "a patch whose `op` is `{}`, by {}, carries a `pinned` entry: only the \
+                     operator's own `add` or `supersede` writes a pin",
+                    op.tag(),
+                    lane.as_deref()
+                        .map_or_else(|| "a fork".to_owned(), |lane| format!("`{lane}`"))
+                ));
+            }
             Event::Patch {
                 fork,
                 lane,
                 op,
-                entry: fields.entry("entry")?,
+                entry,
                 supersedes,
                 tangent: fields.optional_string("tangent")?,
                 reason,
@@ -5713,6 +5994,18 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         },
         Kind::ForkQueued => Event::ForkQueued {
             question: fields.string("question")?,
+        },
+        Kind::Steer => Event::Steer {
+            turn: fields.turn("turn")?,
+            text: fields.string("text")?,
+            files: fields.optional_files("files")?,
+        },
+        Kind::Steered => Event::Steered {
+            turn: fields.turn("turn")?,
+            steer: fields.count("steer")?,
+        },
+        Kind::SteerReturned => Event::SteerReturned {
+            steer: fields.count("steer")?,
         },
         Kind::WrapAccepted => Event::WrapAccepted {
             call: fields.count("call")?,
@@ -6826,6 +7119,13 @@ pub const PATCH_ENTRY: &[Field] = &[
         required: false,
         since: 42,
     },
+    // The operator's pin.
+    Field {
+        key: "pinned",
+        holds: Holds::Flag,
+        required: false,
+        since: 52,
+    },
 ];
 
 /// What a `patch` entry's `authority` may say: a self-capture note's (v31,
@@ -6983,6 +7283,16 @@ const fn must_v48(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// A key that arrived in v53 and is required wherever its kind is written.
+const fn must_v53(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 53,
+    }
+}
+
 /// A key that arrived in v51, optional on its kind.
 const fn may_v51(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -6990,6 +7300,16 @@ const fn may_v51(key: &'static str, holds: Holds) -> Field {
         holds,
         required: false,
         since: 51,
+    }
+}
+
+/// An optional key that arrived in v53.
+const fn may_v53(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 53,
     }
 }
 
@@ -7497,6 +7817,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::OperatorNote => 36,
         Kind::Correction => 41,
         Kind::ForkQueued => 48,
+        Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
         _ => 0,
     }
 }
@@ -7565,6 +7886,19 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
             }));
     if gesture {
         return 32;
+    }
+    // The operator's pin.
+    if tags == Tags::Command && Command::from_tag(tag) == Some(Command::Pin) {
+        return 52;
+    }
+    // What the operator says while a turn runs.
+    if tags == Tags::Command
+        && matches!(
+            Command::from_tag(tag),
+            Some(Command::Steer | Command::TakeBack)
+        )
+    {
+        return 53;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -7783,6 +8117,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v50("resumed_meditation_seq", Count),
                 may_v50("resumed_turn_steps_kept", Count),
                 may_v50("resumed_steps_sha256", Holds::Digest),
+                may_v53("steer", Count),
             ];
             F
         }
@@ -8018,6 +8353,22 @@ pub fn schema(kind: Kind) -> &'static [Field] {
         }
         Kind::ForkQueued => {
             const F: &[Field] = &[must_v48("question", Text)];
+            F
+        }
+        Kind::Steer => {
+            const F: &[Field] = &[
+                must_v53("turn", Count),
+                must_v53("text", Text),
+                may_v53("files", Holds::Files),
+            ];
+            F
+        }
+        Kind::Steered => {
+            const F: &[Field] = &[must_v53("turn", Count), must_v53("steer", Count)];
+            F
+        }
+        Kind::SteerReturned => {
+            const F: &[Field] = &[must_v53("steer", Count)];
             F
         }
         Kind::WrapAccepted => {
@@ -8905,7 +9256,11 @@ fn to_value(line: &Line) -> Value {
             files,
             task,
             resumed,
+            steer,
         } => {
+            if let Some(steer) = steer {
+                put("steer", count(*steer));
+            }
             if let Some(resumed) = resumed {
                 put("resumed_meditation_seq", count(resumed.meditation_seq));
                 put("resumed_turn_steps_kept", count(resumed.turn_steps_kept));
@@ -9387,6 +9742,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(confirms) = &entry.confirms {
                 object.insert("confirms".to_owned(), text(confirms));
             }
+            if let Some(pinned) = entry.pinned {
+                object.insert("pinned".to_owned(), Value::Boolean(pinned));
+            }
             put("entry", Value::Object(object));
             if let Some(replaced) = supersedes {
                 put("supersedes", text(replaced));
@@ -9481,6 +9839,27 @@ fn to_value(line: &Line) -> Value {
         Event::ForkQueued { question } => {
             put("question", text(question));
             Kind::ForkQueued
+        }
+        Event::Steer {
+            turn,
+            text: said,
+            files,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("text", text(said));
+            if let Some(files) = files {
+                put("files", files_value(files));
+            }
+            Kind::Steer
+        }
+        Event::Steered { turn, steer } => {
+            put("turn", count(u64::from(*turn)));
+            put("steer", count(*steer));
+            Kind::Steered
+        }
+        Event::SteerReturned { steer } => {
+            put("steer", count(*steer));
+            Kind::SteerReturned
         }
         Event::WrapAccepted { call, from, entry } => {
             put("call", count(*call));
@@ -10721,6 +11100,14 @@ impl Fields<'_> {
                 said => said,
             },
             confirms: inner.optional_string("confirms").map_err(within)?,
+            pinned: match inner.optional_flag("pinned").map_err(within)? {
+                Some(false) => {
+                    return Err(within(
+                        "`pinned` is `false`: an entry that is no pin carries none".to_owned(),
+                    ));
+                }
+                pinned => pinned,
+            },
         })
     }
 
@@ -11338,17 +11725,17 @@ mod tests {
     /// #1022, #1031, #1030, #1037, #1038, #1050, #1094, the withdrawn chip,
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
-    /// (audit 9), the session's stop (#1151), and the steps that ride
-    /// collapsed: this module writes v51.
+    /// (audit 9), the session's stop (#1151), the operator's pins, and what
+    /// they say while a turn runs: this module writes v53.
     #[test]
-    fn this_module_writes_v51_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 51);
+    fn this_module_writes_v53_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 53);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53
             ]
         );
     }
@@ -11437,6 +11824,7 @@ mod tests {
                 files: None,
                 task: Some("t1".to_owned()),
                 resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -11485,6 +11873,7 @@ mod tests {
                 files: None,
                 task: None,
                 resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -11531,6 +11920,7 @@ mod tests {
                 files: None,
                 task: None,
                 resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -11597,6 +11987,7 @@ mod tests {
                 files: None,
                 task: None,
                 resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -11684,6 +12075,7 @@ mod tests {
                 }]),
                 task: None,
                 resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -11809,6 +12201,7 @@ mod tests {
                     authority: None,
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
@@ -11827,6 +12220,7 @@ mod tests {
                     authority: Some("observed".to_owned()),
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: Some("d1".to_owned()),
                 tangent: None,
@@ -12178,6 +12572,7 @@ mod tests {
                     authority: Some(OPERATOR_AUTHORITY.to_owned()),
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: None,
                 tangent: None,
@@ -12238,6 +12633,96 @@ mod tests {
         events.push(Event::ForkQueued {
             question: "why 5182?".to_owned(),
         });
+        // v52: the operator's pin.
+        events.push(Event::Patch {
+            fork: None,
+            lane: Some(crate::object::OPERATOR.to_owned()),
+            op: PatchOp::Add,
+            entry: PatchEntry {
+                id: "user-pin-7".to_owned(),
+                text: "The port is 5182.\nNever 5173.".to_owned(),
+                category: None,
+                authority: Some(OPERATOR_AUTHORITY.to_owned()),
+                kept_from: None,
+                confirms: None,
+                pinned: Some(true),
+            },
+            supersedes: None,
+            tangent: None,
+            reason: None,
+            refuted: None,
+        });
+        // v53: what the operator said while turn 6 ran, the second message
+        // taken back: the first is turn 7's ask, and the third joins it.
+        let asked = events.len() as u64;
+        let ask = |turn, text: &str, steer| Event::Ask {
+            turn,
+            text: text.to_owned(),
+            scoping: None,
+            files: None,
+            task: None,
+            resumed: None,
+            steer,
+        };
+        let steer = |text: &str, files| Event::Steer {
+            turn: 6,
+            text: text.to_owned(),
+            files,
+        };
+        let sketch = RecordedFile {
+            path: "files/sketch.png".to_owned(),
+            sha256: "e".repeat(64),
+            media_type: "image/png".to_owned(),
+            bytes: 48_213,
+        };
+        events.extend([
+            ask(6, "start it", None),
+            Event::Settlement {
+                from: State::Awaiting,
+                to: State::Turn,
+            },
+            Event::Request {
+                turn: 6,
+                lane: Lane::Trunk,
+                head_sha256: None,
+                fork: None,
+                max_tokens: None,
+                beside: None,
+                sized_tokens: None,
+            },
+            steer("use pnpm", None),
+            steer("never mind", None),
+            steer("as drawn here", Some(vec![sketch])),
+            Event::SteerReturned { steer: asked + 4 },
+            Event::Response {
+                reasoning_signature: None,
+                redacted: None,
+                to_request: asked + 2,
+                text: "started".to_owned(),
+                finish_reason: None,
+                reasoning: None,
+                timings: None,
+                usage: None,
+                capped: None,
+            },
+            Event::TurnSettled {
+                turn: 6,
+                reason: SettleReason::Final,
+            },
+            Event::Settlement {
+                from: State::Turn,
+                to: State::Awaiting,
+            },
+            ask(7, "use pnpm", Some(asked + 3)),
+            Event::Settlement {
+                from: State::Awaiting,
+                to: State::Turn,
+            },
+            Event::Steered {
+                turn: 7,
+                steer: asked + 5,
+            },
+        ]);
         events
             .into_iter()
             .enumerate()
@@ -12803,7 +13288,8 @@ mod tests {
                                 || why.contains("carries `policy` under no profile")
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
-                        || (tags == Tags::PatchOp && why.contains("`supersedes`"))
+                        || (tags == Tags::PatchOp
+                            && (why.contains("`supersedes`") || why.contains("a `pinned` entry")))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason
@@ -13610,7 +14096,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),

@@ -251,6 +251,55 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.lane])).toEqual([['r3/call-1/fact', 'The parser drops blank lines before it tokenizes.', 'live', 'self-capture']]);
   });
 
+  it('folds what the operator said while a turn ran: waiting, then at its place in the turn, the next turn’s ask, or returned (v53)', () => {
+    const log = logOf('a-v53-messages-sent-while-a-turn-ran.jsonl');
+    const at = (seq: number) => fold(log.filter((line) => line.seq <= seq));
+    const waits = (seq: number) => at(seq).waiting.map((said) => said.text);
+    expect(waits(7)).toEqual(['Use pnpm.', 'Never mind that.']);
+    // One taken back, and the other joined after the call's result.
+    expect(at(8).returned).toEqual([{ steer: 7, text: 'Never mind that.' }]);
+    expect(waits(10)).toEqual(['Use pnpm.']);
+    const joined = at(13);
+    expect(joined.waiting).toEqual([]);
+    const nodes = joined.eras[0]!.nodes.map((n) => (n.kind === 'user' ? [n.kind, n.turn, n.text, n.steered, n.noticed] : [n.kind]));
+    expect(nodes).toEqual([
+      ['user', 1, 'Start the dev server.', undefined, undefined],
+      ['assistant'],
+      ['tool'],
+      ['user', 1, 'Use pnpm.', true, 'The user pinned a fact: The port is 5182.'],
+      ['assistant'],
+    ]);
+    // The turn over first: the oldest is the next turn's ask, and the rest stands after it.
+    expect(waits(19)).toEqual(['And be brief.', 'No emoji.']);
+    const session = fold(log);
+    expect([...session.unknown.keys()]).toEqual([]);
+    expect(session.waiting).toEqual([]);
+    const second = session.eras[0]!.nodes.flatMap((n) => (n.kind === 'user' && n.turn === 2 ? [[n.text, n.steered]] : []));
+    expect(second).toEqual([
+      ['And be brief.', undefined],
+      ['No emoji.', true],
+    ]);
+    expect(session.returned.map((back) => back.text)).toEqual(['Never mind that.', 'Stop there.']);
+  });
+
+  it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
+    const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
+    expect([...session.unknown.keys()]).toEqual([]);
+    expect(session.keepsMemory).toBe(true);
+    expect(session.memory.map((e) => [e.id, e.text, e.state, e.pinned])).toEqual([
+      ['user-pin-1', 'The port is 5182.\nNever 5173.', 'superseded', true],
+      ['user-pin-10', 'The port is 5183.', 'retired', true],
+    ]);
+    const noticed = session.eras[0]?.nodes.flatMap((n) => (n.kind === 'user' ? [n.noticed] : []));
+    expect(noticed).toEqual([
+      'The user pinned a fact: The port is 5182.\nNever 5173.',
+      'The user no longer pins this: The port is 5182.\nNever 5173.\n\nThe user pinned a fact: The port is 5183.',
+    ]);
+    // A keep is the operator's too, and no pin; and a session that forks nothing and records nothing keeps no memory.
+    expect(fold(logOf('a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl')).memory.filter((e) => e.pinned)).toEqual([]);
+    expect(fold(logOf('an-answered-turn.jsonl')).keepsMemory).toBe(false);
+  });
+
   it('folds an overflow with its sizes and who told it, a window meditation with its size, and a fork refused for the pool (#628, #633, #637)', () => {
     const answerOf = (file: string) => fold(logOf(file)).eras.flatMap((e) => e.nodes).find((n) => n.kind === 'assistant');
     const inferred = answerOf('a-v7-overflow-told-from-the-prompts-size.jsonl');

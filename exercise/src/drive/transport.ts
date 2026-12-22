@@ -67,6 +67,12 @@ export type Command =
   | ({ readonly kind: 'fork'; readonly at?: number } & ({ readonly ask: string } | { readonly text: string }))
   /** The operator keeps an exact span of a logged line (#1021): an operator entry, with an optional tag. */
   | { readonly kind: 'keep'; readonly from: number; readonly span: string; readonly tag?: string }
+  /** The operator pins a fact in their own words: an entry of theirs the model is told of at the next ask, and every refill carries. */
+  | { readonly kind: 'pin'; readonly text: string }
+  /** The operator says something while a turn runs: the model reads it after the step in flight, or it starts the next turn. With no turn running it is an ask. */
+  | { readonly kind: 'steer'; readonly text: string; readonly files?: readonly string[] }
+  /** The operator takes back what they said before it is sent, by its `steer` line. */
+  | { readonly kind: 'take-back'; readonly steer: number }
   /** The operator answers a shadow offered as a suggestion (#1031): by its `fork.shadowed` line, accept or reject. */
   | { readonly kind: 'suggestion'; readonly shadow: number; readonly answer: 'accept' | 'reject' }
   /**
@@ -163,9 +169,9 @@ export type Refusal = Open<
   | 'meditation-held'
   | 'nothing-held'
   /**
-   * `diet`'s answers to the operator's keep and fork (#1021): a line with no text to keep or fork at; a span not in it
-   * character for character; a session with no working memory; a line a meditation replaced; no such pinned ask; a span
-   * the operator already kept (its entry named).
+   * `diet`'s answers to the operator's keep, pin and fork (#1021): a line with no text to keep or fork at; a span not in
+   * it character for character; a session with no working memory; a line a meditation replaced; no such pinned ask; a
+   * span the operator already kept, or a text they already pinned (its entry named).
    */
   | 'not-a-source'
   | 'not-in-source'
@@ -185,7 +191,7 @@ export type Refusal = Open<
 >;
 
 /**
- * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's entry
+ * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
  * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
  */
 export type Ack =

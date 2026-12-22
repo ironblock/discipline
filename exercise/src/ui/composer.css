@@ -31,6 +31,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  /* What wraps to a second row stays at the right end, where the actions are. */
+  justify-content: flex-end;
   gap: 0.5rem 0.9rem;
 }
 

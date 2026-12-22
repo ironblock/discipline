@@ -68,23 +68,29 @@ pub const ROWS_SENTENCE: &str = "Your own lines, kept at pauses, newest last:";
 /// What the render says before the plan.
 pub const PLAN_SENTENCE: &str = "Your plan as you last wrote it:";
 
+/// `entry` of `object`, then each entry its supersede links lead back to,
+/// the first one written last.
+pub(super) fn written_over<'a>(object: &'a WorkingObject, entry: &'a Entry) -> Vec<&'a Entry> {
+    // A dump read back could link round; nothing walks a link twice.
+    let mut seen = vec![entry];
+    while let Some(older) = seen
+        .last()
+        .and_then(|at| at.supersedes.as_ref())
+        .and_then(|id| object.entry(id))
+        .filter(|older| !seen.iter().any(|entry| entry.id == older.id))
+    {
+        seen.push(older);
+    }
+    seen
+}
+
 /// The id `entry` of `object` was first written under: the one at the end
 /// of the supersede links that lead back from it, its own when it
 /// supersedes nothing.
 fn first_written<'a>(object: &'a WorkingObject, entry: &'a Entry) -> &'a EntryId {
-    let mut at = entry;
-    // A dump read back could link round; nothing walks a link twice.
-    let mut seen = vec![&entry.id];
-    while let Some(older) = at
-        .supersedes
-        .as_ref()
-        .and_then(|id| object.entry(id))
-        .filter(|older| !seen.contains(&&older.id))
-    {
-        seen.push(&older.id);
-        at = older;
-    }
-    &at.id
+    written_over(object, entry)
+        .last()
+        .map_or(&entry.id, |first| &first.id)
 }
 
 /// Whether `entry` of `object` is a row: written as one, or superseding
@@ -993,7 +999,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let text = rendered_marked(&object, None, None, &marks).text;
+        let text = rendered_marked(&object, None, None, &marks, &[]).text;
         assert!(
             text.contains(
                 "1. found = one\n   see = none\n   then = none\n\

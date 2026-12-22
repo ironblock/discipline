@@ -346,6 +346,26 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('posts what the operator says while a turn runs, and takes it back by the line serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), new Response(body['kind'] === 'steer' ? '{"steer":6,"turn":1}' : '{}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'steer', text: 'Use pnpm.' })).resolves.toEqual({ ok: true, answer: { steer: 6, turn: 1 } });
+    await expect(transport.dispatch({ kind: 'steer', text: 'As here.', files: ['abc'] })).resolves.toMatchObject({ ok: true });
+    await expect(transport.dispatch({ kind: 'take-back', steer: 6 })).resolves.toEqual({ ok: true });
+    expect(posted).toEqual([
+      { kind: 'steer', text: 'Use pnpm.' },
+      { kind: 'steer', text: 'As here.', files: ['abc'] },
+      { kind: 'take-back', steer: 6 },
+    ]);
+  });
+
+  it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"entry":"user-pin-3"}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'pin', text: 'Use pnpm.\nNever npm.' })).resolves.toEqual({ ok: true, answer: { entry: 'user-pin-3' } });
+    expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]);
+  });
+
   it('posts the operator\u2019s fork and keep as serve takes them (#1021), and reads what serve answered', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({

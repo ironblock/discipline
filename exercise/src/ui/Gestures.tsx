@@ -6,6 +6,7 @@ import type { Ack, Command } from '../drive/transport.ts';
 import type { Correction, LoggedText, Shadowed } from '../session/fold.ts';
 import { pickerAsks } from './forkAsks.ts';
 import { refusalOf } from './sets.ts';
+import { sends } from './typing.ts';
 import './gestures.css';
 
 /**
@@ -141,8 +142,7 @@ export function ForkAction({ at, label }: { readonly at: LoggedText; readonly la
   };
   // Return asks; Shift-Return is a new line.
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Not while an input method is composing: that Enter picks a candidate (the app audit, 22).
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) submit(e);
+    if (sends(e)) submit(e);
   };
   return (
     <>

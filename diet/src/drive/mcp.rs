@@ -15,12 +15,14 @@
 //! | --- | --- |
 //! | `status`, `wait` | `GET /state`, `GET /wait` (#756) |
 //! | `ask` | `POST /commands` `ask` |
+//! | `steer` | `POST /commands` `steer` |
 //! | `attach` | `POST /files` |
 //! | `approve` | `POST /approve` |
 //! | `cancel`, `end` | `POST /commands` |
 //! | `memory` | `GET /memory` (#756) |
 //! | `edit`, `flag` | `POST /commands` `edit-entry`, `flag-entry` |
 //! | `fork`, `keep` | `POST /commands` `fork`, `keep` (#1021) |
+//! | `pin` | `POST /commands` `pin` |
 //! | `wrap` | `POST /commands` `wrap` (#1030) |
 //! | `declare_meditation`, `refill_anyway`, `ratify_phase` | `POST /commands` |
 //! | `open_tangent`, `close_tangent` | `POST /commands` |
@@ -467,6 +469,25 @@ fn first_tools() -> Vec<Value> {
             ),
         ),
         tool(
+            "steer",
+            "Say something to the model while a turn runs (the `steer` command), without \
+             stopping it: the message joins the conversation after the step in flight, before \
+             the turn's next request. Returns at once with its line's seq. When the turn ends \
+             first, the message is the next turn's ask. When the turn is cancelled or fails, it \
+             is not sent. With no turn running it is an ask, and returns its seq and turn.",
+            object(
+                json!({
+                    "text": string("The message."),
+                    "files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "The sha256 of each file `attach` uploaded, in order."
+                    }
+                }),
+                &["text"],
+            ),
+        ),
+        tool(
             "attach",
             "Upload a local PNG to serve (POST /files) for a later ask. Returns its sha256 and \
              size.",
@@ -500,6 +521,7 @@ fn first_tools() -> Vec<Value> {
 }
 
 /// Working memory, its meditations and tangents, and the log.
+#[allow(clippy::too_many_lines)] // one tool after another
 fn later_tools() -> Vec<Value> {
     vec![
         tool(
@@ -561,6 +583,14 @@ fn later_tools() -> Vec<Value> {
                 }),
                 &["from"],
             ),
+        ),
+        tool(
+            "pin",
+            "Pin a fact in the operator's own words (the `pin` command): an entry of theirs that \
+             holds the text as written. The next ask tells the model of it, and every rebuild of \
+             the context carries it word for word until the operator edits or retires it. \
+             Answers the entry's id.",
+            object(json!({"text": string("The fact to pin.")}), &["text"]),
         ),
         tool(
             "wrap",
@@ -812,9 +842,9 @@ impl Args<'_> {
     }
 }
 
-/// The `ask` command `args` describe.
-fn ask_body(args: &Args<'_>) -> Result<Value, String> {
-    let mut body = json!({"kind": "ask", "text": args.string("text")?});
+/// The `ask` or `steer` command `args` describe, as `kind` names it.
+fn ask_body(kind: &str, args: &Args<'_>) -> Result<Value, String> {
+    let mut body = json!({"kind": kind, "text": args.string("text")?});
     if let Some(scoping) = args.optional_bool("scoping")? {
         body["scoping"] = Value::Bool(scoping);
     }
@@ -994,7 +1024,7 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             }
             serve.get(&path)?
         }
-        "ask" => serve.command(&ask_body(&args)?)?,
+        "ask" | "steer" => serve.command(&ask_body(name, &args)?)?,
         "attach" => {
             let path = args.string("path")?;
             let bytes =
@@ -1033,6 +1063,7 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             "note": args.string("note")?
         }))?,
         "fork" | "keep" => serve.command(&noted(gesture(name, &args)?, note))?,
+        "pin" => serve.command(&json!({"kind": "pin", "text": args.string("text")?}))?,
         "wrap" => serve.command(&noted(wrap_body(&args)?, note))?,
         "declare_meditation" => {
             let mut body = json!({"kind": "declare-meditation"});
@@ -1477,7 +1508,7 @@ impl Driver {
             "ask" if args.optional_bool("wait")? != Some(false) => match &self.serve {
                 Some(serve) => ask_and_wait(
                     serve,
-                    &ask_body(&args)?,
+                    &ask_body("ask", &args)?,
                     args.optional_count("timeout")?.unwrap_or(ASK_PATIENCE),
                     progress,
                 ),
@@ -1701,6 +1732,7 @@ mod tests {
                 "status",
                 "wait",
                 "ask",
+                "steer",
                 "attach",
                 "approve",
                 "cancel",
@@ -1710,6 +1742,7 @@ mod tests {
                 "flag",
                 "fork",
                 "keep",
+                "pin",
                 "wrap",
                 "declare_meditation",
                 "refill_anyway",
@@ -1950,6 +1983,47 @@ mod tests {
                 "`{name}` posted {posted:?}"
             );
         }
+    }
+
+    /// The operator's pin through MCP is the `pin` command, its text as it
+    /// was given, line breaks and all.
+    #[test]
+    fn a_pin_posts_its_text_as_written() {
+        let (serve, bodies) = recording_serve();
+        let arguments = json!({"text": "The port is 5182.\nNever 5173."});
+        call(&serve, "pin", arguments.as_object().expect("an object")).expect("called");
+        assert_eq!(
+            bodies.lock().expect("the bodies").last(),
+            Some(&json!({"kind": "pin", "text": "The port is 5182.\nNever 5173."}))
+        );
+        assert!(
+            call(&serve, "pin", &Map::new()).is_err(),
+            "a text is required"
+        );
+    }
+
+    /// What the operator says while a turn runs, through MCP, is the `steer`
+    /// command: its text as written, and the files it names.
+    #[test]
+    fn a_message_said_while_a_turn_runs_posts_as_a_steer() {
+        let (serve, bodies) = recording_serve();
+        for (arguments, posted) in [
+            (
+                json!({"text": "Use pnpm."}),
+                json!({"kind": "steer", "text": "Use pnpm."}),
+            ),
+            (
+                json!({"text": "As here.", "files": ["ab"]}),
+                json!({"kind": "steer", "text": "As here.", "files": ["ab"]}),
+            ),
+        ] {
+            call(&serve, "steer", arguments.as_object().expect("an object")).expect("called");
+            assert_eq!(bodies.lock().expect("the bodies").last(), Some(&posted));
+        }
+        assert!(
+            call(&serve, "steer", &Map::new()).is_err(),
+            "a text is required"
+        );
     }
 
     /// A driver attached to `serve`, having started `child` as it, waiting

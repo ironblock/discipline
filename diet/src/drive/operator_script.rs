@@ -19,9 +19,10 @@
 //! dropped: a stop, a call moved to the background, an approval answered
 //! call by call, a tangent closed with more than one ruling, a meditation
 //! declared with a phase move, a refused command that is not an ask, a keep
-//! from an ask, a wrap that keeps nothing, a gesture whose line the runner
-//! would not find again, a chip answered out of order, a fork queued
-//! mid-turn that fired before the turn's next request (N4), and any other
+//! from an ask, a pin, a message sent while a turn ran, a wrap that keeps
+//! nothing, a gesture whose line the runner would not find again, a chip
+//! answered out of order, a fork queued mid-turn that fired before the
+//! turn's next request (N4), and any other
 //! gesture serve admits while a turn runs -- a keep, a wrap, a flag, an
 //! edit, a retire, a chip's answer -- logged mid-turn (audit 14): a
 //! scripted step runs between turns, so it is never moved after the turn.
@@ -279,6 +280,9 @@ fn keep_step(
     entry: &Map<String, Value>,
     gesture: &Map<String, Value>,
 ) -> Result<Value, Refusal> {
+    if entry.get("pinned").and_then(Value::as_bool) == Some(true) {
+        return Err(refused(gesture, "a pin has no step"));
+    }
     let span = text(entry, "text").unwrap_or_default();
     let from = match text(entry, "kept_from") {
         Some("tool-result") => before
@@ -586,6 +590,12 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                 step["place"] = place;
                 steps.push(step);
                 asks += 1;
+            }
+            "steer" => {
+                return Err(refused(
+                    line,
+                    "a message sent mid-turn has no step: a scripted step runs between turns",
+                ));
             }
             "refused" => {
                 if text(line, "command") != Some("ask") {
@@ -1282,6 +1292,7 @@ mod tests {
             json!({"kind": "patch", "lane": "operator", "op": "supersede", "supersedes": "e", "entry": {"id": "operator-2", "text": "y"}}),
             json!({"kind": "patch", "lane": "operator", "op": "retire", "entry": {"id": "operator-1"}}),
             json!({"kind": "wrap.accepted", "call": 1, "from": 1, "entry": "operator-1"}),
+            json!({"kind": "steer", "turn": 1, "text": "x"}),
         ];
         for gesture in gestures {
             let kind = gesture["kind"].as_str().expect("a kind").to_owned();

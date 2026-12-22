@@ -20,7 +20,8 @@ import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
-import { AssistantMessage, SystemMessage, TurnEnd, UserMessage } from './Message.tsx';
+import { hold } from './inHand.ts';
+import { AssistantMessage, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -670,6 +671,25 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                         </div>
                       );
                     })}
+                    {/* What the operator said since, under the step that runs, until a request carries it (log v53). */}
+                    {era.index === lastEra
+                      ? session.waiting.map((said) => (
+                          <div className="ex-trunk__node" key={`waiting/${said.steer}`} data-kind="waiting">
+                            <WaitingMessage
+                              node={said}
+                              inTurn={session.state === 'turn'}
+                              {...(composer.tangents && composer.dispatch
+                                ? {
+                                    onTakeBack: () => {
+                                      hold(said.steer, said.text);
+                                      void composer.dispatch?.({ kind: 'take-back', steer: said.steer });
+                                    },
+                                  }
+                                : {})}
+                            />
+                          </div>
+                        ))
+                      : null}
                   </section>
                 )))}
               </div>
@@ -715,6 +735,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
               ) : null}
               <Composer
                 state={session.state}
+                returned={session.returned}
                 capturing={capturingOf(session)}
                 link={link}
                 phase={session.phase}
@@ -770,6 +791,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 onSeen={() => setSeenThrough(session.events - 1)}
                 // The served drive takes the operator's edits and flags (#150); the canned script and a replay do not.
                 {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                pinnable={session.keepsMemory && session.state !== 'ended'}
               />
               <Receipt receipt={session.receipt} />
             </div>

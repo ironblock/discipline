@@ -96,6 +96,10 @@ pub struct Message {
     /// Whether a [`Role::Tool`] result reports a failed call (#555): what a
     /// hosted API's `is_error` says.
     pub tool_error: bool,
+    /// Whether the operator sent it while a turn ran (log v53): it is that
+    /// turn's, and begins none of its own ([`Message::begins_turn`]). The
+    /// session's own mark: no request carries it.
+    pub steered: bool,
 }
 
 /// One image a message carries, as the wire sends it: its media type and
@@ -364,7 +368,15 @@ impl Message {
             reasoning_signature: None,
             redacted: Vec::new(),
             tool_error: false,
+            steered: false,
         }
+    }
+
+    /// Whether a turn begins at this message: a user message, unless the
+    /// operator sent it while a turn ran.
+    #[must_use]
+    pub fn begins_turn(&self) -> bool {
+        self.role == Role::User && !self.steered
     }
 
     /// A tool call's result, answering the call `id`.
@@ -835,7 +847,7 @@ pub fn messages_json(messages: &[Message]) -> String {
     let value: Vec<serde_json::Value> = messages
         .iter()
         .map(|message| {
-            serde_json::json!({
+            let mut kept = serde_json::json!({
                 "role": message.role.tag(),
                 "content": message.content,
                 "reasoning": message.reasoning,
@@ -858,7 +870,13 @@ pub fn messages_json(messages: &[Message]) -> String {
                 "reasoning_signature": message.reasoning_signature,
                 "redacted": message.redacted,
                 "tool_error": message.tool_error,
-            })
+            });
+            // Only where it holds, so messages kept before it was written
+            // keep their bytes and their digest.
+            if message.steered {
+                kept["steered"] = serde_json::Value::Bool(true);
+            }
+            kept
         })
         .collect();
     serde_json::Value::Array(value).to_string()
@@ -944,6 +962,12 @@ pub fn messages_of_json(text: &str) -> Result<Vec<Message>, String> {
                 tool_error: value["tool_error"]
                     .as_bool()
                     .ok_or_else(|| wrong("`tool_error` is not true or false"))?,
+                steered: match &value["steered"] {
+                    serde_json::Value::Null => false,
+                    held => held
+                        .as_bool()
+                        .ok_or_else(|| wrong("`steered` is not true or false"))?,
+                },
             })
         })
         .collect()
@@ -1000,12 +1024,19 @@ mod tests {
         let mut user = Message::new(Role::User, "ask, with ünïcode");
         user.notes = vec!["a note".to_owned(), "another".to_owned()];
         user.images = vec![attached("image/png", &png)];
-        let trunk = vec![
+        let mut trunk = vec![
             Message::new(Role::System, "you are the trunk"),
             user,
             assistant,
             tool,
         ];
+        // The mark of a message sent while a turn ran is written only where
+        // it holds, so a trunk kept before it keeps its bytes.
+        let before = super::messages_json(&trunk);
+        assert!(!before.contains("steered"), "{before}");
+        let mut steered = Message::new(Role::User, "use pnpm");
+        steered.steered = true;
+        trunk.push(steered);
         let read = super::messages_of_json(&super::messages_json(&trunk)).expect("it reads");
         assert_eq!(read, trunk);
         assert!(super::messages_of_json(r#"[{"role":"oracle"}]"#).is_err());
