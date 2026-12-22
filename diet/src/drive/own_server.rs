@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::client::compatible;
-use crate::client::stream::HttpStream;
+use crate::client::stream::{HttpStream, RetryPolicy};
 use crate::client::transport::{Endpoint, TransportFailure};
 use crate::formats::record::{Regime, Weights};
 
@@ -69,6 +69,20 @@ pub fn read_regimen(path: &str) -> std::io::Result<String> {
     } else {
         std::fs::read_to_string(path)
     }
+}
+
+/// How the regimen at `path` has a rate limit ridden out
+/// ([`crate::drive::hosted::retries`]).
+///
+/// # Errors
+///
+/// When it cannot be read, or its lines for this do not read.
+pub fn retries(path: &str) -> Result<Option<RetryPolicy>, String> {
+    let text = read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    crate::formats::regimen::parse(&text)
+        .map_err(|why| format!("{why:?}"))
+        .and_then(|read| crate::drive::hosted::retries(&read))
+        .map_err(|why| format!("{path}: {why}"))
 }
 
 /// `regime` with the model a session asked for named as its weights' where
@@ -332,6 +346,12 @@ mod tests {
         assert_eq!(levers["refutation_interview"], "off");
         assert_eq!(levers["meditation_audit"], "off");
         assert_eq!(levers["self_capture"], "off");
+        // Five tries from 2 s, doubling, are 62 s: more than a minute's limit.
+        let policy = RetryPolicy {
+            retries: 5,
+            max_wait_seconds: 60,
+        };
+        assert_eq!(retries(BUILT_IN), Ok(Some(policy)));
     }
 
     /// Off macOS the one line the sandbox there cannot enforce is gone, and

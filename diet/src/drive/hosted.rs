@@ -20,7 +20,7 @@
 
 use crate::client::anthropic::{INTERLEAVED_THINKING, Options, Thinking, Ttl, Ttls};
 use crate::client::shape::RequestShape;
-use crate::client::stream::{Bearer, HttpStream};
+use crate::client::stream::{Bearer, HttpStream, RetryPolicy};
 use crate::drive::registry::Identity;
 use crate::formats::record::{Budget, Reasoning, Substrate};
 
@@ -84,12 +84,12 @@ levers! {
     /// default, since each request spends money.
     pub MAX_API_REQUESTS = "max_api_requests";
 
-    /// The retries a hosted request gets after its first attempt (#555). It
-    /// has no default.
+    /// The retries a request to a hosted API, or to the operator's own
+    /// server, gets after its first attempt (#555). It has no default.
     pub API_RETRIES = "api_retries";
 
-    /// The longest `retry-after` a hosted session waits, in seconds (#555).
-    /// It has no default.
+    /// The longest `retry-after` a session on a hosted API, or on the
+    /// operator's own server, waits, in seconds (#555). It has no default.
     pub API_RETRY_AFTER_MAX_SECONDS = "api_retry_after_max_seconds";
 }
 
@@ -133,18 +133,44 @@ pub fn request_limits(regimen: &crate::formats::regimen::Regimen) -> Result<Requ
                 .join(", ")
         ));
     }
-    let count = |key: &str, least: u64| match regimen.get(key) {
+    Ok(RequestLimits {
+        max_api_requests: count(regimen, MAX_API_REQUESTS, 1)?,
+        api_retries: count(regimen, API_RETRIES, 0)?,
+        api_retry_after_max_seconds: count(regimen, API_RETRY_AFTER_MAX_SECONDS, 0)?,
+    })
+}
+
+/// How `regimen` has a session on the operator's own server try a 429 or 529
+/// again: under a hosted API's policy (#555), and not at all when it
+/// declares neither of its two keys.
+///
+/// # Errors
+///
+/// One key without the other; a value that is not a whole number.
+pub fn retries(regimen: &crate::formats::regimen::Regimen) -> Result<Option<RetryPolicy>, String> {
+    let declared = |key: &str| regimen.get(key).is_some();
+    match (declared(API_RETRIES), declared(API_RETRY_AFTER_MAX_SECONDS)) {
+        (false, false) => Ok(None),
+        (true, true) => Ok(Some(RetryPolicy {
+            retries: count(regimen, API_RETRIES, 0)?,
+            max_wait_seconds: count(regimen, API_RETRY_AFTER_MAX_SECONDS, 0)?,
+        })),
+        _ => Err(format!(
+            "`{API_RETRIES}` and `{API_RETRY_AFTER_MAX_SECONDS}` go together, and this regimen \
+             declares one of them"
+        )),
+    }
+}
+
+/// `regimen`'s `key`, a whole number of at least `least`.
+fn count(regimen: &crate::formats::regimen::Regimen, key: &str, least: u64) -> Result<u64, String> {
+    match regimen.get(key) {
         Some(crate::formats::regimen::Value::Integer(n)) => u64::try_from(*n)
             .ok()
             .filter(|n| *n >= least)
             .ok_or_else(|| format!("`{key}` is {n}, not a whole number of at least {least}")),
         _ => Err(format!("`{key}` is a whole number of at least {least}")),
-    };
-    Ok(RequestLimits {
-        max_api_requests: count(REQUEST_LIMITS[0], 1)?,
-        api_retries: count(REQUEST_LIMITS[1], 0)?,
-        api_retry_after_max_seconds: count(REQUEST_LIMITS[2], 0)?,
-    })
+    }
 }
 
 /// The lifetimes `regimen`'s `cache_ttl` asks of each breakpoint (#556):
@@ -382,6 +408,29 @@ pub fn betas_agree(id: &str, identity: &Identity, options: &Options) -> Result<(
 mod tests {
     use super::*;
     use crate::client::shape::{Pin, SamplerSetting};
+
+    #[test]
+    fn a_retry_policy_is_both_of_its_keys_or_neither() {
+        let read = |lines: &str| {
+            let text = format!("arm = \"a\"\n{lines}");
+            retries(&crate::formats::regimen::parse(&text).expect("a regimen"))
+        };
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(
+            read("api_retries = 3\napi_retry_after_max_seconds = 20\n"),
+            Ok(Some(RetryPolicy {
+                retries: 3,
+                max_wait_seconds: 20
+            }))
+        );
+        for alone in ["api_retries = 3\n", "api_retry_after_max_seconds = 20\n"] {
+            let why = read(alone).expect_err("one without the other");
+            assert!(why.contains("go together"), "{why}");
+        }
+        let why = read("api_retries = -1\napi_retry_after_max_seconds = 20\n")
+            .expect_err("no count of tries");
+        assert!(why.contains("`api_retries` is -1"), "{why}");
+    }
 
     fn entry(thinking: &str, betas: &str) -> Identity {
         let registry = format!(

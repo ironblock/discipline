@@ -499,18 +499,7 @@ impl Served {
         let before = settled(&logged(log));
         let reply = self.command(&json!({"kind": "ask", "text": text}));
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
-        let give_up = Instant::now() + Duration::from_secs(60);
-        loop {
-            let lines = logged(log);
-            if settled(&lines) > before {
-                return lines;
-            }
-            assert!(
-                Instant::now() < give_up,
-                "the turn never settled: {lines:#?}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        logged_once(log, |lines| settled(lines) > before)
     }
 
     /// End the session: its exit code, once its record is written.
@@ -525,6 +514,19 @@ impl Served {
             std::thread::sleep(Duration::from_millis(20));
         }
         None
+    }
+}
+
+/// The log at `path` once `done` says that it holds what is waited for.
+fn logged_once(path: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let give_up = Instant::now() + Duration::from_secs(60);
+    loop {
+        let lines = logged(path);
+        if done(&lines) {
+            return lines;
+        }
+        assert!(Instant::now() < give_up, "it never came: {lines:#?}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -699,6 +701,122 @@ fn the_record_reads_and_names_the_model(record: &str) {
     let substrate = &started["regime"]["substrates"][0];
     assert_eq!(substrate["id"], "own-server", "{started}");
     assert_eq!(substrate["weights"]["model_id"], "my-model", "{started}");
+}
+
+/// A server that says it is asked too fast. `kind` carries the header that
+/// says how long to wait.
+fn limited(kind: &'static str) -> Answered {
+    let said = json!({"error": {"message": "Rate limit exceeded.", "code": 429}});
+    (429, kind, said.to_string())
+}
+
+/// A rate limit in the middle of a turn does not end it: the session waits
+/// as long as the server says and asks again, and the log names the policy
+/// and each try.
+#[test]
+fn a_drive_server_waits_out_a_rate_limit_in_the_middle_of_a_turn() {
+    if !sandboxed() {
+        return;
+    }
+    let refused = AtomicUsize::new(0);
+    let server = StandIn::answering(move |asked| {
+        let mid_turn = asked.body.contains("\"role\":\"tool\"");
+        if mid_turn && refused.fetch_add(1, Ordering::SeqCst) < 2 {
+            limited("application/json\r\nRetry-After: 0")
+        } else {
+            like_vllm(asked)
+        }
+    });
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--log", &log]);
+    let lines = session.ask("make the files", &log);
+    assert_eq!(
+        made(&desk.tree.0),
+        (Some("written\n".to_owned()), Some("ran\n".to_owned())),
+        "{lines:#?}"
+    );
+    let start = &lines[0];
+    assert_eq!(start["api_retries"], 5, "{start}");
+    assert_eq!(start["api_retry_after_max_seconds"], 60, "{start}");
+    assert_eq!(start["sampler_pins"], "none", "{start}");
+    assert!(start.get("max_api_requests").is_none(), "{start}");
+    let tries: Vec<[Option<u64>; 4]> = lines
+        .iter()
+        .filter(|line| line["kind"] == "request.retried")
+        .map(|line| ["status", "retry_after", "attempt", "wait_ms"].map(|key| line[key].as_u64()))
+        .collect();
+    assert_eq!(
+        tries,
+        [1, 2].map(|attempt| [Some(429), Some(0), Some(attempt), Some(0)])
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "turn.settled" && line["reason"] == "final"),
+        "{lines:#?}"
+    );
+}
+
+/// A server that asks for a longer wait than the regimen allows ends the
+/// turn, with the wait in the sentence. A stop ends a wait that it does
+/// allow.
+#[test]
+fn a_drive_server_waits_no_longer_than_its_regimen_allows_or_its_operator_wants() {
+    if !sandboxed() {
+        return;
+    }
+    let limits = |kind: &'static str| {
+        StandIn::answering(move |asked| {
+            if asked.head.starts_with("POST ") {
+                limited(kind)
+            } else {
+                like_vllm(asked)
+            }
+        })
+    };
+    let server = limits("application/json\r\nRetry-After: 61");
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--log", &log]);
+    let lines = session.ask("make the files", &log);
+    let failed = lines
+        .iter()
+        .find(|line| line["kind"] == "request.failed")
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(
+        failed["message"],
+        "The model server is limiting how fast it is asked (HTTP 429). Wait 61 seconds, then send \
+         the message again. The server said: Rate limit exceeded."
+    );
+    assert_eq!(server.chats().len(), 1);
+
+    let server = limits("application/json\r\nRetry-After: 60");
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--log", &log]);
+    let reply = session.command(&json!({"kind": "ask", "text": "make the files"}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    logged_once(&log, |lines| {
+        lines.iter().any(|line| line["kind"] == "request.retried")
+    });
+    let stopped = Instant::now();
+    let reply = session.command(&json!({"kind": "cancel", "turn": 1}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let lines = logged_once(&log, |lines| {
+        lines.iter().any(|line| line["kind"] == "turn.settled")
+    });
+    assert!(stopped.elapsed() < Duration::from_secs(30));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "turn.settled" && line["reason"] == "cancelled"),
+        "{lines:#?}"
+    );
+    assert_eq!(server.chats().len(), 1);
 }
 
 /// A hosted API refuses the fields it does not know, one at a time. The

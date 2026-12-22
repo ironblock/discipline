@@ -407,8 +407,9 @@ pub struct HttpStream {
     compatible: Option<Arc<Compatible>>,
 }
 
-/// How a hosted session retries a 429 or 529 (#555), as its regimen
-/// declares: `api_retries` and `api_retry_after_max_seconds`.
+/// How a session on a hosted API, or on the operator's own server, retries a
+/// 429 or 529 (#555), as its regimen declares: `api_retries` and
+/// `api_retry_after_max_seconds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// The attempts after a request's first.
@@ -813,7 +814,29 @@ impl HttpStream {
         Some(Duration::from_secs(doubled).min(cap))
     }
 
-    /// The same, retrying a hosted API's 429 or 529 under `policy` (#555).
+    /// Whether `ended` is a 429 or 529 that this transport's policy tries
+    /// again (#555), after `tried` such retries of the same request: its
+    /// status, and the wait first. `None` too for a wait past the cap, or one
+    /// that would pass the call's `deadline`.
+    fn tried_again(
+        &self,
+        ended: &Ended,
+        (tried, after): (u64, Option<u64>),
+        deadline: Instant,
+    ) -> Option<(u16, Duration)> {
+        let policy = self.retry.filter(|policy| tried < policy.retries)?;
+        let Ended::Rejected {
+            status: status @ (429 | 529),
+            ..
+        } = ended
+        else {
+            return None;
+        };
+        let wait = Self::retry_wait(policy, tried + 1, after)?;
+        (Instant::now() + wait <= deadline).then_some((*status, wait))
+    }
+
+    /// The same, retrying a 429 or 529 under `policy` (#555).
     #[must_use]
     pub fn with_retries(mut self, policy: RetryPolicy) -> Self {
         self.retry = Some(policy);
@@ -983,13 +1006,16 @@ impl HttpStream {
     /// refusal does not say which is at fault. So the first refusal of that
     /// kind is answered by the same prompt with no cap: the prompt fits when
     /// that is taken, and only the estimate that sized the cap was short.
+    ///
+    /// A 429 or 529 is retried as a hosted API's is, under the policy the
+    /// regimen declares (#555): it says nothing of what the request carried.
     fn learning(
         &self,
         server: &Compatible,
         (shape, deadline, cancel): (&RequestShape, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
     ) -> Result<Ended, TransportFailure> {
-        let mut attempt = 0;
+        let (mut attempt, mut limited) = (0, 0);
         let mut overflowed: Option<(Ended, Option<u64>)> = None;
         loop {
             let sent = if overflowed.is_some() {
@@ -1003,30 +1029,44 @@ impl HttpStream {
                 on_delta,
                 (false, &mut seen),
             )?;
-            let again = match &ended {
+            let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
                     let again = server.learned(*status, body, sent);
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
                     {
                         overflowed = Some((ended.clone(), seen));
                     }
-                    (again || overflowed.is_some()).then_some(*status)
+                    (again || overflowed.is_some()).then_some((*status, None, Duration::ZERO))
                 }
                 _ => None,
             };
-            if let Some(status) = again {
+            if again.is_none()
+                && let Some((status, wait)) = self.tried_again(&ended, (limited, seen), deadline)
+            {
+                limited += 1;
+                again = Some((status, seen, wait));
+            }
+            if let Some((status, retry_after, wait)) = again {
                 attempt += 1;
                 on_delta(Piece::Retried {
                     status,
-                    retry_after: None,
+                    retry_after,
                     attempt,
-                    wait_ms: 0,
+                    wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
                 });
+                if !waited(wait, cancel) {
+                    return Ok(Ended::Cancelled);
+                }
                 continue;
             }
-            // Refused with no cap too: the first refusal is the prompt's.
+            // Refused with no cap too: the first refusal is the prompt's. A
+            // rate limit is about no prompt, and stands as its own.
             let (ended, seen) = match (ended, overflowed) {
-                (Ended::Rejected { status, .. }, Some(first)) if status != 200 => first,
+                (Ended::Rejected { status, .. }, Some(first))
+                    if !matches!(status, 200 | 429 | 529) =>
+                {
+                    first
+                }
                 (ended, _) => (ended, seen),
             };
             return Ok(Compatible::said(ended, seen, &shape.model, self.is_keyed()));
@@ -1058,26 +1098,9 @@ impl Streaming for HttpStream {
                 on_delta,
                 (taken, &mut seen),
             )?;
-            let Some(policy) = self.retry else {
+            let Some((status, wait)) = self.tried_again(&ended, (attempt, seen), deadline) else {
                 return Ok(ended);
             };
-            let Ended::Rejected {
-                status: status @ (429 | 529),
-                ..
-            } = &ended
-            else {
-                return Ok(ended);
-            };
-            let status = *status;
-            if attempt >= policy.retries {
-                return Ok(ended);
-            }
-            let Some(wait) = Self::retry_wait(policy, attempt + 1, seen) else {
-                return Ok(ended);
-            };
-            if Instant::now() + wait > deadline {
-                return Ok(ended);
-            }
             if let Some(refused) = self.over_budget() {
                 return Ok(refused);
             }
@@ -1089,12 +1112,8 @@ impl Streaming for HttpStream {
                 attempt,
                 wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
             });
-            let until = Instant::now() + wait;
-            while Instant::now() < until {
-                if cancel.is_asked() {
-                    return Ok(Ended::Cancelled);
-                }
-                std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
+            if !waited(wait, cancel) {
+                return Ok(Ended::Cancelled);
             }
         }
     }
@@ -1112,6 +1131,18 @@ impl Streaming for HttpStream {
             }
         )
     }
+}
+
+/// Sits `wait` out: `false` when a stop ended it.
+fn waited(wait: Duration, cancel: &Cancel) -> bool {
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        if cancel.is_asked() {
+            return false;
+        }
+        std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
+    }
+    true
 }
 
 /// A reply head's `retry-after`, as whole seconds (#555): Anthropic's form.

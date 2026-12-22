@@ -1589,7 +1589,8 @@ pub struct Grade {
     pub check_sha256: String,
 }
 
-/// What a hosted API's session start says beside its claim (#555).
+/// What a session's start says beside its claim on a hosted API (#555), or
+/// on the operator's own server, which checks nothing and caps nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostedStart {
     /// The declarations its entry leaves out, unchecked; never empty.
@@ -1597,9 +1598,10 @@ pub struct HostedStart {
     /// Whether the regimen pinned no sampler setting on purpose
     /// (`[sampler] pins = "none"`).
     pub pins_nothing: bool,
-    /// What it limits its requests to: the cap, the retries, the longest
-    /// `retry-after` waited.
-    pub limits: Option<super::hosted::RequestLimits>,
+    /// The requests it may send, where they are capped.
+    pub max_api_requests: Option<u64>,
+    /// How it tries a 429 or 529 again, where it does.
+    pub retries: Option<crate::client::stream::RetryPolicy>,
 }
 
 /// The phase graph `interview` runs under, as `session.start` names it
@@ -6348,18 +6350,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
                 .as_ref()
                 .filter(|hosted| hosted.pins_nothing)
                 .map(|_| "none".to_owned()),
-            max_api_requests: hosted
-                .as_ref()
-                .and_then(|hosted| hosted.limits)
-                .map(|limits| limits.max_api_requests),
+            max_api_requests: hosted.as_ref().and_then(|hosted| hosted.max_api_requests),
             api_retries: hosted
                 .as_ref()
-                .and_then(|hosted| hosted.limits)
-                .map(|limits| limits.api_retries),
+                .and_then(|hosted| hosted.retries)
+                .map(|policy| policy.retries),
             api_retry_after_max_seconds: hosted
                 .as_ref()
-                .and_then(|hosted| hosted.limits)
-                .map(|limits| limits.api_retry_after_max_seconds),
+                .and_then(|hosted| hosted.retries)
+                .map(|policy| policy.max_wait_seconds),
             bash_timeout_ms: *bash_timeout_ms,
             shown_roots: shown_roots.clone(),
             // What a scenario shown its placeholders also fixes.

@@ -382,7 +382,8 @@ pub fn refusal(
             429 => match retry_after {
                 Some(seconds) => format!(
                     "The model server is limiting how fast it is asked (HTTP 429). Wait \
-                     {seconds} seconds, then send the message again."
+                     {seconds} second{}, then send the message again.",
+                    if seconds == 1 { "" } else { "s" }
                 ),
                 None => "The model server is limiting how fast it is asked (HTTP 429). Wait a \
                          little, then send the message again."
@@ -443,10 +444,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::super::shape::{Image, Limits, Message, RequestShape, Role, SamplerCard};
-    use super::super::stream::{Cancel, HttpStream, Piece, Streaming as _};
+    use super::super::stream::{Cancel, HttpStream, Piece, RetryPolicy, Streaming as _};
     use super::super::stub::{Act, Stub};
     use super::super::transport::Endpoint;
     use super::*;
+    use crate::drive::canned::hosted_error;
 
     /// One server, sent what it `takes`, refusing with `body`.
     fn after(server: &Compatible, status: u16, body: &str) -> Option<Takes> {
@@ -629,9 +631,21 @@ mod tests {
     /// ended, the calls and resends each delivered, and every body the
     /// server was sent.
     fn sent(acts: Vec<Act>, shapes: &[RequestShape]) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
+        sent_under(None, acts, shapes)
+    }
+
+    /// [`sent`], a 429 or 529 tried again under `policy`, when there is one.
+    fn sent_under(
+        policy: Option<RetryPolicy>,
+        acts: Vec<Act>,
+        shapes: &[RequestShape],
+    ) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
         let stub = Stub::serving(acts).expect("loopback");
         let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
-        let transport = HttpStream::new(endpoint).compatible();
+        let mut transport = HttpStream::new(endpoint).compatible();
+        if let Some(policy) = policy {
+            transport = transport.with_retries(policy);
+        }
         let mut delivered = Vec::new();
         let ended = shapes
             .iter()
@@ -712,6 +726,138 @@ mod tests {
             "{ended:?}"
         );
         assert_eq!(bodies.len(), 2);
+    }
+
+    /// Two more tries, and no wait past a second.
+    const TWICE: RetryPolicy = RetryPolicy {
+        retries: 2,
+        max_wait_seconds: 1,
+    };
+
+    /// A 429 that asks for a wait of `seconds`.
+    fn limited(seconds: u64) -> Act {
+        Act::Raw(hosted_error(429, Some(seconds)))
+    }
+
+    #[test]
+    fn a_rate_limit_is_waited_out_as_the_policy_says() {
+        // Refused twice, then answered: the same request three times.
+        let (ended, delivered, bodies) = sent_under(
+            Some(TWICE),
+            vec![limited(0), limited(0), streamed("{\"content\":\"yes\"}")],
+            &[asking(false)],
+        );
+        assert!(matches!(&ended[..], [Ended::Finished { .. }]), "{ended:?}");
+        assert_eq!(delivered, ["429", "429"]);
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies.iter().all(|body| *body == bodies[0]));
+        // The tries are spent, the wait is past the cap, or there is no
+        // policy: the refusal stands, as a sentence.
+        for (policy, acts, tried) in [
+            (Some(TWICE), vec![limited(0), limited(0), limited(0)], 2),
+            (Some(TWICE), vec![limited(2)], 0),
+            (None, vec![limited(0)], 0),
+        ] {
+            let (ended, delivered, bodies) = sent_under(policy, acts, &[asking(false)]);
+            let [
+                Ended::Rejected {
+                    status: 429, body, ..
+                },
+            ] = &ended[..]
+            else {
+                panic!("{ended:?}");
+            };
+            assert!(
+                body.starts_with("The model server is limiting how fast it is asked (HTTP 429)."),
+                "{body}"
+            );
+            assert_eq!((delivered.len(), bodies.len()), (tried, tried + 1));
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_spends_no_try_on_a_refused_field() {
+        let refused = |field: &str| {
+            Act::Status(
+                400,
+                format!("{{\"error\":{{\"message\":\"Unknown field: {field}\"}}}}"),
+            )
+        };
+        // Two fields refused among two limits: both tries are the limits'.
+        let (ended, delivered, _) = sent_under(
+            Some(TWICE),
+            vec![
+                refused("stream_options"),
+                limited(0),
+                refused("max_tokens"),
+                limited(0),
+                streamed("{\"content\":\"yes\"}"),
+            ],
+            &[asking(false)],
+        );
+        assert!(matches!(&ended[..], [Ended::Finished { .. }]), "{ended:?}");
+        assert_eq!(delivered, ["400", "429", "400", "429"]);
+    }
+
+    #[test]
+    fn a_rate_limit_says_nothing_of_the_prompt() {
+        // Limited while the prompt is asked with no cap: asked so again.
+        let too_long = || Act::Status(400, TOO_LONG.to_owned());
+        let (ended, _, bodies) = sent_under(
+            Some(TWICE),
+            vec![too_long(), limited(0), streamed("{\"content\":\"yes\"}")],
+            &[asking(false)],
+        );
+        assert!(matches!(&ended[..], [Ended::Finished { .. }]), "{ended:?}");
+        assert!(
+            bodies[1..]
+                .iter()
+                .all(|body| body.get("max_tokens").is_none())
+        );
+        // And with no try left, it is the limit that ended it.
+        let (ended, _, _) = sent_under(Some(TWICE), vec![too_long(), limited(2)], &[asking(false)]);
+        assert!(
+            matches!(
+                &ended[..],
+                [Ended::Rejected {
+                    status: 429,
+                    class: None,
+                    ..
+                }]
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_rate_limit() {
+        let stub = Stub::serving(vec![limited(30)]).expect("loopback");
+        let transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
+            .compatible()
+            .with_retries(RetryPolicy {
+                retries: 5,
+                max_wait_seconds: 60,
+            });
+        let cancel = Cancel::new();
+        let began = Instant::now();
+        let ended = transport.stream(
+            &asking(false),
+            began + Duration::from_secs(120),
+            &cancel,
+            &mut |piece| {
+                if let Piece::Retried { wait_ms, .. } = piece {
+                    assert_eq!(wait_ms, 30_000);
+                    let stop = cancel.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        stop.ask();
+                    });
+                }
+            },
+        );
+        assert!(matches!(ended, Ok(Ended::Cancelled)), "{ended:?}");
+        assert!(began.elapsed() < Duration::from_secs(15));
+        assert_eq!(stub.received().len(), 1);
     }
 
     #[test]

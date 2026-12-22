@@ -45,6 +45,12 @@ meditation_interview = "on"
 # There is no `[reasoning]` table and no `max_steps`. The model thinks as its server has it think, and works until
 # it says that it is done.
 
+# A server that limits how fast it is asked (a 429, or a 529) is asked again as often as OpenCode 2 asks, so that one
+# refusal does not end a long turn. The waits double from 2 seconds and together outlast a limit that is counted by the
+# minute. A server that asks for a longer wait than a minute is not waited for.
+api_retries = 5
+api_retry_after_max_seconds = 60
+
 # The session pins no sampler setting. The server's own defaults apply.
 [sampler]
 pins = "none"

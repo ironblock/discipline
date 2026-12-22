@@ -1161,9 +1161,17 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
+    // How a 429 or 529 is tried again (#555), as the start row names it.
+    let mut retries = None;
     if unregistered {
-        transport = match to_own_server(transport) {
-            Ok(transport) => transport,
+        let declared = regimen_file.as_deref().map(own_server::retries).transpose();
+        let reached = to_own_server(transport).and_then(|own| Ok((own, declared?.flatten())));
+        transport = match reached {
+            Ok((own, None)) => own,
+            Ok((own, Some(policy))) => {
+                retries = Some(policy);
+                own.with_retries(policy)
+            }
             Err(why) => return fail(EXIT_INPUT, &why),
         };
     }
@@ -1186,7 +1194,7 @@ fn serve(args: &[String]) -> ExitCode {
     // binds; what the entry leaves unchecked is named in the start row.
     // `Some` on a hosted API, its unchecked keys `None` when there are none.
     let mut api_unchecked = None;
-    let mut request_limits = None;
+    let mut max_api_requests = None;
     if let Some((identity, regime)) = hosted.as_ref().zip(regime.as_ref()) {
         let key = if key_file.is_some() {
             diet::drive::hosted::Key::Given
@@ -1233,16 +1241,18 @@ fn serve(args: &[String]) -> ExitCode {
             &shape,
         ) {
             Ok((hosted, unchecked)) => {
+                let policy = diet::client::stream::RetryPolicy {
+                    retries: limits.api_retries,
+                    max_wait_seconds: limits.api_retry_after_max_seconds,
+                };
                 // Every lane's requests, and every retry, are one count.
                 transport = hosted
                     .with_budget(std::sync::Arc::new(
                         diet::client::stream::RequestBudget::new(limits.max_api_requests),
                     ))
-                    .with_retries(diet::client::stream::RetryPolicy {
-                        retries: limits.api_retries,
-                        max_wait_seconds: limits.api_retry_after_max_seconds,
-                    });
-                request_limits = Some(limits);
+                    .with_retries(policy);
+                max_api_requests = Some(limits.max_api_requests);
+                retries = Some(policy);
                 api_unchecked = Some(
                     (!unchecked.is_empty())
                         .then(|| unchecked.iter().map(|key| (*key).to_owned()).collect()),
@@ -1414,12 +1424,15 @@ fn serve(args: &[String]) -> ExitCode {
                 read_at_start.as_ref().map(|read| read.levers.clone()),
                 // #757: the build serving it, as the build script read it.
                 diet::build::build(),
-                api_unchecked.map(|unchecked| diet::drive::session::HostedStart {
-                    unchecked,
-                    limits: request_limits,
-                    pins_nothing: regime.as_ref().is_some_and(|regime| {
-                        diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
-                    }),
+                (api_unchecked.is_some() || unregistered).then(|| {
+                    diet::drive::session::HostedStart {
+                        unchecked: api_unchecked.flatten(),
+                        max_api_requests,
+                        retries,
+                        pins_nothing: regime.as_ref().is_some_and(|regime| {
+                            diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
+                        }),
+                    }
                 }),
             ),
         ),
