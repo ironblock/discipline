@@ -7,7 +7,7 @@ name: release
 #
 # A push whose version has a tag already ends after the first job. GitHub may
 # refuse the draft when the default branch's workflow files changed since this
-# commit: run it again once the two branches hold the same ones.
+# commit. Then merge that branch into this one again.
 
 on:
   push:

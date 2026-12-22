@@ -6,7 +6,9 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [0.4.0] - 2026-12-22
 
-This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 13.3 or newer. Until now it was tried on macOS 26 alone. The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 14 or newer. Until now it was tried on macOS 26 alone.
+
+The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
 
 ### Open the app
 
