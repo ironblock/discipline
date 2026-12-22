@@ -6,6 +6,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/../.."
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# What is built is looked for in the checkout.
+unset CARGO_TARGET_DIR
 
 # rustup's Rust before any other: Homebrew's ignores rust-toolchain.toml.
 rustup="${CARGO_HOME:-$HOME/.cargo}/bin"
