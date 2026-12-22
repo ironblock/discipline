@@ -954,6 +954,65 @@ fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
     tidy(&[&tree, &dir, &second, &third]);
 }
 
+/// The model's own note is kept in a session that goes on, though its server
+/// gives a call the id that it gave one before, in a request that has the
+/// number of the earlier one: each log counts its lines from 0.
+#[test]
+fn a_note_under_an_id_that_came_along_is_kept() {
+    let dir = scratch("noted-recording");
+    let note = |text: &str| {
+        let noted = vec![Step::Delta(text.to_owned()), record("call_0", "fact", text)];
+        vec![noted, deltas(&["Noted."])]
+    };
+    let asked_at = |log: &[Logged]| seq_of(log, |event| matches!(event, Event::Requested { .. }));
+    let notes = |log: &[Logged]| -> Vec<String> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Captured { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = "The parser drops blank lines before it tokenizes.";
+    let session = self_capturing(note(first), 3);
+    let pinned = ["use pnpm", "The port is 5182."].map(|text| session.pin(text).expect("pinned"));
+    session.retire_entry(&pinned[0]).expect("retired");
+    session.ask("how does it parse?", None).expect("accepted");
+    let earlier = wait_until(&session, "the turn", settled);
+    assert_eq!(notes(&earlier), ["recorded"]);
+
+    let second = "The tokenizer reads one line at a time.";
+    let mut interview = interviewing(&[]);
+    interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
+    let mut shape = template();
+    declare_self_capture(&mut shape, Some(&interview));
+    let next = Session::open_with(
+        Canned::new(note(second)),
+        shape,
+        None,
+        None,
+        None,
+        Some(interview),
+    )
+    .going_on_from(left_by(&session, &dir))
+    .expect("it goes on");
+    // A line more, a refused one, and the requests have the same number.
+    let _ = next.refuse_another_model();
+    next.ask("and then?", None).expect("accepted");
+    let log = wait_until(&next, "the turn", settled);
+    assert_eq!(asked_at(&log), asked_at(&earlier), "the same number");
+    assert_eq!(notes(&log), ["recorded"], "{log:#?}");
+    let held: Vec<String> = live_entries(&next)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    for text in [first, second] {
+        assert!(held.iter().any(|held| held.contains(text)), "{held:?}");
+    }
+    reads_whole(&next);
+    tidy(&[&dir]);
+}
+
 /// A model with a smaller window goes on with a conversation that is too long
 /// for it: the context is rebuilt before the first request, which is well
 /// formed and shorter. The model is asked before that, as with any message

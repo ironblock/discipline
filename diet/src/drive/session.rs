@@ -9278,6 +9278,27 @@ fn mechanically_captured<S>(
     lines
 }
 
+/// What the entries that `call` of `request` writes are named by. A served
+/// call's id is the model's, and the model may reuse one across turns; the
+/// request's sequence number makes the entry's id the record's. A session that
+/// goes on from another's end holds entries that were named by another log's
+/// numbers: where one has this name, the call takes the first that is free.
+fn call_named(state: &State, request: u64, call: &Call) -> String {
+    let object = state.interview.as_ref().map(|interview| &interview.object);
+    let taken = |name: &str| {
+        let mut entries = object.into_iter().flat_map(WorkingObject::entries);
+        entries.any(|entry| {
+            let after = entry.id.as_str().strip_prefix(name);
+            after.is_some_and(|after| after.starts_with(['/', '.']))
+        })
+    };
+    let name = format!("r{request}/{}", call.id);
+    std::iter::once(name.clone())
+        .chain((2..=u32::MAX).map(|n| format!("{name}-{n}")))
+        .find(|name| !taken(name))
+        .unwrap_or(name)
+}
+
 /// A self-capture call's patches (#609): its arguments through the contract
 /// and, for `update_record`, the groundedness gate against what the model
 /// saw by turn `turn` (`capture::tools::apply_call`), each stamped with an
@@ -9290,9 +9311,7 @@ fn capture_patches(
     let index = state.captures_this_turn;
     state.captures_this_turn += 1;
     let seen = seen_by(&state.log, turn);
-    // A served call's id is the model's, and the model may reuse one across
-    // turns; the request's sequence number makes the entry's id the record's.
-    let id = format!("r{request}/{}", call.id);
+    let id = call_named(state, request, call);
     // Under the contract set the session offered (#1016): its parameters
     // admit the call, and its `update_record` says what is grounded.
     let set = state
@@ -18438,17 +18457,16 @@ fn refute_patches(
             .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
+    let named = call_named(state, request, call);
     let mut patches = Vec::new();
     let mut refused = Vec::new();
     let mut voided = Vec::new();
     for (at, item) in items.iter().enumerate() {
         let n = at + 1;
         let read = match item {
-            Value::Object(item) => {
-                crate::object::EntryId::new(&format!("r{request}/{}.{n}", call.id))
-                    .map_err(|why| why.to_string())
-                    .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided))
-            }
+            Value::Object(item) => crate::object::EntryId::new(&format!("{named}.{n}"))
+                .map_err(|why| why.to_string())
+                .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided)),
             _ => Err("not an object".to_owned()),
         };
         match read {
@@ -20406,6 +20424,30 @@ pub(in crate::drive) mod tests {
             Ok((Vec::new(), Vec::new())),
             "`[]` asks for nothing"
         );
+    }
+
+    /// A session that goes on from another's end may hold entries under the
+    /// name that a call's own would have. They stand, and the call's take the
+    /// next name that is free.
+    #[test]
+    fn a_refute_calls_entries_take_a_name_that_is_free() {
+        let session = refuting(&["the loader reads ./config.toml"], 1);
+        let mut state = session.shared.lock();
+        let mut named = Vec::new();
+        for port in [8080, 8081] {
+            let asks = refute(&format!(
+                r#"{{"refuted":[{{"claim":"the port is {port}","confidence":3,"because":"it did not answer","now":"{port} is free"}}]}}"#
+            ));
+            let read = refute_patches(&state, (2, 9), &asks, ("call c", "interview"));
+            let object = &mut state.interview.as_mut().expect("memory").object;
+            for patch in read.expect("it reads").0 {
+                object.apply(&patch).expect("it is written");
+                if let Patch::Supersede { id, .. } = patch {
+                    named.push(id.as_str().to_owned());
+                }
+            }
+        }
+        assert_eq!(named, ["r9/c.1", "r9/c-2.1"]);
     }
 
     /// #878: each item is checked on its own. A confidence of 0 or 11, or
