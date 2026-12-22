@@ -9,8 +9,20 @@
 //! - `EXERCISE_DRIVE`: a running `serve`'s URL, `http(s)://...`;
 //! - `EXERCISE_PROFILE`: a `serve` profile (`diet-drive serve --profile`), run
 //!   as the sidecar;
-//! - `settings.json` in the app's config directory: `{"drive": "<url>"}` or
-//!   `{"profile": "<name>"}`, exactly one of them.
+//! - `settings.json` in the app's config directory: `{"drive": "<url>"}`,
+//!   `{"profile": "<name>"}` or `{"serve": {...}}`, exactly one of them.
+//!
+//! With none of these the window opens on the setup page (`src/ui/Setup.tsx`),
+//! which asks for a project folder, a model server and its key, a model and its
+//! context window. The shell keeps them as `serve`, the key in a file of its
+//! own (`setup.rs`), and runs `serve` on them as the sidecar, with a credential
+//! made for that start and a folder of its own for its log and record. One
+//! start at a time is heard ([`Now`]): a later one takes the sidecar and the
+//! window from the one before it.
+//!
+//! The page names no path. The project folder is the one that the person picks
+//! in the system's own panel, which the shell opens, and every file that the
+//! shell writes is where the shell puts it.
 //!
 //! A drive that asks for a credential (`serve --auth-file`, which a regimen
 //! that runs commands requires) is given one by the auth file the shell is
@@ -42,18 +54,25 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod setup;
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
+use tauri::async_runtime::{Receiver, spawn_blocking};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+
+use setup::{KEY_FILE, Key, Setup};
 
 /// The webview's origin on macOS and Linux, which the sidecar admits.
 const ORIGIN: &str = "tauri://localhost";
@@ -64,16 +83,104 @@ enum Drive {
     Remote(String),
     /// A `serve` profile, run as the sidecar.
     Profile(String),
+    /// What a person entered on the setup page, run as the sidecar.
+    Own(Setup),
 }
 
-/// The sidecar, held so its session is ended when the app exits.
+/// What the window is on, and what the next session starts from.
+#[derive(Default)]
+struct Now {
+    /// Which start this is, counted from the launch. What the sidecar of an
+    /// earlier one still says is not heard.
+    start: u64,
+    /// What the session was started from, when that is the setup page's.
+    setup: Option<Setup>,
+    /// The session's own folder, where its log and its record are.
+    folder: Option<PathBuf>,
+    /// The page that the start has come to: what the setup page's Cancel goes
+    /// back to. None before the first start.
+    page: Option<String>,
+    /// The window is on the setup page, and no start moves it from there.
+    in_settings: bool,
+    /// The project folder that the setup page shows.
+    picked: Option<String>,
+    /// The traffic lights' right edge ([`titlebar_inset`]).
+    titlebar: Option<f64>,
+}
+
+impl Now {
+    /// Another start, from SETUP: its number. The window is on the start.
+    fn begin(&mut self, setup: Option<Setup>) -> u64 {
+        self.start += 1;
+        self.setup = setup;
+        self.folder = None;
+        self.page = shell_page("starting", None).ok();
+        self.in_settings = false;
+        self.start
+    }
+
+    /// START has come to PAGE: the page to show for it. None when another start
+    /// has begun since, and none over the setup page, whose Cancel goes there.
+    fn come_to(&mut self, start: u64, page: String) -> Option<String> {
+        if self.start != start {
+            return None;
+        }
+        self.page = Some(page);
+        self.page.clone().filter(|_| !self.in_settings)
+    }
+
+    /// The setup page, open on the project folder FOLDER. None when the window
+    /// is on it already, since showing it again would empty its fields.
+    fn open_settings(&mut self, folder: Option<String>) -> Option<String> {
+        if self.in_settings {
+            return None;
+        }
+        self.picked = folder;
+        self.in_settings = true;
+        shell_page("setup", None).ok()
+    }
+
+    /// The page that the setup page was opened over, or what its start has come
+    /// to since.
+    fn close_settings(&mut self) -> Option<String> {
+        self.in_settings = self.page.is_none();
+        self.page.clone()
+    }
+}
+
+/// The shell's state, for a moment: nobody waits, asks the person or asks the
+/// main thread for anything while they hold it.
+#[derive(Default)]
+struct Shell {
+    now: Mutex<Now>,
+    /// Held while one session is ended and the next one's sidecar is started,
+    /// so that no sidecar is left without a holder. The app's exit waits for
+    /// it on the main thread, so nobody asks that thread for anything here.
+    handover: Mutex<()>,
+}
+
+/// The state's lock, whatever a thread that held it came to.
+fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`Shell::now`].
+fn now(app: &AppHandle) -> MutexGuard<'_, Now> {
+    locked(&app.state::<Shell>().inner().now)
+}
+
+/// The sidecar, held so its session is ended when the app exits or another
+/// session takes its place.
 struct Sidecar(Mutex<Option<Held>>);
 
-/// A running sidecar: the process, where it listens, and whether it has
-/// exited, set when its output says so.
+/// A running sidecar: the process, which start it is of, where it listens once
+/// it has said so, its `Authorization` value, and whether it has exited, set
+/// when its output says so.
 struct Held {
     child: CommandChild,
-    listening: String,
+    start: u64,
+    listening: Option<String>,
+    authorization: Option<String>,
     exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -85,8 +192,8 @@ const QUIT_WAIT: Duration = Duration::from_secs(10);
 /// the drive's start has read it, after the window opened.
 struct Credential(Mutex<Option<String>>);
 
-/// Set when the app quits: a sidecar's exit then is the quit's, not news.
-static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while a panel or a question of the shell's is open: one at a time.
+static ASKING: AtomicBool = AtomicBool::new(false);
 
 /// The keychain item's service; its account is the profile.
 const KEYCHAIN_SERVICE: &str = "app.discipline.exercise";
@@ -128,6 +235,181 @@ fn notify(
         .map_err(|why| why.to_string())
 }
 
+/// What the setup page opens with: what is kept, with the server that the key
+/// is kept for in the key's place, and whether its Cancel has somewhere to go.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn kept_setup(app: AppHandle) -> serde_json::Value {
+    let kept = kept(&app);
+    let key = config_dir(&app).is_ok_and(|dir| dir.join(KEY_FILE).exists());
+    let (folder, back, own) = {
+        let now = now(&app);
+        (now.picked.clone(), now.page.is_some(), now.setup.is_some())
+    };
+    // What a start from the page takes the place of, when that was named by hand.
+    let instead = match settings(&app).map(|kept| setting(kept.as_ref())) {
+        Ok(Ok(Some(Drive::Profile(profile)))) if !own => Some(format!("the profile {profile}")),
+        Ok(Ok(Some(Drive::Remote(url)))) if !own => Some(format!("the session at {url}")),
+        _ => None,
+    };
+    serde_json::json!({
+        "folder": folder,
+        "endpoint": kept.as_ref().map(|kept| &kept.endpoint),
+        "model": kept.as_ref().map(|kept| &kept.model),
+        "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
+        "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
+        "back": back,
+        "instead": instead,
+    })
+}
+
+/// The project folder that the person picks in the system's own panel, for the
+/// setup page to show; none when they close the panel. The page names none.
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Option<String> {
+    spawn_blocking(move || {
+        let from = now(&app).picked.clone();
+        let picked = pick_folder(&app, from.as_deref())?;
+        now(&app).picked = Some(picked.clone());
+        Some(picked)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The models that the server at ENDPOINT lists, as `diet-drive models` says
+/// them. KEY is what the page's field holds, or none for the kept one.
+#[tauri::command]
+async fn list_models(app: AppHandle, endpoint: String, key: Option<String>) -> serde_json::Value {
+    ask_models(&app, &endpoint, key.as_deref())
+        .await
+        .unwrap_or_else(|why| setup::not_listed(&why))
+}
+
+/// [`list_models`]. A key that was only just typed is in no file yet, so
+/// `diet-drive` reads it from its stdin.
+async fn ask_models(
+    app: &AppHandle,
+    endpoint: &str,
+    key: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let endpoint = setup::address(endpoint)?;
+    let kept_key = config_dir(app)?.join(KEY_FILE);
+    let key = setup::key_for(kept(app).as_ref(), &endpoint, key);
+    let file = match key {
+        Key::Kept if kept_key.exists() => Some(kept_key.to_string_lossy().into_owned()),
+        Key::Kept | Key::None => None,
+        Key::Typed(_) => Some(setup::STDIN.to_owned()),
+    };
+    let (mut events, mut child) = app
+        .shell()
+        .sidecar("diet-drive")
+        .map_err(|why| why.to_string())?
+        .args(setup::models_args(&endpoint, file.as_deref()))
+        .spawn()
+        .map_err(|why| format!("diet-drive could not be started: {why}"))?;
+    if let Key::Typed(key) = key {
+        let _ = child.write(key.as_bytes());
+    }
+    // The key ends where the pipe closes.
+    drop(child);
+    let mut printed = None;
+    while let Some(event) = events.recv().await {
+        match event {
+            CommandEvent::Stdout(line) => printed = printed.or(Some(line)),
+            CommandEvent::Stderr(line) => {
+                eprintln!("diet-drive: {}", String::from_utf8_lossy(&line).trim_end());
+            }
+            _ => {}
+        }
+    }
+    Ok(setup::models_answer(&printed.unwrap_or_default()))
+}
+
+/// Keep what the setup page's fields hold, and start a session from it. False
+/// when a turn is running and the person would rather not lose it.
+///
+/// # Errors
+///
+/// A sentence for the page to show, when a part is missing or cannot be used,
+/// or cannot be kept.
+#[tauri::command]
+async fn start_session(
+    app: AppHandle,
+    endpoint: String,
+    key: Option<String>,
+    model: String,
+    context_window: String,
+) -> Result<bool, String> {
+    let folder = now(&app).picked.clone();
+    let setup = Setup::entered(folder, &endpoint, &model, &context_window)?;
+    spawn_blocking(move || {
+        if !may_end(&app) {
+            return Ok(false);
+        }
+        keep(&app, &setup, key.as_deref())?;
+        begin(&app, Some(setup));
+        Ok(true)
+    })
+    .await
+    .map_err(|why| why.to_string())?
+}
+
+/// The setup page, from the page that says why there is no session.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn open_settings(app: AppHandle) {
+    to_settings(&app);
+}
+
+/// The setup page's Cancel: back to the session, or to what its start came to.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn close_settings(app: AppHandle) {
+    show(&app, Now::close_settings);
+}
+
+/// The start that failed, once more.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn try_again(app: AppHandle) {
+    let setup = now(&app).setup.clone();
+    begin(&app, setup);
+}
+
+/// What the setup page is filled in with: what the session was started from, or
+/// what settings.json holds when the session was started from something else.
+fn kept(app: &AppHandle) -> Option<Setup> {
+    let own = now(app).setup.clone();
+    own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
+}
+
+/// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its
+/// own. A key that was kept for another server is dropped.
+fn keep(app: &AppHandle, setup: &Setup, key: Option<&str>) -> Result<(), String> {
+    let dir = config_dir(app)?;
+    let key_file = dir.join(KEY_FILE);
+    let kept = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
+        Key::Kept => Ok(()),
+        Key::Typed(key) => {
+            std::fs::create_dir_all(&dir).and_then(|()| setup::write_private(&key_file, key))
+        }
+        Key::None => match std::fs::remove_file(&key_file) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
+            _ => Ok(()),
+        },
+    };
+    kept.and_then(|()| std::fs::create_dir_all(&dir))
+        .and_then(|()| setup::write_private(&dir.join("settings.json"), &setup.settings()))
+        .map_err(|why| {
+            format!(
+                "The settings could not be kept in {}: {why}.",
+                dir.display()
+            )
+        })
+}
+
 /// The page's window, brought in front of the operator.
 fn bring_forward(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -141,18 +423,25 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Sidecar(Mutex::new(None)))
         .manage(Credential(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![drive_authorization, notify])
+        .manage(Shell::default())
+        .invoke_handler(tauri::generate_handler![
+            drive_authorization,
+            notify,
+            kept_setup,
+            choose_folder,
+            list_models,
+            start_session,
+            open_settings,
+            close_settings,
+            try_again
+        ])
         .setup(|app| {
-            // A start that cannot drive says why and exits, as a refused
-            // flag does, rather than panicking; a sidecar it started goes too.
+            // A window that cannot open says why and exits, as a refused flag
+            // does, rather than panicking.
             if let Err(why) = start(app) {
-                if let Ok(mut held) = app.state::<Sidecar>().0.lock()
-                    && let Some(held) = held.take()
-                {
-                    let _ = held.child.kill();
-                }
                 eprintln!("exercise: {why}");
                 std::process::exit(1);
             }
@@ -163,25 +452,91 @@ fn main() {
             eprintln!("exercise: {why}");
             std::process::exit(1);
         });
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event
-            && let Ok(mut held) = handle.state::<Sidecar>().0.lock()
-            && let Some(held) = held.take()
-        {
-            QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-            let authorization = handle
-                .state::<Credential>()
-                .0
-                .lock()
-                .ok()
-                .and_then(|held| held.clone());
-            quit(held, authorization.as_deref());
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            // What the sidecar says from here on is the quit's, not news.
+            now(app).start += 1;
+            let shell = app.state::<Shell>();
+            let _handover = locked(&shell.handover);
+            if let Some(held) = sidecar_held(app) {
+                quit(held, false);
+            }
         }
     });
 }
 
-/// The drive found, its credential held, the sidecar started when it is one,
-/// and the page's window opened on it.
+/// The sidecar, taken from the shell's state by the one who ends it.
+fn sidecar_held(app: &AppHandle) -> Option<Held> {
+    locked(&app.state::<Sidecar>().inner().0).take()
+}
+
+/// A panel or a question of the shell's, while it is open ([`ASKING`]).
+struct Asking;
+
+impl Asking {
+    /// None when another one is open.
+    fn begin() -> Option<Self> {
+        (!ASKING.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The folder that the person picks in the system's own panel, which opens on
+/// FROM. Never on the main thread, which draws the panel.
+fn pick_folder(app: &AppHandle, from: Option<&str>) -> Option<String> {
+    let _asking = Asking::begin()?;
+    let mut panel = app.dialog().file().set_title("Choose a project folder");
+    if let Some(from) = from {
+        panel = panel.set_directory(from);
+    }
+    let picked = panel.blocking_pick_folder()?.into_path().ok()?;
+    picked.to_str().map(str::to_owned)
+}
+
+/// Whether the session may be ended now. When a turn is running, the person is
+/// asked, since the turn is lost. Never on the main thread, which draws the
+/// question.
+fn may_end(app: &AppHandle) -> bool {
+    let running = locked(&app.state::<Sidecar>().inner().0)
+        .as_ref()
+        .and_then(|held| Some((held.listening.clone()?, held.authorization.clone())));
+    let Some((listening, authorization)) = running else {
+        return true;
+    };
+    if turn_of(&listening, authorization.as_deref()).is_none() {
+        return true;
+    }
+    let Some(_asking) = Asking::begin() else {
+        return false;
+    };
+    app.dialog()
+        .message(
+            "The model is working on a turn. Another session takes this one's place, and the \
+             turn is lost.",
+        )
+        .title("End the running turn?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "End the Turn".to_owned(),
+            "Cancel".to_owned(),
+        ))
+        .blocking_show()
+}
+
+/// The setup page, filled in with what is kept.
+fn to_settings(app: &AppHandle) {
+    let folder = kept(app).map(|kept| kept.folder);
+    show(app, |now| now.open_settings(folder));
+    bring_forward(app);
+}
+
+/// The page's window opened: on the setup page when nothing names a drive, else
+/// on the start of one.
 fn start(app: &mut tauri::App) -> Result<(), String> {
     let handle = app.handle().clone();
     // A SIGTERM, SIGINT or SIGHUP exits as a quit does, so the sidecar is
@@ -194,13 +549,16 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         .notification()
         .on_action(move |_| bring_forward(&clicked))
         .map_err(|why| why.to_string())?;
+    let named = settings(&handle).and_then(|kept| setting(kept.as_ref()));
+    let asks = matches!(named, Ok(None));
     // The window opens at once (the app audit, finding 6), on the shell's own
     // page saying the start; then it shows the drive's page, or why there is
     // none, rather than a stderr no one launched from Finder sees.
+    let first = if asks { "setup" } else { "starting" };
     let window = WebviewWindowBuilder::new(
         app,
         "main",
-        WebviewUrl::App(shell_page("starting", None)?.into()),
+        WebviewUrl::App(shell_page(first, None)?.into()),
     )
     .title("exercise")
     .inner_size(1280.0, 860.0);
@@ -223,58 +581,155 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         .map_err(|why| why.to_string())?;
     // Read here, on the main thread, as AppKit asks.
     let titlebar = titlebar_inset(&window);
-    std::thread::spawn(move || {
-        let shown = drive_page(&handle, titlebar).unwrap_or_else(|why| {
-            eprintln!("exercise: {why}");
-            shell_page("failed", Some(&why)).unwrap_or_default()
-        });
-        show(&handle, &shown);
-    });
+    now(&handle).titlebar = titlebar;
+    if asks {
+        now(&handle).open_settings(None);
+        return Ok(());
+    }
+    // What names a drive or a profile, or cannot be read, the start reads.
+    let setup = match named {
+        Ok(Some(Drive::Own(setup))) => Some(setup),
+        _ => None,
+    };
+    let mine = now(&handle).begin(setup.clone());
+    drive(&handle, mine, setup);
     Ok(())
 }
 
-/// The drive found, its credential held, the sidecar started when it is one:
-/// the drive's page.
-fn drive_page(handle: &AppHandle, titlebar: Option<f64>) -> Result<String, String> {
-    let settings = settings(handle)?;
-    let drive = setting(settings.as_ref())?;
-    // The credential's text, `user:password`, and how the sidecar is given it.
-    let (pair, auth) = match auth(settings.as_ref())? {
-        None => (None, None),
-        Some(Auth::File(path)) => (Some(read_auth_file(&path)?), Some(Auth::File(path))),
-        Some(Auth::Keychain) => {
-            let Drive::Profile(profile) = &drive else {
-                return Err("the keychain's account is a profile, and a `drive` URL names none; use an auth file".to_owned());
-            };
-            (Some(keychain(profile)?), Some(Auth::Keychain))
+/// Start a session from SETUP or, with none, from what the environment and
+/// settings.json name, in place of the one that runs. The window says so at
+/// once.
+fn begin(app: &AppHandle, setup: Option<Setup>) {
+    let mine = now(app).begin(setup.clone());
+    show(app, |now| now.page.clone().filter(|_| now.start == mine));
+    drive(app, mine, setup);
+}
+
+/// The rest of start MINE, on a thread of its own: the session before it may
+/// take a while to end, and the model server a while to answer.
+fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let page = drive_page(&app, mine, setup).unwrap_or_else(|why| failed(&why));
+        show(&app, |now| now.come_to(mine, page));
+    });
+}
+
+/// The page that says WHY there is no session, which stderr is told too.
+fn failed(why: &str) -> String {
+    eprintln!("exercise: {why}");
+    shell_page("failed", Some(why)).unwrap_or_default()
+}
+
+/// The drive of start MINE found, its credential held, and the sidecar started
+/// when it is one: the drive's page.
+fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String, String> {
+    let (drive, auth) = if let Some(setup) = setup {
+        (Drive::Own(setup), None)
+    } else {
+        let settings = settings(app)?;
+        let drive = setting(settings.as_ref())?
+            .ok_or("Nothing is set up yet. Open Settings… to start a session.")?;
+        let auth = match drive {
+            Drive::Own(_) => None,
+            _ => auth(settings.as_ref())?,
+        };
+        (drive, auth)
+    };
+    // The credential's text, `user:password`: made for this start when the
+    // sidecar is the app's own, else read where it is named.
+    let pair = match (&drive, &auth) {
+        (Drive::Own(_), _) => Some(setup::credential()?),
+        (_, None) => None,
+        (_, Some(Auth::File(path))) => Some(read_auth_file(path)?),
+        (Drive::Profile(profile), Some(Auth::Keychain)) => Some(keychain(profile)?),
+        (Drive::Remote(_), Some(Auth::Keychain)) => {
+            return Err("the keychain's account is a profile, and a `drive` URL names none; use an auth file".to_owned());
         }
     };
-    let credential = pair
+    let authorization = pair
         .as_deref()
         .map(|pair| {
             basic(pair)
                 .ok_or_else(|| "the credential is not user:password, as serve reads it".to_owned())
         })
         .transpose()?;
-    if let Ok(mut held) = handle.state::<Credential>().0.lock() {
-        *held = credential;
-    }
-    let drive = match drive {
-        Drive::Remote(url) => url,
-        Drive::Profile(profile) => {
-            let given = match (&auth, &pair) {
-                (Some(Auth::File(path)), _) => Some(Given::File(path)),
-                (Some(Auth::Keychain), Some(pair)) => Some(Given::Stdin(pair)),
-                _ => None,
-            };
-            let (url, held) = sidecar(handle, &profile, given)?;
-            if let Ok(mut slot) = handle.state::<Sidecar>().0.lock() {
-                *slot = Some(held);
-            }
-            url
+    let titlebar = now(app).titlebar;
+    let events = {
+        let shell = app.state::<Shell>();
+        let _handover = locked(&shell.handover);
+        if let Some(held) = sidecar_held(app) {
+            quit(held, true);
         }
+        if now(app).start != mine {
+            return Err("another session has taken this one's place".to_owned());
+        }
+        locked(&app.state::<Credential>().inner().0).clone_from(&authorization);
+        let args = match &drive {
+            Drive::Remote(url) => return page(url, titlebar),
+            Drive::Profile(profile) => profile_args(profile, auth.as_ref()),
+            Drive::Own(setup) => {
+                let folder = own_folder(app, setup)?;
+                let key = Some(config_dir(app)?.join(KEY_FILE)).filter(|key| key.exists());
+                let args = setup.serve_args(key.as_deref(), ORIGIN, &folder);
+                now(app).folder = Some(folder);
+                args
+            }
+        };
+        let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
+        spawn(app, mine, args, stdin.as_deref(), authorization)?
     };
-    page(&drive, titlebar)
+    match sidecar(app, mine, events) {
+        Ok(url) => page(&url, titlebar),
+        Err(why) => {
+            drop_empty_folder(app, mine);
+            Err(why)
+        }
+    }
+}
+
+/// A new folder for the log and the record of the session that SETUP starts.
+///
+/// # Errors
+///
+/// A sentence, when there is none to be made, or no project folder to work in.
+fn own_folder(app: &AppHandle, setup: &Setup) -> Result<PathBuf, String> {
+    now(app).setup = Some(setup.clone());
+    let project = std::path::Path::new(&setup.folder);
+    if !project.is_dir() {
+        return Err(format!(
+            "The project folder {} is not there. Choose another one in Settings…",
+            setup.folder
+        ));
+    }
+    let sessions = app
+        .path()
+        .app_data_dir()
+        .map_err(|why| why.to_string())?
+        .join("sessions");
+    // serve refuses a log where the model's commands can write.
+    if setup::holds(project, &sessions) {
+        return Err(format!(
+            "The project folder {} holds this app's own files, and the model could write to them. \
+             Choose a folder inside it in Settings…",
+            setup.folder
+        ));
+    }
+    let started = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    setup::session_folder(&sessions, &started, &setup.folder)
+        .map_err(|why| format!("No folder could be made in {}: {why}.", sessions.display()))
+}
+
+/// The folder of start MINE, which came to no session, when nothing was written
+/// in it: a refused start leaves none behind.
+fn drop_empty_folder(app: &AppHandle, mine: u64) {
+    let mut now = now(app);
+    if now.start == mine
+        && let Some(folder) = &now.folder
+        && std::fs::remove_dir(folder).is_ok()
+    {
+        now.folder = None;
+    }
 }
 
 /// The right edge of the window's traffic lights, in points from its left
@@ -298,18 +753,25 @@ fn titlebar_inset(_window: &tauri::WebviewWindow) -> Option<f64> {
     None
 }
 
-/// Show the page at RELATIVE, the bundle's, in the main window.
-fn show(handle: &AppHandle, relative: &str) {
-    if let Some(window) = handle.get_webview_window("main")
-        && let Ok(base) = window.url()
-        && let Ok(url) = base.join(relative)
+/// Show the page of the bundle's that WHICH names from the shell's state, in the
+/// main window; none leaves the window as it is. Both are done under the
+/// state's lock, so that of two pages the later one is what the window is on.
+fn show(app: &AppHandle, which: impl FnOnce(&mut Now) -> Option<String>) {
+    // The main thread answers with the window's address, so it is asked first.
+    let aimed = app
+        .get_webview_window("main")
+        .and_then(|window| Some((window.url().ok()?, window)));
+    let mut now = now(app);
+    if let Some(relative) = which(&mut now)
+        && let Some((base, window)) = aimed
+        && let Ok(url) = base.join(&relative)
     {
         let _ = window.navigate(url);
     }
 }
 
-/// The shell's own page (`src/drive/shellPage.ts`): `starting`, or `failed`
-/// with why.
+/// The shell's own page (`src/drive/shellPage.ts`): `setup`, `starting`, or
+/// `failed` with why.
 fn shell_page(kind: &str, why: Option<&str>) -> Result<String, String> {
     let mut url = Url::parse("tauri://localhost/index.html").map_err(|why| why.to_string())?;
     url.query_pairs_mut().append_pair("shell", kind);
@@ -319,13 +781,14 @@ fn shell_page(kind: &str, why: Option<&str>) -> Result<String, String> {
     Ok(format!("index.html?{}", url.query().unwrap_or_default()))
 }
 
+/// The app's config directory, where settings.json and the key's file are.
+fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map_err(|why| why.to_string())
+}
+
 /// settings.json in the app's config directory, when there is one.
 fn settings(app: &AppHandle) -> Result<Option<(PathBuf, serde_json::Value)>, String> {
-    let path = app
-        .path()
-        .app_config_dir()
-        .map_err(|why| why.to_string())?
-        .join("settings.json");
+    let path = config_dir(app)?.join("settings.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -344,23 +807,40 @@ fn named(settings: Option<&(PathBuf, serde_json::Value)>, key: &str) -> Option<S
         .map(str::to_owned)
 }
 
-/// Where the drive is, as the module's doc orders the places it is named.
-fn setting(settings: Option<&(PathBuf, serde_json::Value)>) -> Result<Drive, String> {
+/// Where the drive is, as the module's doc orders the places it is named; none
+/// when no place names one.
+fn setting(settings: Option<&(PathBuf, serde_json::Value)>) -> Result<Option<Drive>, String> {
     if let Ok(url) = std::env::var("EXERCISE_DRIVE") {
-        return remote(url);
+        return remote(url).map(Some);
     }
     if let Ok(profile) = std::env::var("EXERCISE_PROFILE") {
-        return Ok(Drive::Profile(profile));
+        return Ok(Some(Drive::Profile(profile)));
     }
-    let Some((path, _)) = settings else {
-        return Err("no settings.json in the app's config directory; name a `drive` URL or a serve `profile` there, or set EXERCISE_DRIVE or EXERCISE_PROFILE".to_owned());
+    kept_drive(settings)
+}
+
+/// [`setting`], from settings.json alone.
+fn kept_drive(settings: Option<&(PathBuf, serde_json::Value)>) -> Result<Option<Drive>, String> {
+    let Some((path, kept)) = settings else {
+        return Ok(None);
     };
-    match (named(settings, "drive"), named(settings, "profile")) {
-        (Some(url), None) => remote(url),
-        (None, Some(profile)) => Ok(Drive::Profile(profile)),
+    let path = path.display();
+    match (
+        named(settings, "drive"),
+        named(settings, "profile"),
+        kept.get("serve"),
+    ) {
+        (None, None, None) => Ok(None),
+        (Some(url), None, None) => remote(url).map(Some),
+        (None, Some(profile), None) => Ok(Some(Drive::Profile(profile))),
+        (None, None, Some(serve)) => match Setup::read(serve) {
+            Some(setup) => Ok(Some(Drive::Own(setup))),
+            None => Err(format!(
+                "{path}: `serve` lacks its `worktree`, `endpoint` or `model`"
+            )),
+        },
         _ => Err(format!(
-            "{}: name exactly one of `drive` or `profile`",
-            path.display()
+            "{path}: name exactly one of `drive`, `profile` or `serve`"
         )),
     }
 }
@@ -452,42 +932,91 @@ fn remote(url: String) -> Result<Drive, String> {
     }
 }
 
-/// How the sidecar is given the credential.
-#[derive(Clone, Copy)]
-enum Given<'a> {
-    /// `--auth-file`, by its path.
-    File(&'a str),
-    /// `--auth-stdin`, the text written as stdin's first line.
-    Stdin(&'a str),
-}
-
-/// `serve --profile <profile>` as the sidecar, admitting the webview's
-/// origin, with the shell's credential when it has one; its URL, from the
-/// first line it prints, and the process.
-fn sidecar(app: &AppHandle, profile: &str, given: Option<Given>) -> Result<(String, Held), String> {
+/// serve's arguments for PROFILE: the webview's origin admitted, and the shell's
+/// credential when AUTH names one, by its file or on stdin.
+fn profile_args(profile: &str, auth: Option<&Auth>) -> Vec<String> {
     let mut args = vec!["serve", "--profile", profile, "--allow-origin", ORIGIN];
-    match given {
-        Some(Given::File(file)) => args.extend(["--auth-file", file]),
-        Some(Given::Stdin(_)) => args.push("--auth-stdin"),
+    match auth {
+        Some(Auth::File(file)) => args.extend(["--auth-file", file]),
+        Some(Auth::Keychain) => args.push("--auth-stdin"),
         None => {}
     }
-    let (mut events, mut child) = app
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// `diet-drive` with ARGS as the sidecar of start MINE, STDIN its first line
+/// there; what it will say. It is held from here on, so that a quit or another
+/// start ends it whatever it is at. The caller holds the handover.
+fn spawn(
+    app: &AppHandle,
+    mine: u64,
+    args: Vec<String>,
+    stdin: Option<&str>,
+    authorization: Option<String>,
+) -> Result<Receiver<CommandEvent>, String> {
+    let (events, mut child) = app
         .shell()
         .sidecar("diet-drive")
         .map_err(|why| why.to_string())?
         .args(args)
         .spawn()
-        .map_err(|why| why.to_string())?;
-    if let Some(Given::Stdin(pair)) = given {
+        .map_err(|why| format!("diet-drive could not be started: {why}"))?;
+    if let Some(pair) = stdin {
         // One line, as `--auth-stdin` reads it; every command serve runs is
-        // given a null stdin, so none reads what is left on the pipe.
-        child
-            .write(format!("{pair}\n").as_bytes())
-            .map_err(|why| format!("serve's stdin cannot be written: {why}"))?;
+        // given a null stdin, so none reads what is left on the pipe. A sidecar
+        // that is gone already says why below, in what it printed.
+        let _ = child.write(format!("{pair}\n").as_bytes());
     }
+    *locked(&app.state::<Sidecar>().inner().0) = Some(Held {
+        child,
+        start: mine,
+        listening: None,
+        authorization,
+        exited: Arc::default(),
+    });
+    Ok(events)
+}
+
+/// The URL of start MINE's sidecar, from the first line that its EVENTS bring.
+/// A sidecar that gives none is let go.
+fn sidecar(
+    app: &AppHandle,
+    mine: u64,
+    mut events: Receiver<CommandEvent>,
+) -> Result<String, String> {
+    let said = listening(&mut events);
+    let state = app.state::<Sidecar>();
+    let mut held = locked(&state.inner().0);
+    let ours = held.as_mut().filter(|held| held.start == mine);
+    let listening = match (said, ours) {
+        (Ok(listening), Some(ours)) => {
+            ours.listening = Some(listening.clone());
+            let exited = Arc::clone(&ours.exited);
+            tauri::async_runtime::spawn(hear(app.clone(), mine, events, exited));
+            listening
+        }
+        (Ok(_), None) => return Err("another session has taken this one's place".to_owned()),
+        (Err(why), ours) => {
+            if ours.is_some()
+                && let Some(held) = held.take()
+            {
+                let _ = held.child.kill();
+            }
+            return Err(why);
+        }
+    };
+    Ok(format!("http://{listening}/"))
+}
+
+/// Where the sidecar listens, from its first line.
+fn listening(events: &mut Receiver<CommandEvent>) -> Result<String, String> {
     while let Some(event) = events.blocking_recv() {
         match event {
             CommandEvent::Stdout(line) => {
+                // A start that serve refuses is its own sentence.
+                if let Some(why) = setup::refusal(&line) {
+                    return Err(why);
+                }
                 let first: serde_json::Value = serde_json::from_slice(&line)
                     .map_err(|why| format!("serve's first line is no JSON: {why}"))?;
                 let Some(listening) = first.get("listening").and_then(serde_json::Value::as_str)
@@ -496,117 +1025,122 @@ fn sidecar(app: &AppHandle, profile: &str, given: Option<Given>) -> Result<(Stri
                 };
                 // The page reaches serve only where its CSP admits (finding 23).
                 if !csp_admits(listening) {
-                    let _ = child.kill();
                     return Err(format!(
                         "serve listens on {listening}, which the page's CSP does not admit: \
                          give the profile --listen 127.0.0.1"
                     ));
                 }
-                let url = format!("http://{listening}/");
-                let exited = Arc::new((Mutex::new(false), Condvar::new()));
-                let told = Arc::clone(&exited);
-                let shown = app.clone();
-                // What serve says after its first line goes to the shell's
-                // own stderr, so the channel never fills; its exit is told to
-                // a quit waiting on it.
-                tauri::async_runtime::spawn(async move {
-                    while let Some(event) = events.recv().await {
-                        match event {
-                            CommandEvent::Stderr(line) | CommandEvent::Stdout(line) => {
-                                eprintln!("serve: {}", String::from_utf8_lossy(&line).trim_end());
-                            }
-                            CommandEvent::Terminated(ended) => {
-                                eprintln!("serve: exited ({:?})", ended.code);
-                                // Outside a quit, the window says the drive is gone and why.
-                                if !QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
-                                    let code = ended.code.map_or_else(
-                                        || "a signal".to_owned(),
-                                        |code| format!("code {code}"),
-                                    );
-                                    if let Ok(page) = shell_page(
-                                        "failed",
-                                        Some(&format!("serve exited ({code})")),
-                                    ) {
-                                        show(&shown, &page);
-                                    }
-                                }
-                                let (gone, changed) = &*told;
-                                if let Ok(mut gone) = gone.lock() {
-                                    *gone = true;
-                                }
-                                changed.notify_all();
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-                let listening = listening.to_owned();
-                return Ok((
-                    url,
-                    Held {
-                        child,
-                        listening,
-                        exited,
-                    },
-                ));
+                return Ok(listening.to_owned());
             }
             CommandEvent::Stderr(line) => {
                 eprintln!("serve: {}", String::from_utf8_lossy(&line).trim_end());
             }
-            CommandEvent::Terminated(ended) => {
-                return Err(format!("serve exited before it listened: {:?}", ended.code));
-            }
+            CommandEvent::Terminated(ended) => return Err(stopped(ended.code)),
             _ => {}
         }
     }
     Err("serve's output closed before it listened".to_owned())
 }
 
-/// The app is quitting (the app audit, finding 5): end the session as the
-/// page would -- `end`, and with a turn in flight, a cancel of it first --
-/// then wait for serve to write its record and exit, and kill it only if it
-/// has not within [`QUIT_WAIT`]. No signal handler: #230's ruling.
-fn quit(held: Held, authorization: Option<&str>) {
-    let deadline = Instant::now() + QUIT_WAIT;
-    while Instant::now() < deadline {
-        match exchange(
-            &held.listening,
-            &command_request(&held.listening, authorization, r#"{"kind":"end"}"#),
-        )
-        .as_deref()
-        .and_then(status_of)
-        {
-            Some(409) => {
-                let state = exchange(
-                    &held.listening,
-                    &get_request(&held.listening, authorization, "/state"),
-                );
-                if let Some(turn) = state
-                    .as_deref()
-                    .and_then(|reply| reply.split_once("\r\n\r\n"))
-                    .and_then(|(_, body)| running_turn(body))
-                {
-                    let cancel = format!(r#"{{"kind":"cancel","turn":{turn}}}"#);
-                    let _ = exchange(
-                        &held.listening,
-                        &command_request(&held.listening, authorization, &cancel),
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(200));
+/// What the sidecar of start MINE says after its first line goes to the shell's
+/// own stderr, so the channel never fills. Its exit is told to a quit waiting on
+/// it, and the window says that the drive is gone and why; a session that ended
+/// as it should (0) is still on the page, which says so itself.
+async fn hear(
+    app: AppHandle,
+    mine: u64,
+    mut events: Receiver<CommandEvent>,
+    exited: Arc<(Mutex<bool>, Condvar)>,
+) {
+    let mut why = None;
+    while let Some(event) = events.recv().await {
+        match event {
+            CommandEvent::Stdout(line) => {
+                eprintln!("serve: {}", String::from_utf8_lossy(&line).trim_end());
+                why = setup::refusal(&line).or(why);
             }
-            _ => break,
+            CommandEvent::Stderr(line) => {
+                eprintln!("serve: {}", String::from_utf8_lossy(&line).trim_end());
+            }
+            CommandEvent::Terminated(ended) => {
+                eprintln!("serve: exited ({:?})", ended.code);
+                *locked(&exited.0) = true;
+                exited.1.notify_all();
+                // Not of a session that is over: the app may be quitting, and
+                // its main thread waiting for this one.
+                if ended.code != Some(0) && now(&app).start == mine {
+                    let page = failed(&why.take().unwrap_or_else(|| stopped(ended.code)));
+                    show(&app, |now| now.come_to(mine, page));
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// Why there is no session, when `diet-drive` is gone and gave no sentence.
+fn stopped(code: Option<i32>) -> String {
+    let how = code.map_or_else(
+        || "on a signal".to_owned(),
+        |code| format!("with exit code {code}"),
+    );
+    format!("The session's program, diet-drive, stopped {how}.")
+}
+
+/// End a session (the app audit, finding 5), then wait for serve to write its
+/// record and exit, and kill it only if it has not within [`QUIT_WAIT`]. When
+/// LEAVE, one that has ended its session is left to do that by itself, since a
+/// long session's record takes minutes and the next session need not wait for
+/// it. One that does not listen yet has no session, and is killed. No signal
+/// handler: #230's ruling.
+fn quit(held: Held, leave: bool) {
+    let deadline = Instant::now() + QUIT_WAIT;
+    let ended = held
+        .listening
+        .as_deref()
+        .map(|at| end(at, held.authorization.as_deref(), deadline));
+    if leave && ended == Some(true) {
+        return;
     }
     let (gone, changed) = &*held.exited;
     let left = deadline.saturating_duration_since(Instant::now());
-    let exited = gone
-        .lock()
-        .ok()
-        .and_then(|guard| changed.wait_timeout_while(guard, left, |gone| !*gone).ok())
-        .is_some_and(|(gone, _)| *gone);
+    let exited = ended.is_some()
+        && gone
+            .lock()
+            .ok()
+            .and_then(|guard| changed.wait_timeout_while(guard, left, |gone| !*gone).ok())
+            .is_some_and(|(gone, _)| *gone);
     if !exited {
         let _ = held.child.kill();
     }
+}
+
+/// End the session at LISTENING as the page would -- `end`, and with a turn in
+/// flight, a cancel of it first. Whether serve took it by DEADLINE.
+fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool {
+    let command = |body: &str| {
+        exchange(listening, &command_request(listening, authorization, body))
+            .as_deref()
+            .and_then(status_of)
+    };
+    while Instant::now() < deadline {
+        match command(r#"{"kind":"end"}"#) {
+            Some(409) => {
+                if let Some(turn) = turn_of(listening, authorization) {
+                    let _ = command(&format!(r#"{{"kind":"cancel","turn":{turn}}}"#));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            answered => return answered.is_some_and(|status| (200..300).contains(&status)),
+        }
+    }
+    false
+}
+
+/// The turn that the session at LISTENING is on, when one runs.
+fn turn_of(listening: &str, authorization: Option<&str>) -> Option<u64> {
+    let state = exchange(listening, &get_request(listening, authorization, "/state"))?;
+    running_turn(state.split_once("\r\n\r\n")?.1)
 }
 
 /// A `POST /commands` of `body`, with the credential when there is one, as
@@ -698,13 +1232,187 @@ fn page(drive: &str, titlebar: Option<f64>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::time::{Duration, Instant};
+
     use super::{
-        Auth, Drive, basic, chosen_auth, command_request, csp_admits, openable, page, remote,
-        running_turn, shell_page, status_of,
+        Auth, Drive, Now, Setup, basic, chosen_auth, command_request, csp_admits, end, kept_drive,
+        openable, page, profile_args, remote, running_turn, shell_page, status_of, stopped,
+        turn_of,
     };
 
-    /// The app audit, finding 6: the window opens at once on the page's
-    /// "starting serve…", and a failure is said there, its reason in the URL.
+    fn setup() -> Setup {
+        Setup {
+            folder: "/projects/my-app".to_owned(),
+            endpoint: "http://localhost:8000/v1".to_owned(),
+            model: "my-model".to_owned(),
+            context_window: None,
+        }
+    }
+
+    /// settings.json holding TEXT, as [`super::settings`] reads it.
+    fn settings(text: &str) -> (std::path::PathBuf, serde_json::Value) {
+        let value = serde_json::from_str(text).expect("settings.json reads");
+        ("settings.json".into(), value)
+    }
+
+    #[test]
+    fn settings_name_a_drive_a_profile_or_what_the_setup_page_kept() {
+        let drive = |text: &str| kept_drive(Some(&settings(text)));
+        assert!(matches!(
+            drive(r#"{"drive": "http://127.0.0.1:7801/"}"#),
+            Ok(Some(Drive::Remote(url))) if url == "http://127.0.0.1:7801/"
+        ));
+        assert!(matches!(
+            drive(r#"{"profile": "floor", "auth": "keychain"}"#),
+            Ok(Some(Drive::Profile(profile))) if profile == "floor"
+        ));
+        assert!(matches!(
+            drive(&setup().settings()),
+            Ok(Some(Drive::Own(kept))) if kept == setup()
+        ));
+        // Nothing named opens the setup page.
+        assert!(matches!(kept_drive(None), Ok(None)));
+        assert!(matches!(drive("{}"), Ok(None)));
+        for refused in [
+            r#"{"drive": "http://127.0.0.1:7801/", "profile": "floor"}"#,
+            r#"{"profile": "floor", "serve": {}}"#,
+            r#"{"serve": {"model": "my-model"}}"#,
+        ] {
+            assert!(drive(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// A profile's sidecar is started as it was before the setup page.
+    #[test]
+    fn a_profile_is_started_by_its_name_with_the_credential_named_for_it() {
+        let start = [
+            "serve",
+            "--profile",
+            "floor",
+            "--allow-origin",
+            "tauri://localhost",
+        ];
+        assert_eq!(profile_args("floor", None), start);
+        assert_eq!(
+            profile_args("floor", Some(&Auth::File("auth".to_owned())))[5..],
+            ["--auth-file", "auth"]
+        );
+        assert_eq!(
+            profile_args("floor", Some(&Auth::Keychain))[5..],
+            ["--auth-stdin"]
+        );
+    }
+
+    /// Two starts in a row: what the first one comes to is not shown, whichever
+    /// comes last.
+    #[test]
+    fn a_later_start_takes_the_window_from_the_one_before_it() {
+        let mut now = Now::default();
+        let first = now.begin(Some(setup()));
+        let second = now.begin(Some(setup()));
+        assert_eq!(
+            now.come_to(second, "second".to_owned()).as_deref(),
+            Some("second")
+        );
+        assert_eq!(now.come_to(first, "first".to_owned()), None);
+        assert_eq!(now.page.as_deref(), Some("second"));
+    }
+
+    /// The setup page is left by its own buttons alone: a start that ends
+    /// meanwhile waits behind it, and asking for it again does not empty it.
+    #[test]
+    fn nothing_takes_the_setup_page_away_while_it_is_filled_in() {
+        let mut now = Now::default();
+        let start = now.begin(Some(setup()));
+        let page = now.open_settings(Some("/projects/my-app".to_owned()));
+        assert_eq!(page.as_deref(), Some("index.html?shell=setup"));
+        assert_eq!(now.come_to(start, "the session".to_owned()), None);
+        now.picked = Some("/projects/another".to_owned());
+        assert_eq!(now.open_settings(None), None);
+        assert_eq!(now.picked.as_deref(), Some("/projects/another"));
+        assert_eq!(now.close_settings().as_deref(), Some("the session"));
+        assert_eq!(
+            now.come_to(start, "its end".to_owned()).as_deref(),
+            Some("its end")
+        );
+        // Before the first start there is nothing to go back to.
+        let mut first = Now::default();
+        assert!(first.open_settings(None).is_some());
+        assert_eq!(first.close_settings(), None);
+        assert_eq!(first.open_settings(None), None);
+    }
+
+    /// A `serve` on loopback that gives ANSWERS, one to a request, then is gone:
+    /// its address, and what it was asked.
+    fn serve(answers: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let at = std::net::TcpListener::local_addr(&listener);
+        let at = at.expect("an address").to_string();
+        let asked = std::thread::spawn(move || {
+            answers
+                .iter()
+                .map(|answer| {
+                    let (mut stream, _) = listener.accept().expect("a request");
+                    let mut asked = [0_u8; 1024];
+                    let read = stream.read(&mut asked).expect("read");
+                    stream.write_all(answer.as_bytes()).expect("answered");
+                    let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
+                    let line = asked.lines().next().unwrap_or_default().to_owned();
+                    let body = asked.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+                    format!("{line} {body}")
+                })
+                .collect()
+        });
+        (at, asked)
+    }
+
+    const TAKEN: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+    const RUNNING: &str = "HTTP/1.1 200 OK\r\n\r\n{\"turn\":{\"number\":3,\"state\":\"running\"}}";
+
+    /// Another session takes this one's place: its turn is cancelled, since serve
+    /// refuses to end with one in flight, and it is over once `end` is taken.
+    #[test]
+    fn a_session_is_ended_with_its_running_turn() {
+        let (at, asked) = serve(&[
+            "HTTP/1.1 409 Conflict\r\n\r\n{\"refused\":\"in-flight\"}",
+            RUNNING,
+            TAKEN,
+            TAKEN,
+        ]);
+        assert!(end(&at, None, Instant::now() + Duration::from_secs(5)));
+        assert_eq!(
+            asked.join().expect("asked"),
+            [
+                r#"POST /commands HTTP/1.1 {"kind":"end"}"#,
+                "GET /state HTTP/1.1 ",
+                r#"POST /commands HTTP/1.1 {"kind":"cancel","turn":3}"#,
+                r#"POST /commands HTTP/1.1 {"kind":"end"}"#,
+            ]
+        );
+        // One that is gone, or refuses, did not say that it ended.
+        assert!(!end(&at, None, Instant::now() + Duration::from_secs(5)));
+        let (at, _) = serve(&["HTTP/1.1 401 Unauthorized\r\n\r\n"]);
+        assert!(!end(&at, None, Instant::now() + Duration::from_secs(5)));
+    }
+
+    /// The person is asked before a session ends only while a turn runs.
+    #[test]
+    fn a_turn_that_runs_is_known_from_the_session_itself() {
+        let (at, _) = serve(&[RUNNING]);
+        assert_eq!(turn_of(&at, None), Some(3));
+        let (at, _) = serve(&["HTTP/1.1 200 OK\r\n\r\n{\"session\":\"idle\"}"]);
+        assert_eq!(turn_of(&at, None), None);
+    }
+
+    #[test]
+    fn a_program_that_stopped_is_named_with_how_it_did() {
+        assert!(stopped(Some(101)).contains("exit code 101"));
+        assert!(stopped(None).contains("on a signal"));
+    }
+
+    /// The app audit, finding 6: the window opens at once on the
+    /// start's own page, and a failure is said there, its reason in the URL.
     #[test]
     fn the_shells_own_page_says_starting_and_why_a_start_failed() {
         assert_eq!(
@@ -856,10 +1564,10 @@ mod tests {
         }
     }
 
-    /// The page's window is granted what it was, and the overlay title bar's
-    /// drag region alone besides: `core:window:allow-start-dragging`.
+    /// The page's window is granted the shell's own commands and the overlay
+    /// title bar's drag region, and no command of a plugin's.
     #[test]
-    fn the_main_window_is_granted_dragging_and_nothing_else_new() {
+    fn the_main_window_is_granted_the_shells_commands_and_dragging_alone() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json"))
                 .expect("the capability reads");
@@ -870,6 +1578,13 @@ mod tests {
                 "core:default",
                 "allow-drive-authorization",
                 "allow-notify",
+                "allow-kept-setup",
+                "allow-choose-folder",
+                "allow-list-models",
+                "allow-start-session",
+                "allow-open-settings",
+                "allow-close-settings",
+                "allow-try-again",
                 "core:window:allow-start-dragging"
             ])
         );

@@ -1,7 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The page's own window: the core defaults, the drive's credential (drive_authorization) and its notifications (notify), granted to it alone, and the start of a window drag, for the overlay title bar's drag region (the header); none of the notification plugin's own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
+  "description": "The page's own window: the core defaults, the drive's credential (drive_authorization) and its notifications (notify), the shell's own pages (kept_setup to try_again: read what is kept without the key, open the system's folder panel, list a server's models, start a session, open and close the setup page, start again), granted to it alone, and the start of a window drag, for the overlay title bar's drag region (the header); none of the notification or dialog plugins' own commands, and nothing of the shell's sidecar, which the Rust side alone starts.",
   "windows": ["main"],
-  "permissions": ["core:default", "allow-drive-authorization", "allow-notify", "core:window:allow-start-dragging"]
+  "permissions": [
+    "core:default",
+    "allow-drive-authorization",
+    "allow-notify",
+    "allow-kept-setup",
+    "allow-choose-folder",
+    "allow-list-models",
+    "allow-start-session",
+    "allow-open-settings",
+    "allow-close-settings",
+    "allow-try-again",
+    "core:window:allow-start-dragging"
+  ]
 }
