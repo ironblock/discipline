@@ -1,0 +1,55 @@
+/* The list at the ask box (Choices.tsx), or the line that says why it is empty: above the box or below it, as wide as it. */
+.ex-choices {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  padding: 0.35rem;
+  max-height: min(18rem, var(--room, 100%));
+  overflow: auto;
+  border: 1px solid var(--glass-rim, var(--rule));
+  border-radius: var(--radius);
+  /* Opaque, as settings is: the panel it hangs from already blurs what is behind it. */
+  background-color: var(--page);
+  background-image: var(--glass-overlay);
+  box-shadow: var(--relief-panel);
+  color: var(--ink);
+}
+
+.ex-choices[data-below] {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.ex-choices > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ex-choices > p {
+  margin: 0;
+  padding: 0.2rem 0.5rem;
+}
+
+.ex-choices__choice {
+  padding: 0.2rem 0.5rem;
+  border-radius: calc(var(--radius) / 2 + 1px);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ex-choices__choice:hover {
+  background: var(--chip);
+}
+
+.ex-choices__choice[aria-selected='true'] {
+  background: color-mix(in oklab, var(--ink-user) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink-user) 45%, transparent);
+}
+
+.ex-choices > .ex-choices__beside,
+.ex-choices__choice:not([aria-selected='true']) > .ex-choices__folder {
+  color: var(--ink-muted);
+}

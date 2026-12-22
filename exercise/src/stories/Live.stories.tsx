@@ -44,6 +44,7 @@ import { respelled } from '../drive/spelling.ts';
 import { tokens } from '../ui/format.ts';
 import { outcomeOf } from '../ui/sets.ts';
 import { png } from '../drive/png.ts';
+import { contrast } from './contrast.ts';
 import type { EventSourceLike, Web } from '../drive/http.ts';
 import rehearsal from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
@@ -1385,6 +1386,143 @@ export const ServedChangeOfModel: Story = {
     await expect(canvasElement.querySelectorAll('.ex-model-change')).toHaveLength(2);
     // The question before the rebuild went to the model that had read the conversation, and says so.
     await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
+  },
+};
+
+/** Some files of a project and the folders that hold them, as `serve` answers them. */
+const PROJECT = ['docs/', 'src/', 'README.md', 'src/main.rs', 'docs/guide.md', 'src/drive/', 'docs/a plan.md', 'src/drive/mod.rs', 'src/drive/serve.rs', 'src/drive/session.rs', 'tests/drive_serves_a_page.rs'];
+
+/** `posting`, in a session whose project holds PROJECT: `/paths` answers those that hold the letters typed, and MORE. */
+function inProject(log: string, more: { readonly missing?: 'cut' } = {}): Web {
+  const web = posting(log);
+  return {
+    ...web,
+    fetch: async (url, init) => {
+      const typed = /(?:^|\/)paths\?like=(.*)$/.exec(url)?.[1];
+      return typed === undefined ? web.fetch(url, init) : Response.json({ paths: PROJECT.filter((path) => path.includes(decodeURIComponent(typed))), ...more });
+    },
+  };
+}
+
+/** What the list at the box offers now. */
+const offered = (root: HTMLElement) => [...root.querySelectorAll('[role="option"]')].map((option) => option.textContent);
+/** Type WORDS into the box of a session that has drawn. */
+const typeInBox = async (root: HTMLElement, words: string) => {
+  await waitFor(async () => expect(says(root)).toMatch(/^(your turn|working · )/), { timeout: 5_000 });
+  const box = within(root).getByRole('textbox', { name: 'your ask' });
+  await userEvent.click(box);
+  await userEvent.keyboard(words);
+  return box;
+};
+
+/** The list at the box, and whether all of it is on the page and none of it on the box. */
+const listInView = (root: HTMLElement) => {
+  const list = root.querySelector('.ex-choices')!.getBoundingClientRect();
+  const box = root.querySelector('.ex-composer')!.getBoundingClientRect();
+  return { above: list.bottom <= box.top, below: list.top >= box.bottom, whole: list.top >= 0 && list.bottom <= window.innerHeight };
+};
+
+/** `?drive`: `@` opens the project's files, the first of them marked for Enter. A session begins with the box at the top of
+ * the page, so the list opens below it. */
+export const ServedFileList: Story = {
+  name: '?drive: @ lists the files of the project',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: false, below: true, whole: true });
+    const list = within(canvasElement).getByRole('listbox', { name: 'files of the project' });
+    await expect(list.querySelector('[aria-selected="true"]')?.textContent).toBe('docs/');
+    for (const text of list.querySelectorAll('[role="option"], .ex-choices__folder')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(says(canvasElement)).toBe('enter takes the path · esc closes the list');
+  },
+};
+
+/** `?drive`: in a session that fills the page the box is at its bottom, and the list opens above it. */
+export const ServedFileListAboveTheBox: Story = {
+  name: '?drive: the list of files opens above a box at the bottom of the page',
+  args: { drive: true, web: inProject(rehearsalTo()) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: true, below: false, whole: true });
+  },
+};
+
+/** `?drive`: what is typed after the `@` narrows the list. */
+export const ServedFileListNarrowed: Story = {
+  name: '?drive: the letters after @ narrow the list',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/drive/serve.rs', 'tests/drive_serves_a_page.rs']));
+  },
+};
+
+/** `?drive`: a project that was too large to read whole. */
+export const ServedFileListCut: Story = {
+  name: '?drive: the list says when files are missing from it',
+  args: { drive: true, web: inProject(steeredTo(0), { missing: 'cut' }) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(2));
+    const beside = canvasElement.querySelector('.ex-choices__beside')!;
+    await expect(beside.textContent).toBe('the project was too large to read whole, so files are missing here');
+    await expect(contrast(beside)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a word that no file is like. */
+export const ServedFileListNoMatch: Story = {
+  name: '?drive: the list says when no file is like the word',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Ask @nobody');
+    await waitFor(async () => expect(within(canvasElement).getByText('no file or folder is like that')).toBeInTheDocument());
+    await expect(offered(canvasElement)).toEqual([]);
+  },
+};
+
+/** `?drive`: by the keyboard alone, a file's path goes into the message, without the `@`, and the message is sent. */
+export const ServedFileTaken: Story = {
+  name: '?drive: a file taken by the keyboard stands in the message as its path',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Read @drive');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(5));
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Read src/drive/serve.rs '));
+    await expect(offered(canvasElement)).toEqual([]);
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Read src/drive/serve.rs' })]));
+  },
+};
+
+/** `?drive`: while a turn runs the list opens too, and the Esc that closes it does not begin a cancel of the turn. */
+export const ServedFileListClosedInATurn: Story = {
+  name: '?drive: Esc closes the list during a turn, and cancels nothing',
+  args: { drive: true, web: inProject(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Then read @main');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/main.rs']));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual([]));
+    await expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels');
+    await expect(box).toHaveValue('Then read @main');
+  },
+};
+
+/** A recording has no project to list. */
+export const ReplayListsNoFiles: Story = {
+  name: 'a replay: @ lists nothing',
+  args: { recording: 'first-drive', speed: 100_000 },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Read @main');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await expect(box).toHaveValue('Read @main');
   },
 };
 

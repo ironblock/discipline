@@ -526,6 +526,47 @@ describe('HttpTransport: a tool call’s file, by digest (#372)', () => {
   });
 });
 
+describe('HttpTransport: the project’s files like what was typed', () => {
+  const answered = (reply: () => Response) => {
+    const asked: string[] = [];
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    return { transport, asked };
+  };
+
+  it('asks serve for them as typed, and answers them in its order', async () => {
+    const { transport, asked } = answered(() => Response.json({ paths: ['src/a b.md', 'src/'] }));
+    expect(await transport.paths('src/a b')).toEqual({ paths: ['src/a b.md', 'src/'] });
+    expect(asked).toEqual(['paths?like=src%2Fa%20b']);
+  });
+
+  it('seeks an accent as one letter and as two, whichever way it was typed', async () => {
+    for (const typed of ['caf\u00e9', 'cafe\u0301']) {
+      const { transport, asked } = answered(() => Response.json({ paths: [] }));
+      await transport.paths(typed);
+      expect(asked).toEqual(['paths?like=caf%C3%A9&like=cafe%CC%81']);
+    }
+  });
+
+  it('answers why files may be missing, and gives up when nobody waits', async () => {
+    expect(await answered(() => Response.json({ paths: [], missing: 'reading' })).transport.paths('')).toEqual({ paths: [], missing: 'reading' });
+    expect(await answered(() => Response.json({ paths: ['a.rs'], missing: 'cut' })).transport.paths('')).toEqual({ paths: ['a.rs'], missing: 'cut' });
+    const stop = new AbortController();
+    const fetch = async (_: string, init?: RequestInit) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('gone', 'AbortError'))));
+    const waiting = new HttpTransport('', { EventSource: FakeSource, fetch }).paths('', stop.signal);
+    stop.abort();
+    expect(await waiting).toBeUndefined();
+  });
+
+  it('answers why they could not be listed, and nothing where there is no project or no drive', async () => {
+    expect(await answered(() => Response.json({ reason: 'the folder is gone' }, { status: 500 })).transport.paths('')).toEqual({ why: 'the folder is gone' });
+    expect(await answered(() => new Response('{}', { status: 404 })).transport.paths('')).toBeUndefined();
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await answered(down).transport.paths('')).toBeUndefined();
+  });
+});
+
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
   const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
   const watched = (transport: HttpTransport) => {
