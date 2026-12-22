@@ -61,8 +61,10 @@
 //! On macOS the window's title bar is an overlay: the page draws to the top
 //! edge, the traffic lights over its header's left end. The shell measures
 //! their right edge and tells the page (`?titlebar=<points>`), whose header
-//! clears it and is the window's drag region (`src/ui/titlebar.ts`), granted
-//! `core:window:allow-start-dragging` and nothing else new.
+//! clears it and is the window's drag region (`src/ui/titlebar.ts`). For that
+//! region a page is granted two of Tauri's own commands, the start of a drag and
+//! the zoom on a double click, and it has no other of them
+//! (`capabilities/default.json`).
 //!
 //! The sidecar admits the webview's origin (`--allow-origin`), which `serve`
 //! answers across origins (#719's CORS), and it is killed when the app exits,
@@ -2514,8 +2516,10 @@ mod tests {
         }
     }
 
-    /// The page's window is granted the shell's own commands and the overlay
-    /// title bar's drag region, and no command of a plugin's.
+    /// The page's window is granted the shell's own commands, and the two of
+    /// Tauri's that the overlay title bar's drag region uses. Each is named: a set
+    /// such as `core:default` would give a script in a page Tauri's menu, its paths
+    /// and its events too. None is a plugin's.
     #[test]
     fn the_main_window_is_granted_the_shells_commands_and_dragging_alone() {
         let capability: serde_json::Value =
@@ -2530,7 +2534,6 @@ mod tests {
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
-                "core:default",
                 "allow-drive-authorization",
                 "allow-notify",
                 "allow-kept-setup",
@@ -2547,7 +2550,8 @@ mod tests {
                 "allow-old-log",
                 "allow-old-file",
                 "allow-read-earlier",
-                "core:window:allow-start-dragging"
+                "core:window:allow-start-dragging",
+                "core:window:allow-internal-toggle-maximize"
             ])
         );
     }
