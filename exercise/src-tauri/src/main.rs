@@ -389,7 +389,7 @@ fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// [`Shell::now`].
-fn now(app: &AppHandle) -> MutexGuard<'_, Now> {
+fn now<R: Runtime>(app: &AppHandle<R>) -> MutexGuard<'_, Now> {
     locked(&app.state::<Shell>().inner().now)
 }
 
@@ -660,15 +660,9 @@ fn waits_for_approval(app: &AppHandle) -> bool {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn read_session(app: AppHandle, id: String) -> Result<(), String> {
-    let mut opened = Ok(());
-    show(&app, |now| match now.open_old(&id) {
-        Ok(page) => Some(page),
-        Err(why) => {
-            opened = Err(why);
-            None
-        }
-    });
-    opened
+    now(&app).listed(&id)?;
+    show(&app, move |now| now.open_old(&id).ok());
+    Ok(())
 }
 
 /// The folder of the kept session that the list names ID, opened in the Finder.
@@ -1019,7 +1013,7 @@ fn running(app: &AppHandle) -> Option<(String, Option<String>)> {
 /// The setup page, filled in with what is kept.
 fn to_settings(app: &AppHandle) {
     let folder = kept(app).map(|kept| kept.folder);
-    show(app, |now| now.open_settings(folder));
+    show(app, move |now| now.open_settings(folder));
     bring_forward(app);
 }
 
@@ -1077,7 +1071,6 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         _ => None,
     };
     let mine = now(&handle).begin(setup.clone());
-    refresh_menu(&handle);
     drive(&handle, mine, setup);
     Ok(())
 }
@@ -1086,13 +1079,12 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// settings.json name, in place of the one that runs. The window says so at
 /// once.
 fn begin(app: &AppHandle, setup: Option<Setup>) {
-    let mut mine = 0;
-    show(app, |now| {
-        mine = now.begin(setup.clone());
+    let shell = app.clone();
+    show(app, move |now| {
+        let mine = now.begin(setup.clone());
+        drive(&shell, mine, setup);
         now.page.clone()
     });
-    refresh_menu(app);
-    drive(app, mine, setup);
 }
 
 /// The rest of start MINE, on a thread of its own: the session before it may
@@ -1100,13 +1092,14 @@ fn begin(app: &AppHandle, setup: Option<Setup>) {
 fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        refresh_menu(&app);
         let came_to = drive_page(&app, mine, setup);
         if let Err(why) = &came_to {
             eprintln!("exercise: {why}");
             drop_empty_folder(&app, mine);
         }
         refresh_menu(&app);
-        show(&app, |now| match came_to {
+        show(&app, move |now| match came_to {
             Ok(page) => now.come_to(mine, page),
             Err(why) => now.fail(mine, &why, false),
         });
@@ -1240,22 +1233,31 @@ fn titlebar_inset(_window: &tauri::WebviewWindow) -> Option<f64> {
 }
 
 /// Show the page of the bundle's that WHICH names from the shell's state, in the
-/// main window; none leaves the window as it is. All of it is done under the
-/// state's lock, so that of two pages the later one is what the window is on, and
-/// so that the page before never has a moment with what the new one may ask for.
-fn show(app: &AppHandle, which: impl FnOnce(&mut Now) -> Option<String>) {
-    // The main thread answers with the window's address, so it is asked first.
-    let aimed = app
-        .get_webview_window("main")
-        .and_then(|window| Some((window.url().ok()?, window)));
-    let mut now = now(app);
-    let Some(page) = which(&mut now) else { return };
-    let address = now.address(&page);
-    if let Some((base, window)) = aimed
-        && let Ok(url) = base.join(&address)
-    {
-        let _ = window.navigate(url);
-    }
+/// main window; none leaves the window as it is.
+///
+/// All of it is done on the main thread, at once when the caller is on it. The
+/// window moves there. A move that another thread asked for would wait in line,
+/// and one that a menu choice made in the meantime would be undone by it. All of
+/// it is also done under the state's lock, so that the page before never has a
+/// moment with what the new one may ask for.
+fn show<R: Runtime>(
+    app: &AppHandle<R>,
+    which: impl FnOnce(&mut Now) -> Option<String> + Send + 'static,
+) {
+    let shell = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let aimed = shell
+            .get_webview_window("main")
+            .and_then(|window| Some((window.url().ok()?, window)));
+        let mut now = now(&shell);
+        let Some(page) = which(&mut now) else { return };
+        let address = now.address(&page);
+        if let Some((base, window)) = aimed
+            && let Ok(url) = base.join(&address)
+        {
+            let _ = window.navigate(url);
+        }
+    });
 }
 
 /// The shell's own page KIND (`src/drive/shellPage.ts`), with MORE said to it.
@@ -1579,7 +1581,7 @@ async fn hear(
                 if ended.code != Some(0) && now(&app).start == mine {
                     let why = why.take().unwrap_or_else(|| stopped(ended.code));
                     eprintln!("exercise: {why}");
-                    show(&app, |now| now.fail(mine, &why, true));
+                    show(&app, move |now| now.fail(mine, &why, true));
                 }
             }
             _ => {}
@@ -1769,7 +1771,7 @@ mod tests {
     use super::{
         Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request, counted,
         csp_admits, end, kept_drive, locked, openable, page, profile_args, remote, running_turn,
-        sessions, shell_page, status_of, stopped, turn_of, waiting_turn,
+        sessions, shell_page, show, status_of, stopped, turn_of, waiting_turn,
     };
 
     fn setup() -> Setup {
@@ -1988,6 +1990,36 @@ mod tests {
         let setup = shown("index.html?shell=setup");
         assert!(answers("list_models", token(&setup)) && answered(token(&setup)));
         assert!(!answers("list_models", token(&list)), "the page before");
+    }
+
+    /// Another thread's page is shown by the main thread, between what else the main
+    /// thread does. Else a menu choice could come between the state's change and the
+    /// window's move, and leave the window on a page that the shell does not show.
+    #[test]
+    fn a_page_is_shown_by_the_main_thread_whoever_asks_for_it() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
+        let window = window.build().expect("a window");
+        let main = std::thread::current().id();
+        let (told, shown_by) = std::sync::mpsc::channel();
+        app.run(move |app, event| {
+            if let tauri::RunEvent::Ready = event {
+                let (app, window, told) = (app.clone(), window.clone(), told.clone());
+                let asked = std::thread::spawn(move || {
+                    show(&app, move |now| {
+                        let _ = told.send(std::thread::current().id());
+                        now.open_sessions()
+                    });
+                    let _ = window.close();
+                });
+                asked.join().expect("asked");
+            }
+        });
+        assert_eq!(shown_by.recv(), Ok(main));
     }
 
     /// The list of the kept sessions, as the page last had it.
