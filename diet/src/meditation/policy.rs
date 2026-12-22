@@ -33,6 +33,14 @@ levers! {
     /// its last one whatever its size. Absent or 0 is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
+    /// How many estimated tokens of a running turn's steps before those
+    /// [`MEDITATION_TAIL_TOKENS`] keeps ride a rebuild with their outputs
+    /// collapsed, from the newest back, counted as collapsed
+    /// ([`super::render::collapsed`]): the model's thinking, words and calls
+    /// as they were, and one line in place of each long output, which the
+    /// same call shows again. Absent or 0, none does.
+    pub MEDITATION_COLLAPSED_TOKENS = "meditation_collapsed_tokens";
+
     /// What a served meditation's refill carries of the tool outputs it compacts away
     /// (#553): `evict` (the default), `reference`, `salient` or `keep`, read
     /// leniently -- any other value is unset.
@@ -435,6 +443,10 @@ pub struct Served {
     /// The compaction depth: estimated tokens of recent whole turns a meditation
     /// keeps after the refill ([`MEDITATION_TAIL_TOKENS`]); 0, the total refill.
     pub tail_tokens: u64,
+    /// Estimated tokens of a running turn's steps before those kept whole
+    /// that ride with their outputs collapsed
+    /// ([`MEDITATION_COLLAPSED_TOKENS`]); 0, none.
+    pub collapsed_tokens: u64,
     /// What a meditation carries of the tool outputs it compacts away
     /// ([`MEDITATION_TOOL_OUTPUTS`]).
     pub outputs: crate::formats::log::MeditationToolOutputs,
@@ -616,6 +628,14 @@ impl Served {
             }
             Some(_) => return Err(PolicyError::NotAnInteger(MEDITATION_TAIL_TOKENS)),
         };
+        let collapsed_tokens = match regimen.get(MEDITATION_COLLAPSED_TOKENS) {
+            None => 0,
+            Some(Value::Integer(count)) if *count >= 0 => count.unsigned_abs(),
+            Some(Value::Integer(_)) => {
+                return Err(PolicyError::NotPositive(MEDITATION_COLLAPSED_TOKENS));
+            }
+            Some(_) => return Err(PolicyError::NotAnInteger(MEDITATION_COLLAPSED_TOKENS)),
+        };
         let reconcile_gate = match regimen.get(RECONCILE_GATE) {
             None => ReconcileGate::Carry,
             Some(Value::String(word)) if word == "carry" => ReconcileGate::Carry,
@@ -637,6 +657,7 @@ impl Served {
             every_turns,
             at_trunk_tokens,
             tail_tokens,
+            collapsed_tokens,
             outputs: meditation_tool_outputs(regimen),
             carry: meditation_carry(regimen),
             render_budget: render_budget(regimen),
@@ -805,6 +826,28 @@ mod tests {
         assert!(served("meditation_tail_tokens = \"lots\"\n", None).is_err());
     }
 
+    /// The steps that ride collapsed: absent is 0, none; a whole number of
+    /// tokens otherwise, 0 included; anything else refused, as the tail is.
+    #[test]
+    fn the_collapsed_steps_are_a_whole_number_of_tokens_defaulting_to_none() {
+        let collapsed = |text: &str| served(text, None).map(|s| s.collapsed_tokens);
+        assert_eq!(collapsed(""), Ok(0));
+        assert_eq!(collapsed("meditation_tail_tokens = 8000\n"), Ok(0));
+        assert_eq!(collapsed("meditation_collapsed_tokens = 0\n"), Ok(0));
+        assert_eq!(
+            collapsed("meditation_collapsed_tokens = 15000\n"),
+            Ok(15_000)
+        );
+        assert_eq!(
+            collapsed("meditation_collapsed_tokens = -1\n"),
+            Err(PolicyError::NotPositive(MEDITATION_COLLAPSED_TOKENS))
+        );
+        assert_eq!(
+            collapsed("meditation_collapsed_tokens = \"lots\"\n"),
+            Err(PolicyError::NotAnInteger(MEDITATION_COLLAPSED_TOKENS))
+        );
+    }
+
     #[test]
     fn a_served_policy_is_read_from_the_regimen_or_refused_with_a_reason() {
         assert_eq!(served("", Some(160_000)), Ok(Served::default()));
@@ -819,6 +862,7 @@ mod tests {
                 every_turns: Some(4),
                 at_trunk_tokens: Some(96_000),
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: crate::formats::log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -838,6 +882,7 @@ mod tests {
                 every_turns: None,
                 at_trunk_tokens: Some(8192),
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: crate::formats::log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -899,6 +944,7 @@ mod tests {
             every_turns: Some(3),
             at_trunk_tokens: Some(1000),
             tail_tokens: 0,
+            collapsed_tokens: 0,
             outputs: crate::formats::log::MeditationToolOutputs::Evict,
             carry: crate::formats::log::MeditationCarry::Render,
             render_budget: None,

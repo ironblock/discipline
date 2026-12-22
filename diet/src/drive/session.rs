@@ -831,9 +831,10 @@ pub enum Event {
         /// The pre-warm's timings (#504), when the refilled trunk was sent
         /// once and the call finished.
         warm: Option<Timings>,
-        /// Under a running turn (#813): its steps kept after its ask, and
-        /// those compacted with the turns before it.
-        turn_steps: Option<(u64, u64)>,
+        /// Under a running turn (#813): its steps kept after its ask, how
+        /// many of those rode collapsed, and those compacted with the turns
+        /// before it.
+        turn_steps: Option<log::TurnSteps>,
         /// Its audit fitted to the window (#821): the notes audited, those
         /// left out, and the window's line.
         audit_notes: Option<(u64, u64, u64)>,
@@ -7083,7 +7084,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             carry: Some(*carry),
             summary_tokens: *summary_tokens,
             audit_notes_unreached: *audit_unreached,
-            turn_steps: turn_steps.map(|(kept, compacted)| log::TurnSteps { kept, compacted }),
+            turn_steps: *turn_steps,
             audit_notes: audit_notes.map(|(audited, left, line)| log::AuditNotes {
                 audited,
                 left,
@@ -10036,8 +10037,9 @@ fn refilled(
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
-    // A running turn's steps it drops (#813) are compacted with the turns
-    // before it: archived, their outputs carried.
+    // A running turn's steps it drops (#813), and the results its collapsed
+    // steps lose, are compacted with the turns before it: archived, their
+    // outputs carried.
     let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let carried_tokens = kept
@@ -13064,9 +13066,7 @@ struct WindowSplit {
     window: u64,
     native: u64,
     fork_room: Option<u64>,
-    ask: usize,
-    steps: u64,
-    keep_from: usize,
+    split: TurnSplit,
     prompt: u64,
 }
 
@@ -13098,15 +13098,17 @@ fn window_split(
         .unwrap_or_default();
     let (native, fork_room) = reserve_of(window, template, Some(interview));
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
-    let (ask, steps, keep_from) = split_turn(
-        &shape.messages[state.trunk.len()..],
-        interview.meditations.tail_tokens,
-    );
-    // Nothing to drop: no turn before this one past the tail, and none of
-    // this turn's steps before those it keeps (#813, #931).
+    let own = &shape.messages[state.trunk.len()..];
+    let split = split_turn(own, &interview.meditations);
+    // Nothing to drop: no turn before this one past the tail, none of this
+    // turn's steps before those it keeps (#813, #931), and no output that
+    // the ones it keeps collapsed still carry.
     if crate::meditation::render::tail(turns, interview.meditations.tail_tokens).len()
         == turns.len()
-        && keep_from <= ask
+        && split.collapse_from <= split.ask
+        && own[split.collapse_from..split.keep_from]
+            .iter()
+            .all(|message| crate::meditation::render::collapsed(message) == *message)
     {
         return None;
     }
@@ -13118,9 +13120,7 @@ fn window_split(
         window,
         native,
         fork_room,
-        ask,
-        steps,
-        keep_from,
+        split,
         prompt,
     })
 }
@@ -13150,9 +13150,7 @@ fn window_meditation(
         window,
         native,
         fork_room,
-        ask,
-        steps,
-        keep_from,
+        split,
         prompt,
     }) = window_split(template, state, shape, forced)
     else {
@@ -13162,7 +13160,7 @@ fn window_meditation(
         template,
         state,
         shape,
-        (ask, steps, keep_from),
+        split,
         (
             (
                 crate::meditation::Reason::Window,
@@ -13194,11 +13192,12 @@ fn phase_meditation(
     if !phase_meditates_here(state, shape) {
         return false;
     }
-    let budget = state
+    let meditations = state
         .interview
         .as_ref()
-        .map_or(0, |interview| interview.meditations.tail_tokens);
-    let split = split_turn(&shape.messages[state.trunk.len()..], budget);
+        .map(|interview| interview.meditations)
+        .unwrap_or_default();
+    let split = split_turn(&shape.messages[state.trunk.len()..], &meditations);
     refill_mid_turn(
         template,
         state,
@@ -13246,13 +13245,14 @@ fn meditation_due(
 /// The refill a meditation makes between a turn's steps (#617, and a move's,
 /// N2): the trunk refilled for `meditation`, into the phase `to` when it
 /// moves, and the running turn split (#813, #931) -- its ask, then the steps
-/// [`split_turn`] keeps, riding after the render; the steps before them
-/// compacted.
+/// [`split_turn`] keeps, riding after the render, the oldest of them
+/// collapsed; the steps before them compacted. A result a collapsed step
+/// loses is archived, and its output carried, as a compacted step's is.
 fn refill_mid_turn(
     template: &RequestShape,
     state: &mut State,
     shape: &mut RequestShape,
-    (ask, steps, keep_from): (usize, u64, usize),
+    split: TurnSplit,
     (meditation, to): (
         (crate::meditation::Reason, Option<log::MeditationFired>),
         Option<String>,
@@ -13262,8 +13262,21 @@ fn refill_mid_turn(
     let before = shape.messages.clone();
     let counted = state.changed_refills;
     let mut own = shape.messages.split_off(state.trunk.len());
-    let kept = own.split_off(keep_from);
-    let dropped = own.split_off(ask);
+    let whole = own.split_off(split.keep_from);
+    let collapsing = own.split_off(split.collapse_from);
+    let mut dropped = own.split_off(split.ask);
+    let turn_steps = log::TurnSteps {
+        kept: split.steps - steps_in(&dropped),
+        compacted: steps_in(&dropped),
+        collapsed: steps_in(&collapsing),
+    };
+    let kept: Vec<Message> = collapsing
+        .iter()
+        .map(crate::meditation::render::collapsed)
+        .chain(whole)
+        .collect();
+    let lost = collapsing.iter().zip(&kept).filter(|(was, is)| was != is);
+    dropped.extend(lost.map(|(was, _)| was.clone()));
     let riding: Vec<Message> = own.iter().chain(&kept).cloned().collect();
     let mut meditated = refilled(
         template,
@@ -13273,14 +13286,11 @@ fn refill_mid_turn(
         (&dropped, &riding),
         summary,
     );
-    if let Event::Meditated { turn_steps, .. } = &mut meditated {
-        *turn_steps = (steps > 0).then(|| {
-            let compacted = dropped
-                .iter()
-                .filter(|message| message.role == Role::Assistant)
-                .count() as u64;
-            (steps - compacted, compacted)
-        });
+    if let Event::Meditated {
+        turn_steps: named, ..
+    } = &mut meditated
+    {
+        *named = (split.steps > 0).then_some(turn_steps);
     }
     state.push(meditated);
     state.withdraw_off_the_trunk();
@@ -13307,12 +13317,38 @@ fn compacted_out(state: &mut State, shape: &RequestShape, exchange: &mut Vec<Mes
     state.ran.clone_from(exchange);
 }
 
+/// The steps `messages` hold, an assistant message each.
+fn steps_in(messages: &[Message]) -> u64 {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .count() as u64
+}
+
+/// Where the running turn's own messages split at a refill made under it
+/// ([`split_turn`]), each place an index among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnSplit {
+    /// Where its steps start: its ask's length.
+    ask: usize,
+    /// How many steps it has.
+    steps: u64,
+    /// Where the steps that ride collapsed start; the ones before them are
+    /// compacted.
+    collapse_from: usize,
+    /// Where the steps that ride whole start.
+    keep_from: usize,
+}
+
 /// Where the running turn's own messages `own` -- its ask, then its steps,
 /// each an assistant message and what follows it up to the next -- split
-/// (#813): the ask's length, the step count, and the index the kept steps
-/// start at. The last step is always kept, the pending call and its result;
+/// (#813). The last step is always kept, the pending call and its result;
 /// before it, whole steps from the newest back while they and it stay within
-/// `budget` estimated tokens, the regimen's `meditation_tail_tokens`. At 0,
+/// the regimen's `meditation_tail_tokens`, estimated. Before those, steps
+/// ride collapsed ([`crate::meditation::render::collapsed`]), from the newest
+/// back too, while they stay within its `meditation_collapsed_tokens`,
+/// counted as collapsed: the first that would pass it, and every step before
+/// that one, is compacted. With both at 0,
 /// the default, the last step rides alone, as Qwen Code keeps
 /// (`qc:packages/core/src/services/chatCompressionService.ts:570-574,627-648`
 /// at `v0.25.3`), where Pi (about 20,000 tokens,
@@ -13320,7 +13356,7 @@ fn compacted_out(state: &mut State, shape: &RequestShape, exchange: &mut Vec<Mes
 /// and `OpenCode` 2 (a flat 15,000,
 /// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message], budget: u64) -> (usize, u64, usize) {
+fn split_turn(own: &[Message], meditations: &crate::meditation::policy::Served) -> TurnSplit {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -13337,12 +13373,30 @@ fn split_turn(own: &[Message], budget: u64) -> (usize, u64, usize) {
     let mut spent = tokens(&own[keep_from..]);
     for &start in starts.iter().rev().skip(1) {
         spent = spent.saturating_add(tokens(&own[start..keep_from]));
-        if spent > budget {
+        if spent > meditations.tail_tokens {
             break;
         }
         keep_from = start;
     }
-    (ask, starts.len() as u64, keep_from)
+    let mut collapse_from = keep_from;
+    let mut spent = 0_u64;
+    for &start in starts.iter().rev().filter(|start| **start < keep_from) {
+        let step: Vec<Message> = own[start..collapse_from]
+            .iter()
+            .map(crate::meditation::render::collapsed)
+            .collect();
+        spent = spent.saturating_add(tokens(&step));
+        if spent > meditations.collapsed_tokens {
+            break;
+        }
+        collapse_from = start;
+    }
+    TurnSplit {
+        ask,
+        steps: starts.len() as u64,
+        collapse_from,
+        keep_from,
+    }
 }
 
 /// After a trunk request that overflowed the window (#616), the automatic
@@ -13498,25 +13552,15 @@ fn compacted_outputs(
         })
         .collect();
     let mut cursor = 0;
-    let mut calls: &[crate::client::shape::ToolCall] = &[];
     let mut outputs = Vec::new();
     let mut files = Vec::new();
     for message in compacted {
-        if message.role == Role::Assistant {
-            calls = &message.tool_calls;
-            continue;
-        }
         if message.role != Role::Tool {
             continue;
         }
-        let Some(call) = calls
-            .iter()
-            .find(|call| Some(&call.id) == message.tool_call_id.as_ref())
-        else {
-            continue;
-        };
         let Some(at) = lines.iter().skip(cursor).position(|line| {
-            line.id == call.id && line.shown.as_deref() == Some(message.content.as_str())
+            Some(&line.id) == message.tool_call_id.as_ref()
+                && line.shown.as_deref() == Some(message.content.as_str())
         }) else {
             continue;
         };
@@ -13525,8 +13569,8 @@ fn compacted_outputs(
         files.push(line.files.first().cloned());
         outputs.push(Output {
             turn: line.turn,
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
+            name: line.name.clone(),
+            arguments: line.arguments.clone(),
             shown: message.content.clone(),
             images: message
                 .images
@@ -34581,7 +34625,9 @@ pub(in crate::drive) mod tests {
     fn turn_steps(log: &[Logged]) -> Vec<Option<(u64, u64)>> {
         log.iter()
             .filter_map(|logged| match &logged.event {
-                Event::Meditated { turn_steps, .. } => Some(*turn_steps),
+                Event::Meditated { turn_steps, .. } => {
+                    Some(turn_steps.map(|steps| (steps.kept, steps.compacted)))
+                }
                 _ => None,
             })
             .collect()
@@ -34610,9 +34656,9 @@ pub(in crate::drive) mod tests {
             .enumerate()
             .find_map(|(at, logged)| match &logged.event {
                 Event::Meditated {
-                    turn_steps: Some((kept, _)),
+                    turn_steps: Some(steps),
                     ..
-                } => Some((at, *kept)),
+                } => Some((at, steps.kept)),
                 _ => None,
             })
             .expect("a split under the turn");
@@ -34662,6 +34708,310 @@ pub(in crate::drive) mod tests {
                 <= TAIL
         );
         reads_whole(&session);
+    }
+
+    /// The reasoning step `step` of [`one_reading_turn`] streams.
+    fn thought_of(step: usize) -> String {
+        format!("Thought {step}: {}", "because ".repeat(100))
+    }
+
+    /// The file step `step` of [`one_reading_turn`] reads: 24,000 characters
+    /// in 200 lines.
+    fn log_of(step: usize) -> String {
+        format!("{:<119}\n", format!("marker_of_log_{step}")).repeat(200)
+    }
+
+    /// The acts of a turn of `steps`, by number: each step the model's
+    /// reasoning and words, a fact it records, and a read of a file of its
+    /// own in `tree`, about 6,000 tokens of the step's 6,300; then the
+    /// answer.
+    fn one_reading_turn(tree: &Path, steps: std::ops::Range<usize>) -> Vec<Vec<Step>> {
+        let mut acts: Vec<Vec<Step>> = steps
+            .map(|step| {
+                let file = format!("log-{step}.txt");
+                std::fs::write(tree.join(&file), log_of(step)).expect("written");
+                let said = format!("Step {step} read its log.");
+                vec![
+                    Step::Reasoning(thought_of(step)),
+                    Step::Delta(said.clone()),
+                    record(&format!("record-{step}"), "fact", &said),
+                    Step::call(
+                        1,
+                        &format!("call-{step}"),
+                        "read",
+                        &serde_json::json!({ "path": file }).to_string(),
+                    ),
+                ]
+            })
+            .collect();
+        acts.push(deltas(&["Every log is read."]));
+        acts
+    }
+
+    /// What [`windowed_reading`]'s collapsed steps ride within: seven of
+    /// [`one_reading_turn`]'s, at about 256 tokens each.
+    const SEVEN_COLLAPSED: u64 = 1_900;
+
+    /// A session as [`windowed`] opens one, over 100,000 tokens, with the
+    /// standard tools over `tree`. Its tail keeps three of
+    /// [`one_reading_turn`]'s steps whole, and before them
+    /// [`SEVEN_COLLAPSED`] ride: a turn of 15 steps is refilled twice.
+    fn windowed_reading(
+        tree: &Path,
+        acts: Vec<Vec<Step>>,
+        outputs: log::MeditationToolOutputs,
+    ) -> Session<Canned> {
+        let (mut shape, tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
+        shape.limits.context_window = Some(100_000);
+        let mut interview = interviewing(&[]);
+        interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
+        interview.meditations = crate::meditation::policy::Served {
+            tail_tokens: 20_000,
+            collapsed_tokens: SEVEN_COLLAPSED,
+            outputs,
+            ..crate::meditation::policy::Served::default()
+        };
+        declare_self_capture(&mut shape, Some(&interview));
+        Session::open_with(
+            Canned::new(acts),
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(interview),
+        )
+    }
+
+    /// The steps of [`one_reading_turn`] that `sent` carries after the turn's
+    /// ask, in order, each by its number and whether its read rode whole.
+    /// Each carries its reasoning, its words and its calls, a result answering
+    /// each call, and in place of a read that is not whole its collapsed line.
+    fn steps_ridden(sent: &RequestShape) -> Vec<(usize, bool)> {
+        let ask = sent
+            .messages
+            .iter()
+            .position(|message| message.content == "read them")
+            .expect("the turn's ask");
+        sent.messages[ask + 1..]
+            .chunks(3)
+            .map(|step| {
+                let number: usize = step[0]
+                    .tool_calls
+                    .first()
+                    .and_then(|call| call.id.strip_prefix("record-")?.parse().ok())
+                    .expect("a step's number");
+                assert_eq!(step[0].content, format!("Step {number} read its log."));
+                assert_eq!(step[0].reasoning.as_deref(), Some(&*thought_of(number)));
+                let calls: Vec<Option<&str>> = step[0]
+                    .tool_calls
+                    .iter()
+                    .map(|call| Some(call.id.as_str()))
+                    .collect();
+                let answered: Vec<Option<&str>> = step[1..]
+                    .iter()
+                    .map(|result| result.tool_call_id.as_deref())
+                    .collect();
+                assert_eq!(calls, answered, "each call beside its result");
+                let whole = step[2].content == log_of(number);
+                if !whole {
+                    assert_eq!(
+                        step[2].content,
+                        "(Output not kept: 24,000 characters, 200 lines. The same call shows it \
+                         again.)"
+                    );
+                }
+                (number, whole)
+            })
+            .collect()
+    }
+
+    /// Under a collapsed budget a rebuild under a running turn keeps the
+    /// turn's older steps too, before the whole ones the tail keeps: their
+    /// reasoning, words and calls as they were, their long outputs a line
+    /// each. The turn's second rebuild keeps steps the first collapsed, as
+    /// they were. The files whose reads rode whole are the ones shown
+    /// (#1149), and every head rebuilds from the log.
+    #[test]
+    fn a_mid_turn_window_meditation_keeps_older_steps_collapsed_before_the_whole_ones() {
+        let (tree, dir) = (scratch("collapsed-tree"), scratch("collapsed-recording"));
+        let session = windowed_reading(
+            &tree,
+            one_reading_turn(&tree, 0..15),
+            log::MeditationToolOutputs::Evict,
+        );
+        session.keep_recording_in(dir.clone());
+        session.ask("read them", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let sent = session.shared.transport.sent();
+        let calls = showing_calls(&session.shared.lock());
+        let mut collapsed_by: Vec<Vec<usize>> = Vec::new();
+        for at in mid_turn_refills(&log) {
+            let Event::Meditated {
+                turn_steps: Some(named),
+                ..
+            } = &log[at].event
+            else {
+                unreachable!("a refill that split the turn")
+            };
+            // One step a request: as many were taken as were sent.
+            let taken = sent_before(&log, at);
+            let rode = steps_ridden(&sent[taken]);
+            let numbers: Vec<usize> = rode.iter().map(|(step, _)| *step).collect();
+            assert_eq!(
+                numbers,
+                (taken - rode.len()..taken).collect::<Vec<_>>(),
+                "the newest steps, in the order they were taken"
+            );
+            assert!(
+                rode.iter().map(|(_, whole)| *whole).is_sorted(),
+                "the collapsed ones first: {rode:?}"
+            );
+            let collapsed: Vec<usize> = rode
+                .iter()
+                .filter(|(_, whole)| !whole)
+                .map(|(step, _)| *step)
+                .collect();
+            assert_eq!(rode.len() - collapsed.len(), 3, "{rode:?}");
+            assert_eq!(
+                *named,
+                log::TurnSteps {
+                    kept: rode.len() as u64,
+                    compacted: (taken - rode.len()) as u64,
+                    collapsed: collapsed.len() as u64,
+                }
+            );
+            let spent: u64 = sent[taken].messages[sent[taken].messages.len() - 3 * rode.len()..]
+                [..3 * collapsed.len()]
+                .iter()
+                .map(crate::meditation::render::estimated_tokens)
+                .sum();
+            assert!(spent <= SEVEN_COLLAPSED, "{spent}");
+            let shown = crate::drive::shown_files::shown(
+                &sent[taken].messages,
+                &calls,
+                &|file| PathBuf::from(file),
+                &str::to_owned,
+            );
+            assert_eq!(shown.len(), 3, "the files of the whole steps: {shown:?}");
+            collapsed_by.push(collapsed);
+        }
+        let [first, second] = collapsed_by.as_slice() else {
+            panic!("two refills: {:?}", turn_steps(&log));
+        };
+        assert_eq!(first[0], 0, "the first compacted none: {first:?}");
+        assert!(second[0] > 0, "the second compacted some: {second:?}");
+        assert!(
+            second.iter().any(|step| first.contains(step)),
+            "and kept some the first had collapsed: {first:?}, {second:?}"
+        );
+        assert_eq!(unrebuilt_heads(&log, &dir), Vec::<u64>::new());
+        reads_whole(&session);
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let events =
+            crate::drive::projection::project_in(&lines, &regime(), None, Some(dir.as_path()))
+                .expect("the log projects")
+                .events;
+        let record = crate::formats::record::render(&crate::formats::record::Record { events });
+        crate::formats::record::parse(&record)
+            .unwrap_or_else(|why| panic!("the record does not read: {why:?}\n{record}"));
+        tidy(&[&tree, &dir]);
+    }
+
+    /// The output a step loses as it is collapsed is archived (#566) and
+    /// goes through `meditation_tool_outputs` (#553), as a compacted step's
+    /// does: once, at the rebuild that collapsed it, and not again when the
+    /// step rides or is compacted at the next.
+    #[test]
+    fn the_outputs_collapsed_steps_lose_are_archived_and_carried_once() {
+        let (tree, dir) = (scratch("collapsed-lost"), scratch("collapsed-lost-kept"));
+        let session = windowed_reading(
+            &tree,
+            one_reading_turn(&tree, 0..15),
+            log::MeditationToolOutputs::Reference,
+        );
+        session.keep_recording_in(dir.clone());
+        session.ask("read them", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let refills = mid_turn_refills(&log);
+        assert_eq!(refills.len(), 2, "{:?}", turn_steps(&log));
+        let sections: String = refills
+            .iter()
+            .filter_map(|at| match &log[*at].event {
+                Event::Meditated { outputs, .. } => outputs.clone(),
+                _ => None,
+            })
+            .map(|(section, _)| section)
+            .collect();
+        let sent = session.shared.transport.sent();
+        let whole_from = steps_ridden(&sent[sent_before(&log, refills[1])])
+            .iter()
+            .find(|(_, whole)| *whole)
+            .map(|(step, _)| *step)
+            .expect("a whole step");
+        let state = session.shared.lock();
+        for step in 0..whole_from + 3 {
+            let lost = usize::from(step < whole_from);
+            assert_eq!(
+                sections.matches(&format!("log-{step}.txt")).count(),
+                lost,
+                "step {step}: {sections}"
+            );
+            let archived = state
+                .archive
+                .literal(&format!("marker_of_log_{step}"))
+                .iter()
+                .filter(|found| found.item.text == log_of(step))
+                .count();
+            assert_eq!(archived, lost, "step {step}");
+        }
+        drop(state);
+        tidy(&[&tree, &dir]);
+    }
+
+    /// A refill with nothing to drop is not made (#813): the turn's steps
+    /// before its last all ride collapsed, and an earlier refill collapsed
+    /// each. With one output more still whole, there is something to drop.
+    #[test]
+    fn steps_that_are_all_collapsed_already_leave_a_refill_nothing_to_drop() {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.collapsed_tokens = 15_000;
+        let mut shape = template();
+        shape.limits.context_window = Some(100_000);
+        let session = Session::open_with(
+            Canned::new(vec![]),
+            shape.clone(),
+            None,
+            None,
+            None,
+            Some(interview),
+        );
+        let state = session.shared.lock();
+        let step = |id: &str, output: &str| {
+            let mut said = Message::new(Role::Assistant, "Reading it.");
+            said.tool_calls = vec![ToolCall {
+                id: id.to_owned(),
+                name: "read".to_owned(),
+                arguments: "{}".to_owned(),
+            }];
+            [said, Message::tool_result(id, output)]
+        };
+        let long = "a line\n".repeat(400);
+        let mut split_over = |first: &str| {
+            shape.messages.clone_from(&state.trunk);
+            shape
+                .messages
+                .push(Message::new(Role::User, "read them".to_owned()));
+            shape.messages.extend(step("call-1", first));
+            shape.messages.extend(step("call-2", &long));
+            window_split(&session.shared.template, &state, &shape, true).map(|due| due.split)
+        };
+        let split = split_over(&long).expect("an output to collapse");
+        assert_eq!((split.ask, split.collapse_from, split.keep_from), (1, 1, 3));
+        let line = crate::meditation::render::collapsed(&Message::tool_result("", &*long)).content;
+        assert_eq!(split_over(&line), None);
     }
 
     /// #813: a turn whose own steps outgrow the window -- here its first
@@ -34958,18 +35308,95 @@ pub(in crate::drive) mod tests {
             call("c"),
             result("c"),
         ];
-        assert_eq!(split_turn(&own, 0), (1, 3, 5), "the last step");
-        assert_eq!(split_turn(&own[..3], 0), (1, 1, 1), "one step, kept");
-        assert_eq!(split_turn(&own[..1], 0), (1, 0, 1), "no step yet");
+        let split = |own: &[Message], tail_tokens: u64| {
+            let split = split_turn(
+                own,
+                &crate::meditation::policy::Served {
+                    tail_tokens,
+                    ..crate::meditation::policy::Served::default()
+                },
+            );
+            assert_eq!(split.collapse_from, split.keep_from, "none collapsed");
+            (split.ask, split.steps, split.keep_from)
+        };
+        assert_eq!(split(&own, 0), (1, 3, 5), "the last step");
+        assert_eq!(split(&own[..3], 0), (1, 1, 1), "one step, kept");
+        assert_eq!(split(&own[..1], 0), (1, 0, 1), "no step yet");
         let step: u64 = own[5..]
             .iter()
             .map(crate::meditation::render::estimated_tokens)
             .sum();
-        assert_eq!(split_turn(&own, step - 1), (1, 3, 5), "over it, kept");
-        assert_eq!(split_turn(&own, 2 * step - 1), (1, 3, 5), "one fits");
-        assert_eq!(split_turn(&own, 2 * step), (1, 3, 3), "two fit");
-        assert_eq!(split_turn(&own, 100 * step), (1, 3, 1), "all of them");
-        assert_eq!(split_turn(&own[..1], 100), (1, 0, 1), "no step yet");
+        assert_eq!(split(&own, step - 1), (1, 3, 5), "over it, kept");
+        assert_eq!(split(&own, 2 * step - 1), (1, 3, 5), "one fits");
+        assert_eq!(split(&own, 2 * step), (1, 3, 3), "two fit");
+        assert_eq!(split(&own, 100 * step), (1, 3, 1), "all of them");
+        assert_eq!(split(&own[..1], 100), (1, 0, 1), "no step yet");
+    }
+
+    /// Before the steps kept whole, older ones ride collapsed, from the
+    /// newest back, within a budget of their own that counts them as
+    /// collapsed. The first that would pass it stops there, so a short step
+    /// before a long one is not reached; at 0 none rides.
+    #[test]
+    fn older_steps_ride_collapsed_from_the_newest_back_within_their_own_budget() {
+        let step = |id: &str, words: usize| {
+            let mut said = Message::new(Role::Assistant, "w".repeat(words));
+            said.tool_calls = vec![ToolCall {
+                id: id.to_owned(),
+                name: "bash".to_owned(),
+                arguments: "{}".to_owned(),
+            }];
+            [said, Message::tool_result(id, "o".repeat(4_000))]
+        };
+        // The ask, then five steps of a call and its long result: the second
+        // is one whose words alone are long.
+        let mut own = vec![Message::new(Role::User, "build it".to_owned())];
+        for (id, words) in [("a", 400), ("b", 8_000), ("c", 400), ("d", 400), ("e", 400)] {
+            own.extend(step(id, words));
+        }
+        let tokens = |of: &[Message]| -> u64 {
+            of.iter()
+                .map(crate::meditation::render::estimated_tokens)
+                .sum()
+        };
+        let collapsed = |of: &[Message]| -> Vec<Message> {
+            of.iter()
+                .map(crate::meditation::render::collapsed)
+                .collect()
+        };
+        let whole = tokens(&own[9..]);
+        let (short, long) = (
+            tokens(&collapsed(&own[9..])),
+            tokens(&collapsed(&own[3..5])),
+        );
+        assert!(
+            10 * short > whole && short * 5 < whole,
+            "{short} of {whole}"
+        );
+        let split = |tail_tokens: u64, collapsed_tokens: u64| {
+            let split = split_turn(
+                &own,
+                &crate::meditation::policy::Served {
+                    tail_tokens,
+                    collapsed_tokens,
+                    ..crate::meditation::policy::Served::default()
+                },
+            );
+            assert_eq!((split.ask, split.steps), (1, 5));
+            (split.collapse_from, split.keep_from)
+        };
+        assert_eq!(split(0, 0), (9, 9), "none, as before");
+        assert_eq!(split(2 * whole, 0), (7, 7), "none, as before");
+        assert_eq!(split(0, short - 1), (9, 9), "the newest does not fit");
+        assert_eq!(split(0, short), (7, 9), "one");
+        assert_eq!(split(0, 2 * short), (5, 9), "two");
+        assert!(3 * short < long);
+        assert_eq!(split(0, long - 1), (5, 9), "the long one stops it");
+        assert_eq!(split(0, 2 * short + long - 1), (5, 9), "and still");
+        assert_eq!(split(0, 2 * short + long), (3, 9), "until it fits");
+        assert_eq!(split(0, 3 * short + long), (1, 9), "all of them");
+        assert_eq!(split(2 * whole, short), (5, 7), "a budget of their own");
+        assert_eq!(split(100 * whole, short), (1, 1), "all of them whole");
     }
 
     /// #617: a request the engine refuses as an overflow is meditated once
@@ -39671,6 +40098,70 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A carry from a refill that kept steps collapsed sends the request the
+    /// recording sent after it: here the turn's second, which compacted some
+    /// steps, kept some the first had collapsed, collapsed more, and kept
+    /// three whole. Of the files its steps read, the carry shows those of the
+    /// whole ones (#1149). The resumed turn goes on to a refill of its own,
+    /// over the steps that rode, and every head of its log rebuilds.
+    #[test]
+    fn a_carry_from_a_refill_that_collapsed_steps_sends_what_the_recording_sent() {
+        let tree = scratch("collapsed-carry-tree");
+        let (first, second) = (scratch("collapsed-carry-a"), scratch("collapsed-carry-b"));
+        let open = |steps: std::ops::Range<usize>| {
+            windowed_reading(
+                &tree,
+                one_reading_turn(&tree, steps),
+                log::MeditationToolOutputs::Evict,
+            )
+        };
+        let original = open(0..15);
+        original.keep_recording_in(first.clone());
+        original.ask("read them", None).expect("accepted");
+        let log = wait_until(&original, "the long turn", settled);
+        let at = mid_turn_refills(&log)[1];
+        let next = original.shared.transport.sent()[sent_before(&log, at)].clone();
+        let text: String = log.iter().map(|logged| render(logged) + "\n").collect();
+        std::fs::write(first.join("session.log"), text).expect("the log");
+        let carry =
+            crate::drive::carry::read_at(&first.join("session.log"), &[], Some(log[at].seq))
+                .expect("it carries");
+        let rode = steps_ridden(&next);
+        assert_eq!(carry.riding.len(), 1 + 3 * rode.len());
+        let shown: Vec<String> = carry.calls.iter().map(|call| call.file.clone()).collect();
+        let whole: Vec<String> = rode
+            .iter()
+            .filter(|(_, whole)| *whole)
+            .map(|(step, _)| format!("log-{step}.txt"))
+            .collect();
+        assert_eq!(shown, whole);
+        let carried = open(20..28).with_carry(carry).expect("it carries");
+        carried.keep_recording_in(second.clone());
+        carried.resume().expect("the cut turn resumes");
+        let log = wait_until(&carried, "the resumed turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let without_tools = |mut shape: RequestShape| {
+            shape.tools.clear();
+            shape
+        };
+        let sent = carried.shared.transport.sent();
+        assert_eq!(
+            without_tools(sent[0].clone()),
+            without_tools(next),
+            "the request the recording sent after the refill"
+        );
+        let refills = mid_turn_refills(&log);
+        assert!(!refills.is_empty(), "a refill under the resumed turn");
+        let rode = steps_ridden(&sent[sent_before(&log, refills[0])]);
+        assert!(
+            rode[0].0 < 20 && !rode[0].1,
+            "a step of the first session rides on, collapsed: {rode:?}"
+        );
+        assert_eq!(unrebuilt_heads(&log, &second), Vec::<u64>::new());
+        reads_whole(&carried);
+        tidy(&[&tree, &first, &second]);
+    }
+
     /// #1149, the review's first defect: a carried session that resumes the
     /// turn a refill cut counts what its resumed request sends. The read of
     /// `a.py` that rode after the refill shows its file, though its call is in
@@ -41158,6 +41649,7 @@ pub(in crate::drive) mod tests {
                     every_turns: Some(every),
                     at_trunk_tokens: None,
                     tail_tokens,
+                    collapsed_tokens: 0,
                     outputs: state,
                     carry: crate::formats::log::MeditationCarry::Render,
                     render_budget: None,
@@ -41506,6 +41998,7 @@ pub(in crate::drive) mod tests {
                 every_turns: Some(1),
                 at_trunk_tokens: None,
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -41581,6 +42074,7 @@ pub(in crate::drive) mod tests {
                     every_turns: Some(1),
                     at_trunk_tokens: None,
                     tail_tokens,
+                    collapsed_tokens: 0,
                     outputs: log::MeditationToolOutputs::Evict,
                     carry: crate::formats::log::MeditationCarry::Render,
                     render_budget: None,
@@ -41688,6 +42182,7 @@ pub(in crate::drive) mod tests {
                 every_turns: Some(5),
                 at_trunk_tokens: Some(200),
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -41731,6 +42226,7 @@ pub(in crate::drive) mod tests {
                 every_turns: None,
                 at_trunk_tokens: Some(245),
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -41786,6 +42282,7 @@ pub(in crate::drive) mod tests {
                 every_turns: None,
                 at_trunk_tokens: Some(100),
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -41843,6 +42340,7 @@ pub(in crate::drive) mod tests {
                 every_turns: Some(1),
                 at_trunk_tokens: None,
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,
@@ -41889,6 +42387,7 @@ pub(in crate::drive) mod tests {
                 every_turns: Some(2),
                 at_trunk_tokens: None,
                 tail_tokens: 0,
+                collapsed_tokens: 0,
                 outputs: log::MeditationToolOutputs::Evict,
                 carry: crate::formats::log::MeditationCarry::Render,
                 render_budget: None,

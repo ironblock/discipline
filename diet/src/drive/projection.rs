@@ -1136,6 +1136,18 @@ impl Step {
         messages.extend(self.calls.iter().filter_map(|(_, shown)| shown.clone()));
         messages
     }
+
+    /// The step as a refill that kept it collapsed carries it
+    /// ([`crate::meditation::render::collapsed`]).
+    fn collapse(&mut self) {
+        for shown in self
+            .calls
+            .iter_mut()
+            .filter_map(|(_, shown)| shown.as_mut())
+        {
+            *shown = crate::meditation::render::collapsed(shown);
+        }
+    }
 }
 
 /// The template variables `session.start` says every request sent (R1), as
@@ -1889,23 +1901,35 @@ impl<'a> Walk<'a> {
         // still held the compacted steps, and they rejoined the trunk with
         // the turn when it settled.
         // The steps that rode into a resumed turn (#1151) are its first, so
-        // a compaction takes them first.
+        // a compaction takes them first, and those it leaves are the oldest
+        // of the ones that ride collapsed (v51).
         let compacted_steps = turn_steps.map(|steps| {
             let ridden = self.ridden.entry(at_turn).or_default();
             let from_ridden = (*ridden).min(steps.compacted);
             *ridden -= from_ridden;
             log::TurnSteps {
                 compacted: steps.compacted - from_ridden,
+                collapsed: steps.collapsed.saturating_sub(*ridden),
                 ..steps
             }
         });
-        if let Some(log::TurnSteps { compacted, .. }) = compacted_steps.as_ref()
+        if let Some(log::TurnSteps {
+            compacted,
+            collapsed,
+            ..
+        }) = compacted_steps
             && let Some(steps) = self.steps.get_mut(&at_turn)
         {
-            let compacted = usize::try_from(*compacted).unwrap_or(usize::MAX);
+            let compacted = usize::try_from(compacted).unwrap_or(usize::MAX);
             let out: Vec<Step> = steps.drain(..compacted.min(steps.len())).collect();
             if !self.compaction_persists {
                 self.compacted.entry(at_turn).or_default().extend(out);
+            }
+            // The kept steps that ride collapsed, by the session's own
+            // function: every later head carries them so.
+            let collapsed = usize::try_from(collapsed).unwrap_or(usize::MAX);
+            for step in steps.iter_mut().take(collapsed) {
+                step.collapse();
             }
         }
         // Every change addressed is the log's `unaddressed: []` and the

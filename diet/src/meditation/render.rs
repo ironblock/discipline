@@ -539,6 +539,64 @@ pub fn estimated_tokens(message: &Message) -> u64 {
         .saturating_add(images)
 }
 
+/// The most characters a tool result has and still rides whole in a
+/// collapsed step ([`collapsed`]).
+const COLLAPSED_KEEPS_CHARS: usize = 400;
+
+/// The line a collapsed step carries in a dropped image's place.
+const IMAGE_NOT_KEPT: &str = "(Image not kept. The same call shows it again.)";
+
+/// `message` as a collapsed step carries it
+/// ([`super::policy::MEDITATION_COLLAPSED_TOKENS`]). A tool result over
+/// [`COLLAPSED_KEEPS_CHARS`] characters becomes one line that gives its size,
+/// and an image in a result becomes [`IMAGE_NOT_KEPT`]. The same call shows
+/// either again. Any other message is as it was, an assistant's reasoning
+/// and calls included: nothing else holds the model's own thinking.
+///
+/// The session and the projection both collapse with this one function.
+/// Collapsing twice is collapsing once: what it writes is under the limit
+/// and holds no image. The limit is on the result as it would ride, so an
+/// image's line counts toward it.
+#[must_use]
+pub fn collapsed(message: &Message) -> Message {
+    let mut rides = message.clone();
+    if message.role != Role::Tool {
+        return rides;
+    }
+    let image = (!rides.images.is_empty()).then_some(IMAGE_NOT_KEPT);
+    rides.images.clear();
+    let characters = rides.content.chars().count();
+    if characters + image.map_or(0, |line| line.len() + 1) > COLLAPSED_KEEPS_CHARS {
+        let lines = rides.content.lines().count();
+        rides.content = format!(
+            "(Output not kept: {} characters, {} {}. The same call shows it again.)",
+            with_separators(characters),
+            with_separators(lines),
+            if lines == 1 { "line" } else { "lines" },
+        );
+    }
+    if let Some(line) = image {
+        if !rides.content.is_empty() {
+            rides.content.push('\n');
+        }
+        rides.content.push_str(line);
+    }
+    rides
+}
+
+/// `n` with a comma before each group of three digits: `8,527`.
+fn with_separators(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// The recent tail of `turns` -- the trunk after its head -- a meditation keeps
 /// after the refill (#552): whole turns, from the newest back, while their
 /// estimated tokens stay within `budget`. A turn starts at its user message:
@@ -911,6 +969,125 @@ mod tail_tests {
             "{:?}",
             tail(&turns, u64::MAX)
         );
+    }
+}
+
+#[cfg(test)]
+mod collapsed_tests {
+    use super::{Message, Role, collapsed, estimated_tokens, with_separators};
+    use crate::client::shape::{Image, ToolCall};
+
+    fn result(content: &str) -> Message {
+        Message::tool_result("c", content)
+    }
+
+    fn picture(content: &str) -> Message {
+        let mut shown = result(content);
+        shown.images = vec![Image::carried(
+            "image/png".to_owned(),
+            "aGk=".to_owned(),
+            Some((64, 64)),
+        )];
+        shown
+    }
+
+    /// A result over 400 characters is one line that gives its size, its
+    /// characters counted as characters. One of 400 is as it was.
+    #[test]
+    fn a_result_over_400_characters_becomes_a_line_that_gives_its_size() {
+        let whole = result(&"é".repeat(400));
+        assert_eq!(collapsed(&whole), whole);
+        let over = collapsed(&result(&"é".repeat(401)));
+        assert_eq!(
+            over.content,
+            "(Output not kept: 401 characters, 1 line. The same call shows it again.)"
+        );
+        assert_eq!(over.role, Role::Tool);
+        assert_eq!(over.tool_call_id.as_deref(), Some("c"));
+        let long = "a line of the output, forty letters long\n".repeat(1_212);
+        assert_eq!(
+            collapsed(&result(&long)).content,
+            "(Output not kept: 49,692 characters, 1,212 lines. The same call shows it again.)"
+        );
+    }
+
+    /// Numbers take a comma before each group of three digits.
+    #[test]
+    fn numbers_have_thousands_separators() {
+        let written: Vec<String> = [0, 999, 1_000, 8_527, 212_000, 1_234_567]
+            .into_iter()
+            .map(with_separators)
+            .collect();
+        assert_eq!(
+            written,
+            ["0", "999", "1,000", "8,527", "212,000", "1,234,567"]
+        );
+    }
+
+    /// An image in a result is dropped and named, whatever its text is. Text
+    /// that fits beside that line stays.
+    #[test]
+    fn an_image_in_a_result_is_dropped_and_named() {
+        const LINE: &str = "(Image not kept. The same call shows it again.)";
+        let alone = collapsed(&picture(""));
+        assert_eq!(alone.content, LINE);
+        assert!(alone.images.is_empty());
+        assert_eq!(estimated_tokens(&alone), 12, "no image is counted");
+        let short = collapsed(&picture("a chart"));
+        assert_eq!(short.content, format!("a chart\n{LINE}"));
+        assert!(short.images.is_empty());
+        let long = collapsed(&picture(&"x".repeat(2_000)));
+        assert_eq!(
+            long.content,
+            format!(
+                "(Output not kept: 2,000 characters, 1 line. The same call shows it again.)\n{LINE}"
+            )
+        );
+        assert!(long.images.is_empty());
+    }
+
+    /// A step collapsed at one rebuild rides the next unchanged: a long
+    /// result, a short one, and an image beside text on each side of the
+    /// limit its line leaves.
+    #[test]
+    fn collapsing_twice_is_collapsing_once() {
+        for message in [
+            result(&"x".repeat(9_000)),
+            result("short"),
+            picture(""),
+            picture(&"x".repeat(352)),
+            picture(&"x".repeat(353)),
+            picture(&"x".repeat(9_000)),
+        ] {
+            let once = collapsed(&message);
+            assert_eq!(collapsed(&once), once, "{}", message.content.len());
+        }
+        assert!(
+            collapsed(&picture(&"x".repeat(352)))
+                .content
+                .starts_with('x')
+        );
+        assert!(
+            collapsed(&picture(&"x".repeat(353)))
+                .content
+                .starts_with("(Output not kept: 353 characters")
+        );
+    }
+
+    /// Only a tool result collapses: an assistant's words, its reasoning and
+    /// its calls ride as they were, however long.
+    #[test]
+    fn the_models_own_message_is_never_collapsed() {
+        let mut said = Message::new(Role::Assistant, "x".repeat(2_000));
+        said.reasoning = Some("why ".repeat(2_000));
+        said.tool_calls = vec![ToolCall {
+            id: "c".to_owned(),
+            name: "write".to_owned(),
+            arguments: "y".repeat(2_000),
+        }];
+        assert_eq!(collapsed(&said), said);
+        let asked = Message::new(Role::User, "z".repeat(2_000));
+        assert_eq!(collapsed(&asked), asked);
     }
 }
 
