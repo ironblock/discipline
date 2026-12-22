@@ -106,9 +106,8 @@ impl Old {
         }
     }
 
-    /// What the page is told of it. RUNNING marks the session that runs now, and
-    /// WAITS says that a command of its waits for the person to approve it.
-    pub fn told(&self, running: bool, waits: bool) -> Value {
+    /// What the page is told of it. RUNNING marks the session that runs now.
+    pub fn told(&self, running: bool) -> Value {
         json!({
             "id": self.id,
             "folder": self.project,
@@ -119,7 +118,6 @@ impl Old {
             "from": self.from,
             "whyNot": self.why_not,
             "running": running,
-            "waits": waits,
         })
     }
 
@@ -193,7 +191,7 @@ mod tests {
         };
         assert_eq!(old, [there("two"), there("one")]);
         assert_eq!(
-            old[0].told(true, false),
+            old[0].told(true),
             serde_json::json!({
                 "id": "two",
                 "folder": "/projects/my-app",
@@ -204,7 +202,6 @@ mod tests {
                 "from": null,
                 "whyNot": "Its project folder /projects/my-app is not there.",
                 "running": true,
-                "waits": false,
             })
         );
         assert_eq!(listed(dir, &[]), Ok(Vec::new()));
@@ -249,8 +246,8 @@ mod tests {
         let here = std::env::temp_dir().to_string_lossy().into_owned();
         let old = listed_with(here.clone().into(), none());
         assert_eq!(old.goes_on_in(), Ok(here.as_str()));
-        assert_eq!(old.told(false, false)["whyNot"], none());
-        assert_eq!(old.told(false, false)["from"], 1_790_000_000_000_u64);
+        assert_eq!(old.told(false)["whyNot"], none());
+        assert_eq!(old.told(false)["from"], 1_790_000_000_000_u64);
         for (worktree, why_not, why) in [
             ("/nowhere".into(), none(), "/nowhere is not there"),
             (none(), none(), "does not say which project folder"),
@@ -259,7 +256,7 @@ mod tests {
             let old = listed_with(worktree, why_not);
             let said = old.goes_on_in().expect_err(why);
             assert!(said.contains(why), "{said}");
-            assert_eq!(old.told(false, false)["whyNot"], said);
+            assert_eq!(old.told(false)["whyNot"], said);
         }
         // Looked for again at the start: the folder may have gone since.
         let gone = Old {

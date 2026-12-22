@@ -146,7 +146,6 @@ function Entry({
         </span>
         <span className="ex-sessions__facts" title={session.folder ?? undefined}>
           {session.running ? <strong>running now · </strong> : null}
-          {session.waits ? <strong className="ex-sessions__waits">a command waits for your approval · </strong> : null}
           {factsOf(session, now).join(' · ')}
         </span>
         {earlier?.ask != null ? <span className="ex-sessions__facts">It goes on from “{earlier.ask}”.</span> : null}

@@ -268,7 +268,10 @@ export interface ToolNode extends Provenance {
   readonly refusal?: ToolRefusal;
   /** What a self-capture call did (log v7's `capture`, #619): its outcome, the entries it wrote, and why when it did not. */
   readonly capture?: { readonly outcome: string; readonly entries: readonly string[]; readonly why?: string };
-  /** The background job it started (the call's `background`, #614), and how the job ended once it has (`background.ended`). */
+  /**
+   * The background job it started (the call's `background`, #614), and how the job ended once it has (`background.ended`):
+   * `cut` when a log which is over says nothing of its end.
+   */
   readonly background?: { readonly job: string; readonly status?: string; readonly exit?: number };
   /**
    * The operator wrapped it (log v35, #1030): the span the trunk carries in its place from the turn named on, the bytes
@@ -1485,7 +1488,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(line.background !== undefined
                     ? (() => {
                         const ended = backgroundEnds.get(line.background);
-                        return { background: { job: line.background, ...(ended ? { status: ended.status } : {}), ...(ended?.exit !== undefined ? { exit: ended.exit } : {}) } };
+                        const status = ended?.status ?? (overAt !== undefined ? 'cut' : undefined);
+                        return { background: { job: line.background, ...(status !== undefined ? { status } : {}), ...(ended?.exit !== undefined ? { exit: ended.exit } : {}) } };
                       })()
                     : {}),
                   ...(captures.has(`${c.request}/${line.id}`)

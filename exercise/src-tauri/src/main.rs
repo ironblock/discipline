@@ -38,7 +38,8 @@
 //! window on, and for longer when it stops the load. So each page has a token of
 //! its own in its address (`?token=`), new each time the shell shows a page, and
 //! a command counts only with the token of the page that is shown now
-//! ([`Now::address`], [`counted`]).
+//! ([`Now::address`], [`counted`]). The page that is sent away hears that address
+//! as it goes, so the token counts once its page has begun ([`Now::arrives`]).
 //!
 //! A drive that asks for a credential (`serve --auth-file`, which a regimen
 //! that runs commands requires) is given one by the auth file the shell is
@@ -80,14 +81,17 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
 use tauri::async_runtime::{Receiver, spawn_blocking};
-use tauri::ipc::{Invoke, Response};
+use tauri::http::HeaderMap;
+use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError, Response};
 use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
@@ -113,6 +117,13 @@ const OF_THE_SETUP_PAGE: [&str; 4] = [
     "start_session",
 ];
 
+/// The commands that count from the list of the kept sessions alone.
+const OF_THE_LIST: [&str; 3] = ["list_sessions", "read_session", "show_session"];
+
+/// Why a command from a page before does not count.
+const NOT_SHOWN: &str =
+    "The app does not show this page any more. Choose what to do next from its menu.";
+
 /// Where the drive is.
 enum Drive {
     /// A `serve` running elsewhere, by its URL.
@@ -132,6 +143,19 @@ enum Over {
     Sessions,
     /// One of them, to read.
     Old(Old),
+}
+
+/// How far the window is on its way to the page that the shell shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    /// The shell has sent it there. What the page before began to load may still
+    /// come first.
+    #[default]
+    Sent,
+    /// The webview loads that page now, and it is the next to begin.
+    Loading,
+    /// That page has begun, and the page before it has stopped.
+    There,
 }
 
 /// What the window is on, and what the next session starts from.
@@ -155,6 +179,8 @@ struct Now {
     over: Vec<Over>,
     /// The kept sessions as the list last had them. The page names one by its id.
     sessions: Vec<Old>,
+    /// The session has ended as it should. Its own page still shows it, and says so.
+    ended: bool,
     /// There is no session, and the window says why. Its page may then ask for
     /// the settings, which the page that draws a session's output may not.
     failed: bool,
@@ -165,9 +191,14 @@ struct Now {
     picked: Option<String>,
     /// The traffic lights' right edge ([`titlebar_inset`]).
     titlebar: Option<f64>,
-    /// What the page that the window shows gives with each command
-    /// ([`Now::address`]).
+    /// The page that the shell shows now ([`Now::address`]).
+    shown: Option<String>,
+    /// What that page gives with each command. It counts once the window is there.
     token: Option<String>,
+    way: Way,
+    /// The first address that the window came to. The shell's pages are all beside
+    /// it, wherever a page has gone by itself.
+    home: Option<Url>,
 }
 
 impl Now {
@@ -175,14 +206,52 @@ impl Now {
     /// before it has. That page's own is worth nothing from here on, so this comes
     /// with whatever PAGE may ask for, and before the window is sent there.
     fn address(&mut self, page: &str) -> String {
+        self.shown = Some(page.to_owned());
         self.token = setup::token().ok();
+        self.way = Way::Sent;
         let token = self.token.as_deref().unwrap_or_default();
         format!("{page}&token={token}")
     }
 
+    /// The webview is about to load URL, which it asks about before each load. What
+    /// begins next in the window is what it asked about last. The address that it
+    /// reports when a page begins says less: that can be the address of a page that
+    /// it was only asked for, while another one begins.
+    fn sets_out(&mut self, url: &Url) {
+        if self.way == Way::There {
+            return; // A link inside the page, or a load that `arrives` hears of.
+        }
+        let sent = self.shown.as_deref().zip(self.token.as_deref());
+        let sent = sent.map(|(page, token)| format!("/{page}&token={token}"));
+        let asked = url.query().map(|query| format!("{}?{query}", url.path()));
+        self.way = if asked.is_some() && asked == sent {
+            self.home.get_or_insert_with(|| url.clone());
+            Way::Loading
+        } else {
+            Way::Sent
+        };
+    }
+
+    /// A page begins in the window. When it is the one that the shell shows, its
+    /// token counts from here on, and not before: the page that leaves hears the
+    /// next page's address as it goes.
+    ///
+    /// A token is good for one load. The page that left can have put the next
+    /// page's address in the place of its own, and a step back then brings it to
+    /// life there. So when the window has moved by itself, as it does for Reload
+    /// and for Back, this gives the page that the shell shows, to be shown again
+    /// with another token.
+    fn arrives(&mut self) -> Option<String> {
+        let was = std::mem::take(&mut self.way);
+        if was == Way::Loading {
+            self.way = Way::There;
+        }
+        self.shown.clone().filter(|_| was == Way::There)
+    }
+
     /// Whether a command with TOKEN comes from the page that the shell shows now.
     fn shows(&self, token: Option<&str>) -> bool {
-        token.is_some() && token == self.token.as_deref()
+        self.way == Way::There && token.is_some() && token == self.token.as_deref()
     }
 
     /// Nothing, when COMMAND, which came with TOKEN, counts.
@@ -190,16 +259,16 @@ impl Now {
     /// # Errors
     ///
     /// Why it does not, as a sentence: the shell shows another page now, or it is
-    /// the setup page's command, and this is another page.
+    /// the setup page's command, or the list's, and this is another page.
     fn counts(&self, token: Option<&str>, command: &str) -> Result<(), String> {
         if !self.shows(token) {
-            return Err(
-                "The app does not show this page any more. Choose what to do next from its menu."
-                    .to_owned(),
-            );
+            return Err(NOT_SHOWN.to_owned());
         }
         if OF_THE_SETUP_PAGE.contains(&command) {
             self.on_settings()?;
+        }
+        if OF_THE_LIST.contains(&command) {
+            self.on_list()?;
         }
         Ok(())
     }
@@ -213,6 +282,7 @@ impl Now {
         self.folder = None;
         self.page = shell_page("starting", &[]).ok();
         self.over.clear();
+        self.ended = false;
         self.failed = false;
         self.again = false;
         self.start
@@ -245,6 +315,17 @@ impl Now {
         self.come_to(start, page)
     }
 
+    /// The program of START's session has stopped with CODE, and gave WHY when it
+    /// had a reason to: the page that says so. None for a session that ended as it
+    /// should (0), whose own page still shows it.
+    fn stopped(&mut self, start: u64, code: Option<i32>, why: Option<String>) -> Option<String> {
+        if code == Some(0) {
+            self.ended |= self.start == start;
+            return None;
+        }
+        self.fail(start, &why.unwrap_or_else(|| stopped(code)), true)
+    }
+
     /// Nothing, when the window is on the setup page.
     ///
     /// # Errors
@@ -273,10 +354,11 @@ impl Now {
         self.failed && self.over.is_empty()
     }
 
-    /// The folder of the session that runs, when one does. One that has stopped is
-    /// a kept session like the others.
+    /// The folder of the session that runs, when one does. One that has ended or
+    /// has stopped is a kept session like the others.
     fn running(&self) -> Option<&PathBuf> {
-        self.folder.as_ref().filter(|_| !self.failed)
+        let over = self.ended || self.failed;
+        self.folder.as_ref().filter(|_| !over)
     }
 
     /// Nothing, on the page that says why there is no session, which has a way to
@@ -402,6 +484,8 @@ impl Now {
                 let page = self.open_settings(self.picked.clone());
                 page.filter(|_| !there)
             }
+            // The page of a session that has ended would look for its program.
+            _ if self.ended => self.fail(self.start, "The session has ended.", true),
             _ => self.page.clone(),
         }
     }
@@ -424,8 +508,45 @@ fn locked<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// [`Shell::now`].
-fn now(app: &AppHandle) -> MutexGuard<'_, Now> {
+fn now<R: Runtime>(app: &AppHandle<R>) -> MutexGuard<'_, Now> {
     locked(&app.state::<Shell>().inner().now)
+}
+
+/// The page that asks for a command, by the token that came with it.
+struct Page(Option<String>);
+
+impl Page {
+    /// The page whose message has HEADERS.
+    fn of(headers: &HeaderMap) -> Self {
+        let token = headers
+            .get(PAGE_HEADER)
+            .and_then(|token| token.to_str().ok());
+        Self(token.map(str::to_owned))
+    }
+
+    /// [`now`], while the shell still shows this page. An async command begins
+    /// after [`counted`] has let it through, on a thread of its own, and the window
+    /// can be on another page by then. So what such a command reads or changes for
+    /// its page, it does through this: the check and the rest are under one lock.
+    ///
+    /// # Errors
+    ///
+    /// When the shell shows another page now.
+    fn now<'a, R: Runtime>(&self, app: &'a AppHandle<R>) -> Result<MutexGuard<'a, Now>, String> {
+        let now = now(app);
+        if now.shows(self.0.as_deref()) {
+            Ok(now)
+        } else {
+            Err(NOT_SHOWN.to_owned())
+        }
+    }
+}
+
+/// A command that names a `Page` among its arguments is given the one that asks.
+impl<'a, R: Runtime> CommandArg<'a, R> for Page {
+    fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
+        Ok(Self::of(command.message.headers()))
+    }
 }
 
 /// The menu's items that can be chosen only at times ([`refresh_menu`]).
@@ -535,11 +656,11 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
 /// The project folder that the person picks in the system's own panel, for the
 /// setup page to show; none when they close the panel. The page names none.
 #[tauri::command]
-async fn choose_folder(app: AppHandle) -> Option<String> {
+async fn choose_folder(app: AppHandle, page: Page) -> Option<String> {
     spawn_blocking(move || {
-        let from = now(&app).picked.clone();
+        let from = page.now(&app).ok()?.picked.clone();
         let picked = pick_folder(&app, from.as_deref())?;
-        now(&app).picked = Some(picked.clone());
+        page.now(&app).ok()?.picked = Some(picked.clone());
         Some(picked)
     })
     .await
@@ -613,12 +734,13 @@ async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
 #[tauri::command]
 async fn start_session(
     app: AppHandle,
+    page: Page,
     endpoint: String,
     key: Option<String>,
     model: String,
     context_window: String,
 ) -> Result<bool, String> {
-    let folder = now(&app).chosen()?;
+    let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
     let setup = Setup::entered(kept.as_ref(), folder, &endpoint, &model, &context_window)?;
     spawn_blocking(move || {
@@ -643,10 +765,13 @@ async fn start_session(
 /// A sentence for the page to show, when the page may not ask for that session, or
 /// when no session can go on from it.
 #[tauri::command]
-async fn go_on(app: AppHandle, id: Option<String>) -> Result<bool, String> {
-    let old = match id {
-        Some(id) => now(&app).listed(&id)?.clone(),
-        None => now(&app).old()?.clone(),
+async fn go_on(app: AppHandle, page: Page, id: Option<String>) -> Result<bool, String> {
+    let old = {
+        let now = page.now(&app)?;
+        match id {
+            Some(id) => now.listed(&id)?.clone(),
+            None => now.old()?.clone(),
+        }
     };
     let mut setup = kept(&app)
         .ok_or("The app has no model server yet. Open Settings… from the menu to choose one.")?;
@@ -693,11 +818,9 @@ fn go_back(app: AppHandle) {
 ///
 /// # Errors
 ///
-/// A sentence for the page to show, when the window is not on that page, or when
-/// the sessions cannot be listed.
+/// A sentence for the page to show, when the sessions cannot be listed.
 #[tauri::command]
-async fn list_sessions(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
-    now(&app).on_list()?;
+async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Value>, String> {
     let dir = sessions_dir(&app)?;
     let printed = if dir.is_dir() {
         // The person's shell is asked first, away from the thread that others await on.
@@ -707,49 +830,35 @@ async fn list_sessions(app: AppHandle) -> Result<Vec<serde_json::Value>, String>
         Vec::new()
     };
     let listed = sessions::listed(&dir, &printed)?;
-    let waits = {
-        let app = app.clone();
-        spawn_blocking(move || waits_for_approval(&app)).await
-    };
-    let mut now = now(&app);
+    let mut now = page.now(&app)?;
     now.sessions = listed;
     let running = now.running();
-    let told = now.sessions.iter().map(|old| {
-        let runs = running == Some(&old.folder);
-        old.told(runs, runs && waits.as_ref().is_ok_and(|waits| *waits))
-    });
+    let told = now
+        .sessions
+        .iter()
+        .map(|old| old.told(running == Some(&old.folder)));
     Ok(told.collect())
-}
-
-/// Whether the session that runs waits for the person to approve a command. Its
-/// own page says so, and that page is away while the list is open.
-fn waits_for_approval(app: &AppHandle) -> bool {
-    running(app).is_some_and(|(listening, authorization)| {
-        state_of(&listening, authorization.as_deref()).is_some_and(|state| waiting_turn(&state))
-    })
 }
 
 /// The kept session that the list names ID, opened to read.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn read_session(app: AppHandle, id: String) -> Result<(), String> {
-    open(&app, |now| now.open_old(&id))
+    open(&app, move |now| now.open_old(&id))
 }
 
 /// Show the page that WHICH opens, or say why it opens none.
 fn open(
     app: &AppHandle,
-    which: impl FnOnce(&mut Now) -> Result<String, String>,
+    which: impl FnOnce(&mut Now) -> Result<String, String> + Send + 'static,
 ) -> Result<(), String> {
-    let mut opened = Ok(());
-    show(app, |now| match which(now) {
-        Ok(page) => Some(page),
-        Err(why) => {
-            opened = Err(why);
-            None
-        }
+    let (told, opened) = channel();
+    show(app, move |now| {
+        let page = which(now);
+        let _ = told.send(page.as_ref().err().cloned());
+        page.ok()
     });
-    opened
+    opened.recv().ok().flatten().map_or(Ok(()), Err)
 }
 
 /// The folder of the kept session that the list names ID, opened in the Finder.
@@ -762,8 +871,8 @@ fn show_session(app: AppHandle, id: String) -> Result<(), String> {
 
 /// The log of the old session that the window shows. Its page names no session.
 #[tauri::command]
-async fn old_log(app: AppHandle) -> Result<Response, String> {
-    let log = now(&app).old()?.log();
+async fn old_log<R: Runtime>(app: AppHandle<R>, page: Page) -> Result<Response, String> {
+    let log = page.now(&app)?.old()?.log();
     bytes_of(log)
         .await
         .map_err(|why| format!("The log of this session cannot be read: {why}."))
@@ -771,8 +880,12 @@ async fn old_log(app: AppHandle) -> Result<Response, String> {
 
 /// A picture of the old session that the window shows, by its digest.
 #[tauri::command]
-async fn old_file(app: AppHandle, sha256: String) -> Result<Response, String> {
-    let picture = now(&app).old()?.picture(&sha256);
+async fn old_file<R: Runtime>(
+    app: AppHandle<R>,
+    page: Page,
+    sha256: String,
+) -> Result<Response, String> {
+    let picture = page.now(&app)?.old()?.picture(&sha256);
     bytes_of(picture.ok_or("That is no picture of this session.")?).await
 }
 
@@ -907,10 +1020,9 @@ fn counted<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let message = &invoke.message;
-        let token = message.headers().get(PAGE_HEADER);
-        let token = token.and_then(|token| token.to_str().ok());
+        let page = Page::of(message.headers());
         let shell = message.webview_ref().state::<Shell>();
-        let counts = locked(&shell.inner().now).counts(token, message.command());
+        let counts = locked(&shell.inner().now).counts(page.0.as_deref(), message.command());
         match counts {
             Ok(()) => commands(invoke),
             Err(why) => {
@@ -1072,7 +1184,10 @@ fn pick_folder(app: &AppHandle, from: Option<&str>) -> Option<String> {
 /// asked, since the turn is lost. Never on the main thread, which draws the
 /// question.
 fn may_end(app: &AppHandle) -> bool {
-    let Some((listening, authorization)) = running(app) else {
+    let running = locked(&app.state::<Sidecar>().inner().0)
+        .as_ref()
+        .and_then(|held| Some((held.listening.clone()?, held.authorization.clone())));
+    let Some((listening, authorization)) = running else {
         return true;
     };
     if turn_of(&listening, authorization.as_deref()).is_none() {
@@ -1095,18 +1210,10 @@ fn may_end(app: &AppHandle) -> bool {
         .blocking_show()
 }
 
-/// Where the session that runs listens, and its `Authorization` value.
-fn running(app: &AppHandle) -> Option<(String, Option<String>)> {
-    let state = app.state::<Sidecar>();
-    let held = locked(&state.inner().0);
-    let held = held.as_ref()?;
-    Some((held.listening.clone()?, held.authorization.clone()))
-}
-
 /// The setup page, filled in with what is kept.
 fn to_settings(app: &AppHandle) {
     let folder = kept(app).map(|kept| kept.folder);
-    show(app, |now| now.open_settings(folder));
+    show(app, move |now| now.open_settings(folder));
     bring_forward(app);
 }
 
@@ -1140,7 +1247,19 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
     let window = window
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
+    let handed = handle.clone();
     let window = window
+        // How far the window is, and whether it has moved by itself. Every load may
+        // go on: a link that opens in the browser is asked about here too.
+        .on_navigation(move |url| {
+            now(&handed).sets_out(url);
+            true
+        })
+        .on_page_load(|window, load| {
+            if load.event() == PageLoadEvent::Started {
+                show(window.app_handle(), Now::arrives);
+            }
+        })
         // A link in model output opens in the system's browser when it is the
         // web's or mail's (the app audit, finding 19); no window ever opens here.
         .on_new_window(|url, _| {
@@ -1164,7 +1283,6 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         _ => None,
     };
     let mine = now(&handle).begin(setup.clone(), None);
-    refresh_menu(&handle);
     drive(&handle, mine, setup);
     Ok(())
 }
@@ -1173,13 +1291,12 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
 /// settings.json name, in place of the one that runs, and from where GOING_ON
 /// stopped when that is one. The window says so at once.
 fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
-    let mut mine = 0;
-    show(app, |now| {
-        mine = now.begin(setup.clone(), going_on);
+    let shell = app.clone();
+    show(app, move |now| {
+        let mine = now.begin(setup.clone(), going_on);
+        drive(&shell, mine, setup);
         now.page.clone()
     });
-    refresh_menu(app);
-    drive(app, mine, setup);
 }
 
 /// The rest of start MINE, on a thread of its own: the session before it may
@@ -1187,13 +1304,14 @@ fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
 fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        refresh_menu(&app);
         let came_to = drive_page(&app, mine, setup);
         if let Err(why) = &came_to {
             eprintln!("exercise: {why}");
             drop_empty_folder(&app, mine);
         }
         refresh_menu(&app);
-        show(&app, |now| match came_to {
+        show(&app, move |now| match came_to {
             Ok(page) => now.come_to(mine, page),
             Err(why) => now.fail(mine, &why, false),
         });
@@ -1328,22 +1446,33 @@ fn titlebar_inset(_window: &tauri::WebviewWindow) -> Option<f64> {
 }
 
 /// Show the page of the bundle's that WHICH names from the shell's state, in the
-/// main window; none leaves the window as it is. All of it is done under the
-/// state's lock, so that of two pages the later one is what the window is on, and
-/// so that the page before never has a moment with what the new one may ask for.
-fn show(app: &AppHandle, which: impl FnOnce(&mut Now) -> Option<String>) {
-    // The main thread answers with the window's address, so it is asked first.
-    let aimed = app
-        .get_webview_window("main")
-        .and_then(|window| Some((window.url().ok()?, window)));
-    let mut now = now(app);
-    let Some(page) = which(&mut now) else { return };
-    let address = now.address(&page);
-    if let Some((base, window)) = aimed
-        && let Ok(url) = base.join(&address)
-    {
-        let _ = window.navigate(url);
-    }
+/// main window; none leaves the window as it is.
+///
+/// All of it is done on the main thread, at once when the caller is on it. The
+/// window moves there. A move that another thread asked for would wait in line,
+/// and one that a menu choice made in the meantime would be undone by it. What it
+/// changes in the state, it changes under one lock, so that the page before never
+/// has a moment with what the new one may ask for.
+fn show<R: Runtime>(
+    app: &AppHandle<R>,
+    which: impl FnOnce(&mut Now) -> Option<String> + Send + 'static,
+) {
+    let shell = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let aimed = shell
+            .get_webview_window("main")
+            .and_then(|window| Some((window.url().ok()?, window)));
+        let mut now = now(&shell);
+        let Some(page) = which(&mut now) else { return };
+        let address = now.address(&page);
+        let home = now.home.clone();
+        drop(now);
+        if let Some((here, window)) = aimed
+            && let Ok(url) = home.unwrap_or(here).join(&address)
+        {
+            let _ = window.navigate(url);
+        }
+    });
 }
 
 /// The shell's own page KIND (`src/drive/shellPage.ts`), with MORE said to it.
@@ -1643,8 +1772,7 @@ fn listening(events: &mut Receiver<CommandEvent>) -> Result<String, String> {
 
 /// What the sidecar of start MINE says after its first line goes to the shell's
 /// own stderr, so the channel never fills. Its exit is told to a quit waiting on
-/// it, and the window says that the drive is gone and why; a session that ended
-/// as it should (0) is still on the page, which says so itself.
+/// it, and to the window ([`Now::stopped`]).
 async fn hear(
     app: AppHandle,
     mine: u64,
@@ -1665,13 +1793,8 @@ async fn hear(
                 eprintln!("serve: exited ({:?})", ended.code);
                 *locked(&exited.0) = true;
                 exited.1.notify_all();
-                // Not of a session that is over: the app may be quitting, and
-                // its main thread waiting for this one.
-                if ended.code != Some(0) && now(&app).start == mine {
-                    let why = why.take().unwrap_or_else(|| stopped(ended.code));
-                    eprintln!("exercise: {why}");
-                    show(&app, |now| now.fail(mine, &why, true));
-                }
+                let why = why.take();
+                show(&app, move |now| now.stopped(mine, ended.code, why));
             }
             _ => {}
         }
@@ -1739,13 +1862,8 @@ fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool 
 
 /// The turn that the session at LISTENING is on, when one runs.
 fn turn_of(listening: &str, authorization: Option<&str>) -> Option<u64> {
-    running_turn(&state_of(listening, authorization)?)
-}
-
-/// What the session at LISTENING does now, as its `/state` says it.
-fn state_of(listening: &str, authorization: Option<&str>) -> Option<String> {
     let state = exchange(listening, &get_request(listening, authorization, "/state"))?;
-    Some(state.split_once("\r\n\r\n")?.1.to_owned())
+    running_turn(state.split_once("\r\n\r\n")?.1)
 }
 
 /// A `POST /commands` of `body`, with the credential when there is one, as
@@ -1808,12 +1926,6 @@ fn running_turn(body: &str) -> Option<u64> {
     }
 }
 
-/// Whether the turn that `GET /state` names waits on an approval.
-fn waiting_turn(body: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(body)
-        .is_ok_and(|state| state["turn"]["state"] == "awaiting-approval")
-}
-
 /// Whether a link the page opens goes to the system's browser: the web's
 /// and mail's alone (the app audit, finding 19).
 fn openable(url: &Url) -> bool {
@@ -1858,9 +1970,10 @@ mod tests {
     use tauri::Manager as _;
 
     use super::{
-        Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request, counted,
-        csp_admits, end, kept_drive, locked, openable, page, profile_args, remote, running_turn,
-        sessions, shell_page, status_of, stopped, turn_of, waiting_turn,
+        Auth, Drive, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page, Setup,
+        Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive, locked,
+        old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
+        shell_page, show, status_of, stopped, turn_of,
     };
 
     fn setup() -> Setup {
@@ -1980,6 +2093,98 @@ mod tests {
         address.rsplit_once("&token=").map(|(_, token)| token)
     }
 
+    /// The webview is about to load what is at ADDRESS.
+    fn sets_out(now: &mut Now, address: &str) {
+        let url = format!("tauri://localhost/{address}");
+        now.sets_out(&tauri::Url::parse(&url).expect("a URL"));
+    }
+
+    /// The window comes to ADDRESS, where the shell sent it.
+    fn arrive(now: &mut Now, address: &str) {
+        sets_out(now, address);
+        assert_eq!(now.arrives(), None, "{address}");
+    }
+
+    /// The page that leaves hears the next page's address as it goes (WebKit's
+    /// `pageswap`), and could use the token in it at once. It counts for nobody until
+    /// that page has begun.
+    #[test]
+    fn a_token_counts_once_its_page_has_begun() {
+        let mut now = Now::default();
+        let list = now.address("index.html?shell=sessions");
+        assert!(!now.shows(token(&list)), "it was only sent there");
+        sets_out(&mut now, &list);
+        assert!(!now.shows(token(&list)), "the page before still runs");
+        assert_eq!(now.arrives(), None);
+        assert!(now.shows(token(&list)));
+
+        let setup = now.address("index.html?shell=setup");
+        assert!(!now.shows(token(&setup)) && !now.shows(token(&list)));
+        // What the page before had begun to load comes first, and the webview reports
+        // it under the address that it was asked for since.
+        assert_eq!(now.arrives(), None);
+        assert!(!now.shows(token(&setup)), "another page has begun");
+        // That page moves the window, to an address of its own making.
+        let theirs = setup.replace("shell=setup", "drive=https%3A%2F%2Fdrive.example");
+        for elsewhere in [&list, &theirs, "", "index.html"] {
+            sets_out(&mut now, &setup);
+            sets_out(&mut now, elsewhere);
+            assert_eq!(now.arrives(), None);
+            assert!(!now.shows(token(&setup)), "at {elsewhere}");
+        }
+        arrive(&mut now, &setup);
+        assert!(now.shows(token(&setup)));
+    }
+
+    /// The page that left can have taken the next address for its own, and Back
+    /// brings it to life there. So a second load at an address counts for nothing,
+    /// and the page that the shell shows is shown again. The same is done for a
+    /// reload, and for a page that moved the window somewhere else.
+    #[test]
+    fn a_token_is_good_for_one_load() {
+        let mut now = Now::default();
+        let mut address = now.address("index.html?shell=setup");
+        arrive(&mut now, &address);
+        for moved_to in [None, Some("index.html?shell=sessions&token="), Some("")] {
+            let first = address.clone();
+            // A link inside the page is asked about like a load, and nothing begins.
+            sets_out(&mut now, &format!("{first}#here"));
+            assert!(now.shows(token(&first)), "it is on the same page");
+            sets_out(&mut now, moved_to.unwrap_or(&first));
+            let page = now.arrives().expect("a page to show again");
+            assert_eq!(page, "index.html?shell=setup");
+            assert!(!now.shows(token(&first)), "at {moved_to:?}");
+            address = now.address(&page);
+            assert_ne!(address, first);
+            arrive(&mut now, &address);
+            assert!(now.shows(token(&address)) && !now.shows(token(&first)));
+        }
+    }
+
+    /// The shell's pages are its own, also when a page has taken the window to
+    /// another site.
+    #[test]
+    fn a_page_is_shown_at_the_shells_own_address() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
+        let window = window.build().expect("a window");
+        {
+            let mut now = locked(&app.state::<Shell>().inner().now);
+            let first = now.address("index.html?shell=setup");
+            arrive(&mut now, &first);
+        }
+        let theirs = tauri::Url::parse("https://drive.example/index.html").expect("a URL");
+        window.navigate(theirs).expect("moved");
+        show(app.handle(), Now::open_sessions);
+        let shown = window.url().expect("an address").to_string();
+        let list = "tauri://localhost/index.html?shell=sessions&token=";
+        assert!(shown.starts_with(list), "{shown}");
+    }
+
     /// The shell answers the page that it shows now. Any page that it sent away
     /// before, a session's or one of its own, has an older token, also when the
     /// window is sent back to the same page.
@@ -1991,6 +2196,7 @@ mod tests {
         let start = now.begin(Some(setup()), None);
         let session = now.come_to(start, "index.html?drive=x".to_owned());
         let mut shown = vec![now.address(&session.expect("a page"))];
+        arrive(&mut now, &shown[0]);
         assert!(shown[0].starts_with("index.html?drive=x&token="));
         let moves: [fn(&mut Now) -> Option<String>; 6] = [
             Now::open_sessions,
@@ -2003,6 +2209,7 @@ mod tests {
         for go in moves {
             let page = go(&mut now).expect("a page");
             let address = now.address(&page);
+            arrive(&mut now, &address);
             assert!(now.shows(token(&address)), "{address}");
             assert!(!now.shows(None) && !now.shows(Some("")));
             for before in &shown {
@@ -2061,7 +2268,10 @@ mod tests {
         let answered = |token| answers("ask", token);
         let shown = |page| {
             let shell = app.state::<Shell>();
-            locked(&shell.inner().now).address(page)
+            let mut now = locked(&shell.inner().now);
+            let address = now.address(page);
+            arrive(&mut now, &address);
+            address
         };
         assert!(!answered(None));
         let old = shown("index.html?shell=old");
@@ -2079,6 +2289,120 @@ mod tests {
         let setup = shown("index.html?shell=setup");
         assert!(answers("list_models", token(&setup)) && answered(token(&setup)));
         assert!(!answers("list_models", token(&list)), "the page before");
+    }
+
+    /// The setup page's commands count from that page alone, and the list's from the
+    /// list alone. Any other counts from every page, and looks at the page itself.
+    #[test]
+    fn a_command_of_one_page_counts_from_that_page_alone() {
+        type Open = fn(&mut Now) -> Option<String>;
+        let mut now = Now::default();
+        with_sessions(&mut now);
+        let start = now.begin(Some(setup()), None);
+        now.come_to(start, "index.html?drive=x".to_owned());
+        let pages: [(Open, &[&str]); 4] = [
+            (|now| now.page.clone(), &[]),
+            (Now::open_sessions, &OF_THE_LIST),
+            (|now| now.open_old("one").ok(), &[]),
+            (|now| now.open_settings(None), &OF_THE_SETUP_PAGE),
+        ];
+        for (open, own) in pages {
+            let page = open(&mut now).expect("a page");
+            let address = now.address(&page);
+            arrive(&mut now, &address);
+            for command in OF_THE_LIST.iter().chain(&OF_THE_SETUP_PAGE) {
+                let counts = now.counts(token(&address), command).is_ok();
+                assert_eq!(counts, own.contains(command), "{command} from {page}");
+            }
+            assert_eq!(now.counts(token(&address), "old_log"), Ok(()), "{page}");
+        }
+    }
+
+    /// An async command begins after its check, and the window can be on another page
+    /// by then. The page that asked is answered while it is shown. After that it gets
+    /// neither its own session nor the one that is open now.
+    #[test]
+    fn an_async_command_is_answered_for_the_page_that_asked() {
+        use tauri::async_runtime::block_on;
+        use tauri::ipc::{InvokeResponseBody, IpcResponse as _};
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let dir = std::env::temp_dir().join(format!("exercise-asked-{}", std::process::id()));
+        let picture = "0123456789abcdef".repeat(4);
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let app = app.handle();
+        let state = app.state::<Shell>();
+        for id in ["one", "two"] {
+            let mut old = sessions::of_a_test(id);
+            old.folder = dir.join(id);
+            std::fs::create_dir_all(old.folder.join("files")).expect("a folder");
+            std::fs::write(old.log(), format!("the log of {id}")).expect("a log");
+            let file = old.picture(&picture).expect("a picture's place");
+            std::fs::write(file, format!("the picture of {id}")).expect("a picture");
+            locked(&state.inner().now).sessions.push(old);
+        }
+        let open = |id: &str| {
+            let mut now = locked(&state.inner().now);
+            now.open_sessions();
+            let page = now.open_old(id).expect("opened");
+            let address = now.address(&page);
+            arrive(&mut now, &address);
+            token(&address).map(str::to_owned)
+        };
+        let text = |answer: Result<super::Response, String>| match answer.map(|told| told.body()) {
+            Ok(Ok(InvokeResponseBody::Raw(bytes))) => String::from_utf8(bytes).expect("text"),
+            Ok(_) => "no bytes".to_owned(),
+            Err(why) => why,
+        };
+        let log = |asks: &Option<String>| text(block_on(old_log(app.clone(), Page(asks.clone()))));
+        let file = |asks: &Option<String>| {
+            let asked = old_file(app.clone(), Page(asks.clone()), picture.clone());
+            text(block_on(asked))
+        };
+
+        let one = open("one");
+        assert_eq!(log(&one), "the log of one");
+        assert_eq!(file(&one), "the picture of one");
+        let two = open("two");
+        assert_eq!(log(&two), "the log of two");
+        assert_eq!(file(&two), "the picture of two");
+        for gone in [&one, &None] {
+            assert_eq!(log(gone), NOT_SHOWN);
+            assert_eq!(file(gone), NOT_SHOWN);
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Another thread's page is shown by the main thread, between what else the main
+    /// thread does. Else a menu choice could come between the state's change and the
+    /// window's move, and leave the window on a page that the shell does not show.
+    #[test]
+    fn a_page_is_shown_by_the_main_thread_whoever_asks_for_it() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default());
+        let window = window.build().expect("a window");
+        let main = std::thread::current().id();
+        let (told, shown_by) = std::sync::mpsc::channel();
+        app.run(move |app, event| {
+            if let tauri::RunEvent::Ready = event {
+                let (app, window, told) = (app.clone(), window.clone(), told.clone());
+                let asked = std::thread::spawn(move || {
+                    show(&app, move |now| {
+                        let _ = told.send(std::thread::current().id());
+                        now.open_sessions()
+                    });
+                    let _ = window.close();
+                });
+                asked.join().expect("asked");
+            }
+        });
+        assert_eq!(shown_by.recv(), Ok(main));
     }
 
     /// The list of the kept sessions, as the page last had it.
@@ -2252,9 +2576,47 @@ mod tests {
         now.folder = Some("/data/sessions/one".into());
         now.come_to(start, "the session".to_owned());
         assert_eq!(now.running(), now.folder.as_ref());
-        now.fail(start, "it stopped", true);
+        let page = now.stopped(start, Some(3), None).expect("a page");
+        assert!(page.contains("exit+code+3"), "{page}");
         assert_eq!(now.running(), None);
         assert!(now.folder.is_some(), "Show Session Folder still opens it");
+        let page = now.stopped(start, None, Some("The disk is full.".to_owned()));
+        assert_eq!(
+            page.as_deref(),
+            Some("index.html?shell=failed&why=The+disk+is+full.")
+        );
+    }
+
+    /// A session that the person ended is over too, though `serve` stopped as it
+    /// should. Its own page goes on showing it, and may no more than it could. That
+    /// page is gone once another has been opened over it, so the way back says that
+    /// there is no session.
+    #[test]
+    fn a_session_that_has_ended_is_not_the_one_that_runs() {
+        let mut now = Now::default();
+        let before = now.begin(Some(setup()), None);
+        let start = now.begin(Some(setup()), None);
+        now.folder = Some("/data/sessions/one".into());
+        now.come_to(start, "the session".to_owned());
+        assert_eq!(now.stopped(before, Some(0), None), None);
+        assert_eq!(now.running(), now.folder.as_ref(), "it was another one");
+
+        assert_eq!(now.stopped(start, Some(0), None), None, "its page stays");
+        assert_eq!(now.running(), None);
+        assert!(!now.failed && now.may_open_settings().is_err());
+        assert!(now.folder.is_some(), "Show Session Folder still opens it");
+        for open in [Now::open_sessions, |now: &mut Now| now.open_settings(None)] {
+            assert!(open(&mut now).is_some());
+            assert_eq!(now.running(), None);
+            assert_eq!(
+                now.go_back().as_deref(),
+                Some("index.html?shell=failed&why=The+session+has+ended.")
+            );
+            assert!(now.on_failure() && now.again, "another can be started");
+        }
+        now.begin(Some(setup()), None);
+        now.folder = Some("/data/sessions/two".into());
+        assert_eq!(now.running(), now.folder.as_ref());
     }
 
     /// Two starts in a row: what the first one comes to is not shown, whichever
@@ -2405,10 +2767,6 @@ mod tests {
             None
         );
         assert_eq!(running_turn(r#"{"session":"idle"}"#), None);
-        let waits = |state: &str| waiting_turn(&format!(r#"{{"turn":{{"state":"{state}"}}}}"#));
-        assert!(waits("awaiting-approval"));
-        assert!(!waits("running") && !waits("settled"));
-        assert!(!waiting_turn(r#"{"session":"idle"}"#) && !waiting_turn("no JSON"));
     }
 
     /// The app audit, finding 19: a link in the page opens in the system's
@@ -2527,7 +2885,7 @@ mod tests {
                 .expect("the capability reads");
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         let granted = capability["permissions"].as_array().expect("a list");
-        for command in super::OF_THE_SETUP_PAGE {
+        for command in OF_THE_SETUP_PAGE.iter().chain(&OF_THE_LIST) {
             let named = format!("allow-{}", command.replace('_', "-"));
             assert!(granted.iter().any(|grant| *grant == named), "{command}");
         }

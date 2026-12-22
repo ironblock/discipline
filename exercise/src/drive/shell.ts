@@ -58,8 +58,6 @@ export interface KeptSession {
   readonly whyNot: string | null;
   /** It is the session that runs now. */
   readonly running: boolean;
-  /** A command of its waits for the person to approve it. */
-  readonly waits: boolean;
 }
 
 export interface Shell {

@@ -25,7 +25,6 @@ const session = (hours: number, ask: string | null, over: Partial<KeptSession> =
   from: null,
   whyNot: null,
   running: false,
-  waits: false,
   ...over,
 });
 
@@ -142,16 +141,6 @@ export const OnePieceOfWork: Story = {
 };
 
 export const FullInLight: Story = { ...Full, name: 'the kept sessions, in light', args: { shell: shellWith(KEPT) }, globals: { mode: 'light' } };
-
-export const Waits: Story = {
-  name: 'the session that runs now waits for an approval, while its own page is away',
-  args: { shell: shellWith([session(1, 'Clean the build folder', { running: true, waits: true })]) },
-  play: async ({ canvasElement }) => {
-    const said = await within(canvasElement).findByText('a command waits for your approval ·');
-    await expect(said.closest('.ex-sessions__facts')?.textContent).toMatch(/^running now · a command waits for your approval · my-app · /);
-    await expect(contrast(said)).toBeGreaterThan(4.5);
-  },
-};
 
 export const Reading: Story = {
   name: 'the sessions are being read',
