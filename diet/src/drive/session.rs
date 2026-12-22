@@ -329,8 +329,8 @@ vocabulary! {
     Lane {
         /// The canonical session.
         Trunk => "trunk",
-        /// A fork's single call off the trunk's warm tail, never appended to
-        /// it (#374).
+        /// A fork's call off the trunk's warm tail, never appended to it
+        /// (#374), or each round of a meditation's record step.
         Interview => "interview",
         /// A meditation's audit (#504): a fork's call, before the refill.
         Audit => "audit",
@@ -711,7 +711,7 @@ pub enum Event {
         /// was counted as shared with the trunk's (#797).
         reserved: Option<(u64, bool)>,
         /// A refutation fork's offered notes, by id (#878); or the rows a
-        /// meditation's interview showed.
+        /// meditation's record step numbered in its record.
         offered: Option<Vec<String>>,
         /// When the operator posted it, on the log's clock, when it waited
         /// for the turn (N4): posted while a turn ran, it fired at the next
@@ -983,7 +983,9 @@ pub enum Event {
         /// The tangent it was made under (#22), when one was open.
         tangent: Option<String>,
         /// Why the entry it voided or retired went (#812), when the fork
-        /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason.
+        /// said so: a `SUPERSEDE: <id> — <reason>` pair's reason; for a row
+        /// a meditation's record step retired as it settled, past twelve
+        /// rows, that it left the record, which holds twelve lines.
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
@@ -1061,7 +1063,9 @@ pub enum Event {
         outcome: String,
         /// The entries it wrote or ruled on.
         entries: Vec<String>,
-        /// Why, when dropped or refused.
+        /// Why, when dropped or refused; on a meditation's record step's
+        /// `recorded` or `judged` call, where a part was not taken or the
+        /// log says more of a part ([`settle_step`]).
         why: Option<String>,
         /// The interview fork that made the call, when one answered through
         /// the capture tools (#610).
@@ -1778,8 +1782,8 @@ pub enum Timing {
     DuringTurn,
     /// Cut when the operator's message arrives, before the turn's first
     /// trunk request, which waits for it (#904): the refutation interview's
-    /// operator fork, and the interview of a window meditation due before
-    /// that request. Never a regimen's word.
+    /// operator fork, and the record step of a window meditation due
+    /// before that request. Never a regimen's word.
     Arrival,
 }
 
@@ -1931,8 +1935,10 @@ pub fn interview_skip_self_recorded(regimen: &Regimen) -> bool {
 }
 
 /// `shape`'s tools with self-capture's after them, when `interview` has it
-/// on (#609): declared from the first request and never changed. With it off
-/// `shape` is left exactly as it was.
+/// on (#609), then the phase tool, the refutation tool, and `revise_record`
+/// and `confirm_record`, each where its lever is on: declared from the first
+/// request and never changed. A tool `--answer-tool` supplies comes after
+/// them all. With none of them on, `shape` is left exactly as it was.
 ///
 /// # Panics
 ///
@@ -1955,6 +1961,16 @@ pub fn declare_self_capture(shape: &mut RequestShape, interview: Option<&Intervi
         let tool = crate::dogma::refutation::definition();
         shape.tools.retain(|declared| declared.name != tool.name);
         shape.tools.push(tool);
+    }
+    // `revise_record` and `confirm_record`, wherever a meditation asks its
+    // record step first (`meditation_interview`): declared from the first
+    // request too, so each request of the step carries the conversation's
+    // own tools.
+    if interview.is_some_and(|interview| interview.meditations.asks_first()) {
+        for tool in crate::dogma::record::definitions() {
+            shape.tools.retain(|declared| declared.name != tool.name);
+            shape.tools.push(tool);
+        }
     }
 }
 
@@ -2123,7 +2139,7 @@ struct Firing {
     /// it (#783).
     trigger: String,
     /// The live notes a refutation fork offers, by id (#878); or the rows a
-    /// meditation's interview shows, in the order its ask numbers them.
+    /// meditation's record step numbers in its record, in that order.
     offered: Option<Vec<String>>,
     /// Whether it asks the operator's own words (#1038), logged `ask:
     /// operator-text`.
@@ -4442,7 +4458,7 @@ impl<S: Streaming + 'static> Session<S> {
                 None,
             )
         });
-        // The interview a window meditation due before the first request
+        // The record step a window meditation due before the first request
         // asks first is cut as the message arrives too, and waited for.
         let arrival = arrival
             .or_else(|| interview_on_arrival(&self.shared, &mut state, (turn, seq), &mut shape));
@@ -6134,61 +6150,30 @@ impl<S: Streaming + 'static> Session<S> {
     /// summary carries the summary in the render's place, and one made
     /// mid-turn also compacts the steps it drops: the preview is the next
     /// refill between turns. Under `meditation_interview` a meditation asks
-    /// its interview first, and what the answer writes is in the render it
-    /// sends and not in the preview, so the two can differ. `None` for a
-    /// session with no working memory.
+    /// its record step first, whose record is this preview's `refill`, and
+    /// what the step's calls write is in the render it sends and not in the
+    /// preview, so the two can differ. `None` for a session with no working
+    /// memory.
     #[must_use]
     pub fn refill_preview(&self) -> Option<Value> {
         let state = self.shared.lock();
         let interview = state.interview.as_ref()?;
-        let rendered = marked_render(&state, interview, interview.meditations.render_budget);
-        // The operator's asks it would carry after the render (N3): those the
-        // regimen's tail would not keep, nor a running turn.
-        let turns = state
-            .trunk
-            .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
-            .unwrap_or_default();
-        let kept = crate::meditation::render::tail(turns, interview.meditations.tail_tokens);
-        let mut on_trunk: Vec<&str> = kept
-            .iter()
-            .filter(|message| message.role == Role::User)
-            .map(|message| message.content.as_str())
-            .collect();
-        // A running turn's ask rides after a refill made under it.
-        if state.settlement == Settlement::Turn {
-            on_trunk.extend(
-                state
-                    .log
-                    .iter()
-                    .rev()
-                    .find_map(|logged| match &logged.event {
-                        Event::Asked { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    }),
-            );
-        }
-        let asks = (!carries_native(&state))
-            .then(|| compacted_asks(&state.log, &on_trunk))
+        let changed = (!carries_native(&state))
+            .then(|| changed_files(&state))
             .flatten();
-        // The tool outputs it would carry of the turns the tail drops, and
-        // the background commands still running, as the refill reads them:
-        // the jobs are copied, so previewing marks none listed.
-        let compacted = &turns[..turns.len() - kept.len()];
-        let outputs = refill_outputs(&state, interview.meditations.outputs, compacted);
-        let mut jobs: Vec<super::background::Job> = state.jobs.values().cloned().collect();
-        let background = super::background::running_at_meditation(jobs.iter_mut())
-            .map(|list| state.shown_roots.text(&list));
-        let render = render_as_sent(
+        let Rebuilt {
+            rendered,
+            render,
+            outputs,
+            asks,
+            background,
+            refill,
+        } = record_of(
             &state,
-            rendered.text.clone(),
-            carries_native(&state),
-            asks.is_some(),
-        );
-        let sent = refill_sent(&render, outputs.as_ref(), asks.as_deref());
-        // With no head, the refill is its one message.
-        let refill = crate::meditation::render::refill_with(&[], &sent, background.as_deref())
-            .pop()
-            .unwrap_or_else(|| Message::new(Role::User, String::new()));
+            self.shared.template.messages.len(),
+            &interview.object,
+            changed.as_deref(),
+        )?;
         let (number, text, object) = (status_number, status_text, status_object);
         let mut fields = vec![("render", text(&render))];
         if let Some((outputs, _)) = &outputs {
@@ -7980,13 +7965,13 @@ fn run_calls<S: Streaming + 'static>(
     // The operator's wraps (#1030), at this boundary: the request in flight
     // stood as sent; the next one carries them.
     apply_wraps(&mut state, shape, Some(exchange), turn);
-    // The interview a meditation due at this boundary asks before it
+    // The record step a meditation due at this boundary asks before it
     // rebuilds the context: cut as the conversation stands after the step's
-    // results, and answered before the context is rebuilt. Once it is asked
-    // the meditation is made, whatever its answer did to the window's line.
+    // results, and run before the context is rebuilt. Once it is asked the
+    // meditation is made, whatever it did to the window's line.
     let mut asked = None;
     if let Some((reason, firing)) = meditation_due(&shared.template, &state, shape)
-        .and_then(|reason| Some((reason, interview_firing(&state, reason)?)))
+        .and_then(|reason| Some((reason, interview_firing(&shared.template, &state, reason)?)))
     {
         state = waited_at_the_boundary(
             shared,
@@ -8908,8 +8893,8 @@ fn trunk_opening(
     // Under a native summary a due meditation was made on the turn's
     // thread before this (#936); here it refills with none. A resumed
     // turn's first request was sent after a refill, never before one. Its
-    // interview asked on arrival, the meditation is made whatever the
-    // answer did to the window's line.
+    // record step asked on arrival, the meditation is made whatever the
+    // step did to the window's line.
     if state.resuming != Some(turn) {
         let asked = asked_on_arrival(&state.log, turn);
         window_meditation(template, state, shape, asked, None);
@@ -9029,11 +9014,11 @@ fn on_arrival<S: Streaming>(
     opening: &[Message],
     shape: &mut RequestShape,
 ) -> Option<(u64, Cancel)> {
-    let run = stream_fork(shared, forked);
+    let run = run_fork(shared, forked);
     let mut state = shared.lock();
     state.flight = None;
     state.forking = None;
-    let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
+    let outcome = state.aside_sizing(|state| settle_run(state, forked, run));
     let first = if outcome == log::ForkOutcome::Cancelled {
         state.trunk.extend(opening.iter().cloned());
         state
@@ -9058,9 +9043,9 @@ fn on_arrival<S: Streaming>(
 }
 
 /// The fork the turn's first request waits for after the arrival fork
-/// `forked` settled: when that was a refutation's, the interview a window
+/// `forked` settled: when that was a refutation's, the record step a window
 /// meditation due before the request asks first ([`interview_on_arrival`]),
-/// cut at the same `ask`. None after the interview itself.
+/// cut at the same `ask`. None after the record step itself.
 fn after_on_arrival<S>(
     shared: &Shared<S>,
     state: &mut State,
@@ -9118,6 +9103,30 @@ fn one_call<S: Streaming>(
     // refutations are written as a fork's are, pointing at this step.
     if declared && call.name == crate::dogma::refutation::NAME {
         return capture_call(shared, (turn, request), call);
+    }
+    // The record step's two tools (`meditation_interview`) on the
+    // conversation, where no step asked for them: answered as a supplied
+    // tool is, with the dogma's sentence, and nothing written. Without the
+    // key, a tool of the same name is whatever declared it.
+    if declared
+        && crate::dogma::record::is_one(&call.name)
+        && shared
+            .lock()
+            .interview
+            .as_ref()
+            .is_some_and(|interview| interview.meditations.asks_first())
+    {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        return (
+            ToolLine::of(request, turn, call, log::ToolOutcome::Ran),
+            Some(
+                crate::dogma::Template::MeditationRecordUnasked
+                    .text()
+                    .to_owned(),
+            ),
+        );
     }
     // Self-capture (#609): the contract's tools write working memory and
     // nothing else, so no gate, no confinement and no approval decide them.
@@ -10099,7 +10108,7 @@ fn refilled(
             ),
             background.as_deref().unwrap_or_default(),
         );
-    if let Some(line) = window_line(template, state.interview.as_ref())
+    if let Some(line) = window_line(template, state)
         && native.is_none()
         && rendered.tokens + around > line
     {
@@ -10128,7 +10137,14 @@ fn refilled(
     // The files the model changed (N5), then the working directory, said
     // again: the first ask's note is gone with the trunk this replaces. In
     // the render, so the meditation's line logs them and a log rebuilds them.
-    let render = render_as_sent(state, render, native.is_some(), asks.is_some());
+    let changed = native.is_none().then(|| changed_files(state)).flatten();
+    let interview = state.interview.as_ref().expect("held above");
+    let render = render_as_sent(
+        state,
+        &interview.object,
+        render,
+        (changed.as_deref(), asks.is_some()),
+    );
     if native.is_some() {
         render_budget = None;
     }
@@ -10260,37 +10276,34 @@ fn refill_outputs(
 }
 
 /// `render` as a refill sends it and its meditation line logs it, when the
-/// session has tools: the files the model changed since the session started
-/// (N5), counted from the worktree as it stands, then the working directory
-/// said again, the last of its computed lines (#1112). A `native` refill
-/// carries Pi's own `<modified-files>` list in the changed line's place
-/// (#1012).
+/// session has tools: `changed`, the line of the files the model changed
+/// since the session started (N5) as [`changed_files`] read it, then the
+/// working directory said again, the last of its computed lines (#1112). A
+/// native refill carries Pi's own `<modified-files>` list in the changed
+/// line's place (#1012), and is given none.
 ///
-/// Where the meditation asks its interview first, the render opens with one
-/// sentence saying whose record the summary is
+/// Where the meditation asks its record step first, the render opens with
+/// one sentence saying whose record the summary is
 /// ([`crate::meditation::rows::standing`]), naming the parts it holds: the
-/// rows, the plan, the changed-files line, and -- `said` -- the user's
-/// messages, which follow the render in the same summary.
-fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
-    let changed = state
-        .worktree
-        .as_deref()
-        .filter(|_| !native)
-        .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+/// rows and the plan `object` keeps, the changed-files line, and -- `said`
+/// -- the user's messages, which follow the render in the same summary.
+fn render_as_sent(
+    state: &State,
+    object: &WorkingObject,
+    render: String,
+    (changed, said): (Option<&str>, bool),
+) -> String {
     let standing = state
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
-        .map(|interview| {
-            crate::meditation::rows::standing(&interview.object, changed.is_some(), said)
-        });
+        .map(|_| crate::meditation::rows::standing(object, changed.is_some(), said));
     let render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
         None => render,
     };
     let render = match changed {
-        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
+        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(line)),
         None => render,
     };
     match state.start_cwd.as_deref() {
@@ -10306,6 +10319,137 @@ fn refill_sent(render: &str, outputs: Option<&(String, u64)>, asks: Option<&str>
     sent.push_str(outputs.map_or("", |(text, _)| text.as_str()));
     sent.push_str(asks.unwrap_or_default());
     sent
+}
+
+/// What a meditation's rebuilt summary carries ([`record_of`]).
+struct Rebuilt {
+    /// Working memory's render, under the regimen's budget, the operator's
+    /// pending marks on it.
+    rendered: crate::meditation::render::Rendered,
+    /// The render as the message sends it and its line logs it
+    /// ([`render_as_sent`]).
+    render: String,
+    /// The tool outputs it carries of the turns the tail drops, and how
+    /// many (#553).
+    outputs: Option<(String, u64)>,
+    /// The operator's asks it carries (N3).
+    asks: Option<String>,
+    /// The background commands still running (#614).
+    background: Option<String>,
+    /// The whole message the model is sent.
+    refill: Message,
+}
+
+/// What the context rebuilt next would open with, over `object` -- the
+/// session's working memory, or a copy of it -- read by the code that
+/// rebuilds it (the audit of 2026-11-11): what [`Session::refill_preview`]
+/// shows, and the record a meditation's record step shows the model.
+/// `head` is how many messages the session's head holds; `changed` the
+/// changed-files line, when the caller read the worktree for it
+/// ([`changed_files`]). `None` for a session with no working memory.
+fn record_of(
+    state: &State,
+    head: usize,
+    object: &WorkingObject,
+    changed: Option<&str>,
+) -> Option<Rebuilt> {
+    let interview = state.interview.as_ref()?;
+    let rendered = crate::meditation::render::rendered_marked(
+        object,
+        state.phase.as_deref(),
+        interview.meditations.render_budget,
+        &operator_marks(&state.operator_pending),
+    );
+    // The operator's asks it would carry after the render (N3): those the
+    // regimen's tail would not keep, nor a running turn.
+    let turns = state
+        .trunk
+        .get(head + usize::from(state.refilled)..)
+        .unwrap_or_default();
+    let kept = crate::meditation::render::tail(turns, interview.meditations.tail_tokens);
+    let mut on_trunk: Vec<&str> = kept
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .map(|message| message.content.as_str())
+        .collect();
+    // A running turn's ask rides after a refill made under it.
+    if state.settlement == Settlement::Turn {
+        on_trunk.extend(
+            state
+                .log
+                .iter()
+                .rev()
+                .find_map(|logged| match &logged.event {
+                    Event::Asked { text, .. } => Some(text.as_str()),
+                    _ => None,
+                }),
+        );
+    }
+    let asks = (!carries_native(state))
+        .then(|| compacted_asks(&state.log, &on_trunk))
+        .flatten();
+    // The tool outputs it would carry of the turns the tail drops, and the
+    // background commands still running, as the refill reads them: the jobs
+    // are copied, so reading them marks none listed.
+    let compacted = &turns[..turns.len() - kept.len()];
+    let outputs = refill_outputs(state, interview.meditations.outputs, compacted);
+    let mut jobs: Vec<super::background::Job> = state.jobs.values().cloned().collect();
+    let background = super::background::running_at_meditation(jobs.iter_mut())
+        .map(|list| state.shown_roots.text(&list));
+    let render = render_as_sent(
+        state,
+        object,
+        rendered.text.clone(),
+        (changed, asks.is_some()),
+    );
+    let sent = refill_sent(&render, outputs.as_ref(), asks.as_deref());
+    // With no head, the refill is its one message.
+    let refill = crate::meditation::render::refill_with(&[], &sent, background.as_deref())
+        .pop()
+        .unwrap_or_else(|| Message::new(Role::User, String::new()));
+    Some(Rebuilt {
+        rendered,
+        render,
+        outputs,
+        asks,
+        background,
+        refill,
+    })
+}
+
+/// The changed-files line a refill carries (N5): each file created,
+/// modified or deleted since the session started, the worktree read for
+/// it; `None` when nothing changed or the session has no worktree.
+fn changed_files(state: &State) -> Option<String> {
+    state
+        .worktree
+        .as_deref()
+        .zip(state.worktree_at_start.as_ref())
+        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before))
+}
+
+/// The ask a meditation's record step puts over working memory as it
+/// stands ([`crate::dogma::Template::MeditationRecord`]): the record the
+/// context rebuilt next would open with ([`record_of`]), its changed-files line
+/// `changed`; and the rows it numbers, by entry id in that order, which is
+/// what a drop names. `None` where the regimen asks for no step.
+fn record_ask(
+    template: &RequestShape,
+    state: &State,
+    changed: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let interview = state
+        .interview
+        .as_ref()
+        .filter(|interview| interview.meditations.asks_first())?;
+    let record = record_of(state, template.messages.len(), &interview.object, changed)?;
+    let ask = crate::dogma::Template::MeditationRecord
+        .fill(&[(crate::dogma::Hole::Source, &record.refill.content)])
+        .ok()?;
+    let shown = crate::meditation::rows::rows(&interview.object)
+        .map(|row| row.id.as_str().to_owned())
+        .collect();
+    Some((ask, shown))
 }
 
 /// The section of the operator's asks a refill compacts away (N3), verbatim
@@ -10405,7 +10549,7 @@ fn fitted_items(
             .push(Message::new(Role::User, ask.text.clone()));
         state.prompt_of(&shape)
     };
-    let Some(line) = audit_line(template, state.interview.as_ref())
+    let Some(line) = audit_line(template, state)
         .filter(|line| asking(&items).is_some_and(|ask| sized(&ask) > *line))
     else {
         return (Some(items), None);
@@ -10470,13 +10614,13 @@ fn chosen_of(
 /// -- an audit fitted to the window's line alone left it what the margin
 /// did not take (11,765 of 32,768 on a 524,288 window, its answer cut off
 /// before the operator's flag); never above the window's line.
-fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
+fn audit_line(template: &RequestShape, state: &State) -> Option<u64> {
     let window = template.limits.context_window?;
     let margin = u64::try_from(margin(i128::from(window))).unwrap_or(u64::MAX);
     let room = window
         .saturating_sub(margin)
         .saturating_sub(u64::from(template.limits.max_output_tokens));
-    Some(window_line(template, interview).map_or(room, |line| line.min(room)))
+    Some(window_line(template, state).map_or(room, |line| line.min(room)))
 }
 
 /// The automatic meditation's reserve of `window` (#617, #931): the native
@@ -10484,22 +10628,30 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// interview forks on, a fork's room on top -- the longest ask its ask set
 /// holds and its output cap. The maintainer (#931): "we _need_ to reserve
 /// more to create room for interview forks". The second belongs to the
-/// interview lever. A meditation's interview
-/// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) is a fork too, and
-/// its room is held the same way: its ask as it stands, over the rows kept,
-/// and its output cap. With both on, the larger room is held; with neither,
-/// none, and a session reserves exactly the native room.
-fn reserve_of(
-    window: u64,
-    template: &RequestShape,
-    interview: Option<&Interview>,
-) -> (u64, Option<u64>) {
+/// interview lever.
+///
+/// A meditation's record step
+/// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) holds a room of its
+/// own: its ask as it stands, the record in it, and two rounds' output --
+/// the first round's, which the second sends back, its reasoning with it,
+/// and the second's. A later round goes only where it fits. The record is
+/// read as the step reads it, but for the changed-files line, which takes
+/// the worktree's walk: at most twenty entries and a count. And since no
+/// native summary is written under the key, the native part is the native
+/// reserve less the 20,000 that hold a native summary's output
+/// ([`crate::meditation::native::OUTPUT_CAP`]): on a window between 33,000
+/// and 220,000 tokens, 13,000, the clamp's margin of 10,000 ([`margin`]) and
+/// 3,000 for the step of the conversation that ends past the line before the
+/// record step is cut from it. With both levers on, the larger room is held; with
+/// neither, none, and a session reserves exactly the native room.
+fn reserve_of(window: u64, template: &RequestShape, state: &State) -> (u64, Option<u64>) {
+    let interview = state.interview.as_ref();
     let tokens = |text: &str| u64::try_from(text.chars().count().div_ceil(4)).unwrap_or(u64::MAX);
-    let with_its_cap = |ask: u64, interview: &Interview| {
-        ask.saturating_add(u64::from(fork_ceiling(
+    let cap = |interview: &Interview| {
+        u64::from(fork_ceiling(
             interview.fork_tail,
             template.limits.max_output_tokens,
-        )))
+        ))
     };
     let fork_room = interview
         .filter(|interview| !interview.rules.is_empty() || interview.refutation.is_some())
@@ -10511,25 +10663,27 @@ fn reserve_of(
                 .map(|(_, text)| tokens(text))
                 .max()
                 .unwrap_or(0);
-            with_its_cap(ask, interview)
+            ask.saturating_add(cap(interview))
         });
-    let asked_first = interview
-        .filter(|interview| interview.meditations.asks_first())
-        .and_then(|interview| {
-            let (_, ask, _) = crate::meditation::rows::ask(&interview.object).ok()?;
-            Some(with_its_cap(tokens(&ask), interview))
-        });
-    (
-        crate::meditation::policy::native_reserve(window),
-        fork_room.max(asked_first),
-    )
+    let stepping = interview.filter(|interview| interview.meditations.asks_first());
+    let step_room = stepping.and_then(|interview| {
+        let (ask, _) = record_ask(template, state, None)?;
+        Some(tokens(&ask).saturating_add(cap(interview).saturating_mul(2)))
+    });
+    let native = crate::meditation::policy::native_reserve(window);
+    let native = if stepping.is_some() {
+        native.saturating_sub(crate::meditation::native::OUTPUT_CAP)
+    } else {
+        native
+    };
+    (native, fork_room.max(step_room))
 }
 
 /// The window's line (#617, #814): the window less its reserve
 /// ([`reserve_of`]), when serve knows the window.
-fn window_line(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
+fn window_line(template: &RequestShape, state: &State) -> Option<u64> {
     template.limits.context_window.map(|window| {
-        let (native, forks) = reserve_of(window, template, interview);
+        let (native, forks) = reserve_of(window, template, state);
         window
             .saturating_sub(native)
             .saturating_sub(forks.unwrap_or(0))
@@ -11024,11 +11178,11 @@ fn waited_at_the_boundary<'a, S: Streaming + 'static>(
     }
     drop(state);
     shared.changed.notify_all();
-    let run = stream_fork(shared, &fired);
+    let run = run_fork(shared, &fired);
     let mut state = shared.lock();
     state.flight = flight;
     state.forking = None;
-    state.aside_sizing(|state| settle_fork(state, &fired, run));
+    state.aside_sizing(|state| settle_run(state, &fired, run));
     drop(state);
     shared.changed.notify_all();
     shared.lock()
@@ -11750,7 +11904,7 @@ fn guard_refuses<'a>(
 }
 
 /// A meditation `reason` fired (#504): refilled now; or, when the regimen asks
-/// for its audit (and the dogma pins one for `reason`), its interview (and
+/// for its audit (and the dogma pins one for `reason`), its record step (and
 /// there is a turn to cut it from, [`interview_cut`]) or its pre-warm,
 /// queued for [`meditation_work`], which makes those calls on a thread that can
 /// wait for them, the session in `capture` until it is done. `true` when it
@@ -11785,7 +11939,7 @@ fn meditation(
             )
         });
     // A native summary (#936) is a request too: queued, as an audit is; and
-    // so is the interview the meditation asks first.
+    // so is the record step the meditation asks first.
     if !audit && !warm && !carries_native(state) && interview_cut(state).is_none() {
         refill_trunk(template, state, (reason, None), to);
         return false;
@@ -11805,8 +11959,8 @@ fn meditation(
 /// for one and there is a settled `final` turn to cut it from -- a side
 /// call off the warm trunk, the dogma's pinned ask after it, its answer read
 /// by `diet::formats::audit` and folded into working memory, logged as a
-/// fork on the `audit` lane; then its interview, when the regimen asks for
-/// one ([`interviewed`]); then the refill; then its pre-warm, when asked
+/// fork on the `audit` lane; then its record step, when the regimen asks
+/// for one ([`interviewed`]); then the refill; then its pre-warm, when asked
 /// for -- the refilled trunk sent once with an output cap of one, which an
 /// ask cancels, its own request warming the same prefix; then the meditation's
 /// line, with the warm's timings when it finished; then back to `awaiting`.
@@ -11818,7 +11972,7 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
     };
     state.meditating = Some(reason);
     // The trunk's own sizing, before an audit's request moves it: what the
-    // interview, sent on the trunk and not on the audit's prompt, is sized
+    // record step, sent on the trunk and not on the audit's prompt, is sized
     // from.
     let trunk_sizing = state.sizing();
     if !anyway {
@@ -11850,9 +12004,9 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
             return;
         }
     }
-    // The interview the meditation asks before it rebuilds the context. An
-    // `end` admitted while it was in flight ends the session there, with no
-    // rebuild.
+    // The record step the meditation asks before it rebuilds the context.
+    // An `end` admitted while it was in flight ends the session there, with
+    // no rebuild.
     let audited = state.sizing();
     state.set_sizing(trunk_sizing);
     let (again, ended) = interviewed(shared, state, reason);
@@ -11967,7 +12121,7 @@ fn summary_failed(state: &mut State, turn: u32) {
 /// session keeps no working memory, or -- carrying the render -- it holds no
 /// entry, so a refill would drop every turn and carry nothing in their
 /// place. A native summary (#936) is written from the trunk itself, so it
-/// needs only a turn; and so does a meditation that asks its interview
+/// needs only a turn; and so does a meditation that asks its record step
 /// first ([`interview_cut`]), where an empty working memory stops no
 /// meditation. One under the key that will not ask keeps the rule.
 fn nothing_to_refill(state: &State) -> bool {
@@ -11980,8 +12134,8 @@ fn nothing_to_refill(state: &State) -> bool {
                     && interview.object.live().next().is_none()
                     // An experiment refills anyway, carrying nothing (#942).
                     && !interview.meditations.refill_empty
-                    // And so does a meditation that asks first: the
-                    // interview is what fills working memory.
+                    // And so does a meditation that asks first: its
+                    // record step is what fills working memory.
                     && interview_cut(state).is_none()
             }))
 }
@@ -13074,7 +13228,7 @@ fn window_split(
     let window = shape.limits.context_window?;
     let interview = state.interview.as_ref()?;
     // A native summary needs no working memory to refill from (#936), nor
-    // does a meditation that asks its interview first.
+    // does a meditation that asks its record step first.
     let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
         && interview.object.live().next().is_none()
         && !interview.meditations.interview;
@@ -13089,7 +13243,7 @@ fn window_split(
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
-    let (native, fork_room) = reserve_of(window, template, Some(interview));
+    let (native, fork_room) = reserve_of(window, template, state);
     let reserve = native.saturating_add(fork_room.unwrap_or(0));
     let (ask, steps, keep_from) = split_turn(&shape.messages[state.trunk.len()..]);
     // Nothing to drop: no turn before this one past the tail, and none of
@@ -13201,7 +13355,7 @@ fn phase_meditation(
 
 /// Whether a move the model accepted to meditate into can be made at the
 /// request boundary on `shape`: not with no working memory to render --
-/// unless the meditation asks its interview first -- a tangent open, a
+/// unless the meditation asks its record step first -- a tangent open, a
 /// native summary not in hand, or a shape that does not start with the
 /// trunk.
 fn phase_meditates_here(state: &State, shape: &RequestShape) -> bool {
@@ -13331,9 +13485,9 @@ fn retried(
     summary: Option<&crate::meditation::native::Summary>,
 ) -> Option<u64> {
     // The session's stop (#1151) sends no retry, and makes no refill for one
-    // once its Nth call is made. The retry's meditation asks no interview,
-    // so an empty working memory stops it under `meditation_interview` too:
-    // there is nothing to refill from.
+    // once its Nth call is made. The retry's meditation asks no record
+    // step, so an empty working memory stops it under `meditation_interview`
+    // too: there is nothing to refill from.
     let nothing_held = state.interview.as_ref().is_some_and(|interview| {
         interview.meditations.carry == log::MeditationCarry::Render
             && interview.object.live().next().is_none()
@@ -14623,6 +14777,10 @@ struct Fired {
     request: u64,
     shape: RequestShape,
     cancel: Cancel,
+    /// How its call was sized, aside from the conversation's
+    /// ([`fork_call`]): what a refusal's or a failure's overflow is read
+    /// against.
+    sized: Sizing,
 }
 
 /// The capture gap after `turn` settled `final` at its trunk request `at`
@@ -14827,37 +14985,22 @@ fn fire_on<S>(
         queued_at,
         imperative: imperative.map(str::to_owned),
     });
-    // Beside the forks cut during the turn still in flight (#782), each
-    // prompt holds its own part of the pool.
-    let (room, cap, crowded) = pool_room(state, shape.limits.context_window, (0, prompt), ceiling);
-    let room = room.filter(|room| room.beside > 0);
-    let crowded = crowded && room.is_some();
-    let ceiling = capped_to(ceiling, cap.filter(|_| room.is_some()));
-    if refused || crowded {
-        state.push(Event::ForkSettled {
-            trailer: None,
-            fork,
-            outcome: log::ForkOutcome::Refused,
-            refused: Some(REFUSED_POOL.to_owned()),
-            pool: room,
-            not_run: Vec::new(),
-            passed_over: Vec::new(),
-        });
-        return None;
-    }
-    // Sized aside (#889): a gap fork moves no measurement the trunk's next
-    // request is sized from, as a fork cut beside the trunk moves none.
-    let max_tokens = state.aside_sizing(|state| state.sized_at(&mut shape, ceiling, prompt));
-    shape.cache_prefix = Some(state.cached_prefix(&shape));
-    let request = state.push(Event::Requested {
-        turn,
-        lane: Lane::Interview,
-        head_sha256: crate::client::head::Head::of(&shape).digest().to_owned(),
-        sized_tokens: estimate_of(&shape),
-        fork: Some(fork),
-        max_tokens,
-        beside: None,
-    });
+    let (request, sized) =
+        match fork_call(state, (turn, fork), (&mut shape, prompt, !refused), ceiling) {
+            Ok(called) => called,
+            Err(room) => {
+                state.push(Event::ForkSettled {
+                    trailer: None,
+                    fork,
+                    outcome: log::ForkOutcome::Refused,
+                    refused: Some(REFUSED_POOL.to_owned()),
+                    pool: room,
+                    not_run: Vec::new(),
+                    passed_over: Vec::new(),
+                });
+                return None;
+            }
+        };
     let cancel = Cancel::new();
     state.flight = Some(Flight {
         turn,
@@ -14871,7 +15014,47 @@ fn fire_on<S>(
         request,
         shape,
         cancel,
+        sized,
     })
+}
+
+/// A fork's call on `shape`, its prompt `prompt` as [`State::fork_fit`]
+/// sized it and `fits` whether its window leaves it the clamp's floor: when
+/// the pool beside it leaves the floor too (#782), its output cap clamped
+/// from `ceiling`, sized aside (#889), and its `request` logged, naming
+/// `fork`, with how it was sized; else the pool's room, and nothing logged.
+fn fork_call(
+    state: &mut State,
+    (turn, fork): (u32, u64),
+    (shape, prompt, fits): (&mut RequestShape, u64, bool),
+    ceiling: u32,
+) -> Result<(u64, Sizing), Option<log::PoolRoom>> {
+    // Beside the forks cut during the turn still in flight (#782), each
+    // prompt holds its own part of the pool.
+    let (room, cap, crowded) = pool_room(state, shape.limits.context_window, (0, prompt), ceiling);
+    let room = room.filter(|room| room.beside > 0);
+    let crowded = crowded && room.is_some();
+    let ceiling = capped_to(ceiling, cap.filter(|_| room.is_some()));
+    if !fits || crowded {
+        return Err(room);
+    }
+    // Sized aside (#889): a gap fork moves no measurement the trunk's next
+    // request is sized from, as a fork cut beside the trunk moves none.
+    let (max_tokens, sized) = state.aside_sizing(|state| {
+        let max_tokens = state.sized_at(shape, ceiling, prompt);
+        (max_tokens, (state.last_sized, state.sent_estimate))
+    });
+    shape.cache_prefix = Some(state.cached_prefix(shape));
+    let request = state.push(Event::Requested {
+        turn,
+        lane: Lane::Interview,
+        head_sha256: crate::client::head::Head::of(shape).digest().to_owned(),
+        sized_tokens: estimate_of(shape),
+        fork: Some(fork),
+        max_tokens,
+        beside: None,
+    });
+    Ok((request, sized))
 }
 
 /// The gap's fork, on the turn's own thread: its one call streamed into the
@@ -15249,22 +15432,28 @@ fn refutation_arrival(state: &mut State, seq: u64, text: &str) -> Option<Firing>
     refutation_asked(state, &due, candidates)
 }
 
-/// The interview a meditation `reason` fired asks before it rebuilds the
-/// context ([`crate::meditation::policy::MEDITATION_INTERVIEW`]): the pinned
-/// ask over the rows working memory keeps, its line naming them in the
-/// order the ask numbers them, which is what a `drop N` in the answer
-/// names. Its `why` is the meditation's, on the interview lane. `None`
-/// where the regimen asks for none.
-fn interview_firing(state: &State, reason: crate::meditation::Reason) -> Option<Firing> {
-    let interview = state
+/// The record step a meditation `reason` fired asks before it rebuilds
+/// the context ([`crate::meditation::policy::MEDITATION_INTERVIEW`]): the
+/// pinned ask, the record the context rebuilt next would open with in it
+/// ([`record_ask`]), its line naming the rows the record numbers, in that
+/// order, which is what a drop names. Its `why` is the meditation's, on the
+/// interview lane. `None` where the regimen asks for none.
+fn interview_firing(
+    template: &RequestShape,
+    state: &State,
+    reason: crate::meditation::Reason,
+) -> Option<Firing> {
+    // The key first: the changed-files line walks the worktree.
+    state
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())?;
-    let (template, question, shown) = crate::meditation::rows::ask(&interview.object).ok()?;
+    let changed = changed_files(state);
+    let (question, shown) = record_ask(template, state, changed.as_deref())?;
     Some(Firing {
         why: log::Warrant::Meditation,
         ask: AskKind::Generic,
-        pinned: Some(template),
+        pinned: Some(crate::dogma::Template::MeditationRecord),
         question,
         trigger: format!("meditation:{}", reason.tag()),
         offered: Some(shown),
@@ -15272,8 +15461,8 @@ fn interview_firing(state: &State, reason: crate::meditation::Reason) -> Option<
     })
 }
 
-/// The rows the interview fork logged at `fork` showed, by entry id in the
-/// order its ask numbered them; `None` for any other fork.
+/// The rows the record step's fork logged at `fork` numbered in its
+/// record, by entry id in that order; `None` for any other fork.
 fn interview_shown(log: &[Logged], fork: u64) -> Option<Vec<String>> {
     log.iter()
         .rev()
@@ -15288,10 +15477,10 @@ fn interview_shown(log: &[Logged], fork: u64) -> Option<Vec<String>> {
         })
 }
 
-/// Where the interview of a meditation made between turns is cut: the
+/// Where the record step of a meditation made between turns is cut: the
 /// latest turn, and the last request of its own, whose answer ends the
-/// conversation the fork is asked on. `None` where the regimen asks for no
-/// interview; where the latest turn did not settle `final`, since a fork
+/// conversation the step is asked on. `None` where the regimen asks for no
+/// step; where the latest turn did not settle `final`, since a fork
 /// follows a turn that did; and where a meditation has rebuilt the context
 /// since that request, so nothing stands in the conversation that the
 /// rebuilt context does not hold.
@@ -15325,22 +15514,22 @@ fn interview_cut(state: &State) -> Option<(u32, u64)> {
     None
 }
 
-/// The interview a meditation `reason` fired between turns asks before it
-/// rebuilds the context ([`interview_cut`]): one fork on the conversation
-/// as it stands, whatever the regimen's fork view, streamed and settled on
-/// this thread, which waits for it, the lock let go meanwhile and taken
-/// back. A fork that is refused unsent, stopped or failed folds nothing,
-/// and the meditation goes on; but an `end` admitted while it was in
-/// flight ends the session with no rebuild, as it ends a gap fork's: the
-/// `bool` says one was. None is sent once an `end` is admitted.
+/// The record step a meditation `reason` fired between turns asks before
+/// it rebuilds the context ([`interview_cut`]): one fork on the conversation
+/// as it stands, whatever the regimen's fork view, run and settled on this
+/// thread, which waits for it, the lock let go meanwhile and taken back
+/// ([`record_step`]). A step that is refused unsent, stopped or failed
+/// writes nothing, and the meditation goes on; but an `end` admitted while
+/// it was in flight ends the session with no rebuild, as it ends a gap
+/// fork's: the `bool` says one was. None is sent once an `end` is admitted.
 fn interviewed<'a, S: Streaming>(
     shared: &'a Shared<S>,
     mut state: MutexGuard<'a, State>,
     reason: crate::meditation::Reason,
 ) -> (MutexGuard<'a, State>, bool) {
     let Some(((turn, at), firing)) = interview_cut(&state)
-        .zip(interview_firing(&state, reason))
         .filter(|_| !state.ending)
+        .and_then(|cut| Some((cut, interview_firing(&shared.template, &state, reason)?)))
     else {
         return (state, false);
     };
@@ -15357,18 +15546,18 @@ fn interviewed<'a, S: Streaming>(
     };
     drop(state);
     shared.changed.notify_all();
-    let run = stream_fork(shared, &fired);
+    let run = run_fork(shared, &fired);
     let mut state = shared.lock();
     state.flight = None;
     state.forking = None;
-    state.aside_sizing(|state| settle_fork(state, &fired, run));
+    state.aside_sizing(|state| settle_run(state, &fired, run));
     let ended = state.ending;
     (state, ended)
 }
 
-/// Whether the interview of a window meditation was asked as turn `turn`'s
-/// message arrived ([`interview_on_arrival`]) and no meditation has been
-/// made since: the meditation it was asked for is still to be made.
+/// Whether the record step of a window meditation was asked as turn
+/// `turn`'s message arrived ([`interview_on_arrival`]) and no meditation has
+/// been made since: the meditation it was asked for is still to be made.
 fn asked_on_arrival(log: &[Logged], turn: u32) -> bool {
     for logged in log.iter().rev() {
         match &logged.event {
@@ -15386,15 +15575,15 @@ fn asked_on_arrival(log: &[Logged], turn: u32) -> bool {
     false
 }
 
-/// The interview a window meditation due before turn `turn`'s first request
-/// asks before it rebuilds the context: cut as the user's message, logged
-/// at `asked`, arrives -- the conversation and the message, as `shape`
-/// holds them -- and the turn's first request waits for it, as it waits for
-/// a refutation's (#904). The operator's wraps waiting for that request
-/// (#1030) are applied to `shape` first, so the interview is decided and
-/// cut on the conversation the request carries. `None` where no meditation
-/// is due on `shape`, the session's stop has come, or the regimen asks for
-/// no interview.
+/// The record step a window meditation due before turn `turn`'s first
+/// request asks before it rebuilds the context: cut as the user's message,
+/// logged at `asked`, arrives -- the conversation and the message, as
+/// `shape` holds them -- and the turn's first request waits for it, as it
+/// waits for a refutation's (#904). The operator's wraps waiting for that
+/// request (#1030) are applied to `shape` first, so the step is decided
+/// and cut on the conversation the request carries. `None` where no
+/// meditation is due on `shape`, the session's stop has come, or the
+/// regimen asks for no step.
 fn interview_on_arrival<S>(
     shared: &Shared<S>,
     state: &mut State,
@@ -15411,7 +15600,7 @@ fn interview_on_arrival<S>(
     }
     apply_wraps(state, shape, None, turn);
     window_split(&shared.template, state, shape, false)?;
-    let firing = interview_firing(state, crate::meditation::Reason::Window)?;
+    let firing = interview_firing(&shared.template, state, crate::meditation::Reason::Window)?;
     fire_on(
         shared,
         state,
@@ -16030,7 +16219,10 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         });
         return Launched::Gone;
     }
-    let max_tokens = state.aside_sizing(|state| state.sized_at(&mut shape, ceiling, prompt));
+    let (max_tokens, sized) = state.aside_sizing(|state| {
+        let max_tokens = state.sized_at(&mut shape, ceiling, prompt);
+        (max_tokens, (state.last_sized, state.sent_estimate))
+    });
     shape.cache_prefix = Some(state.cached_prefix(&shape));
     let request = state.push(Event::Requested {
         turn,
@@ -16055,6 +16247,7 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         request,
         shape,
         cancel,
+        sized,
     })
 }
 
@@ -16310,44 +16503,18 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
     let mut patches = Vec::new();
     let mut trailer = None;
     let mut passed_over = Vec::new();
-    let outcome = match result {
-        Ok(StreamEnded::Finished {
-            finish_reason,
-            timings,
-        }) => {
-            let text = partial.clone();
-            let cut = capped(finish_reason.as_deref());
-            state.push(if cut {
-                Event::Capped {
-                    request,
-                    text: partial,
-                    finish_reason,
-                    reasoning,
-                    timings,
-                    hosted,
-                }
-            } else {
-                Event::Answered {
-                    request,
-                    text: partial,
-                    finish_reason,
-                    reasoning,
-                    timings,
-                    hosted,
-                }
-            });
+    let text = partial.clone();
+    let ended = fork_call_ended(
+        state,
+        (request, forked.sized),
+        (result, partial, reasoning, hosted),
+    );
+    let outcome = match ended {
+        CallEnd::Finished { cut } => {
             if forked.cancel.is_asked() {
                 log::ForkOutcome::Cancelled
             } else if cut {
                 log::ForkOutcome::Truncated
-            } else if let Some(shown) = interview_shown(&state.log, fork) {
-                // A meditation's interview, on either route: its rows, its
-                // drops and its plan folded, and what else it wrote
-                // recorded as written.
-                let (outcome, lines, regions) = rows_folded(state, &text, &shown, (turn, fork));
-                patches = lines;
-                passed_over = regions;
-                outcome
             } else if operator_fork(&state.log, fork) {
                 // The operator's fork writes nothing (#1021): its answer is
                 // logged and shown, and the operator keeps what they want.
@@ -16395,39 +16562,8 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
                 }
             }
         }
-        Ok(StreamEnded::Cancelled) => {
-            // A stop reached the fork's call: what arrived is no answer.
-            state.push(Event::Cancelled { request, partial });
-            log::ForkOutcome::Cancelled
-        }
-        Ok(StreamEnded::Rejected {
-            status,
-            body,
-            class,
-        }) => {
-            // The server refused the fork's call: `failed`, never retried.
-            let overflow = state.overflow(class == Some(Rejection::ContextOverflow));
-            state.push(Event::Rejected {
-                request,
-                status,
-                body,
-                overflow,
-                class,
-                partial,
-            });
-            log::ForkOutcome::Failed
-        }
-        Err(failure) => {
-            // A timeout too: logged as the call's failure, never silent.
-            let overflow = state.failed_overflow(&failure);
-            state.push(Event::Failed {
-                request,
-                overflow,
-                failure,
-                partial,
-            });
-            log::ForkOutcome::Failed
-        }
+        CallEnd::Stopped => log::ForkOutcome::Cancelled,
+        CallEnd::Failed => log::ForkOutcome::Failed,
     };
     state.push(Event::ForkSettled {
         trailer,
@@ -16444,66 +16580,682 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
     outcome
 }
 
-/// The answer to a meditation's interview, read by `diet::formats::rows`
-/// and folded ([`crate::meditation::rows::folded`]) into working memory,
-/// for the fork at `fork` whose ask showed the rows `shown`: `value`, and
-/// one [`Event::Patched`] for each row added, row retired and plan written;
-/// `decline` when it wrote nothing new -- `NONE`, or a plan that stands as
-/// it is; `unparseable` when it holds no row, drop, `NONE` or plan. Each
-/// part of it that wrote nothing is recorded as written: text `untagged`,
-/// as a drop that names no row shown is; `NONE` `declined`; a row or a plan
-/// working memory would not take, `refused`.
-fn rows_folded(
-    state: &mut State,
-    text: &str,
-    shown: &[String],
-    (turn, fork): (u32, u64),
-) -> (log::ForkOutcome, Vec<Event>, Vec<log::PassedOver>) {
-    use crate::formats::rows::Part;
-    use crate::meditation::rows::Unwritten;
-    let region = |why: &str, text: &str| log::PassedOver {
-        why: why.to_owned(),
-        tag: None,
-        text: text.to_owned(),
+/// How a fork the turn or a meditation waits for was run: one call, as
+/// every fork's is ([`stream_fork`]); or a meditation's record step, round
+/// by round ([`record_step`]).
+enum ForkWork {
+    /// One call.
+    One(Box<ForkRun>),
+    /// A meditation's record step.
+    Step(Box<StepRun>),
+}
+
+/// The fork `fired`, run: a meditation's record step when it is one -- its
+/// line names the rows its record numbered -- and its one call otherwise.
+fn run_fork<S: Streaming>(shared: &Shared<S>, fired: &Fired) -> ForkWork {
+    let shown = interview_shown(&shared.lock().log, fired.fork);
+    match shown {
+        Some(shown) => ForkWork::Step(Box::new(record_step(shared, fired, &shown))),
+        None => ForkWork::One(Box::new(stream_fork(shared, fired))),
+    }
+}
+
+/// [`run_fork`]'s run, settled ([`settle_step`], [`settle_fork`]).
+fn settle_run(state: &mut State, fired: &Fired, run: ForkWork) -> log::ForkOutcome {
+    match run {
+        ForkWork::One(run) => settle_fork(state, fired, *run),
+        ForkWork::Step(run) => settle_step(state, fired, *run),
+    }
+}
+
+/// A meditation's record step, run ([`record_step`]).
+struct StepRun {
+    /// The parts of its `revise_record` calls their rounds took, net of
+    /// one another, and those they did not: applied as working memory
+    /// stands when it settles.
+    net: crate::meditation::rows::NetChange,
+    /// Each call to `revise_record` or `confirm_record` that was read, in
+    /// call order: one `capture` line each.
+    calls: Vec<ReadCall>,
+    /// Each other tool it called, by name, in call order.
+    not_run: Vec<String>,
+    /// How it ended.
+    ended: StepEnd,
+}
+
+/// A call to `revise_record` or `confirm_record` a meditation's record step
+/// read ([`round_read`]).
+struct ReadCall {
+    /// The request of the round that made it.
+    request: u64,
+    /// The call.
+    call: Call,
+    /// Why it was refused whole, when it was: its arguments are not what
+    /// the tool takes.
+    refused: Option<String>,
+}
+
+/// How a meditation's record step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepEnd {
+    /// A call to `revise_record` or `confirm_record` was taken.
+    Answered,
+    /// A stop reached a round.
+    Stopped,
+    /// A round failed before any call was taken.
+    Failed,
+    /// Every round sent was cut off by its output cap.
+    Truncated,
+    /// No call to `revise_record` or `confirm_record` was taken: none was
+    /// made, or each was a `revise_record` call refused whole.
+    Unanswered,
+}
+
+/// What a call to any tool but `revise_record` and `confirm_record` is
+/// shown in a meditation's record step: the ask's own sentence.
+const ONLY_THE_RECORD_TOOLS: &str =
+    "No tool can run in this pause except revise_record and confirm_record.";
+
+/// A meditation's record step ([`crate::meditation::policy::MEDITATION_INTERVIEW`]):
+/// round 1 is `fired`, sized and logged by [`fire_on`], its ask showing the
+/// record the rebuilt context will carry, its rows numbered as `shown`.
+/// Each round asks for the two tools and requires none. Its calls are read
+/// as it ends: a `revise_record` call folded into the step's change
+/// ([`revised`]), kept across rounds and applied to working memory as it
+/// stands when the step settles ([`settle_step`]), the lines its round
+/// takes numbered after those shown; a `confirm_record` call read; a call
+/// to any other tool run by nothing and named, `update_record` under
+/// self-capture too. The next round sends the conversation, the ask, then each round's
+/// calls, the round's reasoning with them by the model's own convention, as
+/// on the conversation, and what each did.
+///
+/// The step ends after the round that confirms; after a round with no
+/// call, whose prose is never read; at a stop, which writes nothing; at a
+/// round that fails; after [`crate::meditation::rows::MAX_ROUNDS`] rounds;
+/// and where the next round would not fit its window or the pool, sized as
+/// round 1 was. A round its output cap cut off writes nothing and is not
+/// sent back: the next round is sent as it was.
+#[allow(clippy::too_many_lines)] // each round: streamed, ended, read, then the next one sized
+fn record_step<S: Streaming>(shared: &Shared<S>, fired: &Fired, shown: &[String]) -> StepRun {
+    let (turn, fork) = (fired.turn, fired.fork);
+    let mut round = Fired {
+        turn,
+        fork,
+        request: fired.request,
+        shape: fired.shape.clone(),
+        cancel: fired.cancel.clone(),
+        sized: fired.sized,
     };
-    let Ok(answer) = crate::formats::rows::parse(text) else {
-        return (
-            log::ForkOutcome::Unparseable,
-            Vec::new(),
-            vec![region("refused", text)],
+    let mut run = StepRun {
+        net: crate::meditation::rows::NetChange::over(shown),
+        calls: Vec::new(),
+        not_run: Vec::new(),
+        ended: StepEnd::Unanswered,
+    };
+    let (mut answered, mut every_cut) = (false, true);
+    for sent in 1..=crate::meditation::rows::MAX_ROUNDS {
+        let ForkRun {
+            result,
+            partial,
+            reasoning,
+            calls,
+            hosted,
+            ..
+        } = stream_fork(shared, &round);
+        let mut state = shared.lock();
+        let reasoning = Some(reasoning).filter(|thought| !thought.is_empty());
+        let mut said = Message::new(Role::Assistant, partial.clone());
+        said.reasoning.clone_from(&reasoning);
+        hosted.onto(&mut said);
+        let ended = state.aside_sizing(|state| {
+            fork_call_ended(
+                state,
+                (round.request, round.sized),
+                (result, partial, reasoning, hosted),
+            )
+        });
+        let calls = match ended {
+            CallEnd::Stopped => {
+                run.ended = StepEnd::Stopped;
+                break;
+            }
+            CallEnd::Failed => {
+                run.ended = if answered {
+                    StepEnd::Answered
+                } else {
+                    StepEnd::Failed
+                };
+                break;
+            }
+            _ if round.cancel.is_asked() => {
+                run.ended = StepEnd::Stopped;
+                break;
+            }
+            // Cut off by its cap: nothing written, nothing sent back.
+            CallEnd::Finished { cut: true } => Vec::new(),
+            CallEnd::Finished { cut: false } => {
+                every_cut = false;
+                let calls = calls.into_calls();
+                if calls.is_empty() {
+                    break;
+                }
+                calls
+            }
+        };
+        let (results, read, confirmed) = round_read(
+            state.interview.as_ref().map(|interview| &interview.object),
+            (&calls, &mut run),
+            round.request,
         );
+        answered |= read;
+        if confirmed || sent == crate::meditation::rows::MAX_ROUNDS {
+            break;
+        }
+        if !calls.is_empty() {
+            said.tool_calls = calls
+                .iter()
+                .map(|call| ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                })
+                .collect();
+            round.shape.messages.push(said);
+            round.shape.messages.extend(results);
+        }
+        // The next round: none once a stop came.
+        if round.cancel.is_asked() {
+            run.ended = StepEnd::Stopped;
+            break;
+        }
+        if !next_round(&shared.template, &mut state, &mut round) {
+            break;
+        }
+        drop(state);
+        shared.changed.notify_all();
+    }
+    if run.ended == StepEnd::Unanswered {
+        run.ended = if answered {
+            StepEnd::Answered
+        } else if every_cut {
+            StepEnd::Truncated
+        } else {
+            StepEnd::Unanswered
+        };
+    }
+    run
+}
+
+/// A round of a meditation's record step, made at `request`, its `calls`
+/// read ([`record_step`]): each `revise_record` call folded into the step's
+/// change against `object`, working memory as it stands ([`revised`]); each
+/// `confirm_record` call read; each call to any other tool named in `run`.
+/// Returns what each call is shown, as the results the next round sends;
+/// whether a call to `revise_record` or `confirm_record` was taken, which a
+/// `revise_record` call refused whole is not; and whether one confirmed.
+fn round_read(
+    object: Option<&WorkingObject>,
+    (calls, run): (&[Call], &mut StepRun),
+    request: u64,
+) -> (Vec<Message>, bool, bool) {
+    use crate::dogma::record::{CONFIRM_NAME, REVISE_NAME};
+    let (mut answered, mut confirmed) = (false, false);
+    let mut results = Vec::new();
+    for call in calls {
+        let shown = if call.name == REVISE_NAME {
+            let (shown, read) = revised(object, (call, &mut *run), request);
+            answered |= read;
+            shown
+        } else if call.name == CONFIRM_NAME {
+            answered = true;
+            confirmed = true;
+            run.calls.push(ReadCall {
+                request,
+                call: call.clone(),
+                refused: None,
+            });
+            String::new()
+        } else {
+            run.not_run.push(call.name.clone());
+            ONLY_THE_RECORD_TOOLS.to_owned()
+        };
+        results.push(Message::tool_result(call.id.clone(), shown));
+    }
+    (results, answered, confirmed)
+}
+
+/// The next round of a meditation's record step, its messages in `round`:
+/// sized as round 1 was ([`fork_call`]) and its `request` logged, the
+/// step's flight moved to it. `false`, and nothing logged, where it would
+/// not fit its window or the pool.
+fn next_round(template: &RequestShape, state: &mut State, round: &mut Fired) -> bool {
+    let ceiling = fork_ceiling(
+        state
+            .interview
+            .as_ref()
+            .and_then(|interview| interview.fork_tail),
+        template.limits.max_output_tokens,
+    );
+    let fit = state.fork_fit(&round.shape, ceiling);
+    let Ok((request, sized)) = fork_call(
+        state,
+        (round.turn, round.fork),
+        (&mut round.shape, fit.prompt, !fit.refused),
+        ceiling,
+    ) else {
+        return false;
     };
-    let Some(interview) = state.interview.as_ref() else {
-        return (log::ForkOutcome::Unparseable, Vec::new(), Vec::new());
+    round.request = request;
+    round.sized = sized;
+    if let Some(flight) = state.flight.as_mut() {
+        flight.request = request;
+    }
+    true
+}
+
+/// One `revise_record` call of a meditation's record step, made at
+/// `request`, read and folded into the step's change, each of its parts
+/// taken or not against `object`, working memory as it stands, the parts
+/// the step took before applied ([`crate::meditation::rows::NetChange::fold`]),
+/// and named in `run`. Returns what the model is shown of it
+/// ([`revised_shown`]), and whether it was taken: not when its arguments
+/// are not what the tool takes, or the session keeps no working memory,
+/// when it is refused whole.
+fn revised(
+    object: Option<&WorkingObject>,
+    (call, run): (&Call, &mut StepRun),
+    request: u64,
+) -> (String, bool) {
+    let read = crate::meditation::rows::Revision::read(&call.arguments).and_then(|revision| {
+        object
+            .map(|object| (revision, object))
+            .ok_or_else(|| "the session keeps no working memory".to_owned())
+    });
+    let index = run.calls.len();
+    let (revision, object) = match read {
+        Ok(read) => read,
+        Err(why) => {
+            let shown = format!("Not taken: {why}.");
+            run.calls.push(ReadCall {
+                request,
+                call: call.clone(),
+                refused: Some(why),
+            });
+            return (shown, false);
+        }
     };
-    let folded = crate::meditation::rows::folded(&interview.object, &answer, shown, (turn, fork));
-    let passed_over = folded
-        .unwritten
+    let told = run.net.fold(object, &revision, index);
+    let not_taken = run.net.not_taken(index);
+    run.calls.push(ReadCall {
+        request,
+        call: call.clone(),
+        refused: None,
+    });
+    (
+        revised_shown(&told, &not_taken, revision.plan_as_text),
+        true,
+    )
+}
+
+/// What a `revise_record` call of a meditation's record step is shown it
+/// did, its lines named by the numbers the step gives them: the lines its
+/// round dropped, those it kept, that it wrote the plan -- that the plan
+/// came as one string, `as_text`, and that its entry holds it cut to its
+/// first [`crate::meditation::rows::PLAN_CHARS`] characters -- then each
+/// field of a line it kept that the line's row holds cut, with the
+/// characters it keeps, then the lines the bound took off the record after
+/// it; or that it changed nothing. Where its round did not take a part of it
+/// ([`crate::meditation::rows::NotTaken`]), what it did is said without
+/// `Done:`, and each part not taken is said with why.
+fn revised_shown(
+    told: &crate::meditation::rows::Told,
+    not_taken: &[crate::meditation::rows::NotTaken],
+    as_text: bool,
+) -> String {
+    let mut did = Vec::new();
+    if !told.dropped.is_empty() {
+        did.push(format!("dropped {}", lines_named(&told.dropped)));
+    }
+    if !told.kept.is_empty() {
+        did.push(format!("kept {}", lines_named(&told.kept)));
+    }
+    if told.planned {
+        let mut wrote = "wrote the plan".to_owned();
+        if as_text {
+            wrote.push_str(", which came as one string");
+        }
+        if told.plan_cut {
+            wrote = format!("{wrote}, {}", crate::meditation::rows::PLAN_CUT);
+        }
+        did.push(wrote);
+    }
+    let capital = |text: &str| {
+        let mut chars = text.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+            .unwrap_or_default()
+    };
+    let mut shown = Vec::new();
+    if !did.is_empty() {
+        let did = did.join("; ");
+        shown.push(if not_taken.is_empty() {
+            format!("Done: {did}.")
+        } else {
+            format!("{}.", capital(&did))
+        });
+    }
+    for cut in &told.cut {
+        shown.push(format!(
+            "Line {}'s `{}` was cut to its first {} characters.",
+            cut.line, cut.field, cut.most
+        ));
+    }
+    if !told.left.is_empty() {
+        shown.push(format!(
+            "{} left the record, which holds twelve lines.",
+            capital(&lines_named(&told.left))
+        ));
+    }
+    if !not_taken.is_empty() {
+        let why: Vec<&str> = not_taken.iter().map(|part| part.why.as_str()).collect();
+        shown.push(format!("Not taken: {}.", why.join("; ")));
+    }
+    if shown.is_empty() {
+        "Nothing changed.".to_owned()
+    } else {
+        shown.join(" ")
+    }
+}
+
+/// Lines by `numbers`, as a record step's results name them: `line 2`,
+/// `lines 2 and 5`, `lines 1, 2 and 5`, `lines 4 to 7`.
+fn lines_named(numbers: &[i64]) -> String {
+    let a_run = numbers.len() > 2
+        && numbers
+            .windows(2)
+            .all(|pair| pair[1] == pair[0].saturating_add(1));
+    match numbers {
+        [] => String::new(),
+        [one] => format!("line {one}"),
+        [first, .., last] if a_run => format!("lines {first} to {last}"),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(i64::to_string).collect();
+            format!("lines {} and {last}", rest.join(", "))
+        }
+    }
+}
+
+/// The `capture` line for `call`, of a meditation's record step logged as
+/// fork `fork`, made in the round its request `request` answered: what it
+/// came to, the entries it wrote and why, when it was refused.
+fn step_capture(
+    (request, fork): (u64, u64),
+    call: &Call,
+    (outcome, entries, why): (&str, Vec<String>, Option<String>),
+) -> Event {
+    Event::Captured {
+        request,
+        call: call.id.clone(),
+        tool: call.name.clone(),
+        outcome: outcome.to_owned(),
+        entries,
+        why,
+        fork: Some(fork),
+        from: None,
+        to: None,
+    }
+}
+
+/// A meditation's record step, settled. Where a call to `revise_record` or
+/// `confirm_record` was taken, the parts its rounds took are applied to
+/// working memory as it stands now, part by part
+/// ([`crate::meditation::rows::NetChange::settled`]): a part another hand
+/// changed working memory under since its round refused -- one on an entry
+/// the operator wrote (#150) offered to the operator, but for a line the
+/// bound took off that the operator edited, which stays and is not
+/// offered; a drop of a line another hand took off the record, or a line
+/// the bound took off that another hand took off the record, writing
+/// nothing and not refused -- each part a round did not take for an entry
+/// the operator wrote offered to the operator,
+/// and the rest written as one turn -- `value`, or `decline` when nothing
+/// was written. Then its `fork.settled` line, naming each other tool it
+/// called and each part not taken, as written; one `capture` line for each
+/// call read: a `revise_record` call `refused` when it asked for something
+/// and its round took none of it, else `recorded` when the step wrote a
+/// part of it, naming only the entries its parts wrote or retired, else
+/// `judged`, each with why for each part not taken -- in plain words, and
+/// in working memory's own where it would not take the part; a line the
+/// bound took off after it that the operator edited since, which stays --
+/// and what the log says of each other part: a row the bound took off the
+/// record after it, that it left the record, or, where another hand took it
+/// off before the step settled, that it left before then; a line folded
+/// into a row that holds its words; a drop whose line was off the record
+/// already; and its `patch.refused` and `patch` lines, the
+/// `patch` line of a row the bound took off as the step settled,
+/// which no round was told of, saying why it went. A stop writes nothing
+/// and logs no call: `cancelled`. A round that failed before any call was
+/// taken: `failed`; every round cut off by its cap: `truncated`; no call to
+/// `revise_record` or `confirm_record` taken -- none made, or each one a
+/// `revise_record` call refused whole -- `unparseable`.
+fn settle_step(state: &mut State, fired: &Fired, run: StepRun) -> log::ForkOutcome {
+    use crate::dogma::record::CONFIRM_NAME;
+    let fork = fired.fork;
+    let settled = match (run.ended, state.interview.as_ref()) {
+        (StepEnd::Answered, Some(interview)) => {
+            run.net.settled(&interview.object, (fired.turn, fork))
+        }
+        _ => crate::meditation::rows::Settled::default(),
+    };
+    // The parts the guard refuses go with the rest, so that their
+    // `patch.refused` lines are logged as every fork's are ([`applied`]).
+    let patches: Vec<Patch> = settled
+        .patches
         .iter()
-        .map(|(why, text)| {
-            let why = match why {
-                Unwritten::Text | Unwritten::NoSuchRow => "untagged",
-                Unwritten::None => "declined",
-                Unwritten::Refused => "refused",
-            };
-            region(why, text)
+        .map(|made| made.patch.clone())
+        .chain(
+            settled
+                .not_taken
+                .iter()
+                .filter_map(|part| part.guarded.clone()),
+        )
+        .collect();
+    let (outcome, mut lines) = match run.ended {
+        StepEnd::Answered if patches.is_empty() => (log::ForkOutcome::Decline, Vec::new()),
+        StepEnd::Answered => applied(state, &patches, fork),
+        StepEnd::Stopped => (log::ForkOutcome::Cancelled, Vec::new()),
+        StepEnd::Failed => (log::ForkOutcome::Failed, Vec::new()),
+        StepEnd::Truncated => (log::ForkOutcome::Truncated, Vec::new()),
+        StepEnd::Unanswered => (log::ForkOutcome::Unparseable, Vec::new()),
+    };
+    said_why_it_went(&mut lines, &settled);
+    let written = outcome == log::ForkOutcome::Value;
+    let passed_over = settled
+        .not_taken
+        .iter()
+        .map(|part| log::PassedOver {
+            why: if part.guarded.is_some() {
+                log::PASSED_OVER_GUARDED
+            } else {
+                "refused"
+            }
+            .to_owned(),
+            tag: None,
+            text: part.written.clone(),
         })
         .collect();
-    if folded.patches.is_empty() {
-        let answered = answer.plan.is_some()
-            || answer
-                .parts
+    state.push(Event::ForkSettled {
+        trailer: None,
+        fork,
+        outcome,
+        refused: None,
+        pool: None,
+        not_run: run.not_run,
+        passed_over,
+    });
+    if run.ended != StepEnd::Stopped {
+        for (index, read) in run.calls.iter().enumerate() {
+            let made: Vec<&crate::meditation::rows::Made> = settled
+                .patches
                 .iter()
-                .any(|part| !matches!(part, Part::Text(_)));
-        let outcome = if answered {
-            log::ForkOutcome::Decline
-        } else {
-            log::ForkOutcome::Unparseable
-        };
-        return (outcome, Vec::new(), passed_over);
+                .filter(|made| written && made.call == Some(index))
+                .collect();
+            let noted: Vec<&crate::meditation::rows::Noted> = settled
+                .noted
+                .iter()
+                .filter(|noted| noted.call == index)
+                .collect();
+            let not_taken: Vec<String> = settled
+                .not_taken
+                .iter()
+                .filter(|part| part.call == index)
+                .map(|part| match &part.error {
+                    Some(error) => format!("{} ({error})", part.why),
+                    None => part.why.clone(),
+                })
+                .collect();
+            let why: Vec<String> = not_taken
+                .iter()
+                .cloned()
+                .chain(noted.iter().map(|noted| noted.said.clone()))
+                .chain(made.iter().filter_map(|made| made.said.clone()))
+                .collect();
+            let why = (!why.is_empty()).then(|| why.join("; "));
+            let patches: Vec<Patch> = made.iter().map(|made| made.patch.clone()).collect();
+            let entries = entries_of(&patches);
+            let came_to = match (&read.refused, why) {
+                (Some(refused), _) => ("refused", Vec::new(), Some(refused.clone())),
+                (None, _) if read.call.name == CONFIRM_NAME => ("judged", Vec::new(), None),
+                (None, why) if run.net.took_none(index) => ("refused", Vec::new(), why),
+                (None, why) if !entries.is_empty() => ("recorded", entries, why),
+                (None, why) => ("judged", Vec::new(), why),
+            };
+            state.push(step_capture((read.request, fork), &read.call, came_to));
+        }
     }
-    let (outcome, lines) = applied(state, &folded.patches, fork);
-    (outcome, lines, passed_over)
+    for line in lines {
+        state.push(line);
+    }
+    outcome
+}
+
+/// `lines`, a meditation's record step's `patch.refused` and `patch` lines
+/// ([`applied`]), each `patch` line of a row the bound took off as the step
+/// settled -- the step's own, which no round was told of -- saying why it
+/// went, as a fork's reasoned retire's does (#812).
+fn said_why_it_went(lines: &mut [Event], settled: &crate::meditation::rows::Settled) {
+    for line in lines {
+        if let Event::Patched {
+            op: log::PatchOp::Retire,
+            entry,
+            reason,
+            ..
+        } = line
+        {
+            let own = settled.patches.iter().find(|made| {
+                made.call.is_none()
+                    && matches!(&made.patch, Patch::Retire { target, .. } if target.as_str() == entry.id)
+            });
+            if let Some(made) = own {
+                reason.clone_from(&made.said);
+            }
+        }
+    }
+}
+
+/// How a fork's call ended, its line logged ([`fork_call_ended`]).
+enum CallEnd {
+    /// It finished: a `response`, `cut` when its output cap ended it.
+    Finished {
+        /// Whether its output cap ended it.
+        cut: bool,
+    },
+    /// A stop reached it: `cancelled`.
+    Stopped,
+    /// The server refused it, or it failed: `request.failed`.
+    Failed,
+}
+
+/// A fork's call at `request`, ended as `result` says, with what it said
+/// (`partial`), its reasoning and a hosted API's parts: its line logged --
+/// `Capped` when its output cap ended it, else `Answered`; `Cancelled`;
+/// `Rejected`; `Failed` -- and how it ended. Logged against `sized`, the
+/// call's own sizing, as an audit's call is ([`audit_ended`]): a refusal's
+/// or a failure's overflow names the fork's prompt, not the conversation's.
+/// Its callers hold the conversation's sizing aside
+/// ([`State::aside_sizing`]).
+fn fork_call_ended(
+    state: &mut State,
+    (request, sized): (u64, Sizing),
+    (result, partial, reasoning, hosted): (
+        Result<StreamEnded, TransportFailure>,
+        String,
+        Option<String>,
+        Hosted,
+    ),
+) -> CallEnd {
+    (state.last_sized, state.sent_estimate) = sized;
+    match result {
+        Ok(StreamEnded::Finished {
+            finish_reason,
+            timings,
+        }) => {
+            let cut = capped(finish_reason.as_deref());
+            state.push(if cut {
+                Event::Capped {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
+            } else {
+                Event::Answered {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
+            });
+            CallEnd::Finished { cut }
+        }
+        Ok(StreamEnded::Cancelled) => {
+            // A stop reached the fork's call: what arrived is no answer.
+            state.push(Event::Cancelled { request, partial });
+            CallEnd::Stopped
+        }
+        Ok(StreamEnded::Rejected {
+            status,
+            body,
+            class,
+        }) => {
+            // The server refused the fork's call: `failed`, never retried.
+            let overflow = state.overflow(class == Some(Rejection::ContextOverflow));
+            state.push(Event::Rejected {
+                request,
+                status,
+                body,
+                overflow,
+                class,
+                partial,
+            });
+            CallEnd::Failed
+        }
+        Err(failure) => {
+            // A timeout too: logged as the call's failure, never silent.
+            let overflow = state.failed_overflow(&failure);
+            state.push(Event::Failed {
+                request,
+                overflow,
+                failure,
+                partial,
+            });
+            CallEnd::Failed
+        }
+    }
 }
 
 /// A fork's answer through the capture tools (#610): each capture call run
@@ -26144,12 +26896,19 @@ pub(in crate::drive) mod tests {
     /// flat 33,000, as the old tests' 20,000 was.
     fn window_for_line(line: u64, shape: &RequestShape, interview: Option<&Interview>) -> u64 {
         let mut shape = shape.clone();
+        let state = opened(interview);
         (crate::meditation::policy::NATIVE_RESERVE_MIN + 1..=u64::from(u32::MAX))
             .find(|window| {
                 shape.limits.context_window = Some(*window);
-                window_line(&shape, interview) == Some(line)
+                window_line(&shape, &state) == Some(line)
             })
             .expect("a window with that line")
+    }
+
+    /// A session's state as it opens on an empty trunk, with no tools,
+    /// keeping `interview`: what the window's line is read over.
+    fn opened(interview: Option<&Interview>) -> State {
+        State::opening(Vec::new(), None, interview.cloned(), None)
     }
 
     /// A session auditing at its meditations, in a `window` with output cap
@@ -32083,16 +32842,6 @@ pub(in crate::drive) mod tests {
             session.fork(Some(called), &OperatorAsk::Pinned("NO_SUCH_ASK".to_owned())),
             Err(Rejected::Refused(Refusal::NotAPinnedAsk))
         ));
-        // The interview a meditation asks is the meditation's alone.
-        for name in ["MEDITATION_INTERVIEW", "MEDITATION_INTERVIEW_KEPT"] {
-            assert!(
-                matches!(
-                    session.fork(Some(called), &OperatorAsk::Pinned(name.to_owned())),
-                    Err(Rejected::Refused(Refusal::NotAPinnedAsk))
-                ),
-                "{name}"
-            );
-        }
         let trunk = session.trunk();
         let result = trunk
             .iter()
@@ -34420,14 +35169,14 @@ pub(in crate::drive) mod tests {
     fn the_reserve_adds_a_forks_room_with_interview_forks_on() {
         let mut shape = template();
         shape.limits.context_window = Some(128_000);
-        assert_eq!(window_line(&shape, None), Some(95_000));
+        assert_eq!(window_line(&shape, &opened(None)), Some(95_000));
         assert_eq!(
-            window_line(&shape, Some(&interviewing(&[]))),
+            window_line(&shape, &opened(Some(&interviewing(&[])))),
             Some(95_000),
             "no forks: exactly native"
         );
         let interview = interviewing(&[log::Warrant::Scoping]);
-        let (native, room) = reserve_of(128_000, &shape, Some(&interview));
+        let (native, room) = reserve_of(128_000, &shape, &opened(Some(&interview)));
         assert_eq!(native, 33_000);
         let longest = interview
             .asks
@@ -34438,7 +35187,7 @@ pub(in crate::drive) mod tests {
             .expect("an ask");
         assert_eq!(room, Some(longest + 64), "the longest ask and the cap");
         assert_eq!(
-            window_line(&shape, Some(&interview)),
+            window_line(&shape, &opened(Some(&interview))),
             Some(95_000 - longest - 64)
         );
     }
@@ -34951,30 +35700,80 @@ pub(in crate::drive) mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // the interview a meditation asks before it rebuilds the context
+    // the record step a meditation asks before it rebuilds the context
     // -----------------------------------------------------------------------
 
-    /// What an interview's answer may say: one row, and a plan.
-    const ROWS: &str = "found = the loader reads config.toml\n\
-                        see = grep -n config.toml src/loader.rs\n\
-                        then = keep the path relative\n\n\
-                        PLAN\n1. write the cache\n2. run the tests\n";
+    /// What a `revise_record` call of the step may write: one line, and a
+    /// plan.
+    const REVISION: &str = r#"{"keep":[{"found":"the loader reads config.toml","see":"grep -n config.toml src/loader.rs","then":"keep the path relative"}],"plan":["1. write the cache","2. run the tests"]}"#;
 
-    /// [`ROWS`], as a rebuilt context shows it after the working set.
+    /// [`REVISION`]'s line and plan, as a rebuilt context shows them after
+    /// the working set.
     const ROWS_KEPT: &str = "\nYour own lines, kept at pauses, newest last:\n\
                              1. found = the loader reads config.toml\n   \
                              see = grep -n config.toml src/loader.rs\n   \
                              then = keep the path relative\n\n\
                              Your plan as you last wrote it:\n1. write the cache\n2. run the tests\n";
 
-    /// A session that runs `bash` in `tree` over a `window`-token context,
-    /// its working memory empty and its meditations asking their interview
-    /// first, when `asking`; playing `acts`.
+    /// A round of the step that calls `revise_record` with `arguments`.
+    fn revising(id: &str, arguments: &str) -> Step {
+        Step::call(0, id, crate::dogma::record::REVISE_NAME, arguments)
+    }
+
+    /// The call to `confirm_record` at `index` of a round.
+    fn confirming(index: u64, id: &str) -> Step {
+        Step::call(index, id, crate::dogma::record::CONFIRM_NAME, "{}")
+    }
+
+    /// One round of the step: [`REVISION`], then the confirmation.
+    fn revised_and_confirmed() -> Vec<Step> {
+        vec![revising("rev-1", REVISION), confirming(1, "con-1")]
+    }
+
+    /// A session that runs `bash` in `tree` over a 100,000-token context,
+    /// its working memory empty and its meditations asking their record
+    /// step first, when `asking`, `revise_record` and `confirm_record`
+    /// declared; playing `acts`.
     fn rebuilding(tree: &Path, asking: bool, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = asking;
+        rebuilding_with(tree, interview, acts)
+    }
+
+    /// [`rebuilding`], asking, its working memory holding `entries` -- each
+    /// an id and its content, written on the interview lane -- before the
+    /// session opens.
+    fn rebuilding_over(
+        tree: &Path,
+        entries: &[(String, String)],
+        acts: Vec<Vec<Step>>,
+    ) -> Session<Canned> {
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        for (index, (id, content)) in (0..).zip(entries) {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(id).expect("an id"),
+                    content: content.clone(),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index,
+                    },
+                })
+                .expect("an entry");
+        }
+        rebuilding_with(tree, interview, acts)
+    }
+
+    /// [`rebuilding`], over `interview`.
+    fn rebuilding_with(tree: &Path, interview: Interview, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut shape = looping();
         shape.limits.context_window = Some(100_000);
+        declare_self_capture(&mut shape, Some(&interview));
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -35005,10 +35804,10 @@ pub(in crate::drive) mod tests {
         vec![bash(id, "true"), measured(prompt)]
     }
 
-    /// One interview fork's line: its `seq`, the line it is at, what fired
-    /// it, when it ran, the `tool_call` it was cut at, the ask it put and
-    /// the rows it showed.
-    type InterviewFork = (
+    /// One step fork's line: its `seq`, the line it is at, what fired it,
+    /// when it ran, the `tool_call` it was cut at, the ask it put and the
+    /// rows its record numbered.
+    type StepFork = (
         u64,
         u64,
         String,
@@ -35018,8 +35817,8 @@ pub(in crate::drive) mod tests {
         Option<Vec<String>>,
     );
 
-    /// The interview forks `log` holds, in order.
-    fn interview_forks(log: &[Logged]) -> Vec<InterviewFork> {
+    /// The record steps' forks `log` holds, in order.
+    fn step_forks(log: &[Logged]) -> Vec<StepFork> {
         log.iter()
             .filter_map(|logged| match &logged.event {
                 Event::Forked {
@@ -35042,6 +35841,19 @@ pub(in crate::drive) mod tests {
                 )),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The requests `log` holds of fork `fork`, by `seq`.
+    fn rounds_of(log: &[Logged], fork: u64) -> Vec<u64> {
+        log.iter()
+            .filter(|logged| {
+                matches!(
+                    logged.event,
+                    Event::Requested { fork: Some(of), .. } if of == fork
+                )
+            })
+            .map(|logged| logged.seq)
             .collect()
     }
 
@@ -35078,34 +35890,52 @@ pub(in crate::drive) mod tests {
             .collect()
     }
 
-    /// Before a window meditation under a turn, the session asks the model
-    /// what stands only in its thinking: one fork, cut at the step's last
-    /// `tool_call`, on the conversation as it stands -- the turn's ask, its
-    /// steps and their results -- and waited for. Its rows and its plan are
-    /// working memory's before the context is rebuilt, and the rebuilt
-    /// context opens with the sentence saying whose record the summary is,
-    /// and shows them as written. Working memory was empty, and the
-    /// meditation was made.
+    /// The `capture` lines `log` holds of fork `fork`: each call's tool and
+    /// what it came to.
+    fn step_captures(log: &[Logged], fork: u64) -> Vec<(String, String)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Captured {
+                    tool,
+                    outcome,
+                    fork: Some(of),
+                    ..
+                } if *of == fork => Some((tool.clone(), outcome.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Before a window meditation under a turn, the session shows the model
+    /// the record its rebuilt context will carry and asks it to revise it:
+    /// one fork, cut at the step's last `tool_call`, on the conversation as
+    /// it stands -- the turn's ask, its steps and their results -- then the
+    /// ask with the record, `revise_record` and `confirm_record` declared,
+    /// and waited for. One round revises and confirms, so one request. Its
+    /// line and its plan are working memory's before the context is
+    /// rebuilt, and the rebuilt context opens with the sentence saying whose
+    /// record the summary is, and shows them as written. Working memory was
+    /// empty, and the meditation was made.
     #[test]
-    #[allow(clippy::too_many_lines)] // one turn, then each thing the interview left
-    fn a_window_meditation_under_a_turn_asks_its_interview_first() {
-        let tree = scratch("interview-under-a-turn");
+    #[allow(clippy::too_many_lines)] // one turn, then each thing the step left
+    fn a_window_meditation_under_a_turn_asks_its_record_step_first() {
+        let tree = scratch("record-under-a-turn");
         let session = rebuilding(
             &tree,
             true,
             vec![
                 step_measured("call-1", 1_000),
                 step_measured("call-2", 90_000),
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 deltas(&["done"]),
             ],
         );
         session.ask("build the cache", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         let [(fork, at, trigger, timing, cut, pinned, shown)] = forks.as_slice() else {
-            panic!("one interview: {forks:?}");
+            panic!("one step: {forks:?}");
         };
         let requests = own_requests(&log, 1);
         let called = log
@@ -35124,8 +35954,9 @@ pub(in crate::drive) mod tests {
                 Some(called)
             )
         );
-        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationInterview));
+        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationRecord));
         assert_eq!(shown.as_deref(), Some(&[][..]));
+        assert_eq!(rounds_of(&log, *fork).len(), 1, "{log:#?}");
         let rebuilt = rebuilds(&log);
         let [(meditated, reason, render, empty)] = rebuilt.as_slice() else {
             panic!("one meditation: {rebuilt:?}");
@@ -35133,24 +35964,41 @@ pub(in crate::drive) mod tests {
         assert_eq!(*reason, crate::meditation::Reason::Window);
         assert!(fork < meditated && *meditated < requests[2], "{log:#?}");
         assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
-        // The fork's request: the conversation as it stood, both steps and
-        // their results, then the pinned ask.
-        let sent = session.shared.transport.sent();
-        let asked = &sent[2].messages;
         assert_eq!(
-            asked.last().map(|message| message.content.as_str()),
-            Some(crate::dogma::Template::MeditationInterview.text())
+            step_captures(&log, *fork),
+            [
+                ("revise_record".to_owned(), "recorded".to_owned()),
+                ("confirm_record".to_owned(), "judged".to_owned())
+            ]
         );
-        assert_eq!(asked[1].content, "build the cache");
+        // The step's request: the conversation as it stood, both steps and
+        // their results, then the ask with the record it will carry; its
+        // tools the conversation's own, the step's two among them.
+        let sent = session.shared.transport.sent();
+        let asked = &sent[2];
+        let ask = asked.messages.last().expect("its ask").content.as_str();
+        assert!(
+            ask.starts_with(
+                "Pause before your next step. The conversation above is about to be replaced \
+                 by the record below"
+            ) && ask.contains("\n\n<record>\n<summary>\nThe lines under <summary> are your own record")
+                && ask.ends_with("</summary>\n</record>\n\nIf you have found out or decided anything that your later work depends on and that the record does not hold, add it with revise_record, which also drops lines that no longer hold and writes your plan. Then call confirm_record. If nothing is missing, call confirm_record at once."),
+            "{ask}"
+        );
+        assert_eq!(asked.messages[1].content, "build the cache");
         assert_eq!(
             asked
+                .messages
                 .iter()
                 .filter(|message| message.role == Role::Tool)
                 .count(),
             2,
             "{asked:#?}"
         );
-        // Working memory holds the row and the plan, the first of each.
+        let names: Vec<&str> = asked.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, ["bash", "revise_record", "confirm_record"]);
+        assert_eq!(asked.tools, sent[1].tools);
+        // Working memory holds the line and the plan, the first of each.
         assert_eq!(
             live_entries(&session),
             [
@@ -35167,7 +36015,7 @@ pub(in crate::drive) mod tests {
             ]
         );
         // The rebuilt context opens with the sentence, naming what it holds,
-        // and shows the row and the plan after the working set.
+        // and shows the line and the plan after the working set.
         assert_eq!(*empty, None);
         assert!(
             render.starts_with(
@@ -35211,20 +36059,20 @@ pub(in crate::drive) mod tests {
     }
 
     /// A move the model accepted to meditate into is made at the turn's next
-    /// request boundary, and asks its interview first there too: the fork is
-    /// cut at the step that accepted, working memory was empty before it,
+    /// request boundary, and asks its record step first there too: the fork
+    /// is cut at the step that accepted, working memory was empty before it,
     /// and the meditation into the new phase follows it.
     #[test]
-    fn a_phase_move_under_a_turn_asks_its_interview_first() {
+    fn a_phase_move_under_a_turn_asks_its_record_step_first() {
         let mut interview = Interview {
             operator_unilateral: true,
             ..phased()
         };
         interview.rules = Vec::new();
         interview.meditations.interview = true;
-        let tree = scratch("interview-before-a-move");
+        let tree = scratch("record-before-a-move");
         let mut shape = looping();
-        declare_phase_tool(&mut shape, Some(&interview));
+        declare_self_capture(&mut shape, Some(&interview));
         let session = Session::open_with(
             Canned::new(vec![
                 vec![
@@ -35237,7 +36085,7 @@ pub(in crate::drive) mod tests {
                             .to_string(),
                     ),
                 ],
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 deltas(&["Building."]),
             ]),
             shape,
@@ -35256,9 +36104,9 @@ pub(in crate::drive) mod tests {
         session.ask("plan it", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         let [(fork, _, trigger, timing, cut, ..)] = forks.as_slice() else {
-            panic!("one interview: {forks:?}");
+            panic!("one step: {forks:?}");
         };
         assert_eq!(
             (trigger.as_str(), *timing),
@@ -35279,10 +36127,10 @@ pub(in crate::drive) mod tests {
 
     /// With the key off, the same turn asks nothing: an empty working memory
     /// leaves nothing to rebuild the context from, and the request goes as it
-    /// is.
+    /// is. Neither `revise_record` nor `confirm_record` is declared.
     #[test]
-    fn with_the_interview_off_a_window_meditation_asks_nothing() {
-        let tree = scratch("interview-off");
+    fn with_the_key_off_a_window_meditation_asks_nothing() {
+        let tree = scratch("record-off");
         let session = rebuilding(
             &tree,
             false,
@@ -35295,19 +36143,22 @@ pub(in crate::drive) mod tests {
         session.ask("build the cache", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
-        assert!(interview_forks(&log).is_empty());
+        assert!(step_forks(&log).is_empty());
         assert!(rebuilds(&log).is_empty());
+        let sent = session.shared.transport.sent();
+        assert!(sent.iter().all(|shape| shape.tools.len() == 1), "{sent:#?}");
         tidy(&[&tree]);
     }
 
     /// A turn's first request past the window's line asks on arrival: the
     /// fork is cut at the turn's `ask`, on the conversation and the message
     /// that arrived, before the meditation and the turn's first request,
-    /// which waits for it. The summary holds the earlier ask word
-    /// for word, and its sentence says so.
+    /// which waits for it. The record holds the earlier ask word for word,
+    /// and not the one that arrived, which rides after the rebuilt context;
+    /// its sentence says so.
     #[test]
-    fn a_first_request_past_the_line_asks_its_interview_on_arrival() {
-        let tree = scratch("interview-on-arrival");
+    fn a_first_request_past_the_line_asks_its_record_step_on_arrival() {
+        let tree = scratch("record-on-arrival");
         let session = rebuilding(
             &tree,
             true,
@@ -35316,7 +36167,7 @@ pub(in crate::drive) mod tests {
                     Step::Delta("the cache is in src/cache.rs".to_owned()),
                     measured(90_000),
                 ],
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 deltas(&["done"]),
             ],
         );
@@ -35324,9 +36175,9 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.ask("now build it", None).expect("accepted");
         let log = wait_until(&session, "turn two", two_settled);
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         let [(fork, at, trigger, timing, cut, pinned, _)] = forks.as_slice() else {
-            panic!("one interview: {forks:?}");
+            panic!("one step: {forks:?}");
         };
         let asked = log
             .iter()
@@ -35339,7 +36190,7 @@ pub(in crate::drive) mod tests {
             (*at, trigger.as_str(), *timing, *cut),
             (asked, "meditation:window", Timing::Arrival, None)
         );
-        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationInterview));
+        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationRecord));
         let rebuilt = rebuilds(&log);
         let [(meditated, reason, render, _)] = rebuilt.as_slice() else {
             panic!("one meditation: {rebuilt:?}");
@@ -35348,20 +36199,25 @@ pub(in crate::drive) mod tests {
         let requests = own_requests(&log, 2);
         assert_eq!(requests.len(), 1);
         assert!(fork < meditated && *meditated < requests[0], "{log:#?}");
-        // The fork's request: turn one, the message that arrived, the ask.
+        // The step's request: turn one, the message that arrived, the ask,
+        // whose record carries turn one's ask and not turn two's.
         let sent = session.shared.transport.sent();
         let contents: Vec<&str> = sent[1].messages[1..]
             .iter()
             .map(|message| message.content.as_str())
             .collect();
         assert_eq!(
-            contents,
+            contents[..3],
             [
                 "where is the cache?",
                 "the cache is in src/cache.rs",
-                "now build it",
-                crate::dogma::Template::MeditationInterview.text()
+                "now build it"
             ]
+        );
+        let ask = contents[3];
+        assert!(
+            ask.contains("\n## turn 1\nwhere is the cache?\n") && !ask.contains("now build it"),
+            "{ask}"
         );
         assert!(
             render.starts_with(
@@ -35389,11 +36245,11 @@ pub(in crate::drive) mod tests {
     }
 
     /// Where the user's message also asks a refutation interview on arrival
-    /// (#904), the meditation's interview follows it, each waited for, and
+    /// (#904), the meditation's record step follows it, each waited for, and
     /// the turn's first request follows both.
     #[test]
-    fn an_interview_on_arrival_follows_the_refutation_fork() {
-        let tree = scratch("interview-after-refutation");
+    fn a_record_step_on_arrival_follows_the_refutation_fork() {
+        let tree = scratch("record-after-refutation");
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
         interview.refutation = Some((1, 1, 8));
@@ -35416,7 +36272,7 @@ pub(in crate::drive) mod tests {
                     measured(90_000),
                 ],
                 nothing_refuted("r-2"),
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 deltas(&["done"]),
             ]),
             shape,
@@ -35452,14 +36308,14 @@ pub(in crate::drive) mod tests {
             [log::Warrant::Refutation, log::Warrant::Meditation],
             "{log:#?}"
         );
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         assert_eq!(forks.len(), 1);
         assert!(forks[0].0 < rebuilds(&log)[0].0);
         assert!(rebuilds(&log)[0].0 < own_requests(&log, 2)[0]);
         assert_eq!(
             live_entries(&session).len(),
             2,
-            "the row and the plan: {:?}",
+            "the line and the plan: {:?}",
             live_entries(&session)
         );
         reads_whole(&session);
@@ -35473,14 +36329,14 @@ pub(in crate::drive) mod tests {
     /// fork follows a turn that settled `final`; the meditation is made all
     /// the same.
     #[test]
-    fn a_declared_meditation_asks_its_interview_only_after_a_final_turn() {
-        let tree = scratch("interview-declared");
+    fn a_declared_meditation_asks_its_record_step_only_after_a_final_turn() {
+        let tree = scratch("record-declared");
         let session = rebuilding(
             &tree,
             true,
             vec![
                 deltas(&["the cache is in src/cache.rs"]),
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 vec![Step::Fail(TransportFailure::Connect(
                     "nobody answered".to_owned(),
                 ))],
@@ -35493,9 +36349,9 @@ pub(in crate::drive) mod tests {
             .declare_meditation(None)
             .expect("admitted, though working memory is empty");
         let log = wait_until(&session, "the meditation", meditated);
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         let [(fork, at, trigger, timing, cut, _, _)] = forks.as_slice() else {
-            panic!("one interview: {forks:?}");
+            panic!("one step: {forks:?}");
         };
         assert_eq!(
             (*at, trigger.as_str(), *timing, *cut),
@@ -35523,25 +36379,29 @@ pub(in crate::drive) mod tests {
         // Declared again over the context just rebuilt: nothing is asked.
         session.declare_meditation(None).expect("admitted");
         let log = wait_until(&session, "the second meditation", meditations_logged(2));
-        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(step_forks(&log).len(), 1, "{log:#?}");
         // And after a turn that failed.
         session.ask("now build it", None).expect("accepted");
         wait_until(&session, "turn two", two_settled);
         session.declare_meditation(None).expect("admitted");
         let log = wait_until(&session, "the third meditation", meditations_logged(3));
-        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(step_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(session.shared.transport.sent().len(), 3);
         reads_whole(&session);
         tidy(&[&tree]);
     }
 
-    /// A session that asks before it rebuilds the context, over a
-    /// 100,000-token window, its working memory holding twelve long rows:
-    /// shown in the ask, they hold the window's line near 62,000 tokens, and
-    /// with none kept it is 66,716.
-    fn rebuilding_over_rows(tree: &Path, acts: Vec<Vec<Step>>) -> Session<Canned> {
+    /// Working memory of twelve long rows, its meditations asking their
+    /// record step first over a 100,000-token window, `revise_record` and
+    /// `confirm_record` declared; and a prompt between the window's line as it stands and
+    /// the line with no row kept. Shown in the step's record, the rows hold
+    /// the line lower by about 4,950 tokens.
+    fn over_rows() -> (Interview, RequestShape, u64) {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
+        let mut shape = looping();
+        shape.limits.context_window = Some(100_000);
+        let empty = window_line(&shape, &opened(Some(&interview))).expect("a line");
         for n in 1..=12 {
             interview
                 .object
@@ -35558,9 +36418,19 @@ pub(in crate::drive) mod tests {
                 })
                 .expect("a row");
         }
-        let mut shape = looping();
-        shape.limits.context_window = Some(100_000);
-        assert!(window_line(&shape, Some(&interview)) < Some(63_000));
+        let kept = window_line(&shape, &opened(Some(&interview))).expect("a line");
+        assert!(kept + 4_800 < empty, "{kept} {empty}");
+        declare_self_capture(&mut shape, Some(&interview));
+        (interview, shape, u64::midpoint(kept, empty))
+    }
+
+    /// A session opened on `interview` and `shape`, running `bash` in
+    /// `tree`, playing `acts`.
+    fn opened_on(
+        tree: &Path,
+        (interview, shape): (Interview, RequestShape),
+        acts: Vec<Vec<Step>>,
+    ) -> Session<Canned> {
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -35577,40 +36447,50 @@ pub(in crate::drive) mod tests {
         )
     }
 
-    /// Once its interview is asked, the meditation it was asked for is
-    /// made, whatever the answer does to the window's line: here it drops
-    /// every row, so the ask, and the reserve that holds its room, shrink,
-    /// and the prompt of 64,000 tokens is under the line again. Under a
-    /// turn, and on arrival.
+    /// Once its record step is asked, the meditation it was asked for is
+    /// made, whatever the step does to the window's line: here it drops
+    /// every row, so the record, and the reserve that holds its room,
+    /// shrink, and the prompt is under the line again. Under a turn, and on
+    /// arrival.
     #[test]
-    fn the_meditation_an_interview_was_asked_for_is_made() {
-        let tree = scratch("interview-then-the-meditation");
-        let session = rebuilding_over_rows(
+    fn the_meditation_a_record_step_was_asked_for_is_made() {
+        let dropped = || {
+            vec![
+                revising("rev-1", r#"{"drop":[1,2,3,4,5,6,7,8,9,10,11,12]}"#),
+                confirming(1, "con-1"),
+            ]
+        };
+        let (interview, shape, between) = over_rows();
+        let tree = scratch("record-then-the-meditation");
+        let session = opened_on(
             &tree,
+            (interview.clone(), shape.clone()),
             vec![
                 step_measured("call-1", 1_000),
-                step_measured("call-2", 64_000),
-                deltas(&["drop 1-12\n"]),
+                step_measured("call-2", between),
+                dropped(),
                 deltas(&["done"]),
             ],
         );
         session.ask("build the cache", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
-        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(step_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        assert!(live_entries(&session).is_empty());
         reads_whole(&session);
         tidy(&[&tree]);
 
-        let tree = scratch("interview-on-arrival-then-the-meditation");
-        let session = rebuilding_over_rows(
+        let tree = scratch("record-on-arrival-then-the-meditation");
+        let session = opened_on(
             &tree,
+            (interview, shape),
             vec![
                 vec![
                     Step::Delta("the cache is in src/cache.rs".to_owned()),
-                    measured(64_000),
+                    measured(between),
                 ],
-                deltas(&["drop 1-12\n"]),
+                dropped(),
                 deltas(&["done"]),
             ],
         );
@@ -35618,29 +36498,32 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.ask("now build it", None).expect("accepted");
         let log = wait_until(&session, "turn two", two_settled);
-        assert_eq!(interview_forks(&log).len(), 1, "{log:#?}");
+        assert_eq!(step_forks(&log).len(), 1, "{log:#?}");
         assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
     }
 
     /// At a turn's first request the operator's pending wraps (#1030) are
-    /// applied before its interview is decided, so the decision, the fork
+    /// applied before its record step is decided, so the decision, the fork
     /// and the request see one conversation: here a wrap clears a result
     /// that held the prompt past the window's line, and nothing is asked
     /// and nothing rebuilt.
     #[test]
-    fn a_wrap_is_applied_before_the_interview_on_arrival_is_decided() {
-        let tree = scratch("interview-after-a-wrap");
+    fn a_wrap_is_applied_before_the_record_step_on_arrival_is_decided() {
+        let tree = scratch("record-after-a-wrap");
         std::fs::write(tree.join("big.txt"), "x".repeat(40_000)).expect("a file");
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
         let mut shape = looping();
         shape.limits.context_window = Some(100_000);
+        declare_self_capture(&mut shape, Some(&interview));
+        // Past the line by half of what the wrap clears.
+        let past = window_line(&shape, &opened(Some(&interview))).expect("a line") + 5_000;
         let session = Session::open_with(
             Canned::new(vec![
                 vec![bash("call-1", "cat big.txt")],
-                vec![Step::Delta("Read it.".to_owned()), measured(70_000)],
+                vec![Step::Delta("Read it.".to_owned()), measured(past)],
                 deltas(&["Next."]),
             ]),
             shape,
@@ -35661,23 +36544,28 @@ pub(in crate::drive) mod tests {
         session.wrap_without_span(called).expect("wrapped");
         session.ask("go on", None).expect("accepted");
         let log = wait_until(&session, "turn two", two_settled);
-        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(step_forks(&log).is_empty(), "{log:#?}");
         assert!(rebuilds(&log).is_empty(), "{log:#?}");
         reads_whole(&session);
         tidy(&[&tree]);
     }
 
     /// Between turns an audit's request moves the measurement the trunk's
-    /// next request is sized from, and the interview after it is sent on
+    /// next request is sized from, and the record step after it is sent on
     /// the trunk, not on the audit's prompt: it is sized from the trunk's
     /// own measurement. Sized from the audit's, a prompt estimated under the
-    /// audit's fell back to its estimate padded by 20,000 tokens: in a
-    /// window of 32,768 it was refused unsent.
+    /// audit's -- here the audit asks over ten notes in full, and the
+    /// record, under a render budget, shows them elided -- fell back to its
+    /// estimate padded by 20,000 tokens, and its cap to the clamp's floor.
     #[test]
-    fn the_interview_after_an_audit_is_sized_from_the_trunk() {
+    fn the_record_step_after_an_audit_is_sized_from_the_trunk() {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
         interview.meditations.audit = true;
+        interview.meditations.render_budget = Some(crate::meditation::render::Budget {
+            tokens: 1,
+            over: crate::meditation::render::OverBudget::Elide,
+        });
         for n in 0..10 {
             interview
                 .object
@@ -35697,6 +36585,7 @@ pub(in crate::drive) mod tests {
         let mut shape = template();
         shape.limits.context_window = Some(32_768);
         shape.limits.max_output_tokens = 8_192;
+        declare_self_capture(&mut shape, Some(&interview));
         let audit: String = (1..=10).fold(String::new(), |mut audit, n| {
             use std::fmt::Write as _;
             let _ = writeln!(audit, "{n}. KEEP");
@@ -35706,7 +36595,7 @@ pub(in crate::drive) mod tests {
             Canned::new(vec![
                 vec![Step::Delta("read".to_owned()), measured(12_000)],
                 vec![Step::Delta(audit), measured(12_900)],
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
             ]),
             shape,
             None,
@@ -35714,7 +36603,7 @@ pub(in crate::drive) mod tests {
             None,
             Some(interview),
         );
-        session.ask(&"z".repeat(48_000), None).expect("accepted");
+        session.ask("read", None).expect("accepted");
         wait_until(&session, "turn one", settled);
         session.declare_meditation(None).expect("admitted");
         let log = wait_until(&session, "the meditation", meditated);
@@ -35734,20 +36623,19 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// An `end` admitted while a meditation's interview is in flight between
-    /// turns ends the session there, as it ends a gap fork's: the interview
-    /// settles `cancelled`, and the context is not rebuilt.
+    /// An `end` admitted while a meditation's record step is in flight
+    /// between turns ends the session there, as it ends a gap fork's: the
+    /// step settles `cancelled`, and the context is not rebuilt.
     #[test]
-    fn an_end_during_the_interview_ends_the_session_with_no_rebuild() {
-        let tree = scratch("interview-ended");
+    fn an_end_during_the_record_step_ends_the_session_with_no_rebuild() {
+        let tree = scratch("record-ended");
         let gate = Gate::new();
+        let mut held = vec![Step::Hold(gate.clone())];
+        held.extend(revised_and_confirmed());
         let session = rebuilding(
             &tree,
             true,
-            vec![
-                deltas(&["the cache is in src/cache.rs"]),
-                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
-            ],
+            vec![deltas(&["the cache is in src/cache.rs"]), held],
         );
         session.ask("where is the cache?", None).expect("accepted");
         wait_until(&session, "turn one", settled);
@@ -35755,7 +36643,7 @@ pub(in crate::drive) mod tests {
         session.declare_meditation(None).expect("admitted");
         assert!(
             gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the interview never reached the gate"
+            "the step never reached the gate"
         );
         assert_eq!(session.end(None), Ok(()));
         gate.open();
@@ -35780,7 +36668,7 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A rebuild that asks no interview keeps the rule an empty working
+    /// A rebuild that asks no record step keeps the rule an empty working
     /// memory stops a rebuild by, as with the key absent: a meditation
     /// declared after a turn that did not settle `final` is refused, and a
     /// request that overflowed is not retried on a refill that carries
@@ -35788,7 +36676,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_rebuild_that_asks_nothing_keeps_the_empty_memory_rule() {
         const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
-        let tree = scratch("interview-none-after-a-failed-turn");
+        let tree = scratch("record-none-after-a-failed-turn");
         let session = rebuilding(
             &tree,
             true,
@@ -35828,7 +36716,7 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.ask("second", None).expect("accepted");
         let log = wait_until(&session, "turn two", two_settled);
-        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(step_forks(&log).is_empty(), "{log:#?}");
         assert!(rebuilds(&log).is_empty(), "{log:#?}");
         assert!(
             log.iter().any(|logged| matches!(
@@ -35843,18 +36731,21 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// An answer of `NONE` and a plan keeps the plan and no row, and the
-    /// sentence the rebuilt context opens with names the plan alone.
+    /// A step that writes the plan and no line keeps the plan alone, and
+    /// the sentence the rebuilt context opens with names the plan alone.
     #[test]
-    fn after_none_and_a_plan_the_sentence_names_the_plan_alone() {
-        let tree = scratch("interview-plan-alone");
+    fn after_a_plan_alone_the_sentence_names_the_plan_alone() {
+        let tree = scratch("record-plan-alone");
         let session = rebuilding(
             &tree,
             true,
             vec![
                 step_measured("call-1", 1_000),
                 step_measured("call-2", 90_000),
-                deltas(&["NONE\n\nPLAN\n1. write the cache\n"]),
+                vec![
+                    revising("rev-1", r#"{"plan":["1. write the cache"]}"#),
+                    confirming(1, "con-1"),
+                ],
                 deltas(&["done"]),
             ],
         );
@@ -35876,13 +36767,13 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// An interview that fails folds nothing, and the meditation it came
+    /// A step whose round fails folds nothing, and the meditation it came
     /// before is made: under a turn, the context is rebuilt carrying
     /// nothing, its line says `empty`, its sentence names no part, and the
     /// turn goes on to its answer.
     #[test]
-    fn a_failed_interview_folds_nothing_and_the_meditation_goes_on() {
-        let tree = scratch("interview-failed");
+    fn a_failed_record_step_folds_nothing_and_the_meditation_goes_on() {
+        let tree = scratch("record-failed");
         let session = rebuilding(
             &tree,
             true,
@@ -35918,20 +36809,96 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A stop reaches an interview. Between turns, it settles `cancelled`,
-    /// folds nothing, and the declared meditation is made. Under a turn, it
-    /// stops the turn too, as a stop reaching any fork the turn waits for
-    /// does: no meditation is made and no request follows.
+    /// A fork's call the server refuses as an overflow names its own prompt
+    /// as it was sized, not the conversation's, whose sizing is held aside:
+    /// a one-call fork's, and a record step's later round's. Neither moves
+    /// the conversation's sizing.
     #[test]
-    fn a_stopped_interview_folds_nothing() {
-        let tree = scratch("interview-stopped-between-turns");
+    fn a_refused_fork_call_names_its_own_prompt_as_its_overflow() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let overflow_of = |session: &Session<Canned>, sent: usize| {
+            let shape = &session.shared.transport.sent()[sent];
+            let expected = log::Overflow {
+                prompt_tokens: estimate_of(shape) + ESTIMATE_PAD,
+                window: 100_000,
+                inferred: false,
+            };
+            let found = session
+                .events_from(0)
+                .into_iter()
+                .rev()
+                .find_map(|logged| match logged.event {
+                    Event::Rejected { overflow, .. } => Some(overflow),
+                    _ => None,
+                })
+                .flatten();
+            (found, expected)
+        };
+        let mut shape = template();
+        shape.limits.context_window = Some(100_000);
+        let session = Session::open_with(
+            Canned::new([deltas(&[SCOPED]), vec![Step::Reject(400, TYPED.to_owned())]]),
+            shape,
+            None,
+            None,
+            None,
+            Some(interviewing(&[log::Warrant::Scoping])),
+        );
+        session
+            .ask_marked("what are we building?", None, true)
+            .expect("accepted");
+        let log = wait_until(&session, "the fork to settle", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Failed]);
+        let trunk = session.shared.lock().last_sized;
+        let (found, expected) = overflow_of(&session, 1);
+        assert_ne!(
+            trunk.map(|(prompt, ..)| prompt),
+            Some(expected.prompt_tokens)
+        );
+        assert_eq!(found, Some(expected));
+        reads_whole(&session);
+
+        let tree = scratch("record-round-overflow");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", REVISION)],
+                vec![Step::Reject(400, TYPED.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let trunk = session.shared.lock().sizing();
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        let (found, expected) = overflow_of(&session, 2);
+        assert_eq!(found, Some(expected));
+        assert_eq!(session.shared.lock().sizing(), trunk);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A stop reaches a record step and writes nothing, whatever its rounds
+    /// staged. Between turns, the step settles `cancelled` and the declared
+    /// meditation is made, carrying nothing the step's first round revised.
+    /// Under a turn, it stops the turn too, as a stop reaching any fork the
+    /// turn waits for does: no meditation is made and no request follows.
+    #[test]
+    fn a_stopped_record_step_writes_nothing() {
+        let tree = scratch("record-stopped-between-turns");
         let gate = Gate::new();
         let session = rebuilding(
             &tree,
             true,
             vec![
                 deltas(&["the cache is in src/cache.rs"]),
-                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+                vec![revising("rev-1", REVISION)],
+                vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
             ],
         );
         session.ask("where is the cache?", None).expect("accepted");
@@ -35939,33 +36906,43 @@ pub(in crate::drive) mod tests {
         session.declare_meditation(None).expect("admitted");
         assert!(
             gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the interview never reached the gate"
+            "the step's second round never reached the gate"
         );
         session.cancel(1, None).expect("stop asked");
         gate.open();
         let log = wait_until(&session, "the meditation", meditated);
         assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert_eq!(rounds_of(&log, step_forks(&log)[0].0).len(), 2);
         assert!(live_entries(&session).is_empty());
+        assert!(
+            !log.iter().any(|logged| matches!(
+                logged.event,
+                Event::Captured { .. } | Event::Patched { .. }
+            )),
+            "{log:#?}"
+        );
         assert_eq!(rebuilds(&log).len(), 1);
         reads_whole(&session);
         tidy(&[&tree]);
 
-        let tree = scratch("interview-stopped-under-a-turn");
+        let tree = scratch("record-stopped-under-a-turn");
         let gate = Gate::new();
+        let mut held = vec![Step::Hold(gate.clone())];
+        held.extend(revised_and_confirmed());
         let session = rebuilding(
             &tree,
             true,
             vec![
                 step_measured("call-1", 1_000),
                 step_measured("call-2", 90_000),
-                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+                held,
                 deltas(&["never sent"]),
             ],
         );
         session.ask("build the cache", None).expect("accepted");
         assert!(
             gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the interview never reached the gate"
+            "the step never reached the gate"
         );
         session.cancel(1, None).expect("stop asked");
         gate.open();
@@ -35978,52 +36955,1710 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// Two interviews in one session write a log that reads back, and a
-    /// record that projects from it. The second ask shows the row the first
-    /// kept, numbered; its answer drops that row, keeps another and writes a
-    /// new plan; and the context rebuilt after it shows only what stands.
-    /// What an answer wrote that became no entry is on its fork's settle, as
-    /// written.
+    /// `confirm_record` ends the step after its round: here the first round
+    /// revises and the second confirms, so two requests, the second carrying
+    /// the first round's call and what it did, after the first's messages,
+    /// so the conversation the server cached is a prefix of both. The staged
+    /// line and plan are applied, the fork settles `value`, and
+    /// the rebuild follows. A step confirmed at once changed nothing: one
+    /// round, `decline`, and the rebuild follows all the same.
     #[test]
-    #[allow(clippy::too_many_lines)] // one session, then each thing its second interview left
-    fn two_interviews_write_a_log_that_reads_back() {
-        const SECOND: &str = "Rows since those lines:\n\n\
-                              drop 1 (the loader is gone)\ndrop 4\n\n\
-                              found = the cache is keyed by path\nsee = none\n\n\
-                              PLAN\n1. key the cache by path\n";
-        let tree = scratch("interview-twice");
+    fn confirm_record_ends_the_step_after_its_round() {
+        let tree = scratch("record-confirmed");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", REVISION)],
+                vec![confirming(0, "con-1")],
+                deltas(&["the plan stands"]),
+                vec![confirming(0, "con-2")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = step_forks(&log);
+        let rounds = rounds_of(&log, forks[0].0);
+        assert_eq!(rounds.len(), 2, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            step_captures(&log, forks[0].0),
+            [
+                ("revise_record".to_owned(), "recorded".to_owned()),
+                ("confirm_record".to_owned(), "judged".to_owned())
+            ]
+        );
+        assert!(rebuilds(&log)[0].2.contains(ROWS_KEPT), "{log:#?}");
+        let sent = session.shared.transport.sent();
+        let second = &sent[2];
+        assert!(sent[1].cache_prefix.is_some_and(|held| held > 0));
+        assert_eq!(second.cache_prefix, sent[1].cache_prefix);
+        let tail: Vec<(Role, &str)> = second.messages[sent[1].messages.len()..]
+            .iter()
+            .map(|message| (message.role, message.content.as_str()))
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                (Role::Assistant, ""),
+                (Role::Tool, "Done: kept line 1; wrote the plan.")
+            ]
+        );
+        assert_eq!(
+            second.messages[sent[1].messages.len()].tool_calls[0].name,
+            "revise_record"
+        );
+        assert_eq!(
+            second.messages[..sent[1].messages.len()],
+            sent[1].messages[..]
+        );
+        // Asked again after a turn, it confirms at once.
+        session.ask("and now?", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the second meditation", meditations_logged(2));
+        let forks = step_forks(&log);
+        assert_eq!(rounds_of(&log, forks[1].0).len(), 1);
+        assert_eq!(
+            fork_outcomes(&log),
+            [log::ForkOutcome::Value, log::ForkOutcome::Decline]
+        );
+        assert_eq!(rebuilds(&log).len(), 2);
+        assert_eq!(live_entries(&session).len(), 2);
+        reads_whole(&session);
+        // A step of two rounds projects, and its record reads.
+        let lines: Vec<log::Line> = session.events_from(0).iter().map(line_of).collect();
+        let projected = super::super::projection::project(
+            &lines,
+            &regime(),
+            Some(super::super::projection::Engine::Commit("e7051ef")),
+        )
+        .expect("the log projects");
+        let record = crate::formats::record::render(&crate::formats::record::Record {
+            events: projected.events.clone(),
+        });
+        crate::formats::record::parse(&record)
+            .unwrap_or_else(|why| panic!("the record does not read: {why:?}\n{record}"));
+        tidy(&[&tree]);
+    }
+
+    /// With no confirmation by its last round, the step ends there all the
+    /// same: four rounds, no fifth, what they staged applied, `value`, and
+    /// the rebuild follows. A later round drops a line an earlier one kept,
+    /// by the number the step gave it.
+    #[test]
+    fn a_step_with_no_confirmation_ends_after_its_last_round() {
+        let tree = scratch("record-unconfirmed");
+        let line = |found: &str| format!(r#"{{"keep":[{{"found":"{found}"}}]}}"#);
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", &line("one"))],
+                vec![revising("rev-2", &line("two"))],
+                vec![revising("rev-3", r#"{"drop":[1]}"#)],
+                vec![revising("rev-4", &line("three"))],
+                deltas(&["never sent"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = step_forks(&log);
+        assert_eq!(rounds_of(&log, forks[0].0).len(), 4, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(rebuilds(&log).len(), 1);
+        let found: Vec<String> = live_entries(&session)
+            .into_iter()
+            .map(|(_, content)| content.lines().next().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(found, ["found = two", "found = three"]);
+        let sent = session.shared.transport.sent();
+        assert_eq!(sent.len(), 5, "no fifth round");
+        let shown: Vec<&str> = sent[4]
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Done: kept line 1.",
+                "Done: kept line 2.",
+                "Done: dropped line 1."
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A round its output cap cut off writes nothing, even a whole call,
+    /// and is not sent back: the next round is sent as it was, and what it
+    /// calls is what the step writes.
+    #[test]
+    fn a_round_cut_at_its_cap_writes_nothing_and_the_next_is_sent() {
+        let tree = scratch("record-cut");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![
+                    revising("rev-1", r#"{"keep":[{"found":"cut off"}]}"#),
+                    Step::FinishReason("length".to_owned()),
+                ],
+                revised_and_confirmed(),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = step_forks(&log);
+        assert_eq!(rounds_of(&log, forks[0].0).len(), 2, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        let sent = session.shared.transport.sent();
+        assert_eq!(sent[2].messages, sent[1].messages);
+        let found: Vec<String> = live_entries(&session)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with("row-"))
+            .map(|(_, content)| content)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("found = the loader reads config.toml"));
+        assert_eq!(
+            step_captures(&log, forks[0].0),
+            [
+                ("revise_record".to_owned(), "recorded".to_owned()),
+                ("confirm_record".to_owned(), "judged".to_owned())
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A round with no call ends the step, and its prose is never read: one
+    /// request, `unparseable`, nothing written, and the meditation is made.
+    #[test]
+    fn a_round_with_no_call_ends_the_step() {
+        let tree = scratch("record-no-call");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                deltas(&["found = the cache is in src/cache.rs\nsee = none\nthen = none"]),
+                deltas(&["never sent"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = step_forks(&log);
+        assert_eq!(rounds_of(&log, forks[0].0).len(), 1, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Unparseable]);
+        assert!(live_entries(&session).is_empty());
+        assert_eq!(rebuilds(&log).len(), 1);
+        assert_eq!(session.shared.transport.sent().len(), 2);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call to any other tool runs nothing: no `tool_call` line, nothing
+    /// done in the worktree. It is answered with the ask's own words and
+    /// named on the step's `fork.settled`, and the step goes on to its next
+    /// round.
+    #[test]
+    fn a_call_to_another_tool_runs_nothing_and_is_named() {
+        let tree = scratch("record-other-tool");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![
+                    bash("call-x", "touch marker"),
+                    Step::call(1, "rev-1", crate::dogma::record::REVISE_NAME, REVISION),
+                ],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let forks = step_forks(&log);
+        assert_eq!(rounds_of(&log, forks[0].0).len(), 2, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        let not_run: Vec<Vec<String>> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ForkSettled { not_run, .. } => Some(not_run.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(not_run, [vec!["bash".to_owned()]]);
+        assert!(
+            !log.iter()
+                .any(|logged| matches!(logged.event, Event::ToolCalled(_))),
+            "{log:#?}"
+        );
+        assert!(!tree.join("marker").exists());
+        let sent = session.shared.transport.sent();
+        let shown: Vec<&str> = sent[2]
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "No tool can run in this pause except revise_record and confirm_record.",
+                "Done: kept line 1; wrote the plan."
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// What the rounds after the first were told of each call, in order.
+    fn told(session: &Session<Canned>) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        sent.last()
+            .expect("a round")
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.clone())
+            .collect()
+    }
+
+    /// Each `capture` line of fork `fork`: its tool, what it came to, the
+    /// entries it names and why.
+    fn captured_of(
+        log: &[Logged],
+        fork: u64,
+    ) -> Vec<(String, String, Vec<String>, Option<String>)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Captured {
+                    tool,
+                    outcome,
+                    entries,
+                    why,
+                    fork: Some(of),
+                    ..
+                } if *of == fork => {
+                    Some((tool.clone(), outcome.clone(), entries.clone(), why.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What fork `fork`'s settle names as passed over: why, and the part as
+    /// written.
+    fn step_passed_over(log: &[Logged], fork: u64) -> Vec<(String, String)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ForkSettled {
+                    fork: of,
+                    passed_over,
+                    ..
+                } if *of == fork => Some(passed_over.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|region| (region.why, region.text))
+            .collect()
+    }
+
+    /// The step's change is written to working memory as it stands when the
+    /// step settles, part by part. Here the operator edited the plan before
+    /// the step, and edits line 1 while its second round is out: each plan
+    /// the step wrote would change an entry only the operator changes
+    /// (#150), so its round does not take it, and the drop of that line its
+    /// first round took now would too, so the step refuses it as it
+    /// settles. Each is offered to the operator on a `patch.refused` line
+    /// and named on the step's `fork.settled`, and the line it kept is
+    /// written, `value`. Each round is told what it did not take; each
+    /// call's `capture` line names only what it wrote, and why for what was
+    /// not taken.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one step, then each thing it left
+    fn a_step_writes_its_change_as_working_memory_stands_when_it_settles() {
+        const USERS_PLAN: &str = "the plan is the user's, and only the user changes it";
+        const USERS_LINE: &str = "line 1 is the user's, and only the user changes it";
+        let tree = scratch("record-settled-as-it-stands");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[
+                (
+                    "row-00000001".to_owned(),
+                    "found = the cache is in src/cache.rs\nsee = none\nthen = none".to_owned(),
+                ),
+                ("plan-00000001".to_owned(), "1. read the cache".to_owned()),
+            ],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising(
+                    "rev-1",
+                    r#"{"drop":[1],"keep":[{"found":"the cache is keyed by path"}],"plan":["plan A"]}"#,
+                )],
+                vec![
+                    Step::Hold(gate.clone()),
+                    revising("rev-2", r#"{"plan":["plan B"]}"#),
+                ],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session
+            .edit_entry("plan-00000001", "1. read the cache, as the user has it")
+            .expect("the operator's edit of the plan");
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry(
+                "row-00000001",
+                "found = the cache is in src/cache.rs, as the user has it\nsee = none\nthen = none",
+            )
+            .expect("the operator's edit of the line");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(rounds_of(&log, fork).len(), 3, "{log:#?}");
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                format!("Dropped line 1; kept line 2. Not taken: {USERS_PLAN}."),
+                format!("Not taken: {USERS_PLAN}."),
+            ]
+        );
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "recorded".to_owned(),
+                    vec!["row-00000002".to_owned()],
+                    Some(format!("{USERS_PLAN}; {USERS_LINE}"))
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "refused".to_owned(),
+                    Vec::new(),
+                    Some(USERS_PLAN.to_owned())
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [
+                ("guarded".to_owned(), "plan A".to_owned()),
+                ("guarded".to_owned(), "plan B".to_owned()),
+                ("guarded".to_owned(), "drop 1".to_owned()),
+            ]
+        );
+        let live = live_entries(&session);
+        let users: Vec<&str> = live
+            .iter()
+            .filter(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(users.len(), 2, "{live:?}");
+        let refused: Vec<(log::PatchOp, String)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::PatchRefused {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    ..
+                } if *of == fork => Some((*op, entry.clone())),
+                _ => None,
+            })
+            .collect();
+        let row = users
+            .iter()
+            .find(|id| {
+                live.iter()
+                    .any(|(held, content)| held == *id && content.starts_with("found = "))
+            })
+            .expect("the operator's line");
+        let plan = users
+            .iter()
+            .find(|id| *id != row)
+            .expect("the operator's plan");
+        assert_eq!(
+            refused,
+            [
+                (log::PatchOp::Supersede, (*plan).to_owned()),
+                (log::PatchOp::Supersede, (*plan).to_owned()),
+                (log::PatchOp::Retire, (*row).to_owned()),
+            ]
+        );
+        let written: Vec<(log::PatchOp, String)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Patched {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    ..
+                } if *of == fork => Some((*op, entry.id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written, [(log::PatchOp::Add, "row-00000002".to_owned())]);
+        assert!(
+            live.iter().any(|(id, content)| id == "row-00000002"
+                && content == "found = the cache is keyed by path\nsee = none\nthen = none"),
+            "{live:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Each round is told the lines the twelve-line bound took off the
+    /// record after its call, and a later drop of one is told it is no
+    /// longer there; the call's `capture` line names each line the bound
+    /// took off, and why. A plan given as one string is kept whole, and the
+    /// round says it came so; a call whose plan holds more than twelve
+    /// lines is refused whole, saying why.
+    #[test]
+    fn a_round_is_told_what_the_bound_took_and_what_is_not_taken() {
+        let tree = scratch("record-bound-named");
+        let rows: Vec<(String, String)> = (1..=12)
+            .map(|n| {
+                (
+                    format!("row-{n:08}"),
+                    format!("found = fact {n}\nsee = none\nthen = none"),
+                )
+            })
+            .collect();
+        let thirteen: Vec<String> = (1..=13).map(|n| format!("{n}. a step")).collect();
+        let too_long = serde_json::json!({ "plan": thirteen }).to_string();
+        let session = rebuilding_over(
+            &tree,
+            &rows,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising(
+                    "rev-1",
+                    r#"{"keep":[{"found":"fact 13"}],"plan":"read it, then fix it"}"#,
+                )],
+                vec![
+                    revising("rev-2", r#"{"drop":[1]}"#),
+                    Step::call(1, "rev-3", crate::dogma::record::REVISE_NAME, &too_long),
+                ],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                "Done: kept line 13; wrote the plan, which came as one string. Line 1 left the \
+                 record, which holds twelve lines.",
+                "Not taken: line 1 is no longer on the record.",
+                "Not taken: its `plan` holds 13 lines, and a plan holds at most 12.",
+            ]
+        );
+        let found: Vec<String> = live_entries(&session)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with("row-"))
+            .map(|(_, content)| content.lines().next().unwrap_or_default().to_owned())
+            .collect();
+        let kept: Vec<String> = (2..=13).map(|n| format!("found = fact {n}")).collect();
+        assert_eq!(found, kept);
+        assert!(
+            live_entries(&session)
+                .iter()
+                .any(|(id, content)| id.starts_with("plan-") && content == "read it, then fix it")
+        );
+        let captured = captured_of(&log, fork);
+        assert_eq!(
+            (&captured[0].2, captured[0].3.as_deref()),
+            (
+                &vec![
+                    "row-00000001".to_owned(),
+                    "plan-00000001".to_owned(),
+                    "row-00000013".to_owned()
+                ],
+                Some("line 1 left the record, which holds twelve lines")
+            )
+        );
+        let came_to: Vec<(String, String)> = captured
+            .into_iter()
+            .map(|(tool, outcome, _, _)| (tool, outcome))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("revise_record".to_owned(), "recorded".to_owned()),
+                ("revise_record".to_owned(), "refused".to_owned()),
+                ("revise_record".to_owned(), "refused".to_owned()),
+                ("confirm_record".to_owned(), "judged".to_owned()),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [("refused".to_owned(), "drop 1".to_owned())]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan in the words of a live entry that is not a plan -- here a note,
+    /// with no plan yet -- is not taken, since working memory would fold it
+    /// into the note and write no plan: the round is told so in plain
+    /// words, and the log names nothing written, working memory's own
+    /// words beside the plain ones.
+    #[test]
+    fn a_plan_in_the_words_of_a_note_is_not_taken() {
+        const WHY: &str = "the plan says what another part of the record already says";
+        let tree = scratch("record-plan-restates");
+        let session = rebuilding_over(
+            &tree,
+            &[("a-note".to_owned(), "run the tests".to_owned())],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"plan":["run the tests"]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), [format!("Not taken: {WHY}.")]);
+        let captured = captured_of(&log, fork);
+        assert_eq!(
+            (captured[0].1.as_str(), captured[0].2.is_empty()),
+            ("refused", true)
+        );
+        assert!(
+            captured[0]
+                .3
+                .as_deref()
+                .is_some_and(|why| why.starts_with(&format!(
+                    "{WHY} (working memory would fold it into `a-note`"
+                ))),
+            "{captured:?}"
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [("refused".to_owned(), "run the tests".to_owned())]
+        );
+        assert!(
+            !log.iter().any(|logged| matches!(
+                &logged.event,
+                Event::Patched { fork: Some(of), .. } if *of == fork
+            )),
+            "{log:#?}"
+        );
+        assert!(
+            !live_entries(&session)
+                .iter()
+                .any(|(id, _)| id.starts_with("plan-"))
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line kept in the words of a live row -- here one the operator
+    /// wrote while the step's second round was out -- is that row: nothing
+    /// is written for it, and its call's `capture` line says `judged`, its
+    /// why naming the row.
+    #[test]
+    fn a_line_in_the_words_of_a_live_row_is_logged_with_the_row() {
+        let tree = scratch("record-line-deduped");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"keep":[{"found":"two"}]}"#)],
+                vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry("row-00000001", "found = two\nsee = none\nthen = none")
+            .expect("the operator's edit of the line");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), ["Done: kept line 2."]);
+        let live = live_entries(&session);
+        let row = live
+            .iter()
+            .find(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id.clone())
+            .expect("the operator's line");
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    Some(format!("line 2 folded into `{row}`, which holds its words"))
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        assert!(
+            !live.iter().any(|(id, _)| id.starts_with("row-")),
+            "{live:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A drop the round was told it made, of a line another hand took off
+    /// the record before the step settled -- here the operator, who edited
+    /// the line and then retired the edit -- writes nothing, and its call's
+    /// `capture` line says the line was off the record already: not
+    /// refused, and not passed over.
+    #[test]
+    fn a_drop_of_a_line_already_off_the_record_is_not_refused() {
+        let tree = scratch("record-drop-off-already");
+        let gate = Gate::new();
+        let session = rebuilding_over(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![revising("rev-1", r#"{"drop":[1]}"#)],
+                vec![Step::Hold(gate.clone()), confirming(0, "con-1")],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's second round never reached the gate"
+        );
+        session
+            .edit_entry(
+                "row-00000001",
+                "found = one, as the user has it\nsee = none\nthen = none",
+            )
+            .expect("the operator's edit of the line");
+        let edit = live_entries(&session)
+            .into_iter()
+            .find(|(id, _)| id.starts_with("user-"))
+            .map(|(id, _)| id)
+            .expect("the operator's line");
+        session.retire_entry(&edit).expect("the operator's retire");
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), ["Done: dropped line 1."]);
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "judged".to_owned(),
+                Vec::new(),
+                Some("line 1 was off the record already".to_owned())
+            )
+        );
+        assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A meditation over `entries`, its step playing `rounds` after a first
+    /// turn: the session, once the meditation is logged, its log and the
+    /// step's fork.
+    fn stepped(
+        tree: &Path,
+        entries: &[(String, String)],
+        rounds: Vec<Vec<Step>>,
+    ) -> (Session<Canned>, Vec<Logged>, u64) {
+        let mut acts = vec![deltas(&["the cache is in src/cache.rs"])];
+        acts.extend(rounds);
+        let session = rebuilding_over(tree, entries, acts);
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        (session, log, fork)
+    }
+
+    /// The live entries of `session` whose ids start `prefix`: id and
+    /// content.
+    fn live_under<S: Streaming>(session: &Session<S>, prefix: &str) -> Vec<(String, String)> {
+        live_entries(session)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with(prefix))
+            .collect()
+    }
+
+    /// Twelve rows, `fact 1` to `fact 12`, as working memory holds them.
+    fn twelve_rows() -> Vec<(String, String)> {
+        (1..=12)
+            .map(|n| {
+                (
+                    format!("row-{n:08}"),
+                    format!("found = fact {n}\nsee = none\nthen = none"),
+                )
+            })
+            .collect()
+    }
+
+    /// A plan a later round does not take leaves the plan an earlier round
+    /// was told it wrote: it is written, and the later call is refused.
+    #[test]
+    fn a_plan_not_taken_leaves_the_plan_an_earlier_round_wrote() {
+        const WHY: &str = "the plan says what another part of the record already says";
+        let tree = scratch("record-plan-stands");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[("a-note".to_owned(), "run the tests".to_owned())],
+            vec![
+                vec![revising("rev-1", r#"{"plan":["plan A"]}"#)],
+                vec![revising("rev-2", r#"{"plan":["run the tests"]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Done: wrote the plan.".to_owned(),
+                format!("Not taken: {WHY}.")
+            ]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000001".to_owned(), "plan A".to_owned())]
+        );
+        let came_to: Vec<(String, Vec<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, entries, _)| (outcome, entries))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("recorded".to_owned(), vec!["plan-00000001".to_owned()]),
+                ("refused".to_owned(), Vec::new()),
+                ("judged".to_owned(), Vec::new()),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan its round did not take is never written, though a later call
+    /// drops the line whose words it said: the later drop is written alone.
+    #[test]
+    fn a_plan_its_round_did_not_take_stays_untaken_after_a_later_drop() {
+        let tree = scratch("record-plan-untaken");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = x\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"plan":["found = x","see = none","then = none"]}"#,
+                )],
+                vec![revising("rev-2", r#"{"drop":[1]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Not taken: the plan says what line 1 says.",
+                "Done: dropped line 1."
+            ]
+        );
+        assert_eq!(live_under(&session, "plan-"), []);
+        assert_eq!(live_under(&session, "row-"), []);
+        let came_to: Vec<(String, Vec<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, entries, _)| (outcome, entries))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("refused".to_owned(), Vec::new()),
+                ("recorded".to_owned(), vec!["row-00000001".to_owned()]),
+                ("judged".to_owned(), Vec::new()),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line its round did not take -- in the words of a note -- takes no
+    /// room on the record: no line leaves it for the twelve-line bound. The
+    /// round names the line by its words, since it gave it no number.
+    #[test]
+    fn a_line_its_round_did_not_take_takes_no_room_on_the_record() {
+        const WHY: &str = "the line “fact 13” says what another part of the record already says";
+        let tree = scratch("record-line-untaken");
+        let mut entries = twelve_rows();
+        entries.push((
+            "a-note".to_owned(),
+            "found = fact 13\nsee = none\nthen = none".to_owned(),
+        ));
+        let (session, log, fork) = stepped(
+            &tree,
+            &entries,
+            vec![
+                vec![revising("rev-1", r#"{"keep":[{"found":"fact 13"}]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(told(&session), [format!("Not taken: {WHY}.")]);
+        assert_eq!(live_under(&session, "row-").len(), 12);
+        let captured = captured_of(&log, fork);
+        assert_eq!(captured[0].1, "refused");
+        assert!(
+            captured[0]
+                .3
+                .as_deref()
+                .is_some_and(|why| why.starts_with(&format!(
+                    "{WHY} (working memory would fold it into `a-note`"
+                ))),
+            "{captured:?}"
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan's lines are counted as sent, and then the plan is cut to its
+    /// bound: one of thirteen lines is refused whole, told it holds
+    /// thirteen, though its thirteenth starts past its 2,400th character,
+    /// whether it came as a list or as one string; one of twelve that runs
+    /// past the bound is written cut, and its round is told so.
+    #[test]
+    fn a_plan_is_counted_as_sent_and_then_cut_to_its_bound() {
+        let tree = scratch("record-plan-cut");
+        let long_lines = |n: usize| -> Vec<String> {
+            (1..=n)
+                .map(|n| format!("{n:02}. {}", "x".repeat(196)))
+                .collect()
+        };
+        assert!(long_lines(12).join("\n").chars().count() > crate::meditation::rows::PLAN_CHARS);
+        let as_list = serde_json::json!({ "plan": long_lines(13) }).to_string();
+        let as_text = serde_json::json!({ "plan": long_lines(13).join("\n") }).to_string();
+        let twelve = serde_json::json!({ "plan": long_lines(12) }).to_string();
+        let (session, log, _) = stepped(
+            &tree,
+            &[],
+            vec![
+                vec![revising("rev-1", &as_list)],
+                vec![revising("rev-2", &as_text)],
+                vec![revising("rev-3", &twelve)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                "Not taken: its `plan` holds 13 lines, and a plan holds at most 12.",
+                "Not taken: its `plan` holds 13 lines, and a plan holds at most 12.",
+                "Done: wrote the plan, cut to its first 2,400 characters.",
+            ]
+        );
+        let plans = live_under(&session, "plan-");
+        assert_eq!(
+            plans
+                .iter()
+                .map(|(_, content)| (content.chars().count(), content.lines().count()))
+                .collect::<Vec<_>>(),
+            [(crate::meditation::rows::PLAN_CHARS, 12)]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call's `capture` line says `recorded` when the step wrote a part of
+    /// it as it settled, `refused` when its round took none of it, and
+    /// `judged` otherwise: here a call whose one taken line a later call
+    /// dropped, though another of its parts was not taken.
+    #[test]
+    fn a_calls_capture_line_follows_one_rule() {
+        let tree = scratch("record-capture-rule");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "row-00000001".to_owned(),
+                "found = one\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"drop":[9],"keep":[{"found":"two"}]}"#,
+                )],
+                vec![revising("rev-2", r#"{"drop":[2,1]}"#)],
+                vec![revising("rev-3", r#"{"drop":[7]}"#), confirming(1, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Kept line 2. Not taken: there is no line 9.",
+                "Done: dropped lines 2 and 1.",
+            ]
+        );
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    Some("there is no line 9".to_owned())
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "recorded".to_owned(),
+                    vec!["row-00000001".to_owned()],
+                    None
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "refused".to_owned(),
+                    Vec::new(),
+                    Some("there is no line 7".to_owned())
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A row the bound takes off the record as the step settles -- here
+    /// since the operator edited, while the step's second round was out,
+    /// the line its first round was told left the record, which stays -- is
+    /// the step's own: no call's `capture` line names it, and its `patch`
+    /// line says why it went.
+    #[test]
+    fn a_row_the_bound_retires_as_the_step_settles_is_the_steps_own() {
+        let tree = scratch("record-bound-own");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &twelve_rows(),
+            (
+                vec![
+                    vec![revising(
+                        "rev-1",
+                        r#"{"keep":[{"found":"fact 2","see":"none","then":"none"},{"found":"fact 13"}]}"#,
+                    )],
+                    vec![confirming(0, "con-1")],
+                ],
+                1,
+            ),
+            |session| {
+                session
+                    .edit_entry(
+                        "row-00000001",
+                        "found = fact 1, as the user has it\nsee = none\nthen = none",
+                    )
+                    .expect("the operator's edit of the line");
+            },
+        );
+        assert_eq!(
+            told(&session),
+            ["Done: kept line 13. Line 1 left the record, which holds twelve lines."]
+        );
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "recorded".to_owned(),
+                vec!["row-00000013".to_owned()],
+                Some("line 1 stayed on the record because the user edited it".to_owned())
+            )
+        );
+        assert_eq!(
+            patched_of(&log, fork),
+            [
+                (log::PatchOp::Add, "row-00000013".to_owned(), None),
+                (
+                    log::PatchOp::Retire,
+                    "row-00000003".to_owned(),
+                    Some("left the record, which holds twelve lines".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(live_under(&session, "row-").len(), 11);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// The step's fork's `patch` lines: each by its op, its entry and why it
+    /// went, when it says.
+    fn patched_of(log: &[Logged], fork: u64) -> Vec<(log::PatchOp, String, Option<String>)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Patched {
+                    fork: Some(of),
+                    op,
+                    entry,
+                    reason,
+                    ..
+                } if *of == fork => Some((*op, entry.id.clone(), reason.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A meditation over `entries` whose step plays `rounds` after a first
+    /// turn, the round at `held` held at a gate while `meanwhile` runs: the
+    /// session, once the meditation is logged, its log and the step's fork.
+    fn stepped_meanwhile(
+        tree: &Path,
+        entries: &[(String, String)],
+        (rounds, held): (Vec<Vec<Step>>, usize),
+        meanwhile: impl FnOnce(&Session<Canned>),
+    ) -> (Session<Canned>, Vec<Logged>, u64) {
+        let gate = Gate::new();
+        let mut acts = vec![deltas(&["the cache is in src/cache.rs"])];
+        for (at, round) in rounds.into_iter().enumerate() {
+            let mut steps = Vec::new();
+            if at == held {
+                steps.push(Step::Hold(gate.clone()));
+            }
+            steps.extend(round);
+            acts.push(steps);
+        }
+        let session = rebuilding_over(tree, entries, acts);
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step's held round never reached the gate"
+        );
+        meanwhile(&session);
+        gate.open();
+        let log = wait_until(&session, "the meditation", meditated);
+        let fork = step_forks(&log)[0].0;
+        (session, log, fork)
+    }
+
+    /// A line kept in the words of the plan the step itself replaced is
+    /// written: the step writes its plan before its lines as it settles, as
+    /// each round saw them, so the plan it replaced is no longer live.
+    #[test]
+    fn a_line_in_the_words_of_the_plan_the_step_replaced_is_written() {
+        let tree = scratch("record-line-old-plan");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "plan-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising("rev-1", r#"{"plan":["the new plan"]}"#)],
+                vec![revising("rev-2", r#"{"keep":[{"found":"old"}]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            ["Done: wrote the plan.", "Done: kept line 1."]
+        );
+        assert_eq!(
+            live_under(&session, "row-"),
+            [(
+                "row-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned()
+            )]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000002".to_owned(), "the new plan".to_owned())]
+        );
+        let came_to: Vec<(String, Vec<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, entries, _)| (outcome, entries))
+            .collect();
+        assert_eq!(
+            came_to,
+            [
+                ("recorded".to_owned(), vec!["plan-00000002".to_owned()]),
+                ("recorded".to_owned(), vec!["row-00000001".to_owned()]),
+                ("judged".to_owned(), Vec::new()),
+            ]
+        );
+        assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan written back in the words working memory holds is a part of
+    /// its call like any plan: where the user edits the plan after its
+    /// round, it is refused as the step settles, offered to the user and
+    /// named.
+    #[test]
+    fn a_plan_written_back_is_checked_as_the_step_settles() {
+        const USERS_PLAN: &str = "the plan is the user's, and only the user changes it";
+        let tree = scratch("record-plan-back");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &[("plan-00000001".to_owned(), "plan zero".to_owned())],
+            (
+                vec![
+                    vec![revising("rev-1", r#"{"plan":["plan A"]}"#)],
+                    vec![revising("rev-2", r#"{"plan":["plan zero"]}"#)],
+                    vec![confirming(0, "con-1")],
+                ],
+                2,
+            ),
+            |session| {
+                session
+                    .edit_entry("plan-00000001", "plan zero, as the user has it")
+                    .expect("the operator's edit of the plan");
+            },
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(
+            told(&session),
+            ["Done: wrote the plan.", "Done: wrote the plan."]
+        );
+        assert_eq!(
+            captured_of(&log, fork),
+            [
+                (
+                    "revise_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+                (
+                    "revise_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    Some(USERS_PLAN.to_owned())
+                ),
+                (
+                    "confirm_record".to_owned(),
+                    "judged".to_owned(),
+                    Vec::new(),
+                    None
+                ),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [("guarded".to_owned(), "plan zero".to_owned())]
+        );
+        assert!(
+            live_entries(&session)
+                .iter()
+                .any(|(id, content)| id.starts_with("user-")
+                    && content == "plan zero, as the user has it"),
+            "{:?}",
+            live_entries(&session)
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line the bound took off the record after a call, which the user
+    /// edits after that round, stays on the record: the call's `capture`
+    /// line says so, and the bound's part is passed over as its round was
+    /// told it.
+    #[test]
+    fn a_line_the_bound_took_off_that_the_user_edits_stays_and_is_named() {
+        const STAYED: &str = "line 1 stayed on the record because the user edited it";
+        let tree = scratch("record-bound-user");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &twelve_rows(),
+            (
+                vec![
+                    vec![revising("rev-1", r#"{"keep":[{"found":"fact 13"}]}"#)],
+                    vec![confirming(0, "con-1")],
+                ],
+                1,
+            ),
+            |session| {
+                session
+                    .edit_entry(
+                        "row-00000001",
+                        "found = fact 1, as the user has it\nsee = none\nthen = none",
+                    )
+                    .expect("the operator's edit of the line");
+            },
+        );
+        assert_eq!(
+            told(&session),
+            ["Done: kept line 13. Line 1 left the record, which holds twelve lines."]
+        );
+        let captured = captured_of(&log, fork);
+        assert_eq!(
+            (
+                captured[0].1.as_str(),
+                captured[0].2.as_slice(),
+                captured[0].3.as_deref()
+            ),
+            (
+                "recorded",
+                ["row-00000013".to_owned()].as_slice(),
+                Some(STAYED)
+            )
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [(
+                "refused".to_owned(),
+                "line 1 left the record, which holds twelve lines".to_owned()
+            )]
+        );
+        assert!(
+            live_entries(&session)
+                .iter()
+                .any(|(id, content)| id.starts_with("user-")
+                    && content.starts_with("found = fact 1, as the user has it")),
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// The bound makes room only for the lines a round took: a round that
+    /// took no line takes none off the record and is told nothing of the
+    /// bound, though the record held more than twelve before the step. That
+    /// excess is the step's own, taken off as it settles, and the call that
+    /// took nothing is `refused`.
+    #[test]
+    fn a_round_that_took_no_line_takes_none_off_the_record() {
+        let tree = scratch("record-bound-room");
+        let mut entries = twelve_rows();
+        entries.push((
+            "row-00000013".to_owned(),
+            "found = fact 13\nsee = none\nthen = none".to_owned(),
+        ));
+        let (session, log, fork) = stepped(
+            &tree,
+            &entries,
+            vec![
+                vec![revising("rev-1", r#"{"drop":[99]}"#)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(told(&session), ["Not taken: there is no line 99."]);
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "refused".to_owned(),
+                Vec::new(),
+                Some("there is no line 99".to_owned())
+            )
+        );
+        assert_eq!(
+            patched_of(&log, fork),
+            [(
+                log::PatchOp::Retire,
+                "row-00000001".to_owned(),
+                Some("left the record, which holds twelve lines".to_owned())
+            )]
+        );
+        assert_eq!(live_under(&session, "row-").len(), 12);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A drop of a line the user edited after an earlier call dropped it is
+    /// told the line is the user's: that earlier drop is refused as the step
+    /// settles, so the line is on the record, the user's. Each drop is
+    /// offered to the user.
+    #[test]
+    fn a_later_drop_of_a_line_the_user_edited_is_told_it_is_the_users() {
+        const USERS_LINE: &str = "line 1 is the user's, and only the user changes it";
+        let tree = scratch("record-drop-users-later");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &[
+                (
+                    "row-00000001".to_owned(),
+                    "found = one\nsee = none\nthen = none".to_owned(),
+                ),
+                (
+                    "row-00000002".to_owned(),
+                    "found = two\nsee = none\nthen = none".to_owned(),
+                ),
+            ],
+            (
+                vec![
+                    vec![revising("rev-1", r#"{"drop":[1]}"#)],
+                    vec![revising("rev-2", r#"{"drop":[1]}"#)],
+                    vec![confirming(0, "con-1")],
+                ],
+                1,
+            ),
+            |session| {
+                session
+                    .edit_entry(
+                        "row-00000001",
+                        "found = one, as the user has it\nsee = none\nthen = none",
+                    )
+                    .expect("the operator's edit of the line");
+            },
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Decline]);
+        assert_eq!(
+            told(&session),
+            [
+                "Done: dropped line 1.".to_owned(),
+                format!("Not taken: {USERS_LINE}."),
+            ]
+        );
+        let captured: Vec<(String, Option<String>)> = captured_of(&log, fork)
+            .into_iter()
+            .map(|(_, outcome, _, why)| (outcome, why))
+            .collect();
+        assert_eq!(
+            captured,
+            [
+                ("judged".to_owned(), Some(USERS_LINE.to_owned())),
+                ("refused".to_owned(), Some(USERS_LINE.to_owned())),
+                ("judged".to_owned(), None),
+            ]
+        );
+        assert_eq!(
+            step_passed_over(&log, fork),
+            [
+                ("guarded".to_owned(), "drop 1".to_owned()),
+                ("guarded".to_owned(), "drop 1".to_owned()),
+            ]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A plan past its bound is written cut to it, and so is a kept line's
+    /// field past its own; each round is told what was cut: the plan, and
+    /// the line and the field by name, with the length it was cut to.
+    #[test]
+    fn a_cut_plan_or_line_is_told_to_its_round() {
+        let tree = scratch("record-cut-told");
+        let filled = |n: usize| "x".repeat(n);
+        let first = serde_json::json!({
+            "keep": [{"found": filled(950), "see": "ls", "then": filled(301)}],
+            "plan": [filled(2399), "and then the rest"],
+        })
+        .to_string();
+        let second = serde_json::json!({
+            "plan": format!("{}\nand then the rest", filled(2500)),
+        })
+        .to_string();
+        let (session, log, _) = stepped(
+            &tree,
+            &[],
+            vec![
+                vec![revising("rev-1", &first)],
+                vec![revising("rev-2", &second)],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(
+            told(&session),
+            [
+                "Done: kept line 1; wrote the plan, cut to its first 2,400 characters. Line \
+                 1's `found` was cut to its first 900 characters. Line 1's `then` was cut to \
+                 its first 300 characters.",
+                "Done: wrote the plan, which came as one string, cut to its first 2,400 \
+                 characters.",
+            ]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000001".to_owned(), filled(2400))]
+        );
+        assert_eq!(
+            live_under(&session, "row-"),
+            [(
+                "row-00000001".to_owned(),
+                format!("found = {}\nsee = ls\nthen = {}", filled(900), filled(300))
+            )]
+        );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A line its round was told left the record, which the user edits and
+    /// then takes off the record before the step settles, is named on that
+    /// call's `capture` line: it left the record before the step settled.
+    #[test]
+    fn a_line_the_bound_took_off_that_another_hand_takes_off_is_named() {
+        let tree = scratch("record-bound-gone");
+        let (session, log, fork) = stepped_meanwhile(
+            &tree,
+            &twelve_rows(),
+            (
+                vec![
+                    vec![revising("rev-1", r#"{"keep":[{"found":"fact 13"}]}"#)],
+                    vec![confirming(0, "con-1")],
+                ],
+                1,
+            ),
+            |session| {
+                session
+                    .edit_entry(
+                        "row-00000001",
+                        "found = fact 1, as the user has it\nsee = none\nthen = none",
+                    )
+                    .expect("the operator's edit of the line");
+                let edit = live_entries(session)
+                    .into_iter()
+                    .find(|(id, _)| id.starts_with("user-"))
+                    .map(|(id, _)| id)
+                    .expect("the operator's line");
+                session.retire_entry(&edit).expect("the operator's retire");
+            },
+        );
+        assert_eq!(
+            told(&session),
+            ["Done: kept line 13. Line 1 left the record, which holds twelve lines."]
+        );
+        assert_eq!(
+            captured_of(&log, fork)[0],
+            (
+                "revise_record".to_owned(),
+                "recorded".to_owned(),
+                vec!["row-00000013".to_owned()],
+                Some("line 1 left the record before the step settled".to_owned())
+            )
+        );
+        assert!(step_passed_over(&log, fork).is_empty());
+        assert_eq!(live_under(&session, "row-").len(), 12);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call decides its own parts in the order the step settles them,
+    /// its plan before its lines: a line in the words of the plan the same
+    /// call replaces is kept, and written.
+    #[test]
+    fn a_line_in_the_words_of_the_plan_its_own_call_replaces_is_kept() {
+        let tree = scratch("record-own-plan-line");
+        let (session, log, fork) = stepped(
+            &tree,
+            &[(
+                "plan-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned(),
+            )],
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"plan":["the new plan"],"keep":[{"found":"old"}]}"#,
+                )],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(told(&session), ["Done: kept line 1; wrote the plan."]);
+        assert_eq!(
+            live_under(&session, "row-"),
+            [(
+                "row-00000001".to_owned(),
+                "found = old\nsee = none\nthen = none".to_owned()
+            )]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [("plan-00000002".to_owned(), "the new plan".to_owned())]
+        );
+        assert_eq!(captured_of(&log, fork)[0].1, "recorded");
+        assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call decides its plan against the record after the lines its bound
+    /// takes off: a plan in the words of the line its own bound takes off
+    /// is the step's plan, and written.
+    #[test]
+    fn a_plan_in_the_words_of_a_line_its_own_bound_takes_off_is_written() {
+        let tree = scratch("record-own-bound-plan");
+        let (session, log, fork) = stepped(
+            &tree,
+            &twelve_rows(),
+            vec![
+                vec![revising(
+                    "rev-1",
+                    r#"{"keep":[{"found":"fact 13"}],"plan":["found = fact 1\nsee = none\nthen = none"]}"#,
+                )],
+                vec![confirming(0, "con-1")],
+            ],
+        );
+        assert_eq!(
+            told(&session),
+            [
+                "Done: kept line 13; wrote the plan. Line 1 left the record, which holds twelve \
+                 lines."
+            ]
+        );
+        assert_eq!(
+            live_under(&session, "plan-"),
+            [(
+                "plan-00000001".to_owned(),
+                "found = fact 1\nsee = none\nthen = none".to_owned()
+            )]
+        );
+        let rows: Vec<String> = live_under(&session, "row-")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(rows.len(), 12);
+        assert!(!rows.contains(&"row-00000001".to_owned()), "{rows:?}");
+        assert!(step_passed_over(&log, fork).is_empty());
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A call decides its plan before its lines: a line in the words of
+    /// the plan the same call writes is not kept, and the plan is written,
+    /// on an empty record and on a full one, where no line leaves the
+    /// record for the line not kept.
+    #[test]
+    fn a_line_in_the_words_of_its_own_calls_plan_is_not_kept() {
+        const CALL: &str =
+            r#"{"keep":[{"found":"a"}],"plan":["found = a\nsee = none\nthen = none"]}"#;
+        for (name, rows) in [
+            ("record-own-plan-words", Vec::new()),
+            ("record-own-plan-words-full", twelve_rows()),
+        ] {
+            let tree = scratch(name);
+            let (session, log, fork) = stepped(
+                &tree,
+                &rows,
+                vec![vec![revising("rev-1", CALL)], vec![confirming(0, "con-1")]],
+            );
+            assert_eq!(
+                told(&session),
+                [
+                    "Wrote the plan. Not taken: the line “a” says what another part of the record \
+                     already says."
+                ]
+            );
+            assert_eq!(
+                live_under(&session, "plan-"),
+                [(
+                    "plan-00000001".to_owned(),
+                    "found = a\nsee = none\nthen = none".to_owned()
+                )]
+            );
+            assert_eq!(live_under(&session, "row-"), rows);
+            assert_eq!(
+                step_passed_over(&log, fork),
+                [("refused".to_owned(), r#"{"found":"a"}"#.to_owned())]
+            );
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// Two record steps in one session write a log that reads back, and a
+    /// record that projects from it. The second's record shows the row the
+    /// first kept, numbered; its call drops that row, keeps another and
+    /// writes a new plan; and the context rebuilt after it shows only what
+    /// stands. What a call wrote that became no entry is on its fork's
+    /// settle, as written.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one session, then each thing its second step left
+    fn two_record_steps_write_a_log_that_reads_back() {
+        const SECOND: &str = r#"{"drop":[1,4],"keep":[{"found":"the cache is keyed by path","see":"none"}],"plan":["1. key the cache by path"]}"#;
+        let tree = scratch("record-twice");
         let session = rebuilding(
             &tree,
             true,
             vec![
                 step_measured("call-1", 1_000),
                 step_measured("call-2", 90_000),
-                deltas(&[ROWS]),
+                revised_and_confirmed(),
                 deltas(&["done"]),
-                deltas(&[SECOND]),
+                vec![revising("rev-2", SECOND), confirming(1, "con-2")],
             ],
         );
         session.ask("build the cache", None).expect("accepted");
         wait_until(&session, "the turn", settled);
         session.declare_meditation(None).expect("admitted");
         let log = wait_until(&session, "the second meditation", meditations_logged(2));
-        let forks = interview_forks(&log);
+        let forks = step_forks(&log);
         let [_, (second, _, _, _, _, pinned, shown)] = forks.as_slice() else {
-            panic!("two interviews: {forks:?}");
+            panic!("two steps: {forks:?}");
         };
-        assert_eq!(
-            *pinned,
-            Some(crate::dogma::Template::MeditationInterviewKept)
-        );
+        assert_eq!(*pinned, Some(crate::dogma::Template::MeditationRecord));
         assert_eq!(shown.as_deref(), Some(&["row-00000001".to_owned()][..]));
         let sent = session.shared.transport.sent();
         let asked = &sent[4].messages.last().expect("its ask").content;
         assert!(
             asked.contains(
-                "These are the lines you have kept so far:\n\
+                "\nYour own lines, kept at pauses, newest last:\n\
                  1. found = the loader reads config.toml\n   \
                  see = grep -n config.toml src/loader.rs\n   \
-                 then = keep the path relative\nFirst: "
+                 then = keep the path relative\n"
             ),
             "{asked}"
         );
@@ -36044,8 +38679,8 @@ pub(in crate::drive) mod tests {
                 ),
             ]
         );
-        // The second fork's patches: the row retired, the row added, the
-        // plan superseding the plan before it.
+        // The second fork's patches: the row retired, the plan superseding
+        // the plan before it, the row added.
         let written: Vec<(log::PatchOp, String, Option<String>)> = log
             .iter()
             .filter_map(|logged| match &logged.event {
@@ -36063,12 +38698,12 @@ pub(in crate::drive) mod tests {
             written,
             [
                 (log::PatchOp::Retire, "row-00000001".to_owned(), None),
-                (log::PatchOp::Add, "row-00000002".to_owned(), None),
                 (
                     log::PatchOp::Supersede,
                     "plan-00000002".to_owned(),
                     Some("plan-00000001".to_owned())
                 ),
+                (log::PatchOp::Add, "row-00000002".to_owned(), None),
             ]
         );
         // What wrote nothing, as written.
@@ -36083,13 +38718,7 @@ pub(in crate::drive) mod tests {
             .flatten()
             .map(|region| (region.why, region.text))
             .collect();
-        assert_eq!(
-            passed,
-            [
-                ("untagged".to_owned(), "Rows since those lines:".to_owned()),
-                ("untagged".to_owned(), "drop 4".to_owned()),
-            ]
-        );
+        assert_eq!(passed, [("refused".to_owned(), "drop 4".to_owned())]);
         let render = &rebuilds(&log)[1].2;
         assert!(
             render.contains(
@@ -36115,30 +38744,88 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// The window's reserve holds the interview's room: its ask as it
-    /// stands and its output cap, on top of the native reserve. With the
-    /// key off it holds none.
+    /// The window's reserve holds the record step's room: its ask as it
+    /// stands, the record in it, and two rounds' output caps; and of the
+    /// native reserve, all but the 20,000 a native summary's output takes,
+    /// since none is written. With the key off it holds no room and the
+    /// whole native reserve, and under a native summary, which asks no
+    /// step, the same.
     #[test]
-    fn the_reserve_holds_the_interviews_room() {
+    fn the_reserve_holds_the_record_steps_room() {
         let mut shape = template();
         shape.limits.context_window = Some(100_000);
-        let mut interview = interviewing(&[]);
-        assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
+        let mut state = opened(Some(&interviewing(&[])));
+        assert_eq!(window_line(&shape, &state), Some(67_000));
+        let interview = state.interview.as_mut().expect("working memory");
         interview.meditations.interview = true;
-        let ask = crate::dogma::Template::MeditationInterview
-            .text()
-            .chars()
-            .count()
-            .div_ceil(4) as u64;
-        assert_eq!(ask, 220);
+        let (ask, _) = record_ask(&shape, &state, None).expect("the step's ask");
+        let tokens = (ask.chars().count() as u64).div_ceil(4);
+        assert!(ask.starts_with("Pause before your next step."), "{ask}");
         assert_eq!(
-            window_line(&shape, Some(&interview)),
-            Some(100_000 - 33_000 - ask - 64),
-            "the ask, and the session's output cap of 64 where it is under a fork's 8,192"
+            reserve_of(100_000, &shape, &state),
+            (13_000, Some(tokens + 2 * 64)),
+            "the ask, and two rounds of the session's output cap of 64 where it is under a \
+             fork's 8,192"
+        );
+        assert_eq!(
+            window_line(&shape, &state),
+            Some(100_000 - 13_000 - tokens - 2 * 64)
         );
         // Under a native summary nothing is asked, and nothing is held.
+        let interview = state.interview.as_mut().expect("working memory");
         interview.meditations.carry = log::MeditationCarry::NativeSummary;
-        assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
+        assert_eq!(window_line(&shape, &state), Some(67_000));
+    }
+
+    /// At the declared windows of 65,536 and 131,072, with a fork's output
+    /// cap of 8,192, the line is the window less 13,000 of native reserve,
+    /// 16,384 of two rounds' output and the step's ask. Twelve rows of full
+    /// length, shown in the ask, lower it by about 4,600 tokens.
+    #[test]
+    fn the_line_under_the_key_at_the_declared_windows() {
+        let mut shape = template();
+        shape.limits.max_output_tokens = 32_768;
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        let ask = |state: &State| {
+            let (ask, _) = record_ask(&shape, state, None).expect("the step's ask");
+            (ask.chars().count() as u64).div_ceil(4)
+        };
+        let empty = opened(Some(&interview));
+        let none = ask(&empty);
+        for n in 1..=12 {
+            interview
+                .object
+                .apply(&Patch::Add {
+                    id: crate::object::EntryId::new(&format!("row-{n:08}")).expect("an id"),
+                    content: format!(
+                        "found = {n:02} {}\nsee = {}\nthen = {}",
+                        "f".repeat(897),
+                        "s".repeat(300),
+                        "t".repeat(300)
+                    ),
+                    provenance: crate::object::Provenance {
+                        turn: 0,
+                        lane: "interview".to_owned(),
+                        fork: None,
+                        tangent: None,
+                        index: n,
+                    },
+                })
+                .expect("a row");
+        }
+        let full = opened(Some(&interview));
+        let twelve = ask(&full);
+        assert!((4_500..4_800).contains(&(twelve - none)), "{none} {twelve}");
+        for window in [65_536, 131_072] {
+            shape.limits.context_window = Some(window);
+            assert_eq!(
+                reserve_of(window, &shape, &empty),
+                (13_000, Some(none + 16_384))
+            );
+            assert_eq!(window_line(&shape, &empty), Some(window - 29_384 - none));
+            assert_eq!(window_line(&shape, &full), Some(window - 29_384 - twelve));
+        }
     }
 
     /// #617: with room in the window no meditation fires; turned off by the
@@ -37149,6 +39836,161 @@ pub(in crate::drive) mod tests {
         let names: Vec<&str> = on.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["bash", "update_record", "resolve_entry",]);
         assert_eq!(on.tools[0], before.tools[0]);
+    }
+
+    /// `revise_record` and `confirm_record` are declared from the first
+    /// request wherever a meditation asks its record step first, after the
+    /// session's own tools (a tool `--answer-tool` supplies comes after them),
+    /// and
+    /// not with the key off nor under a native summary, which asks no step.
+    /// A call to one on the conversation, where no step asked for it, is
+    /// answered as run with the dogma's sentence, and writes nothing; the
+    /// log's heads, those tools in them, are rebuilt and verified, by the
+    /// levers its start names, as serve's does: the key on, carrying the
+    /// render.
+    #[test]
+    fn the_record_tools_are_declared_under_the_key_and_do_nothing_on_the_conversation() {
+        let mut interview = interviewing(&[]);
+        let mut off = looping();
+        declare_self_capture(&mut off, Some(&interview));
+        assert_eq!(off.tools, looping().tools);
+        interview.meditations.interview = true;
+        interview.meditations.carry = log::MeditationCarry::NativeSummary;
+        let mut native = looping();
+        declare_self_capture(&mut native, Some(&interview));
+        assert_eq!(native.tools, looping().tools);
+        interview.meditations.carry = log::MeditationCarry::Render;
+        let mut shape = looping();
+        declare_self_capture(&mut shape, Some(&interview));
+        let declared: Vec<&str> = shape.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(declared, ["bash", "revise_record", "confirm_record"]);
+        assert_eq!(shape.tools[1..], crate::dogma::record::definitions()[..]);
+        let tree = scratch("record-tools-unasked");
+        let levers = BTreeMap::from([
+            ("meditation_interview".to_owned(), "on".to_owned()),
+            ("meditation_carry".to_owned(), "render".to_owned()),
+        ]);
+        let session = Session::open_declaring(
+            Canned::new([
+                vec![Step::call(
+                    0,
+                    "call-1",
+                    crate::dogma::record::REVISE_NAME,
+                    r#"{"keep":[{"found":"the port is 8080","see":"none","then":"use it"}]}"#,
+                )],
+                deltas(&["done"]),
+            ]),
+            shape,
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &[],
+                None,
+                Decider::Decline,
+            )),
+            (
+                None,
+                Some(interview),
+                (None, None, Vec::new(), Some(levers), None, None),
+            ),
+        );
+        session.ask("which port?", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        let sentence = crate::dogma::Template::MeditationRecordUnasked.text();
+        let called: Vec<(String, log::ToolOutcome, Option<String>)> = log
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ToolCalled(line) => {
+                    Some((line.name.clone(), line.outcome, line.shown.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            called,
+            [(
+                "revise_record".to_owned(),
+                log::ToolOutcome::Ran,
+                Some(sentence.to_owned())
+            )]
+        );
+        assert!(
+            !log.iter().any(|logged| matches!(
+                logged.event,
+                Event::Captured { .. } | Event::Patched { .. }
+            )),
+            "{log:#?}"
+        );
+        assert!(live_entries(&session).is_empty());
+        let sent = session.shared.transport.sent();
+        assert_eq!(
+            sent[1]
+                .messages
+                .last()
+                .map(|message| message.content.as_str()),
+            Some(sentence)
+        );
+        reads_whole(&session);
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let projected =
+            crate::drive::projection::project(&lines, &regime(), None).expect("projected");
+        let named: Vec<String> = projected
+            .unspellable
+            .iter()
+            .filter(|unspelled| unspelled.kind == "request")
+            .map(|unspelled| unspelled.why.clone())
+            .collect();
+        assert_eq!(named, Vec::<String>::new());
+        tidy(&[&tree]);
+    }
+
+    /// Without the key, a supplied tool that shares a name with one of the
+    /// record step's tools is the supplied tool (#971): its call is checked
+    /// against its own schema and shown its own result.
+    #[test]
+    fn without_the_key_a_supplied_tool_of_a_record_tools_name_is_the_supplied_tool() {
+        let tool = super::super::answer::AnswerTool::read(
+            r#"{"name":"confirm_record","description":"Say it holds.","parameters":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok"]},"result":"Taken."}"#,
+        )
+        .expect("it reads");
+        let mut shape = template();
+        super::super::answer::declare(&mut shape, &tool).expect("declared");
+        let session = Session::open_with(
+            Canned::new(Vec::<Vec<Step>>::new()),
+            shape,
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        )
+        .with_answer_tool(tool, &"a".repeat(64));
+        let called = |arguments: &str| {
+            one_call(
+                &session.shared,
+                &Cancel::new(),
+                (1, 4, Sent::NONE),
+                &Call {
+                    index: 0,
+                    id: "c".to_owned(),
+                    name: crate::dogma::record::CONFIRM_NAME.to_owned(),
+                    arguments: arguments.to_owned(),
+                },
+                false,
+            )
+        };
+        let (line, shown) = called(r#"{"ok":"yes"}"#);
+        assert_eq!(line.outcome, log::ToolOutcome::Ran);
+        assert_eq!(shown.as_deref(), Some("Taken."));
+        let (line, _) = called("{}");
+        assert_eq!(
+            (line.outcome, line.reason),
+            (
+                log::ToolOutcome::Refused,
+                Some(log::ToolRefusal::Unparsable)
+            )
+        );
     }
 
     /// #609: a fact the model said this turn, recorded through

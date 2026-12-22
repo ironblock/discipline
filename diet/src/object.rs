@@ -880,7 +880,7 @@ impl WorkingObject {
                 {
                     return Ok(Applied::Created(self.create(id, content, key, provenance)));
                 }
-                // A row or the plan a meditation's interview keeps, written
+                // A row or the plan a meditation's record step keeps, written
                 // again after it stopped being live ([`written_again`]):
                 // the model said it again, so it stands again.
                 if written_again(id, provenance) && self.canonical(id).is_none() {
@@ -1486,7 +1486,7 @@ fn normalise(content: &str) -> String {
 }
 
 /// Whether a patch writing `id` from `provenance` writes a row or the plan
-/// a meditation's interview keeps ([`crate::meditation::rows`]), which
+/// a meditation's record step keeps ([`crate::meditation::rows`]), which
 /// working memory keeps again when its words are those of an entry no
 /// longer live: a fresh entry under its fresh id, the inactive one left as
 /// it was.

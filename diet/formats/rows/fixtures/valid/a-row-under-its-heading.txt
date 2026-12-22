@@ -1,9 +1,0 @@
-Row 1:
-found = the worker count is 4
-see = none
-then = keep 4
-
-**Row** 2 — found = the queue is bounded at 64 see = grep -n bound src/queue.rs
-then = size the buffer to match
-
-Row 3 — nothing else is new.

@@ -392,7 +392,6 @@ mod formats {
         phase,
         record,
         regimen,
-        rows,
         shell
     );
 

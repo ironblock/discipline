@@ -1,9 +1,9 @@
-# A meditation's interview (`meditation_interview`), on the canned scenario
+# A meditation's record step (`meditation_interview`), on the canned scenario
 # substrate's 37615-token window: before the session rebuilds the context it
-# asks the model, in one fork on the conversation as it stands, for what so
-# far stands only in its thinking, and keeps the rows and the plan of the
-# answer. No other lever fills working memory here, so every entry a rebuilt
-# context shows is one of those.
+# shows the model, in a fork on the conversation as it stands, the record the
+# rebuilt context will carry, and keeps the lines and the plan the model
+# writes through `revise_record`. No other lever fills working memory here,
+# so every entry a rebuilt context shows is one of those.
 arm = "rehearsal"
 dogma_version = 0
 
@@ -17,7 +17,9 @@ approval_policy = "approvals are off: every command runs without a gate decision
 
 meditation_interview = "on"
 # A fork's output cap is the session's where that is under 8,192, so the
-# window's line is 37,615 less the 33,000 native reserve, the ask and 512.
+# window's line is 37,615 less 13,000 (the 33,000 native reserve less the
+# 20,000 of a native summary's output, which nothing here writes), the
+# step's ask with its record, and two rounds' caps of 512.
 max_output_tokens = 512
 
 [limits]

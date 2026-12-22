@@ -34,7 +34,6 @@ const VERBS: &[(&str, &str)] = &[
     ("check-phase", "phase"),
     ("parse-shell", "shell"),
     ("parse-audit", "audit"),
-    ("parse-rows", "rows"),
 ];
 
 /// The binary cargo built for this test run. Not a path this file composes:

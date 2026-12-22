@@ -84,7 +84,7 @@ pub const TIER_CHARS: usize = 80;
 const BRIEF: &[&str] = &["goal: ", "constraint: "];
 
 /// The entries the working set shows, in id order: every live one but the
-/// rows and the plan a meditation's interview keeps, which are written after
+/// rows and the plan a meditation's record step keeps, which are written after
 /// it ([`super::rows::section`]); and every voided one a refutation voided
 /// (#878), which stays as what was believed.
 fn shown(object: &WorkingObject) -> impl Iterator<Item = &crate::object::Entry> {
@@ -139,7 +139,7 @@ pub fn flagged(note: &str) -> String {
 /// its latest patch, the greatest of its provenances -- until the next would
 /// pass the budget, and that one and every older one is tiered or elided in
 /// place, with one line after the working set counting them. The rows and
-/// the plan a meditation's interview keeps are written after that, as
+/// the plan a meditation's record step keeps are written after that, as
 /// written: they count toward the budget and are never reduced.
 #[must_use]
 pub fn rendered(object: &WorkingObject, phase: Option<&str>, budget: Option<Budget>) -> Rendered {
