@@ -10487,8 +10487,13 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// interview lever. A meditation's interview
 /// ([`crate::meditation::policy::MEDITATION_INTERVIEW`]) is a fork too, and
 /// its room is held the same way: its ask as it stands, over the rows kept,
-/// and its output cap. With both on, the larger room is held; with neither,
-/// none, and a session reserves exactly the native room.
+/// and its output cap. No native summary is written where one is asked, so of
+/// the native reserve the 20,000 that hold one's output
+/// ([`crate::meditation::native::OUTPUT_CAP`]) are released: on a window
+/// between 33,000 and 220,000 tokens 13,000 is held, the clamp's margin of
+/// 10,000 ([`margin`]) and 3,000 for the step that ends past the line before
+/// the interview is cut from it. With both on, the larger room is held; with
+/// neither, none, and a session reserves exactly the native room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
@@ -10513,16 +10518,18 @@ fn reserve_of(
                 .unwrap_or(0);
             with_its_cap(ask, interview)
         });
-    let asked_first = interview
-        .filter(|interview| interview.meditations.asks_first())
-        .and_then(|interview| {
-            let (_, ask, _) = crate::meditation::rows::ask(&interview.object).ok()?;
-            Some(with_its_cap(tokens(&ask), interview))
-        });
-    (
-        crate::meditation::policy::native_reserve(window),
-        fork_room.max(asked_first),
-    )
+    let asking = interview.filter(|interview| interview.meditations.asks_first());
+    let asked_first = asking.and_then(|interview| {
+        let (_, ask, _) = crate::meditation::rows::ask(&interview.object).ok()?;
+        Some(with_its_cap(tokens(&ask), interview))
+    });
+    let native = crate::meditation::policy::native_reserve(window);
+    let native = if asking.is_some() {
+        native.saturating_sub(crate::meditation::native::OUTPUT_CAP)
+    } else {
+        native
+    };
+    (native, fork_room.max(asked_first))
 }
 
 /// The window's line (#617, #814): the window less its reserve
@@ -35537,8 +35544,8 @@ pub(in crate::drive) mod tests {
 
     /// A session that asks before it rebuilds the context, over a
     /// 100,000-token window, its working memory holding twelve long rows:
-    /// shown in the ask, they hold the window's line near 62,000 tokens, and
-    /// with none kept it is 66,716.
+    /// shown in the ask, they hold the window's line near 82,000 tokens, and
+    /// with none kept it is 86,716.
     fn rebuilding_over_rows(tree: &Path, acts: Vec<Vec<Step>>) -> Session<Canned> {
         let mut interview = interviewing(&[]);
         interview.meditations.interview = true;
@@ -35560,7 +35567,7 @@ pub(in crate::drive) mod tests {
         }
         let mut shape = looping();
         shape.limits.context_window = Some(100_000);
-        assert!(window_line(&shape, Some(&interview)) < Some(63_000));
+        assert!(window_line(&shape, Some(&interview)) < Some(83_000));
         Session::open_with(
             Canned::new(acts),
             shape,
@@ -35580,7 +35587,7 @@ pub(in crate::drive) mod tests {
     /// Once its interview is asked, the meditation it was asked for is
     /// made, whatever the answer does to the window's line: here it drops
     /// every row, so the ask, and the reserve that holds its room, shrink,
-    /// and the prompt of 64,000 tokens is under the line again. Under a
+    /// and the prompt of 84,000 tokens is under the line again. Under a
     /// turn, and on arrival.
     #[test]
     fn the_meditation_an_interview_was_asked_for_is_made() {
@@ -35589,7 +35596,7 @@ pub(in crate::drive) mod tests {
             &tree,
             vec![
                 step_measured("call-1", 1_000),
-                step_measured("call-2", 64_000),
+                step_measured("call-2", 84_000),
                 deltas(&["drop 1-12\n"]),
                 deltas(&["done"]),
             ],
@@ -35608,7 +35615,7 @@ pub(in crate::drive) mod tests {
             vec![
                 vec![
                     Step::Delta("the cache is in src/cache.rs".to_owned()),
-                    measured(64_000),
+                    measured(84_000),
                 ],
                 deltas(&["drop 1-12\n"]),
                 deltas(&["done"]),
@@ -35640,7 +35647,7 @@ pub(in crate::drive) mod tests {
         let session = Session::open_with(
             Canned::new(vec![
                 vec![bash("call-1", "cat big.txt")],
-                vec![Step::Delta("Read it.".to_owned()), measured(70_000)],
+                vec![Step::Delta("Read it.".to_owned()), measured(90_000)],
                 deltas(&["Next."]),
             ]),
             shape,
@@ -36116,8 +36123,10 @@ pub(in crate::drive) mod tests {
     }
 
     /// The window's reserve holds the interview's room: its ask as it
-    /// stands and its output cap, on top of the native reserve. With the
-    /// key off it holds none.
+    /// stands and its output cap; and of the native reserve, all but the
+    /// 20,000 a native summary's output takes, since none is written. With
+    /// the key off it holds no room and the whole native reserve, and under
+    /// a native summary, which asks nothing, the same.
     #[test]
     fn the_reserve_holds_the_interviews_room() {
         let mut shape = template();
@@ -36133,7 +36142,7 @@ pub(in crate::drive) mod tests {
         assert_eq!(ask, 220);
         assert_eq!(
             window_line(&shape, Some(&interview)),
-            Some(100_000 - 33_000 - ask - 64),
+            Some(100_000 - 13_000 - ask - 64),
             "the ask, and the session's output cap of 64 where it is under a fork's 8,192"
         );
         // Under a native summary nothing is asked, and nothing is held.
