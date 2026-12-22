@@ -398,8 +398,10 @@ fn the_same(whole: &[Vec<Message>], sent: &[Vec<Message>], cut: &str) {
 }
 
 /// A log stopped anywhere, between two lines or in the middle of one, leaves
-/// a conversation in which each call has its result, or says why it leaves
-/// none; and a session goes on from it whose own log reads.
+/// a conversation in which each call has its result, or says that nothing was
+/// asked in it; and a session goes on from it whose own log reads. It stops
+/// in a step of two calls, in the question before a rebuild, right after the
+/// rebuild, and in a tangent.
 #[test]
 fn a_log_that_stops_anywhere_leaves_a_whole_conversation() {
     let (tree, dir) = (scratch("stops-tree"), scratch("stops-recording"));
@@ -410,21 +412,19 @@ fn a_log_that_stops_anywhere_leaves_a_whole_conversation() {
         Step::call(1, "call-2", "bash", r#"{"command":"touch made.txt"}"#),
         measured(1_000),
     ];
-    let acts = vec![
-        two_calls,
-        vec![bash("call-3", "cat notes.md"), measured(90_000)],
-        deltas(&[ROWS]),
-        deltas(&["done"]),
-        deltas(&["an answer"]),
-    ];
+    let mut acts = vec![two_calls];
+    acts.extend((3..=6).map(|n| reads(&tree, n, 1_000)));
+    acts.push(vec![bash("call-7", "cat notes.md"), measured(90_000)]);
+    acts.extend([ROWS, "done", "an answer"].map(|text| deltas(&[text])));
     let session = at_work(&tree, &dir, acts, None);
     session.ask("build it", None).expect("accepted");
     wait_until(&session, "the first turn", settled);
     session.pin("The port is 5182.").expect("pinned");
     session.open_tangent("t/1").expect("opened");
     session.ask("and this?", None).expect("accepted");
-    wait_until(&session, "the second turn", settled);
-    let text = text_of(&session.events_from(0));
+    let log = wait_until(&session, "the second turn", settled);
+    assert_eq!(rebuilds(&log).len(), 1);
+    let text = text_of(&log);
     let mut stops: Vec<usize> = text.match_indices('\n').map(|(at, _)| at + 1).collect();
     let halves: Vec<usize> = stops
         .windows(2)

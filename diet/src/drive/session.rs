@@ -10529,10 +10529,14 @@ fn reaper<S: Streaming + 'static>(
             match running[at].1.try_wait() {
                 Ok(None) => at += 1,
                 done => {
-                    let (id, _) = running.swap_remove(at);
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
+                    if !call_logged(&shared.lock(), &running[at].0) {
+                        at += 1;
+                        continue;
+                    }
+                    let (id, _) = running.swap_remove(at);
                     ended(
                         &shared,
                         &id,
@@ -10542,6 +10546,17 @@ fn reaper<S: Streaming + 'static>(
             }
         }
     }
+}
+
+/// Whether the log holds the call that started job `id`, which its end waits
+/// for however soon it came: a log names a job by its call. One that the
+/// session's end cut off is waited for no longer.
+fn call_logged(state: &State, id: &str) -> bool {
+    state.settlement == Settlement::Ended
+        || state.log.iter().rev().any(|logged| {
+            matches!(&logged.event, Event::ToolCalled(line)
+                if line.background.as_deref() == Some(id))
+        })
 }
 
 /// Job `id` ended with `code` (#614): its status file says so, its output
@@ -23618,6 +23633,50 @@ pub(in crate::drive) mod tests {
         log.iter()
             .filter(|logged| matches!(logged.event, Event::TurnSettled { .. }))
             .count()
+    }
+
+    /// A command that has ended before the call that started it is logged, as
+    /// on a machine under load: its end waits for that line. A log names a
+    /// job by its call, so one that named its end first would not read (#614).
+    #[test]
+    fn a_background_commands_end_is_logged_after_the_call_that_started_it() {
+        let tree = scratch("bg-at-once");
+        let session = backgrounding(&tree, None, Vec::new());
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a command");
+        child.wait().expect("it has ended");
+        let job = super::super::background::Job {
+            id: "bg_00000001".to_owned(),
+            command: "true".to_owned(),
+            cwd: "~/git/a-worktree".to_owned(),
+            pid: child.id(),
+            output: tree.join("output"),
+            status_file: tree.join("status"),
+            status: super::super::background::Status::Running,
+            exit: None,
+            stopping: false,
+            listed: None,
+            pid_shown: None,
+        };
+        register(&session.shared, job, child);
+        let more = session.wait_from(1, Duration::from_millis(500));
+        assert!(more.is_empty(), "no call started it yet: {more:?}");
+        let call = Call {
+            index: 0,
+            id: "call-1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: r#"{"command":"true","is_background":true}"#.to_owned(),
+        };
+        let mut line = ToolLine::of(3, 1, &call, log::ToolOutcome::Ran);
+        line.background = Some("bg_00000001".to_owned());
+        let line = Event::ToolCalled(Box::new(line));
+        session.shared.lock().push(line);
+        let log = wait_until(&session, "the command's end", |log| {
+            ended_jobs(log).len() == 1
+        });
+        assert!(matches!(log[1].event, Event::ToolCalled(_)), "{log:#?}");
+        tidy(&[&tree]);
     }
 
     /// A background call (#614) returns at once with Qwen Code's start
