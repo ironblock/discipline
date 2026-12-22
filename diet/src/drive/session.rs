@@ -6888,6 +6888,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             queued_at,
             imperative,
         } => log::Event::Fork {
+            model: None,
             imperative: imperative.clone(),
             offered: offered.clone(),
             queued_at: *queued_at,
@@ -6926,6 +6927,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             after_meditation,
             chunk,
         } => log::Event::Fork {
+            model: None,
             offered: None,
             queued_at: None,
             imperative: None,
@@ -22059,6 +22061,7 @@ pub(in crate::drive) mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: None,
             },
             log::Event::Request {
                 turn: 1,
@@ -22228,6 +22231,7 @@ pub(in crate::drive) mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: None,
             },
             log::Event::Flag {
                 turn: 2,

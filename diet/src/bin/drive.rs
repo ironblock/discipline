@@ -2529,6 +2529,12 @@ fn written_record(
         .iter()
         .map(diet::drive::session::line_of)
         .collect();
+    // Its operator may have changed the model since the start (#1182).
+    let regime = &own_server::naming(
+        regime.clone(),
+        registry(),
+        &own_server::models_asked(&lines),
+    );
     let mut projected = projection::project_in(&lines, regime, engine, recording)?;
     // The levers come from the log's `session.start` (#573), so the record
     // and the log say the same.
@@ -3774,7 +3780,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let regime = own_server::naming(regime, registry(), model_asked(&lines));
+    let regime = own_server::naming(regime, registry(), &own_server::models_asked(&lines));
     let recording = recording.map_or_else(
         || {
             std::path::Path::new(&log_path)
@@ -3859,14 +3865,6 @@ fn record_from_log(args: &[String]) -> ExitCode {
         return ExitCode::from(EXIT_OUTPUT);
     }
     ExitCode::SUCCESS
-}
-
-/// The model a log's session asked for, by its first line.
-fn model_asked(lines: &[diet::formats::log::Line]) -> &str {
-    match lines.first().map(|line| &line.event) {
-        Some(diet::formats::log::Event::SessionStart { model, .. }) => model,
-        _ => "",
-    }
 }
 
 /// A log that stopped before its `ended` (#230): a crash, or a signal sent

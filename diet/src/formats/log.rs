@@ -268,6 +268,23 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v54 (#1182) changes the model within a session, between turns, on a server
+//! that nobody registered. A `model.changed` line names the model that was
+//! asked before it, `from`, and the one that every later `request` asks,
+//! `to`: a reader rebuilds every later head with that name. Its `window` is
+//! the context window in force from there, in tokens, and `window_by` who said
+//! so: `reported`, the server for that model; `flag` or `regimen`, the
+//! session's own upper bound; `kept`, the server says none for it, so the
+//! number before it stands. A `fork` of a meditation's interview carries
+//! `model` when it asks a model that the session changed from: one whose
+//! window still holds the conversation where the present one's does not. Such
+//! a fork, cut on `arrival`, may follow the turn's first `request` where that
+//! was refused as longer than the window. The command `change-model` arrives,
+//! with the refusals `model-fixed`, for a session on any other server, and
+//! `no-such-model`. Each is refused in a log that declares an earlier version.
+//! For a reader of earlier logs, the migration is nothing: the model stood for
+//! the session.
+//!
 //! v53 carries what the operator says while a turn runs. A `steer` line is
 //! their message as it was taken, its `turn` the latest, its `text` and its
 //! `files` as an `ask`'s: the conversation does not hold it yet. A
@@ -595,14 +612,18 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 53;
+pub const VERSION: i64 = 54;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53,
+    50, 51, 52, 53, 54,
 ];
+
+/// The version a change of model arrived in (#1182): its line, its command
+/// and its refusals, and a `fork`'s `model`.
+const CHANGED_MODEL: i64 = 54;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -683,6 +704,8 @@ vocabulary! {
         Steered => "steered",
         /// A held message the conversation never took (v53).
         SteerReturned => "steer.returned",
+        /// The operator changed the model that the session asks (v54, #1182).
+        ModelChanged => "model.changed",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -993,6 +1016,8 @@ vocabulary! {
         Steer => "steer",
         /// The operator took back what they said before it was sent (v53).
         TakeBack => "take-back",
+        /// The operator picked another of the server's models (v54, #1182).
+        ChangeModel => "change-model",
     }
 }
 
@@ -1088,6 +1113,11 @@ vocabulary! {
         /// A keep by anchors whose start or end anchor is in its line more
         /// than once (v37, #1038).
         AnchorNotUnique => "anchor-not-unique",
+        /// Another model asked for in a session that is not on the operator's
+        /// own server, and keeps the one it started with (v54, #1182).
+        ModelFixed => "model-fixed",
+        /// A model that the server's list does not name (v54, #1182).
+        NoSuchModel => "no-such-model",
     }
 }
 
@@ -2156,6 +2186,11 @@ pub enum Event {
         /// fork under a set whose operator forks carry the fields route's
         /// imperative (v6). Absent, `question` was sent alone.
         imperative: Option<String>,
+        /// The model it asked (v54, #1182), when that is not the session's: a
+        /// meditation's interview that the present model's window could not
+        /// hold, asked of the one that read the conversation before the
+        /// change.
+        model: Option<String>,
     },
     /// How a fork ended (v5, #374).
     ForkSettled {
@@ -2508,6 +2543,18 @@ pub enum Event {
     SteerReturned {
         /// Its `steer` line, by `seq`.
         steer: u64,
+    },
+    /// The operator changed the model (v54, #1182): between turns, on a
+    /// server that nobody registered.
+    ModelChanged {
+        /// The model asked before this line.
+        from: String,
+        /// The one that every later request asks.
+        to: String,
+        /// The context window in force from here, in tokens.
+        window: u64,
+        /// Who said it: `reported`, `flag`, `regimen` or `kept`.
+        window_by: String,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
     /// trunk, from the trunk request this names on, by a span the operator
@@ -3863,6 +3910,10 @@ struct Forks {
     arrivals: BTreeSet<u64>,
     /// The fork line being checked, when it is cut on arrival.
     arrival: Option<u64>,
+    /// Whether that line asks a model that the session changed from (v54).
+    elsewhere: bool,
+    /// The requests refused as longer than the window.
+    overflowed: BTreeSet<u64>,
 }
 
 impl Forks {
@@ -4001,7 +4052,10 @@ impl Forks {
                  turn's (here {turns}) `ask`"
             ));
         }
-        if trunk.contains_key(&of_turn) {
+        // The model before a change (v54, #1182) is also asked once the new
+        // one has refused that request as longer than its window.
+        let refused = |request: &u64| self.elsewhere && self.overflowed.contains(request);
+        if trunk.get(&of_turn).is_some_and(|sent| !refused(sent)) {
             return Err(format!(
                 "an `arrival` fork of turn {of_turn} after its trunk `request`: the turn's \
                  first request waits for it"
@@ -4483,6 +4537,8 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut steers = Steers::default();
     // Each entry a patch wrote, and whether it is the operator's pin (v52).
     let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
+    // The models asked so far, the one in force last (v54, #1182).
+    let mut models: Vec<&str> = Vec::new();
     let mut claimed = false;
     let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
@@ -4543,7 +4599,8 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ),
                 ));
             }
-            Event::SessionStart { claim, .. } => {
+            Event::SessionStart { claim, model, .. } => {
+                models.push(model);
                 // v7 replaced the claim's two older keys with `served` (#509).
                 if declared >= 7
                     && let Some(SubstrateClaim {
@@ -4560,6 +4617,24 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ));
                 }
                 claimed = claim.is_some();
+            }
+            Event::ModelChanged { from, to, .. } => {
+                if state != State::Awaiting || !steers.held.is_empty() {
+                    return Err(at(
+                        index,
+                        "a change of model while a turn runs, or while a message waits".to_owned(),
+                    ));
+                }
+                if models.last() != Some(&from.as_str()) || from == to {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a change of model from `{from}` to `{to}`, where the model is `{}`",
+                            models.last().unwrap_or(&"")
+                        ),
+                    ));
+                }
+                models.push(to);
             }
             Event::Settlement { from, to } => {
                 if *from != state {
@@ -4685,6 +4760,14 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 {
                     steers.calls.entry(*request).or_default().0.insert(*call);
                 }
+                if let Event::RequestFailed {
+                    request,
+                    reason: FailReason::ContextOverflow,
+                    ..
+                } = event
+                {
+                    forks.overflowed.insert(*request);
+                }
                 if let Event::Response {
                     to_request,
                     capped: Some(true),
@@ -4712,8 +4795,21 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 queued_at,
                 question,
                 imperative,
+                model,
                 ..
             } => {
+                // Asked of a model that the session changed from (v54, #1182).
+                if let Some(asked) = model.as_deref()
+                    && (models.last() == Some(&asked) || !models.contains(&asked))
+                {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a fork that asks `{asked}`, which is no model that the session \
+                             changed from"
+                        ),
+                    ));
+                }
                 // Sent with an imperative before its question (v49, audit 9):
                 // only the operator's fork is.
                 if imperative.is_some() && *why != Warrant::Operator {
@@ -4786,6 +4882,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                         ));
                     }
                     forks.arrival = Some(line.seq);
+                    forks.elsewhere = model.is_some();
                 }
                 let checked = if *why == Warrant::Operator {
                     suggestions.operator_forks.insert(line.seq, *forked_at);
@@ -5691,6 +5788,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             offered: fields.optional_strings("offered")?,
             queued_at: fields.optional_count("queued_at")?,
             imperative: fields.optional_string("imperative")?,
+            model: fields.optional_string("model")?,
         },
         Kind::ForkSettled => Event::ForkSettled {
             fork: fields.count("fork")?,
@@ -6006,6 +6104,12 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         },
         Kind::SteerReturned => Event::SteerReturned {
             steer: fields.count("steer")?,
+        },
+        Kind::ModelChanged => Event::ModelChanged {
+            from: fields.string("from")?,
+            to: fields.string("to")?,
+            window: fields.count("window")?,
+            window_by: fields.string("window_by")?,
         },
         Kind::WrapAccepted => Event::WrapAccepted {
             call: fields.count("call")?,
@@ -7293,6 +7397,16 @@ const fn must_v53(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// A key that arrived with a change of model, [`CHANGED_MODEL`].
+const fn of_a_change(key: &'static str, holds: Holds, required: bool) -> Field {
+    Field {
+        key,
+        holds,
+        required,
+        since: CHANGED_MODEL,
+    }
+}
+
 /// A key that arrived in v51, optional on its kind.
 const fn may_v51(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -7818,6 +7932,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::Correction => 41,
         Kind::ForkQueued => 48,
         Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
+        Kind::ModelChanged => CHANGED_MODEL,
         _ => 0,
     }
 }
@@ -7899,6 +8014,16 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         )
     {
         return 53;
+    }
+    // The operator's change of model (#1182).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::ChangeModel))
+        || (tags == Tags::Refusal
+            && matches!(
+                Refusal::from_tag(tag),
+                Some(Refusal::ModelFixed | Refusal::NoSuchModel)
+            ))
+    {
+        return CHANGED_MODEL;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -8269,6 +8394,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v9("offered", Holds::Strings),
                 may_v46("queued_at", Count),
                 may_v49("imperative", Text),
+                of_a_change("model", Text, false),
             ];
             F
         }
@@ -8369,6 +8495,15 @@ pub fn schema(kind: Kind) -> &'static [Field] {
         }
         Kind::SteerReturned => {
             const F: &[Field] = &[must_v53("steer", Count)];
+            F
+        }
+        Kind::ModelChanged => {
+            const F: &[Field] = &[
+                of_a_change("from", Text, true),
+                of_a_change("to", Text, true),
+                of_a_change("window", Count, true),
+                of_a_change("window_by", Text, true),
+            ];
             F
         }
         Kind::WrapAccepted => {
@@ -9583,6 +9718,7 @@ fn to_value(line: &Line) -> Value {
             offered,
             queued_at,
             imperative,
+            model,
         } => {
             put("lane", text(lane.tag()));
             put("of_turn", count(u64::from(*of_turn)));
@@ -9633,6 +9769,9 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(posted) = queued_at {
                 put("queued_at", count(*posted));
+            }
+            if let Some(model) = model {
+                put("model", text(model));
             }
             Kind::Fork
         }
@@ -9860,6 +9999,18 @@ fn to_value(line: &Line) -> Value {
         Event::SteerReturned { steer } => {
             put("steer", count(*steer));
             Kind::SteerReturned
+        }
+        Event::ModelChanged {
+            from,
+            to,
+            window,
+            window_by,
+        } => {
+            put("from", text(from));
+            put("to", text(to));
+            put("window", count(*window));
+            put("window_by", text(window_by));
+            Kind::ModelChanged
         }
         Event::WrapAccepted { call, from, entry } => {
             put("call", count(*call));
@@ -11725,17 +11876,18 @@ mod tests {
     /// #1022, #1031, #1030, #1037, #1038, #1050, #1094, the withdrawn chip,
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
-    /// (audit 9), the session's stop (#1151), the operator's pins, and what
-    /// they say while a turn runs: this module writes v53.
+    /// (audit 9), the session's stop (#1151), the operator's pins, what they
+    /// say while a turn runs, and a change of model (#1182): this module
+    /// writes v54.
     #[test]
-    fn this_module_writes_v53_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 53);
+    fn this_module_writes_v54_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 54);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54
             ]
         );
     }
@@ -12130,6 +12282,7 @@ mod tests {
                 offered: Some(vec!["e1".to_owned(), "e2".to_owned()]),
                 queued_at: None,
                 imperative: None,
+                model: None,
             },
             Event::Request {
                 turn: 5,
@@ -12485,6 +12638,7 @@ mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: None,
             },
             Event::ForkSettled {
                 trailer: None,
@@ -12652,6 +12806,26 @@ mod tests {
             reason: None,
             refuted: None,
         });
+        // v54 (#1182): another model, and a fork that the one before it
+        // answers.
+        let settled = usize::try_from(accepted).expect("an index") + 1;
+        let [mut fork, mut settled] = [settled, settled + 1].map(|at| events[at].clone());
+        if let (Event::Fork { model, .. }, Event::ForkSettled { fork: of, .. }) =
+            (&mut fork, &mut settled)
+        {
+            *model = Some("a-model".to_owned());
+            *of = events.len() as u64 + 1;
+        }
+        events.extend([
+            Event::ModelChanged {
+                from: "a-model".to_owned(),
+                to: "another-model".to_owned(),
+                window: 32_768,
+                window_by: "reported".to_owned(),
+            },
+            fork,
+            settled,
+        ]);
         // v53: what the operator said while turn 6 ran, the second message
         // taken back: the first is turn 7's ask, and the third joins it.
         let asked = events.len() as u64;
@@ -14096,7 +14270,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -14105,7 +14279,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),

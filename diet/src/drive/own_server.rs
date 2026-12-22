@@ -9,6 +9,7 @@
 //! the window it gives each. What its requests may carry is the client's to
 //! learn ([`crate::client::compatible`]).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -16,6 +17,7 @@ use serde_json::Value;
 use crate::client::compatible;
 use crate::client::stream::{HttpStream, RetryPolicy};
 use crate::client::transport::{Endpoint, TransportFailure, printable};
+use crate::formats::log;
 use crate::formats::record::{Regime, Weights};
 
 /// What stands where a regimen's path does when `serve` runs under the one
@@ -94,9 +96,10 @@ pub fn retries(path: &str) -> Result<Option<RetryPolicy>, String> {
         .map_err(|why| format!("{path}: {why}"))
 }
 
-/// `regime` with the model a session asked for named as its weights' where
-/// the registry's entry can name none: a record says which model it was
-/// asked of, and every session on the operator's own server names one entry.
+/// `regime` with the `model` a session asked, or every one it asked
+/// ([`models_asked`]), named as its weights' where the registry's entry can
+/// name none: a record says which model it was asked of, and every session on
+/// the operator's own server names one entry.
 #[must_use]
 pub fn naming(mut regime: Regime, registry: &str, model: &str) -> Regime {
     for substrate in &mut regime.substrates {
@@ -107,6 +110,41 @@ pub fn naming(mut regime: Regime, registry: &str, model: &str) -> Regime {
         }
     }
     regime
+}
+
+/// The models that the session of the log `lines` asked, each once and in the
+/// order it first asked them (#1182). A record's rows name the substrate that
+/// answered and no model, and a session's substrate is one, so its entry names
+/// each. The model of the log's first line, where the session asked none.
+#[must_use]
+pub fn models_asked(lines: &[log::Line]) -> String {
+    let mut in_force = "";
+    let mut elsewhere = BTreeMap::new();
+    let mut asked: Vec<&str> = Vec::new();
+    for line in lines {
+        match &line.event {
+            log::Event::SessionStart { model, .. } => in_force = model,
+            log::Event::ModelChanged { to, .. } => in_force = to,
+            log::Event::Fork {
+                model: Some(model), ..
+            } => {
+                elsewhere.insert(line.seq, model.as_str());
+            }
+            log::Event::Request { fork, .. } => {
+                let model = fork
+                    .and_then(|fork| elsewhere.get(&fork).copied())
+                    .unwrap_or(in_force);
+                if !asked.contains(&model) {
+                    asked.push(model);
+                }
+            }
+            _ => {}
+        }
+    }
+    if asked.is_empty() {
+        asked.push(in_force);
+    }
+    asked.join(", ")
 }
 
 /// One model a server lists.
@@ -440,6 +478,47 @@ mod tests {
         assert_eq!(listed("{\"status\":\"ok\"}"), None);
         assert_eq!(listed("<html></html>"), None);
         assert_eq!(listed("{\"data\":[]}"), Some(Vec::new()));
+    }
+
+    /// A record names each model that the session asked, in order: not one it
+    /// changed to and from with no request between, and a side call's own
+    /// model before the one that the session changed to.
+    #[test]
+    fn a_record_names_the_models_that_were_asked() {
+        let start = format!(
+            "{{\"head\":[],\"kind\":\"session.start\",\"model\":\"a\",\"opened\":1,\"seq\":0,\"t\":0,\
+             \"version\":{}}}",
+            log::VERSION
+        );
+        let log = |lines: &str| -> Vec<log::Line> {
+            std::iter::once(start.as_str())
+                .chain(lines.lines())
+                .map(|line| log::line(line).expect("a line"))
+                .collect()
+        };
+        let changed = |seq: u64, from: &str, to: &str| {
+            format!(
+                "{{\"from\":\"{from}\",\"kind\":\"model.changed\",\"seq\":{seq},\"t\":0,\
+                 \"to\":\"{to}\",\"window\":1,\"window_by\":\"kept\"}}\n"
+            )
+        };
+        let asked = |seq: u64, fork: &str| {
+            format!(
+                "{{{fork}\"kind\":\"request\",\"lane\":\"trunk\",\"seq\":{seq},\"t\":0,\"turn\":1}}\n"
+            )
+        };
+        assert_eq!(models_asked(&log("")), "a");
+        assert_eq!(models_asked(&log(&changed(1, "a", "b"))), "b");
+        let once = [asked(1, ""), changed(2, "a", "b"), changed(3, "b", "c")].concat();
+        assert_eq!(models_asked(&log(&once)), "a");
+        assert_eq!(
+            models_asked(&log(&[once.clone(), asked(4, ""), asked(5, "")].concat())),
+            "a, c"
+        );
+        let side = "{\"at\":1,\"kind\":\"fork\",\"lane\":\"interview\",\"model\":\"a\",\
+                    \"of_turn\":1,\"question\":\"q\",\"seq\":4,\"t\":0,\"why\":\"meditation\"}\n";
+        let asked_aside = [once, side.to_owned(), asked(5, "\"fork\":4,")].concat();
+        assert_eq!(models_asked(&log(&asked_aside)), "a");
     }
 
     /// The model list of the server a stub plays, from its one answer.

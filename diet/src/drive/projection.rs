@@ -944,7 +944,10 @@ pub fn riding(
              is not known"
         )
     };
-    if walk.rebuilt_head(&sent_on(&rode), &logged).is_none() {
+    if walk
+        .rebuilt_head(&walk.model, &sent_on(&rode), &logged)
+        .is_none()
+    {
         return Err(contradicted(request));
     }
     // The ride's last message, which that head leaves out: the next trunk
@@ -959,7 +962,9 @@ pub fn riding(
         if let Some(after) = messages
             .strip_prefix(at_trunk.as_slice())
             .filter(|after| unrebuilt.is_none() && after.starts_with(&rode))
-            && walk.rebuilt_head(&sent_on(after), &logged).is_none()
+            && walk
+                .rebuilt_head(&walk.model, &sent_on(after), &logged)
+                .is_none()
         {
             return Err(contradicted(request));
         }
@@ -1041,8 +1046,12 @@ struct Walk<'a> {
     unspellable: Vec<Unspellable>,
     /// The kinds with no row at all, named once each.
     named_kinds: BTreeSet<&'static str>,
-    /// The model the session's requests name, from its first line.
+    /// The model the session's requests name: its first line's, then each one
+    /// that a `model.changed` line names (#1182).
     model: String,
+    /// The forks that asked another model than the session's, each its model
+    /// (#1182).
+    asked_elsewhere: BTreeMap<u64, String>,
     /// The trunk as the session holds it: its head, then each answered
     /// turn's ask and answer -- or, after a meditation, the head refilled from the
     /// meditation's render (v6, #493).
@@ -1359,6 +1368,7 @@ impl<'a> Walk<'a> {
             named_kinds: BTreeSet::new(),
             tangent_trunk: None,
             model: String::new(),
+            asked_elsewhere: BTreeMap::new(),
             trunk: Vec::new(),
             head: Vec::new(),
             asks: BTreeMap::new(),
@@ -1715,6 +1725,22 @@ impl<'a> Walk<'a> {
             // count it on, as its `capture` line has none.
             | Line::Patch { fork: None, .. } => self.no_row(line),
             Line::Grade { .. } => self.graded(line),
+            // The operator's change of model (#1182): every later head names
+            // it. No row; the first request that asks the new model has a
+            // `prefix.changed` row that names both.
+            Line::ModelChanged { from, to, .. } => {
+                self.model.clone_from(to);
+                self.name(
+                    line.seq,
+                    log::Kind::ModelChanged.tag(),
+                    format!(
+                        "the record has no row for a change of model: from here on `{to}` is asked \
+                         and not `{from}`, and a request's row names the substrate, whose \
+                         `model_id` names every model that the session asked"
+                    ),
+                    None,
+                );
+            }
             // A tool call (v3, #302): its row carries how it ran under the
             // log's own words, so the record says what confined it.
             Line::ToolCall { .. }
@@ -1861,6 +1887,7 @@ impl<'a> Walk<'a> {
             lane,
             of_turn,
             view,
+            model,
             ..
         } = &forked.event
         else {
@@ -1871,6 +1898,9 @@ impl<'a> Walk<'a> {
         // trunk's, and its request's head can be rebuilt (#157).
         if view.is_none() {
             self.whole_trunk_forks.insert(seq);
+        }
+        if let Some(model) = model {
+            self.asked_elsewhere.insert(seq, model.clone());
         }
         let turned = self
             .events
@@ -2379,7 +2409,10 @@ impl<'a> Walk<'a> {
     fn side_head_change(&mut self, seq: u64, (lane, fork): (Lane, Option<u64>), logged: &str) {
         let verified = fork
             .filter(|fork| self.whole_trunk_forks.contains(fork))
-            .and_then(|_| self.rebuilt_trunk_head(logged));
+            .and_then(|fork| {
+                let asked = self.asked_elsewhere.get(&fork).unwrap_or(&self.model);
+                self.rebuilt_trunk_head(asked, logged)
+            });
         self.side_head_moved(seq, lane, logged, verified, None);
     }
 
@@ -2394,7 +2427,7 @@ impl<'a> Walk<'a> {
             return;
         };
         let verified = refilled
-            .then(|| self.rebuilt_head(&self.trunk, &logged))
+            .then(|| self.rebuilt_head(&self.model, &self.trunk, &logged))
             .flatten();
         self.side_head_moved(seq, Lane::Warm, &logged, verified, Some(at));
     }
@@ -2447,22 +2480,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The head a request on the projected trunk carries, when `logged` is
-    /// its digest -- the trunk, then the request's own last message, which
+    /// The head a request to `model` on the projected trunk carries, when
+    /// `logged` is its digest -- the trunk, then the request's own last message, which
     /// `client::head` leaves out -- under the session's tools (or the `bash`
     /// definition an older log sent, #558). Never while the trunk carries
     /// something the log cannot rebuild.
-    fn rebuilt_trunk_head(&self, logged: &str) -> Option<Head> {
+    fn rebuilt_trunk_head(&self, model: &str, logged: &str) -> Option<Head> {
         let mut messages = self.trunk.clone();
         messages.push(Message::new(Role::User, String::new()));
-        self.rebuilt_head(&messages, logged)
+        self.rebuilt_head(model, &messages, logged)
     }
 
-    /// The head a request sending `messages` carries, when `logged` is its
-    /// digest -- `client::head` leaves out the last message -- under the
+    /// The head a request sending `messages` to `model` carries, when `logged`
+    /// is its digest -- `client::head` leaves out the last message -- under the
     /// session's tools (or an earlier form of them, #558). Never while the
     /// trunk carries something the log cannot rebuild.
-    fn rebuilt_head(&self, messages: &[Message], logged: &str) -> Option<Head> {
+    fn rebuilt_head(&self, model: &str, messages: &[Message], logged: &str) -> Option<Head> {
         if self.trunk_unrebuilt.is_some() {
             return None;
         }
@@ -2471,7 +2504,7 @@ impl<'a> Walk<'a> {
             .into_iter()
             .map(|tools| {
                 Head::of(&RequestShape {
-                    model: self.model.clone(),
+                    model: model.to_owned(),
                     cache_prefix: None,
                     messages: messages.to_vec(),
                     sampler: SamplerCard::empty(),
@@ -4185,6 +4218,7 @@ mod tests {
             offered: None,
             queued_at: None,
             imperative: None,
+            model: None,
         };
         let call = |turn: u32, fork: u64| {
             [

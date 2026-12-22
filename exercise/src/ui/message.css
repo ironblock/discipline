@@ -67,6 +67,14 @@
   background: color-mix(in oklab, currentColor 30%, transparent);
 }
 
+/* What a change of model costs (#1182), under its rule. */
+.ex-model-change__cost {
+  margin: 0.35rem 0 0;
+  color: var(--ink-muted);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  text-align: center;
+}
+
 /* A note the harness sent after the ask (#574): set apart from the operator's words, and named as the harness's. */
 .ex-harness-note {
   margin-top: 0.6rem;

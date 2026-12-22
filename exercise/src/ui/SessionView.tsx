@@ -21,7 +21,7 @@ import { Minimap } from './Minimap.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
-import { AssistantMessage, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
+import { AssistantMessage, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -827,6 +827,8 @@ function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: rea
     }
     case 'settled':
       return <TurnEnd node={node} />;
+    case 'model':
+      return <ModelChange node={node} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;
