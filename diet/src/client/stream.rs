@@ -790,7 +790,10 @@ impl HttpStream {
         let mut reading = Reading {
             anthropic: matches!(self.wire, Wire::Anthropic(_))
                 .then(super::anthropic::Decoder::default),
-            compatible: self.compatible.clone(),
+            compatible: self
+                .compatible
+                .clone()
+                .map(|server| (server, shape.model.clone())),
             ..Reading::default()
         };
         let mut buffer = [0_u8; 16 * 1024];
@@ -1077,9 +1080,9 @@ impl HttpStream {
         let mut overflowed: Option<(Ended, Option<u64>)> = None;
         loop {
             let sent = if overflowed.is_some() {
-                server.takes().uncapped()
+                server.takes(&shape.model).uncapped()
             } else {
-                server.takes()
+                server.takes(&shape.model)
             };
             let mut seen = None;
             // Read as the server wrote it: a header's value may be a word that a
@@ -1091,7 +1094,7 @@ impl HttpStream {
             )?;
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
-                    let again = server.learned(*status, body, sent);
+                    let again = server.learned(&shape.model, (*status, body), sent);
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
                     {
                         overflowed = Some((ended.clone(), seen));
@@ -1279,9 +1282,9 @@ struct Reading {
     /// Anthropic's events, when the wire is its Messages API (#555): read
     /// by its own decoder, the framing above shared.
     anthropic: Option<super::anthropic::Decoder>,
-    /// The server nobody registered whose reply this is, told which field
-    /// its thinking comes in.
-    compatible: Option<Arc<Compatible>>,
+    /// The server nobody registered whose reply this is, and the model that
+    /// was asked: told which field its thinking comes in.
+    compatible: Option<(Arc<Compatible>, String)>,
     /// The ids of the calls that such a server has begun without numbering
     /// them, in order.
     unindexed: Vec<String>,
@@ -1460,8 +1463,8 @@ impl Reading {
                         (!piece.is_empty()).then_some((field, piece))
                     })
             {
-                if let Some(server) = &self.compatible {
-                    server.thinks_in(field);
+                if let Some((server, model)) = &self.compatible {
+                    server.thinks_in(model, field);
                 }
                 on_delta(Piece::Reasoning(piece));
             }
