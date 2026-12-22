@@ -21,6 +21,7 @@
 //! | `memory` | `GET /memory` (#756) |
 //! | `edit`, `flag` | `POST /commands` `edit-entry`, `flag-entry` |
 //! | `fork`, `keep` | `POST /commands` `fork`, `keep` (#1021) |
+//! | `pin` | `POST /commands` `pin` |
 //! | `wrap` | `POST /commands` `wrap` (#1030) |
 //! | `declare_meditation`, `refill_anyway`, `ratify_phase` | `POST /commands` |
 //! | `open_tangent`, `close_tangent` | `POST /commands` |
@@ -500,6 +501,7 @@ fn first_tools() -> Vec<Value> {
 }
 
 /// Working memory, its meditations and tangents, and the log.
+#[allow(clippy::too_many_lines)] // one tool after another
 fn later_tools() -> Vec<Value> {
     vec![
         tool(
@@ -561,6 +563,14 @@ fn later_tools() -> Vec<Value> {
                 }),
                 &["from"],
             ),
+        ),
+        tool(
+            "pin",
+            "Pin a fact in the operator's own words (the `pin` command): an entry of theirs that \
+             holds the text as written. The next ask tells the model of it, and every rebuild of \
+             the context carries it word for word until the operator edits or retires it. \
+             Answers the entry's id.",
+            object(json!({"text": string("The fact to pin.")}), &["text"]),
         ),
         tool(
             "wrap",
@@ -1033,6 +1043,7 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             "note": args.string("note")?
         }))?,
         "fork" | "keep" => serve.command(&noted(gesture(name, &args)?, note))?,
+        "pin" => serve.command(&json!({"kind": "pin", "text": args.string("text")?}))?,
         "wrap" => serve.command(&noted(wrap_body(&args)?, note))?,
         "declare_meditation" => {
             let mut body = json!({"kind": "declare-meditation"});
@@ -1710,6 +1721,7 @@ mod tests {
                 "flag",
                 "fork",
                 "keep",
+                "pin",
                 "wrap",
                 "declare_meditation",
                 "refill_anyway",
@@ -1950,6 +1962,23 @@ mod tests {
                 "`{name}` posted {posted:?}"
             );
         }
+    }
+
+    /// The operator's pin through MCP is the `pin` command, its text as it
+    /// was given, line breaks and all.
+    #[test]
+    fn a_pin_posts_its_text_as_written() {
+        let (serve, bodies) = recording_serve();
+        let arguments = json!({"text": "The port is 5182.\nNever 5173."});
+        call(&serve, "pin", arguments.as_object().expect("an object")).expect("called");
+        assert_eq!(
+            bodies.lock().expect("the bodies").last(),
+            Some(&json!({"kind": "pin", "text": "The port is 5182.\nNever 5173."}))
+        );
+        assert!(
+            call(&serve, "pin", &Map::new()).is_err(),
+            "a text is required"
+        );
     }
 
     /// A driver attached to `serve`, having started `child` as it, waiting

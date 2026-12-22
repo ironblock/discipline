@@ -1041,8 +1041,8 @@ impl<S: Streaming + 'static> Serving<S> {
             .collect()
     }
 
-    /// The operator's fork and keep (#1021): the fork's seq, to read its
-    /// answer by, or the entry the keep wrote, by id; and an answer to a
+    /// The operator's fork, keep (#1021) and pin: the fork's seq, to read its
+    /// answer by, or the entry the keep or the pin wrote, by id; and an answer to a
     /// shadow's suggestion (#1031): accepted, the fork it fired.
     fn gesture(&self, command: Command) -> Result<BTreeMap<String, Value>, Rejected> {
         match command {
@@ -1068,6 +1068,10 @@ impl<S: Streaming + 'static> Serving<S> {
                         ("span".to_owned(), Value::String(span)),
                     ])
                 }),
+            Command::Pin(text) => self
+                .session
+                .pin(&text)
+                .map(|entry| BTreeMap::from([("entry".to_owned(), Value::String(entry))])),
             Command::Wrap(call, from, Some(span)) => self
                 .session
                 .wrap(call, from, &span)
@@ -1176,6 +1180,7 @@ impl<S: Streaming + 'static> Serving<S> {
             // The operator's gestures (#1021).
             command @ (Command::Fork(..)
             | Command::Keep(..)
+            | Command::Pin(..)
             | Command::Suggestion(..)
             | Command::Wrap(..)
             | Command::Correction(..)
@@ -1269,6 +1274,8 @@ enum Command {
     /// Keep this span of the logged line with this seq as an operator
     /// entry, with an optional tag (#1021).
     Keep(u64, Span, Option<String>),
+    /// Pin this fact, the operator's own words, as an entry of theirs.
+    Pin(String),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1497,6 +1504,10 @@ impl Command {
                 Some(Value::String(id)) if !id.is_empty() => Some(Self::RetireEntry(id.clone())),
                 _ => None,
             },
+            CommandKind::Pin => match object.get("text") {
+                Some(Value::String(text)) => Some(Self::Pin(text.clone())),
+                _ => None,
+            },
             CommandKind::Keep => {
                 // An exact span, or a start and an end anchor (#1038): one
                 // or the other, never both.
@@ -1673,6 +1684,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         CommandKind::ProposePhase | CommandKind::MovePhase => &["kind", "to", "meditate", "note"],
         // #1021: the operator's keep ends no idle gap.
         CommandKind::Keep => &["kind", "from", "span", "start", "end", "tag", "note"],
+        // Nor does their pin.
+        CommandKind::Pin => &["kind", "text"],
         // #1021: the operator's fork ends no idle gap.
         CommandKind::Fork => &["kind", "at", "ask", "text", "note"],
         // #1031: the answer to a shadow's suggestion ends no idle gap.
@@ -2412,6 +2425,27 @@ mod tests {
             r#"{"kind":"ratify-phase","call":"call-p","choice":"maybe"}"#,
             r#"{"kind":"ratify-phase","choice":"meditation"}"#,
             r#"{"kind":"ratify-phase","call":"call-p","choice":"meditation","idle_gap":{}}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// The operator's `pin` is their own words, as they wrote them, and
+    /// nothing beside them.
+    #[test]
+    fn a_pin_reads_its_text_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"pin","text":"The port is 5182.\nNever 5173."}"#),
+            Some(Command::Pin(text)) if text == "The port is 5182.\nNever 5173."
+        ));
+        for refused in [
+            r#"{"kind":"pin"}"#,
+            r#"{"kind":"pin","text":7}"#,
+            r#"{"kind":"pin","text":"x","from":7}"#,
         ] {
             assert!(read(refused).is_none(), "{refused}");
         }
@@ -4112,6 +4146,32 @@ mod tests {
         assert_eq!(preview["entries"], serde_json::json!([entry]));
         let (_bare, plain) = serve(Canned::new([]), quick());
         assert_eq!(get_json(&plain, "/refill-preview").0, 404);
+    }
+
+    /// A pin over HTTP answers its entry's id, as a keep does; one the
+    /// operator pinned already is refused `restates`, naming the entry that
+    /// holds it, and one with no words `empty`.
+    #[test]
+    fn a_pin_over_http_answers_its_entry() {
+        let (session, server) = serve_interviewing(vec![deltas(&["Noted."])], |_| {});
+        let pinned = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(pinned.starts_with("HTTP/1.1 200"), "{pinned}");
+        let (_, memory) = get_json(&server, "/memory");
+        let entry = memory["entries"][0]["id"].as_str().expect("an id");
+        assert!(
+            pinned.ends_with(&format!(r#"{{"entry":"{entry}"}}"#)),
+            "{pinned}"
+        );
+        assert_eq!(memory["entries"][0]["pinned"], true, "{memory}");
+        let again = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(again.starts_with("HTTP/1.1 409"), "{again}");
+        assert!(
+            again.contains(r#""refused":"restates""#) && again.contains(entry),
+            "{again}"
+        );
+        let empty = post(&server, r#"{"kind":"pin","text":" "}"#, "");
+        assert!(empty.contains(r#""refused":"empty""#), "{empty}");
+        drop(session);
     }
 
     /// #1086: `/refill-preview` is the next refill's render, byte for byte:

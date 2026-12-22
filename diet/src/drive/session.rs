@@ -126,6 +126,8 @@ vocabulary! {
         Grade => "grade",
         /// Keep an exact span of a logged line as an operator entry (#1021).
         Keep => "keep",
+        /// Pin a fact in the operator's own words as an entry of theirs.
+        Pin => "pin",
         /// Fork off the trunk at a step or tool result (#1021).
         Fork => "fork",
         /// Answer a shadow's suggestion: accept or reject it (#1031).
@@ -3255,6 +3257,22 @@ impl State {
         Some(Message::new(Role::User, text))
     }
 
+    /// What a message of the operator's on `sent` tells the model of their
+    /// pins ([`crate::meditation::pins::notes`]), each note logged as turn
+    /// `turn`'s `notice` line.
+    fn pins_told(&mut self, turn: u32, sent: &[Message]) -> Vec<String> {
+        let notes = self.interview.as_ref().map_or_else(Vec::new, |interview| {
+            crate::meditation::pins::notes(&interview.object, sent)
+        });
+        for text in &notes {
+            self.push(Event::Notified {
+                turn,
+                text: text.clone(),
+            });
+        }
+        notes
+    }
+
     fn deliver(&mut self, turn: u32) -> Option<Message> {
         let delivery = self.interview.as_ref()?.delivery;
         let (framing, template) = match delivery {
@@ -3326,6 +3344,7 @@ impl State {
                 | CommandKind::MovePhase
                 | CommandKind::Grade
                 | CommandKind::Keep
+                | CommandKind::Pin
                 | CommandKind::Fork
                 | CommandKind::Suggestion
                 | CommandKind::Wrap
@@ -4403,6 +4422,8 @@ impl<S: Streaming + 'static> Session<S> {
             });
             message.notes.push(text);
         }
+        // The operator's pins this conversation does not tell the model of.
+        message.notes.extend(state.pins_told(turn, &shape.messages));
         // The operator's phase proposal, put to the model (#788).
         if let Some(text) = state.operator_note_due.take() {
             state.push(Event::Notified {
@@ -5035,13 +5056,13 @@ impl<S: Streaming + 'static> Session<S> {
             return Err(Rejected::Refused(refused));
         }
         state.admit_within_the_gap();
-        let seq = state.log.len();
         let turn = state.turns;
         let tangent = state
             .tangent
             .as_ref()
             .map(|(tangent, ..)| tangent.id().to_owned());
-        let (Ok(voids), Ok(new)) = (crate::object::EntryId::new(id), user_entry_id(seq)) else {
+        let (Ok(voids), Some(new)) = (crate::object::EntryId::new(id), edited_id(&state, id))
+        else {
             unreachable!("an id the object holds, and one this session coins");
         };
         let patch = Patch::Supersede {
@@ -5316,6 +5337,40 @@ impl<S: Streaming + 'static> Session<S> {
         };
         self.keep(from, &resolved, tag)
             .map(|entry| (entry, resolved))
+    }
+
+    /// Pin `text`, a fact in the operator's own words: an entry of theirs
+    /// that holds it as they wrote it, logged as its `patch` line, `pinned`.
+    /// The next ask tells the model of it, every refill carries it word for
+    /// word whatever its budget, and only the operator can change it
+    /// ([`crate::meditation::pins`]). Admitted while a turn runs, as
+    /// [`Self::keep`] is. A text that a live entry of the model's or of a
+    /// fork's holds is the operator's from here, and pinned, as a keep of it
+    /// would endorse it. Returns the entry's id.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Ended`]; [`Refusal::NoWorkingMemory`]; [`Refusal::Empty`]
+    /// for no text; and [`Refusal::Restates`], as
+    /// [`Rejected::KeptAlready`], for a text a live entry of the operator's
+    /// already holds.
+    pub fn pin(&self, text: &str) -> Result<String, Rejected> {
+        let mut state = self.shared.lock();
+        let patch = match pin_admitted(&state, text) {
+            Ok(patch) => patch,
+            Err((because, held)) => {
+                let refused = state.refuse(CommandKind::Pin, because);
+                drop(state);
+                self.shared.changed.notify_all();
+                return Err(held.map_or(Rejected::Refused(refused), Rejected::KeptAlready));
+            }
+        };
+        state.admit_within_the_gap();
+        let origin = crate::object::Origin::Pinned;
+        let entry = written_by_the_operator(&mut state, &patch, Some(&origin), None);
+        drop(state);
+        self.shared.changed.notify_all();
+        Ok(entry)
     }
 
     /// Carry the operator's `note` on the gesture `command` about to run
@@ -7309,6 +7364,7 @@ fn command_of(command: CommandKind) -> log::Command {
         CommandKind::MovePhase => log::Command::MovePhase,
         CommandKind::Grade => log::Command::Grade,
         CommandKind::Keep => log::Command::Keep,
+        CommandKind::Pin => log::Command::Pin,
         CommandKind::Fork => log::Command::Fork,
         CommandKind::Suggestion => log::Command::Suggestion,
         CommandKind::Wrap => log::Command::Wrap,
@@ -10122,9 +10178,19 @@ fn refilled(
         }
     }
     // A native summary (#936) is carried in the render's place, Pi's path
-    // lists appended (#1012); nothing after it, no acknowledgement (#1009)
-    // and no restored files or images (#1012).
-    let render = native.map_or(rendered.text, |summary| summary.text.clone());
+    // lists appended (#1012); nothing after it but the operator's pins, no
+    // acknowledgement (#1009) and no restored files or images (#1012).
+    let render = native.map_or(rendered.text, |summary| {
+        let marks = operator_marks(&state.operator_pending);
+        match state
+            .interview
+            .as_ref()
+            .map(|interview| crate::meditation::pins::section(&interview.object, &marks))
+        {
+            Some(pins) if !pins.is_empty() => format!("{}\n{pins}", summary.text),
+            _ => summary.text.clone(),
+        }
+    });
     // The files the model changed (N5), then the working directory, said
     // again: the first ask's note is gone with the trunk this replaces. In
     // the render, so the meditation's line logs them and a log rebuilds them.
@@ -10582,7 +10648,7 @@ impl Event {
 fn restates(state: &State, id: &str, content: &str) -> Option<Refusal> {
     let interview = state.interview.as_ref()?;
     let voids = crate::object::EntryId::new(id).ok()?;
-    let new = user_entry_id(state.log.len()).ok()?;
+    let new = edited_id(state, id)?;
     let mut trial = interview.object.clone();
     trial
         .apply(&Patch::Supersede {
@@ -11196,33 +11262,44 @@ fn anchored(sources: &[&str], start: &str, end: &str) -> Result<String, Refusal>
 /// operator's endorsement of it, its provenance recorded on that entry,
 /// which reads as the operator's from here. Its id.
 fn operator_entry(state: &mut State, (span, from): (&str, u64), tag: Option<&str>) -> String {
-    let kept_from = kept_from(state, from);
+    // Where its words came from (#1050): the keep's own source, which wins
+    // over a model's note it restates.
+    let origin = kept_from(state, from).map(|from| crate::object::Origin::Kept {
+        from,
+        tag: tag.map(str::to_owned),
+    });
     let patch = kept_patch(state, span);
+    written_by_the_operator(state, &patch, origin.as_ref(), tag)
+}
+
+/// The operator's entry `patch` adds, or endorses, from `origin`, logged
+/// under `tag`: [`operator_entry`]'s, or a pin's ([`Session::pin`]). Its id.
+fn written_by_the_operator(
+    state: &mut State,
+    patch: &Patch,
+    origin: Option<&crate::object::Origin>,
+    tag: Option<&str>,
+) -> String {
     let Some(interview) = state.interview.as_mut() else {
         unreachable!("working memory was checked before");
     };
     let Ok(crate::object::Applied::Created(entry) | crate::object::Applied::Deduped(entry)) =
-        interview.object.apply(&patch)
+        interview.object.apply(patch)
     else {
         unreachable!("an entry the refusal admitted applies");
     };
-    // Where its words came from (#1050): the keep's own source, which wins
-    // over a model's note it restates.
-    if let Some(from) = kept_from {
-        let _ = interview.object.originate(
-            &entry,
-            crate::object::Origin::Kept {
-                from,
-                tag: tag.map(str::to_owned),
-            },
-        );
+    if let Some(origin) = origin {
+        let _ = interview.object.originate(&entry, origin.clone());
     }
-    let mut line = patched(None, &patch, &interview.object);
+    let mut line = patched(None, patch, &interview.object);
     if let Event::Patched { entry: written, .. } = &mut line {
         entry.as_str().clone_into(&mut written.id);
         written.category = tag.map(str::to_owned);
         written.authority = Some(log::OPERATOR_AUTHORITY.to_owned());
-        written.kept_from = kept_from.map(|from| from.word().to_owned());
+        written.kept_from = match origin {
+            Some(crate::object::Origin::Kept { from, .. }) => Some(from.word().to_owned()),
+            _ => None,
+        };
     }
     state.push(line);
     entry.as_str().to_owned()
@@ -11463,16 +11540,69 @@ fn keep_refusal(state: &State, from: u64, span: &str) -> Result<(), (Refusal, Op
     if !sources.iter().any(|source| source.contains(span)) {
         return refused(Refusal::NotInSource);
     }
-    // A span a live entry already holds is the operator's endorsement of it
-    // -- unless the operator kept it already: then the keep changes nothing.
+    holdable(interview, &kept_patch(state, span))
+}
+
+/// Whether the operator's `patch`, a new entry of theirs, can be written. A
+/// text a live entry already holds is the operator's endorsement of it --
+/// unless it is the operator's already: then the patch would change nothing,
+/// and is refused, naming the entry.
+fn holdable(interview: &Interview, patch: &Patch) -> Result<(), (Refusal, Option<String>)> {
     let mut trial = interview.object.clone();
-    match trial.apply(&kept_patch(state, span)) {
+    match trial.apply(patch) {
         Ok(crate::object::Applied::Created(_)) => Ok(()),
         Ok(crate::object::Applied::Deduped(held)) if !interview.object.by_operator(&held) => Ok(()),
         Ok(crate::object::Applied::Deduped(held) | crate::object::Applied::Unchanged(held)) => {
             Err((Refusal::Restates, Some(held.as_str().to_owned())))
         }
-        _ => refused(Refusal::Restates),
+        _ => Err((Refusal::Restates, None)),
+    }
+}
+
+/// The entry a pin of `text` adds: coined from the log's position, the
+/// operator's lane, no field kind. Or why the pin is refused, with the entry
+/// of the operator's that already holds the text.
+fn pin_admitted(state: &State, text: &str) -> Result<Patch, (Refusal, Option<String>)> {
+    // Admitted while a turn or a capture runs too, as a keep is: a pin
+    // writes working memory only, and nothing in flight reads it.
+    if state.settlement == Settlement::Ended {
+        return Err((Refusal::Ended, None));
+    }
+    let Some(interview) = state.interview.as_ref() else {
+        return Err((Refusal::NoWorkingMemory, None));
+    };
+    if text.trim().is_empty() {
+        return Err((Refusal::Empty, None));
+    }
+    let Some(id) = pin_id(state) else {
+        unreachable!("an id this session coins");
+    };
+    let patch = Patch::Add {
+        id,
+        content: text.to_owned(),
+        provenance: operator_provenance(state),
+    };
+    holdable(interview, &patch).map(|()| patch)
+}
+
+/// The id of the operator's pin coined at the log's position.
+fn pin_id(state: &State) -> Option<crate::object::EntryId> {
+    let prefix = crate::meditation::pins::PIN_PREFIX;
+    crate::object::EntryId::new(&format!("{prefix}{}", state.log.len())).ok()
+}
+
+/// The id of the operator's edit of `id`, coined at the log's position: a
+/// pin's, when `id` is one, since the edit is the pin from here.
+fn edited_id(state: &State, id: &str) -> Option<crate::object::EntryId> {
+    let object = &state.interview.as_ref()?.object;
+    let pin = crate::object::EntryId::new(id)
+        .ok()
+        .and_then(|id| object.entry(&id))
+        .is_some_and(|entry| crate::meditation::pins::is_pin(object, entry));
+    if pin {
+        pin_id(state)
+    } else {
+        user_entry_id(state.log.len()).ok()
     }
 }
 
@@ -17406,6 +17536,13 @@ fn patched(fork: Option<u64>, patch: &Patch, object: &WorkingObject) -> Event {
             authority: None,
             kept_from: None,
             confirms: None,
+            // The operator's pin, or their edit of one.
+            pinned: (patch.provenance().lane == crate::object::OPERATOR
+                && matches!(op, log::PatchOp::Add | log::PatchOp::Supersede)
+                && object
+                    .entry(id)
+                    .is_some_and(|entry| crate::meditation::pins::is_pin(object, entry)))
+            .then_some(true),
         },
         supersedes,
         tangent: patch.provenance().tangent.clone(),
@@ -20724,6 +20861,7 @@ pub(in crate::drive) mod tests {
                     authority: None,
                     kept_from: None,
                 confirms: None,
+                pinned: None,
                 },
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
@@ -21379,6 +21517,7 @@ pub(in crate::drive) mod tests {
                     authority: None,
                     kept_from: None,
                 confirms: None,
+                pinned: None,
                 },
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
@@ -22128,7 +22267,7 @@ pub(in crate::drive) mod tests {
                     .collect::<Vec<_>>()
             ),
             "ask cancel declare-meditation end open-tangent close-tangent background ratify-phase \
-             edit-entry flag-entry refill-anyway start-phase propose-phase move-phase grade keep fork \
+             edit-entry flag-entry refill-anyway start-phase propose-phase move-phase grade keep pin fork \
              suggestion wrap correction retire-entry"
         );
         assert_eq!(
@@ -27907,6 +28046,7 @@ pub(in crate::drive) mod tests {
                 authority: None,
                 kept_from: None,
                 confirms: None,
+                pinned: None,
             },
             supersedes: None,
             tangent: None,
@@ -32457,6 +32597,392 @@ pub(in crate::drive) mod tests {
             session.keep_anchored(answered, ("ours.", "5173"), None),
             Err(Rejected::Refused(Refusal::NotInSource))
         );
+        reads_whole(&session);
+    }
+
+    /// Each `notice` line's text, with the turn whose ask carried it.
+    fn notices(log: &[Logged]) -> Vec<(u32, String)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Notified { turn, text } => Some((*turn, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The notes on the last message of the `nth` request sent.
+    fn notes_sent(session: &Session<Canned>, nth: usize) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        let last = sent[nth].messages.last().expect("a message");
+        assert_eq!(last.role, Role::User, "{last:?}");
+        last.notes.clone()
+    }
+
+    /// The operator pins a fact in their own words, before anything was
+    /// said: an entry of theirs that holds it as they wrote it, `pinned` on
+    /// its `patch` line. The next ask tells the model of it in one note, and
+    /// the one after says nothing of it again. A refill carries it word for
+    /// word, and the ask on that refill says nothing of it either. The log,
+    /// the record and every head hold it.
+    #[test]
+    fn a_pin_is_told_at_the_next_ask_and_carried_by_the_refill() {
+        const FACT: &str = "The port is 5182.\nNever match it with \\d{4}.";
+        let session = Session::open_with(
+            Canned::new([deltas(&["Noted."]), deltas(&["Two."]), deltas(&["Three."])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        );
+        let entry = session.pin(FACT).expect("pinned before the first ask");
+        assert!(
+            entry.starts_with(crate::meditation::pins::PIN_PREFIX),
+            "{entry}"
+        );
+        let Some(Event::Patched {
+            lane,
+            op,
+            entry: written,
+            ..
+        }) = session
+            .events_from(0)
+            .last()
+            .map(|logged| logged.event.clone())
+        else {
+            panic!("a patch line");
+        };
+        assert_eq!(lane.as_deref(), Some(crate::object::OPERATOR));
+        assert_eq!(op, log::PatchOp::Add);
+        assert_eq!(written.id, entry);
+        assert_eq!(written.text, FACT);
+        assert_eq!(written.pinned, Some(true));
+        assert_eq!(written.authority.as_deref(), Some(log::OPERATOR_AUTHORITY));
+        assert_eq!(written.kept_from, None);
+
+        let said = crate::meditation::pins::pinned(FACT);
+        session.ask("hi", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(notes_sent(&session, 0), std::slice::from_ref(&said));
+        assert_eq!(notices(&session.events_from(0)), [(1, said)]);
+        session.ask("and?", None).expect("accepted");
+        wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+        assert!(notes_sent(&session, 1).is_empty());
+
+        session.declare_meditation(None).expect("declared");
+        let log = wait_until(&session, "the refill", meditated);
+        let section = format!("## {entry}\n{FACT}\n");
+        assert!(
+            log.iter().any(|logged| matches!(
+                &logged.event,
+                Event::Meditated { render, .. } if render.contains(&section)
+            )),
+            "{log:#?}"
+        );
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| turns_settled(log) == 3);
+        let sent = session.shared.transport.sent();
+        assert!(sent[2].messages[1].content.contains(&section));
+        assert!(notes_sent(&session, 2).is_empty());
+        reads_whole(&session);
+        heads_rebuild(&log);
+        record_read_back(&session);
+    }
+
+    /// A pin made while a turn runs leaves the request in flight as it was
+    /// sent, and the next ask tells the model of it.
+    #[test]
+    fn a_pin_made_while_a_turn_runs_waits_for_the_next_ask() {
+        let tree = scratch("pin-mid-turn");
+        let gate = Gate::new();
+        let session = wrapping(
+            &tree,
+            vec![
+                vec![bash("call-1", "cat notes.md")],
+                vec![Step::Hold(gate.clone()), Step::Delta("Read it.".to_owned())],
+                deltas(&["Yes."]),
+            ],
+            Vec::new(),
+        );
+        session.ask("look", None).expect("accepted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the step never reached the gate"
+        );
+        session.pin("use pnpm").expect("pinned while the turn runs");
+        gate.open();
+        wait_until(&session, "the turn", settled);
+        assert_eq!(
+            session.shared.transport.sent().len(),
+            2,
+            "nothing was sent again"
+        );
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+        assert_eq!(
+            notes_sent(&session, 2),
+            [crate::meditation::pins::pinned("use pnpm")]
+        );
+        reads_whole(&session);
+        heads_rebuild(&log);
+        tidy(&[&tree]);
+    }
+
+    /// An ask whose turn fails before any step leaves nothing in the
+    /// conversation, its notes among it: the ask after it tells the model of
+    /// the pin again.
+    #[test]
+    fn a_pin_told_by_an_ask_that_failed_is_told_again() {
+        let session = Session::open_with(
+            Canned::new([
+                vec![Step::Reject(503, "busy".to_owned())],
+                deltas(&["Noted."]),
+                deltas(&["Yes."]),
+            ]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        );
+        session.pin("use pnpm").expect("pinned");
+        let said = crate::meditation::pins::pinned("use pnpm");
+        for (turn, notes) in [(1, vec![said.clone()]), (2, vec![said]), (3, Vec::new())] {
+            session.ask("go", None).expect("accepted");
+            wait_until(&session, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+            assert_eq!(notes_sent(&session, turn - 1), notes, "turn {turn}");
+        }
+        reads_whole(&session);
+        heads_rebuild(&session.events_from(0));
+    }
+
+    /// A pin is refused, and logged, where a keep would be: no text, a text
+    /// the operator's live entry already holds, naming it, no working
+    /// memory, and a session that has ended.
+    #[test]
+    fn a_pin_is_refused_empty_twice_or_with_no_working_memory() {
+        let session = Session::open_with(
+            Canned::new([deltas(&["hello"])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        );
+        assert_eq!(session.pin(" \n "), Err(Rejected::Refused(Refusal::Empty)));
+        let pinned = session.pin("use pnpm").expect("pinned");
+        assert_eq!(
+            session.pin("use  pnpm\n"),
+            Err(Rejected::KeptAlready(pinned)),
+            "the second names the first"
+        );
+        let refused: Vec<Refusal> = session
+            .events_from(0)
+            .iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Refused {
+                    command: CommandKind::Pin,
+                    because,
+                    ..
+                } => Some(*because),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refused, [Refusal::Empty, Refusal::Restates]);
+        reads_whole(&session);
+        session.end(None).expect("ended");
+        assert_eq!(session.pin("more"), Err(Rejected::Refused(Refusal::Ended)));
+        let bare = Session::open(Canned::new([deltas(&["hello"])]), template());
+        assert_eq!(
+            bare.pin("use pnpm"),
+            Err(Rejected::Refused(Refusal::NoWorkingMemory))
+        );
+    }
+
+    /// The operator's edit of a pin is the pin: under a pin's id, `pinned`
+    /// on its line, and the next ask puts right what the conversation says.
+    /// They may edit it back to words it held before, retire it, and pin
+    /// the same words again.
+    #[test]
+    fn a_pin_can_be_edited_back_retired_and_pinned_again() {
+        use crate::meditation::pins::{PIN_PREFIX, pinned, unpinned};
+        let session = Session::open_with(
+            Canned::new(vec![deltas(&["Noted."]); 4]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        );
+        let ask = |turn: usize| {
+            session.ask("go on", None).expect("accepted");
+            wait_until(&session, "the turn", |log| turns_settled(log) == turn);
+            notes_sent(&session, turn - 1)
+        };
+        let live = |session: &Session<Canned>| {
+            let held = live_entries(session);
+            assert_eq!(held.len(), 1, "{held:?}");
+            held[0].clone()
+        };
+        let first = session.pin("the port is 5182").expect("pinned");
+        assert_eq!(ask(1), [pinned("the port is 5182")]);
+        session
+            .edit_entry(&first, "the port is 5183")
+            .expect("edited");
+        let (second, text) = live(&session);
+        assert_eq!(text, "the port is 5183");
+        assert!(second.starts_with(PIN_PREFIX), "{second}");
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Patched { op: log::PatchOp::Supersede, entry, .. })
+                if entry.id == second && entry.pinned == Some(true)
+        ));
+        assert_eq!(
+            ask(2),
+            [unpinned("the port is 5182"), pinned("the port is 5183")]
+        );
+        session
+            .edit_entry(&second, "the port is 5182")
+            .expect("edited back");
+        let (third, _) = live(&session);
+        assert_eq!(
+            ask(3),
+            [unpinned("the port is 5183"), pinned("the port is 5182")]
+        );
+        session.retire_entry(&third).expect("retired");
+        assert!(live_entries(&session).is_empty());
+        let again = session.pin("the port is 5182").expect("pinned again");
+        assert_ne!(again, third);
+        assert!(ask(4).is_empty(), "the conversation says it already");
+        reads_whole(&session);
+        heads_rebuild(&session.events_from(0));
+    }
+
+    /// A pin of a text the model's own live note holds makes that note the
+    /// operator's, and a pin: no second entry says the same.
+    #[test]
+    fn a_pin_of_a_model_notes_text_is_the_operators_from_here() {
+        const SAID: &str = "The parser drops blank lines before it tokenizes.";
+        let session = self_capturing(
+            vec![
+                vec![Step::Delta(SAID.to_owned()), record("call-1", "fact", SAID)],
+                deltas(&["done"]),
+                deltas(&["ok"]),
+            ],
+            9,
+        );
+        session.ask("how?", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        let note = live_entries(&session)[0].0.clone();
+        assert_eq!(session.pin(SAID), Ok(note.clone()));
+        assert_eq!(live_entries(&session), [(note.clone(), SAID.to_owned())]);
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Patched { entry, .. })
+                if entry.id == note && entry.pinned == Some(true)
+        ));
+        session.ask("go on", None).expect("accepted");
+        wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+        let told = crate::meditation::pins::pinned(SAID);
+        assert!(notes_sent(&session, 2).contains(&told));
+        let state = session.shared.lock();
+        let interview = state.interview.as_ref().expect("memory");
+        let rendered = marked_render(&state, interview, None).text;
+        drop(state);
+        assert!(
+            rendered.contains(&format!("## {note}\n{SAID}\n")),
+            "{rendered}"
+        );
+        reads_whole(&session);
+    }
+
+    /// A native summary carries no working memory (#936), and carries the
+    /// pins: every rebuild of the context does.
+    #[test]
+    fn a_native_summary_carries_the_pins_after_it() {
+        const SNAPSHOT: &str = "<state_snapshot>a tracker for one team</state_snapshot>";
+        let mut interview = interviewing(&[]);
+        interview.meditations.carry = log::MeditationCarry::NativeSummary;
+        let session = Session::open_with(
+            Canned::new([
+                deltas(&["a tracker"]),
+                deltas(&[SNAPSHOT]),
+                deltas(&["started"]),
+            ]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interview),
+        );
+        session
+            .ask("what are we building?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", settled);
+        let pin = session.pin("use pnpm").expect("pinned");
+        session.declare_meditation(None).expect("declared");
+        wait_until(&session, "the meditation", meditated);
+        let refill = session.trunk().pop().expect("the refill").content;
+        assert!(
+            refill.starts_with(&format!("<summary>\n{SNAPSHOT}\n\n# pinned by the user\n"))
+                && refill.contains(&format!("## {pin}\nuse pnpm\n")),
+            "{refill}"
+        );
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert!(notes_sent(&session, 2).is_empty());
+        reads_whole(&session);
+        heads_rebuild(&log);
+    }
+
+    /// A session carried from a refill holds its pins as pins: its trunk
+    /// says them already, so its first ask does not, and its own refill
+    /// carries them.
+    #[test]
+    fn a_carried_session_holds_the_pins_it_was_carried_with() {
+        let first = Session::open_with(
+            Canned::new([deltas(&["Noted."])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        );
+        let pin = first.pin("use pnpm").expect("pinned");
+        first.ask("hi", None).expect("accepted");
+        wait_until(&first, "turn one", settled);
+        first.declare_meditation(None).expect("declared");
+        wait_until(&first, "the refill", meditated);
+        let object = first
+            .shared
+            .lock()
+            .interview
+            .as_ref()
+            .map(|interview| interview.object.dump());
+        let session = Session::open_with(
+            Canned::new([deltas(&["Going on."])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(interviewing(&[])),
+        )
+        .with_carry(Carry {
+            object,
+            ..carrying(first.trunk(), Vec::new())
+        })
+        .expect("it carries");
+        session.ask("go on", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        assert!(notes_sent(&session, 0).is_empty());
+        session.declare_meditation(None).expect("declared");
+        let log = wait_until(&session, "its refill", meditated);
+        assert!(log.iter().any(|logged| matches!(
+            &logged.event,
+            Event::Meditated { render, .. } if render.contains(&format!("## {pin}\nuse pnpm\n"))
+        )));
         reads_whole(&session);
     }
 
@@ -37212,6 +37738,7 @@ pub(in crate::drive) mod tests {
                     authority: None,
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 }
             )]
         );

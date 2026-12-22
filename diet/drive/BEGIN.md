@@ -253,6 +253,7 @@ claude mcp add diet-drive -- /abs/path/to/target/debug/diet-drive mcp
 | `cancel`, `end` | the matching commands; `cancel` takes the current turn when none is named |
 | `memory` | `GET /memory`, or `?all` |
 | `edit`, `flag` | `edit-entry`, `flag-entry` |
+| `pin` | the `pin` command: `text`, a fact in the operator's own words |
 | `declare_meditation`, `refill_anyway` | the matching commands |
 | `propose_phase`, `move_phase`, `rule_phase` | the operator's proposal (`propose-phase`), the operator's move alone (`move-phase`, refused `not-unilateral` under `operator_unilateral = false`), and a ruling on the model's (`ratify-phase`: `meditation`, `keep` or `stay`, the pending proposal when no `call` is named) |
 | `open_tangent`, `close_tangent` | the matching commands |

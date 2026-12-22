@@ -19,8 +19,8 @@
 //! dropped: a stop, a call moved to the background, an approval answered
 //! call by call, a tangent closed with more than one ruling, a meditation
 //! declared with a phase move, a refused command that is not an ask, a keep
-//! from an ask, a wrap that keeps nothing, a gesture whose line the runner
-//! would not find again, a chip answered out of order, a fork queued
+//! from an ask, a pin, a wrap that keeps nothing, a gesture whose line the
+//! runner would not find again, a chip answered out of order, a fork queued
 //! mid-turn that fired before the turn's next request (N4), and any other
 //! gesture serve admits while a turn runs -- a keep, a wrap, a flag, an
 //! edit, a retire, a chip's answer -- logged mid-turn (audit 14): a
@@ -279,6 +279,9 @@ fn keep_step(
     entry: &Map<String, Value>,
     gesture: &Map<String, Value>,
 ) -> Result<Value, Refusal> {
+    if entry.get("pinned").and_then(Value::as_bool) == Some(true) {
+        return Err(refused(gesture, "a pin has no step"));
+    }
     let span = text(entry, "text").unwrap_or_default();
     let from = match text(entry, "kept_from") {
         Some("tool-result") => before

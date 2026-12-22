@@ -268,6 +268,15 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v51 carries the operator's pins, facts they wrote in their own words. A
+//! `patch` entry's `pinned`, `true` or absent, says the entry is a pin: on
+//! the operator's `add` that wrote it, and on the operator's `supersede` of
+//! one, which is the pin from there. No other patch carries it. The next
+//! ask tells the model of it in a `notice`, and each refill's render
+//! carries it word for word. The command `pin` arrives. Each is refused in
+//! a log that declares 50 or less. For a reader of earlier logs, the
+//! migration is nothing: no session wrote one.
+//!
 //! v50 (#1151) stops a session where it was told to: a `turn.settled`
 //! whose `reason` is `stopped` is a turn whose next trunk request was never
 //! sent because the session's stop came first (`serve --stop-after N`): its
@@ -555,13 +564,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 50;
+pub const VERSION: i64 = 51;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50,
+    50, 51,
 ];
 
 /// How recent an input event must be, at the moment a turn settles, for the
@@ -938,6 +947,8 @@ vocabulary! {
         Correction => "correction",
         /// The operator retired an entry of their own (v41, #1050).
         RetireEntry => "retire-entry",
+        /// The operator pinned a fact in their own words (v51).
+        Pin => "pin",
     }
 }
 
@@ -2804,6 +2815,9 @@ pub struct PatchEntry {
     /// The entry this note checks against tool output (v42, #1050): c4's
     /// `confirms`, on an `observed` note's line.
     pub confirms: Option<String>,
+    /// Whether it is the operator's pin (v51): `true`, or absent. Only on
+    /// the operator's own `add` or `supersede`.
+    pub pinned: Option<bool>,
 }
 
 /// A call's token counts as the server reported them in its `usage`
@@ -5494,11 +5508,25 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     op.tag()
                 ));
             }
+            let entry = fields.entry("entry")?;
+            // The operator pins, and an edit of a pin is one (v51).
+            if entry.pinned.is_some()
+                && (lane.as_deref() != Some(crate::object::OPERATOR)
+                    || !matches!(op, PatchOp::Add | PatchOp::Supersede))
+            {
+                return Err(format!(
+                    "a patch whose `op` is `{}`, by {}, carries a `pinned` entry: only the \
+                     operator's own `add` or `supersede` writes a pin",
+                    op.tag(),
+                    lane.as_deref()
+                        .map_or_else(|| "a fork".to_owned(), |lane| format!("`{lane}`"))
+                ));
+            }
             Event::Patch {
                 fork,
                 lane,
                 op,
-                entry: fields.entry("entry")?,
+                entry,
                 supersedes,
                 tangent: fields.optional_string("tangent")?,
                 reason,
@@ -6783,6 +6811,13 @@ pub const PATCH_ENTRY: &[Field] = &[
         required: false,
         since: 42,
     },
+    // The operator's pin.
+    Field {
+        key: "pinned",
+        holds: Holds::Flag,
+        required: false,
+        since: 51,
+    },
 ];
 
 /// What a `patch` entry's `authority` may say: a self-capture note's (v31,
@@ -7512,6 +7547,10 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
             }));
     if gesture {
         return 32;
+    }
+    // The operator's pin.
+    if tags == Tags::Command && Command::from_tag(tag) == Some(Command::Pin) {
+        return 51;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -9333,6 +9372,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(confirms) = &entry.confirms {
                 object.insert("confirms".to_owned(), text(confirms));
             }
+            if let Some(pinned) = entry.pinned {
+                object.insert("pinned".to_owned(), Value::Boolean(pinned));
+            }
             put("entry", Value::Object(object));
             if let Some(replaced) = supersedes {
                 put("supersedes", text(replaced));
@@ -10664,6 +10706,14 @@ impl Fields<'_> {
                 said => said,
             },
             confirms: inner.optional_string("confirms").map_err(within)?,
+            pinned: match inner.optional_flag("pinned").map_err(within)? {
+                Some(false) => {
+                    return Err(within(
+                        "`pinned` is `false`: an entry that is no pin carries none".to_owned(),
+                    ));
+                }
+                pinned => pinned,
+            },
         })
     }
 
@@ -11254,16 +11304,17 @@ mod tests {
     /// #1022, #1031, #1030, #1037, #1038, #1050, #1094, the withdrawn chip,
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
-    /// (audit 9), and the session's stop (#1151): this module writes v50.
+    /// (audit 9), the session's stop (#1151), and the operator's pins: this
+    /// module writes v51.
     #[test]
-    fn this_module_writes_v50_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 50);
+    fn this_module_writes_v51_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 51);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50
+                44, 45, 46, 47, 48, 49, 50, 51
             ]
         );
     }
@@ -11724,6 +11775,7 @@ mod tests {
                     authority: None,
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
@@ -11742,6 +11794,7 @@ mod tests {
                     authority: Some("observed".to_owned()),
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: Some("d1".to_owned()),
                 tangent: None,
@@ -12093,6 +12146,7 @@ mod tests {
                     authority: Some(OPERATOR_AUTHORITY.to_owned()),
                     kept_from: None,
                     confirms: None,
+                    pinned: None,
                 },
                 supersedes: None,
                 tangent: None,
@@ -12152,6 +12206,25 @@ mod tests {
         // v48 (audit 7): the operator's fork, queued while a turn ran.
         events.push(Event::ForkQueued {
             question: "why 5182?".to_owned(),
+        });
+        // v51: the operator's pin.
+        events.push(Event::Patch {
+            fork: None,
+            lane: Some(crate::object::OPERATOR.to_owned()),
+            op: PatchOp::Add,
+            entry: PatchEntry {
+                id: "user-pin-7".to_owned(),
+                text: "The port is 5182.\nNever 5173.".to_owned(),
+                category: None,
+                authority: Some(OPERATOR_AUTHORITY.to_owned()),
+                kept_from: None,
+                confirms: None,
+                pinned: Some(true),
+            },
+            supersedes: None,
+            tangent: None,
+            reason: None,
+            refuted: None,
         });
         events
             .into_iter()
@@ -12718,7 +12791,8 @@ mod tests {
                                 || why.contains("carries `policy` under no profile")
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
-                        || (tags == Tags::PatchOp && why.contains("`supersedes`"))
+                        || (tags == Tags::PatchOp
+                            && (why.contains("`supersedes`") || why.contains("a `pinned` entry")))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason
