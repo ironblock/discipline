@@ -126,8 +126,8 @@ export interface Generation {
   };
   /** Where a running request is, from its progress frames; absent once it has answered. */
   readonly meter?: Meter;
-  /** The server limits how fast it is asked, and the request waits to be sent again (#555): the last wait, until something comes back. */
-  readonly heldBack?: { readonly status: number; readonly waitMs: number; readonly attempt: number };
+  /** The server limits how fast it is asked, and the request waits to be sent again (#555): the retry it waits for, and the session time that goes out. */
+  readonly heldBack?: { readonly status: number; readonly until: number; readonly attempt: number };
 }
 
 /**
@@ -652,7 +652,7 @@ function generation(g: GenerationBuilder, unnamed: number): Generation {
     ...(!response && !failed && g.frames.length > 0 ? { meter: meterOf(g.frames) } : {}),
     // One sent again at once, without a field that the server refused, waits for nothing.
     ...(progress === 'prefill' && g.frames.length === 0 && g.retried && g.retried.wait_ms > 0
-      ? { heldBack: { status: g.retried.status, waitMs: g.retried.wait_ms, attempt: g.retried.attempt } }
+      ? { heldBack: { status: g.retried.status, until: g.retried.t + g.retried.wait_ms, attempt: g.retried.attempt } }
       : {}),
   };
 }

@@ -24,6 +24,7 @@ import { Titlebar } from '../ui/titlebar.ts';
 import { ms, rate, tokens, took } from '../ui/format.ts';
 import { laneStyle } from '../ui/sets.ts';
 import { ToolBlock } from '../ui/ToolCall.tsx';
+import { ClockContext } from '../ui/surface.tsx';
 import { PHASES } from '../App.tsx';
 import { apart, contrast } from './contrast.ts';
 import { UNCLOSED_FENCE, WHAT_MODELS_WRITE } from './markdown.ts';
@@ -336,19 +337,28 @@ export const AssistantPrefill: Story = {
   },
 };
 
-/** The server limits how fast it is asked: the request waits and is sent again, and the block says so (#555). */
+/** The server limits how fast it is asked: the request says when its retry goes out, and no more once it has (#555). */
 export const AssistantHeldBack: Story = {
   name: 'Message · assistant, held back by a rate limit',
   render: () => {
     const unread = variantAt({ beat: 2, t: 5_000 }, (e) => (e['kind'] === 'progress' ? [] : e));
     const node = unread.eras.flatMap((era) => era.nodes).find((n) => n.id === unread.idOf('q/3') && n.kind === 'assistant');
     if (node?.kind !== 'assistant') throw new Error('no assistant q/3 in prefill');
-    return <AssistantMessage node={{ ...node, heldBack: { status: 429, waitMs: 8_000, attempt: 2 } }} />;
+    const until = node.startedAt + 8_000;
+    return (
+      <>
+        {[until - 7_400, until].map((now) => (
+          <ClockContext.Provider key={now} value={now}>
+            <AssistantMessage node={{ ...node, heldBack: { status: 429, until, attempt: 2 } }} />
+          </ClockContext.Provider>
+        ))}
+      </>
+    );
   },
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.ex-heldback[role="status"]')?.textContent).toBe(
-      'The model server limits how fast it is asked (HTTP 429). This request waits 8.0 s and is sent again: retry 2.',
-    );
+    const [waits, sent] = canvasElement.querySelectorAll('.ex-block');
+    await expect(waits?.querySelector('.ex-heldback')?.textContent).toBe('The model server limits how fast it is asked (HTTP 429). Retry 2 goes out in 8 s.');
+    await expect(sent?.querySelector('.ex-heldback')).toBeNull();
   },
 };
 

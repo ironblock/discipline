@@ -44,8 +44,8 @@ describe('fold over the specimen', () => {
     const held = (more: readonly object[]) => { const n = node(more); return n?.kind === 'assistant' ? n.heldBack : 'no answer node'; };
     const first = { kind: 'request.retried', status: 429, attempt: 1, wait_ms: 2_000 };
     expect(held([])).toBeUndefined();
-    expect(held([first])).toEqual({ status: 429, waitMs: 2_000, attempt: 1 });
-    expect(held([first, { ...first, attempt: 2, wait_ms: 4_000 }])).toEqual({ status: 429, waitMs: 4_000, attempt: 2 });
+    expect(held([first])).toEqual({ status: 429, until: last.t + 2_000, attempt: 1 });
+    expect(held([first, { ...first, attempt: 2, wait_ms: 4_000 }])).toEqual({ status: 429, until: last.t + 4_000, attempt: 2 });
     expect(held([first, { kind: 'delta', text: 'So' }])).toBeUndefined();
     // Sent again at once, without a field that the server refused: nothing waits.
     expect(held([{ ...first, status: 400, wait_ms: 0 }])).toBeUndefined();
