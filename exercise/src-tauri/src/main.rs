@@ -732,7 +732,10 @@ fn begin(app: &AppHandle, setup: Option<Setup>) {
 fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let page = drive_page(&app, mine, setup).unwrap_or_else(|why| failed(&why));
+        let page = drive_page(&app, mine, setup).unwrap_or_else(|why| {
+            drop_empty_folder(&app, mine);
+            failed(&why)
+        });
         refresh_menu(&app);
         show(&app, |now| now.come_to(mine, page));
     });
@@ -806,13 +809,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
         spawn(app, mine, args, stdin.as_deref(), authorization)?
     };
-    match sidecar(app, mine, events) {
-        Ok(url) => page(&url, titlebar),
-        Err(why) => {
-            drop_empty_folder(app, mine);
-            Err(why)
-        }
-    }
+    page(&sidecar(app, mine, events)?, titlebar)
 }
 
 /// A new folder for the log and the record of the session that SETUP starts.
