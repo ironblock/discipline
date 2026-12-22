@@ -137,14 +137,24 @@ impl Error for WireError {}
 /// drift guard: it asserts `body(shape).starts_with(&head(shape))`.
 #[must_use]
 pub fn body(shape: &RequestShape) -> String {
-    let mut out = head(shape);
+    body_as(shape, Some(THINKING), Some("max_tokens"))
+}
+
+/// The field an earlier answer's thinking goes back in, in every request's
+/// head.
+const THINKING: &str = "reasoning_content";
+
+/// [`body`], its thinking sent back in `thinking` and its output cap in
+/// `cap`, each left out where there is none.
+fn body_as(shape: &RequestShape, thinking: Option<&str>, cap: Option<&str>) -> String {
+    let mut out = head_as(shape, thinking);
     // The MUTABLE TAIL: the one message the head deliberately leaves out.
     // `head` ends mid-array, so this closes it.
     if let Some(last) = shape.messages.last() {
         if shape.messages.len() > 1 {
             out.push(',');
         }
-        message(last, &mut out);
+        message(last, thinking, &mut out);
     }
     out.push(']');
 
@@ -158,8 +168,12 @@ pub fn body(shape: &RequestShape) -> String {
         }
     }
 
-    out.push_str(",\"max_tokens\":");
-    out.push_str(&shape.limits.max_output_tokens.to_string());
+    if let Some(cap) = cap {
+        out.push(',');
+        string(cap, &mut out);
+        out.push(':');
+        out.push_str(&shape.limits.max_output_tokens.to_string());
+    }
 
     if let Some(grammar) = &shape.grammar {
         out.push_str(",\"grammar\":");
@@ -203,6 +217,31 @@ pub fn streaming_body(shape: &RequestShape) -> String {
     )
 }
 
+/// [`streaming_body`] for a server nobody registered: the fields it `takes`
+/// and no other ([`super::compatible`]), so no `return_progress`, which is
+/// llama.cpp's own.
+///
+/// [`head`] stays the canonical one, and is what the log hashes: these bytes
+/// differ from it only where this server is sent an earlier answer's
+/// thinking in another field, or in none.
+///
+/// # Panics
+///
+/// Never, as [`streaming_body`].
+#[must_use]
+pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
+    let whole = body_as(shape, takes.thinking_field(), takes.cap_field());
+    let open = whole
+        .strip_suffix('}')
+        .expect("`body` closes its object as the last thing it writes");
+    let usage = if takes.usage {
+        ",\"stream_options\":{\"include_usage\":true}"
+    } else {
+        ""
+    };
+    format!("{open},\"stream\":true{usage}}}")
+}
+
 /// The FROZEN HEAD of `shape`: everything a server can reuse from its cache.
 ///
 /// The opening of [`body`], byte for byte, ending mid-array just before the
@@ -227,6 +266,11 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 /// mutation; a server prefills the same bytes either way.
 #[must_use]
 pub fn head(shape: &RequestShape) -> String {
+    head_as(shape, Some(THINKING))
+}
+
+/// [`head`], its thinking sent back in `thinking`, or left out.
+fn head_as(shape: &RequestShape, thinking: Option<&str>) -> String {
     let mut out = String::from("{\"model\":");
     string(&shape.model, &mut out);
 
@@ -275,7 +319,7 @@ pub fn head(shape: &RequestShape) -> String {
         if index > 0 {
             out.push(',');
         }
-        message(message_of_the_head, &mut out);
+        message(message_of_the_head, thinking, &mut out);
     }
     out
 }
@@ -289,7 +333,7 @@ pub fn head(shape: &RequestShape) -> String {
 /// (`turn2-openai.request.json`), which T12 holds byte for byte. A message
 /// with images sends `content` as an array of parts, images first; one with
 /// none sends the plain string it always did, so no head moves.
-fn message(message: &super::shape::Message, out: &mut String) {
+fn message(message: &super::shape::Message, thinking: Option<&str>, out: &mut String) {
     out.push_str("{\"role\":");
     string(message.role.tag(), out);
     if let Some(id) = &message.tool_call_id {
@@ -322,8 +366,10 @@ fn message(message: &super::shape::Message, out: &mut String) {
         string(&message.content, out);
         out.push_str("}]");
     }
-    if let Some(reasoning) = &message.reasoning {
-        out.push_str(",\"reasoning_content\":");
+    if let Some((field, reasoning)) = thinking.zip(message.reasoning.as_ref()) {
+        out.push(',');
+        string(field, out);
+        out.push(':');
         string(reasoning, out);
     }
     if !message.tool_calls.is_empty() {

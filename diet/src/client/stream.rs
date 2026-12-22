@@ -40,6 +40,7 @@ use serde_json::Value;
 use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
+use super::compatible::{Compatible, Takes};
 use super::shape::RequestShape;
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
@@ -315,7 +316,9 @@ pub enum Piece<'a> {
     /// included (#555): delivered once, as the stream ends.
     Usage(&'a super::anthropic::Usage),
     /// A hosted API's 429 or 529, retried (#555): the next attempt goes
-    /// after `wait_ms`, taking from the session's request budget first.
+    /// after `wait_ms`, taking from the session's request budget first. Or a
+    /// server nobody registered refusing an optional field: the same request
+    /// goes again without it, at once.
     Retried {
         /// The refused attempt's HTTP status.
         status: u16,
@@ -398,6 +401,8 @@ pub struct HttpStream {
     wire: Wire,
     budget: Option<Arc<RequestBudget>>,
     retry: Option<RetryPolicy>,
+    /// A server nobody registered, and what it has been seen to take.
+    compatible: Option<Arc<Compatible>>,
 }
 
 /// How a hosted session retries a 429 or 529 (#555), as its regimen
@@ -501,7 +506,18 @@ impl HttpStream {
             wire: Wire::OpenAi,
             budget: None,
             retry: None,
+            compatible: None,
         }
+    }
+
+    /// The same, for an OpenAI-compatible server nobody registered: each
+    /// request carries only what the server takes, learned from its own
+    /// refusals, and a refusal is read into a sentence
+    /// ([`super::compatible`]).
+    #[must_use]
+    pub fn compatible(mut self) -> Self {
+        self.compatible = Some(Arc::new(Compatible::default()));
+        self
     }
 
     /// The same, speaking Anthropic's Messages API under `options` (#555):
@@ -528,12 +544,13 @@ impl HttpStream {
     }
 
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
-    /// retries. `taken` when the budget was taken for it already; `seen`
-    /// is set to the reply's `retry-after`, in seconds, when it sent one.
+    /// retries. `takes` is what a server nobody registered is sent. `taken`
+    /// when the budget was taken for it already; `seen` is set to the
+    /// reply's `retry-after`, in seconds, when it sent one.
     #[allow(clippy::too_many_lines)]
     fn attempt(
         &self,
-        (shape, deadline, cancel): (&RequestShape, Instant, &Cancel),
+        (shape, takes, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
         (taken, seen): (bool, &mut Option<u64>),
     ) -> Result<Ended, TransportFailure> {
@@ -591,19 +608,24 @@ impl HttpStream {
         let _closing = Closing(handle);
 
         let (body, authorization) = match &self.wire {
-            Wire::OpenAi => (wire::streaming_body(shape), self.authorization()),
+            Wire::OpenAi => (
+                takes.map_or_else(
+                    || wire::streaming_body(shape),
+                    |takes| wire::compatible_body(shape, takes),
+                ),
+                self.authorization(),
+            ),
             Wire::Anthropic(options) => (
                 super::anthropic::body(shape, options).map_err(TransportFailure::Write)?,
                 self.anthropic_headers(options),
             ),
         };
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
              Accept: text/event-stream\r\n{authorization}Content-Length: {}\r\n\
              Connection: close\r\n\r\n{}",
             self.endpoint.path,
-            self.endpoint.host,
-            self.endpoint.port,
+            self.endpoint.authority(),
             body.len(),
             body
         );
@@ -628,6 +650,7 @@ impl HttpStream {
         let mut reading = Reading {
             anthropic: matches!(self.wire, Wire::Anthropic(_))
                 .then(super::anthropic::Decoder::default),
+            compatible: self.compatible.clone(),
             ..Reading::default()
         };
         let mut buffer = [0_u8; 16 * 1024];
@@ -762,6 +785,18 @@ impl HttpStream {
         )
     }
 
+    /// Where its requests go.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Whether it sends a key.
+    #[must_use]
+    pub fn is_keyed(&self) -> bool {
+        self.bearer.is_some()
+    }
+
     /// The `Authorization` header line every request carries, or nothing
     /// when there is no bearer.
     fn authorization(&self) -> String {
@@ -798,9 +833,9 @@ impl HttpStream {
     ) -> Result<transport::HttpReply, TransportFailure> {
         let authorization = self.authorization();
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}:{}\r\nAccept: application/json\r\n\
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
              {authorization}Connection: close\r\n\r\n",
-            self.endpoint.host, self.endpoint.port
+            self.endpoint.authority()
         );
         transport::exchange(
             (&self.endpoint, &self.trust),
@@ -823,6 +858,66 @@ impl HttpStream {
             wire: Wire::OpenAi,
             budget: None,
             retry: None,
+            compatible: None,
+        }
+    }
+
+    /// One call to a server nobody registered: `shape` with what it takes,
+    /// sent again without a field it refuses, each time announced as
+    /// [`Piece::Retried`]. A refusal about anything else is the caller's, as
+    /// a sentence.
+    ///
+    /// A prompt and its output cap overflow a window together, and the
+    /// refusal does not say which is at fault. So the first refusal of that
+    /// kind is answered by the same prompt with no cap: the prompt fits when
+    /// that is taken, and only the estimate that sized the cap was short.
+    fn learning(
+        &self,
+        server: &Compatible,
+        (shape, deadline, cancel): (&RequestShape, Instant, &Cancel),
+        on_delta: &mut dyn FnMut(Piece<'_>),
+    ) -> Result<Ended, TransportFailure> {
+        let mut attempt = 0;
+        let mut overflowed: Option<(Ended, Option<u64>)> = None;
+        loop {
+            let sent = if overflowed.is_some() {
+                server.takes().uncapped()
+            } else {
+                server.takes()
+            };
+            let mut seen = None;
+            let ended = self.attempt(
+                (shape, Some(sent), deadline, cancel),
+                on_delta,
+                (false, &mut seen),
+            )?;
+            let again = match &ended {
+                Ended::Rejected { status, body, .. } if overflowed.is_none() => {
+                    let again = server.learned(*status, body, sent);
+                    if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
+                    {
+                        overflowed = Some((ended.clone(), seen));
+                    }
+                    (again || overflowed.is_some()).then_some(*status)
+                }
+                _ => None,
+            };
+            if let Some(status) = again {
+                attempt += 1;
+                on_delta(Piece::Retried {
+                    status,
+                    retry_after: None,
+                    attempt,
+                    wait_ms: 0,
+                });
+                continue;
+            }
+            // Refused with no cap too: the first refusal is the prompt's.
+            let (ended, seen) = match (ended, overflowed) {
+                (Ended::Rejected { status, .. }, Some(first)) if status != 200 => first,
+                (ended, _) => (ended, seen),
+            };
+            return Ok(Compatible::said(ended, seen, &shape.model, self.is_keyed()));
         }
     }
 }
@@ -839,11 +934,18 @@ impl Streaming for HttpStream {
         cancel: &Cancel,
         on_delta: &mut dyn FnMut(Piece<'_>),
     ) -> Result<Ended, TransportFailure> {
+        if let Some(server) = &self.compatible {
+            return self.learning(server, (shape, deadline, cancel), on_delta);
+        }
         let mut taken = false;
         let mut attempt = 0;
         loop {
             let mut seen = None;
-            let ended = self.attempt((shape, deadline, cancel), on_delta, (taken, &mut seen))?;
+            let ended = self.attempt(
+                (shape, None, deadline, cancel),
+                on_delta,
+                (taken, &mut seen),
+            )?;
             let Some(policy) = self.retry else {
                 return Ok(ended);
             };
@@ -964,6 +1066,9 @@ struct Reading {
     /// Anthropic's events, when the wire is its Messages API (#555): read
     /// by its own decoder, the framing above shared.
     anthropic: Option<super::anthropic::Decoder>,
+    /// The server nobody registered whose reply this is, told which field
+    /// its thinking comes in.
+    compatible: Option<Arc<Compatible>>,
 }
 
 impl Reading {
@@ -1126,12 +1231,20 @@ impl Reading {
             // a thinking model streams `reasoning_content` deltas first and
             // `content` deltas after, one field per event. Both are read, and
             // each is delivered as what it is. vLLM names the field
-            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10).
-            if let Some(piece) = ["/delta/reasoning_content", "/delta/reasoning"]
-                .iter()
-                .find_map(|at| choice.pointer(at).and_then(Value::as_str))
-                && !piece.is_empty()
+            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10). A
+            // server that sends both says the same in each, so the first
+            // that holds anything is read, and the other is not.
+            if let Some((field, piece)) =
+                ["reasoning_content", "reasoning"]
+                    .into_iter()
+                    .find_map(|field| {
+                        let piece = choice.get("delta")?.get(field)?.as_str()?;
+                        (!piece.is_empty()).then_some((field, piece))
+                    })
             {
+                if let Some(server) = &self.compatible {
+                    server.thinks_in(field);
+                }
                 on_delta(Piece::Reasoning(piece));
             }
             if let Some(piece) = choice.pointer("/delta/content").and_then(Value::as_str)

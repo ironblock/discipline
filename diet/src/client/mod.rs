@@ -82,6 +82,7 @@
 
 pub mod anthropic;
 pub mod cache;
+pub mod compatible;
 pub mod echo;
 pub mod head;
 pub mod journal;

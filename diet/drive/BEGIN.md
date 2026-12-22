@@ -1,8 +1,66 @@
 # How to begin a drive
 
-One start path, from a clean checkout to a recorded session (#287, the ticket that asked for one). It is two steps: start `serve`, then start the surface. Nothing runs anywhere as a service.
+**With a model server of your own, start here.** It can be any server that speaks the OpenAI chat API: vLLM, llama.cpp, TabbyAPI, or a hosted service behind a key. You register nothing and rebuild nothing.
 
-**With no model server, start at [No model at hand](#no-model-at-hand)**: the same two steps against a stand-in, then the session driven from the page or from `curl`.
+With no model server, start at [No model at hand](#no-model-at-hand). To drive the maintainer's floor, a registered server, start at [Three roles](#three-roles).
+
+## A model server of your own
+
+You need [Rust](https://rustup.rs), Node, and a folder for the model to work in. Run each command from the root of this repository.
+
+1. Build the program. The first build takes some minutes.
+
+   ```
+   cargo build -p discipline-diet --bin diet-drive
+   ```
+
+2. Make the password that protects your session. The model's commands can reach the session's own port, and this keeps them out of it.
+
+   ```
+   mkdir -p ~/.config/discipline && (umask 077 && printf 'driver:%s\n' "$(openssl rand -hex 16)" > ~/.config/discipline/drive.auth)
+   ```
+
+3. Start the session in your project's folder. Give the address that you would give any OpenAI client, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. The log is kept outside the project's folder, where the model's commands cannot write.
+
+   ```
+   mkdir -p ~/drives
+   target/debug/diet-drive serve --endpoint http://localhost:8000/v1 --model my-model \
+       --worktree ~/projects/my-app --auth-file ~/.config/discipline/drive.auth \
+       --port 7801 --allow-origin http://localhost:5173 --log ~/drives/my-app.log
+   ```
+
+4. Start the page, as [step 2](#2-start-the-surface) below says, and open `http://localhost:5173/?drive`. The page needs the tools in [What you need](#what-you-need).
+
+To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
+
+**What you get.** The model reads, searches, edits and runs commands in your project's folder.
+
+- **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), the key file and the password file. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
+- **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
+- **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer and from what you kept.
+
+**The context window** is the number of tokens that the model can hold at once, and the session has to know it. Your server usually says it, and the session asks. `--context-window N` sets a smaller one. When nobody says, the session assumes 128,000 tokens. If your server holds fewer, name the number yourself, or a long session will be refused before it is rebuilt.
+
+**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, or `assumed`). It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
+
+**To start with one word,** write these flags into a profile once ([A profile, and the first-run check](#a-profile-and-the-first-run-check)):
+
+```toml
+[profiles.my-app]
+endpoint = "http://localhost:8000/v1"
+model = "my-model"
+worktree = "~/projects/my-app"
+auth_file = "~/.config/discipline/drive.auth"
+log = "~/drives/my-app.log"
+port = 7801
+allow_origin = ["http://localhost:5173"]
+```
+
+Then `diet-drive serve --profile my-app` starts it.
+
+**To change how the session works,** copy [`own-server.toml`](own-server.toml), the regimen that is built into the program. Each line says why it is there. Change the copy, and name it with `--regimen`. A start that names a regimen also names a system prompt, with `--head`. The built-in one is [`heads/own-server.md`](heads/own-server.md).
+
+The rest of this page is the longer path: one start path, from a clean checkout to a recorded session (#287, the ticket that asked for one). It is two steps: start `serve`, then start the surface. Nothing runs anywhere as a service.
 
 ## Three roles
 
@@ -74,8 +132,8 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
     - `bound`: `max_api_requests` × (the rung's window + its output cap), labelled a bound, not an estimate.
 
     A regimen on a substrate that is not an `api` entry is refused. Expectations are checked as in any run, so a script the live regimen would run differently fails here first. Prices are not in the tree; the counts are what a cap is set from.
-  - **The drive needs it:** `--record` refuses to start without `--regimen`, because a record's `start` names the regime it ran under. Only a rehearsal, with `--log` alone, can leave it out; then `serve` runs against any server and claims no substrate.
-  - **On your own server,** `floor.toml` refuses to start unless your server reports what the floor's entry declares. Leave `--regimen` out for a rehearsal, or register your own machine and model and name them in a regimen of your own: [`substrates/README.md`](../../substrates/README.md), section **Registering your own box**. The registry is compiled into `diet-drive`, so registering means rebuilding.
+  - **The drive needs it:** `--record` refuses to start without a regimen, because a record's `start` names the regime it ran under. With a `--worktree` and no `--regimen`, the built-in one is that regimen. With neither, a rehearsal runs with `--log` alone: `serve` then runs no command, reaches any server over http and claims no substrate.
+  - **On your own server,** `floor.toml` refuses to start unless your server reports what the floor's entry declares. Leave `--regimen` out and drive it as [A model server of your own](#a-model-server-of-your-own) says. To back a claim with a run on it, register your machine and model and name them in a regimen of your own: [`substrates/README.md`](../../substrates/README.md), section **Registering your own box**. The registry is compiled into `diet-drive`, so registering means rebuilding.
 
 ## 1. Start `serve`
 
@@ -103,7 +161,7 @@ target/debug/diet-drive serve --endpoint "$DIET_ENDPOINT" --key-file <a file hol
 
 - **`--log`** is the session's log, written as each line is appended. It holds byte for byte what `GET /events` streams.
 - **`--record`** is the session's record, written once when the session ends. It is projected from the log, with `session.record.jsonl.unspellable.json` beside it naming what the record cannot spell. Both digests are reported on stdout. The record is read back before it is written. A row the reader proves missing (a `prefix.changed` it owes) is added as `unattributed`, and the repair is named in the sidecar's `repairs`. Any other refusal leaves the record empty and keeps the projected rows at `session.record.jsonl.refused.jsonl`, with the refusal in the sidecar and on the end line, and serve exits as for a record it could not write (#645).
-- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `allow`, whose pre-seeds' digests read the worktree at start and whose workspace store is not logged; `reference_modified`, whose baseline was taken at start; and, under a sandbox, `tmpdir`. Approvals are counted from the log, each decision once.
+- **A record lost after its log was written** is projected again offline (#879): `diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]` writes the record serve would have written after `ended`, its sidecar, and, for a regimen that runs commands, its receipt. For a session under the built-in regimen, the regimen is `diet/drive/own-server.toml`. A log that stops before its `ended`, after a crash or a signal sent straight to serve, is projected through its last complete line (#230). The record's last row is then `end`, marked `interrupted` with what the session was doing (`during`: `turn`, `capture` or `awaiting`; record v8). stdout says `end` too, and `diet check-record` projects `end: interrupted`. It refuses a log written under another registry than this build's. What only the running session held is left out and named under `unfilled`, each field with why, on stdout, in the sidecar and in the receipt: the summary row, whose product is the working memory at the end; the receipt's `allow`, whose pre-seeds' digests read the worktree at start and whose workspace store is not logged; `reference_modified`, whose baseline was taken at start; and, under a sandbox, `tmpdir`. Approvals are counted from the log, each decision once.
 
 If a file already holds something, naming it empties it. The first stdout line says so (`log_truncated`, `record_truncated`), and a failure after the emptying names what it emptied. A start refused for its usage, its regimen or the engine check empties nothing: those refusals come first.
 
@@ -118,7 +176,8 @@ If a file already holds something, naming it empties it. The first stdout line s
 - `listening` and `opened`;
 - with `--log`, `log` and `log_truncated`;
 - with `--record`, `record` and `record_truncated`;
-- with `--regimen`, also `substrate`, `registry_sha256`, `engine_build` and `engine_identity`.
+- with `--regimen`, also `substrate`, `registry_sha256`, `engine_build` and `engine_identity`;
+- on a server nobody registered, those four and `server_facts`, `context_window` and `context_window_from` ([A model server of your own](#a-model-server-of-your-own)).
 
 ## The model's commands
 

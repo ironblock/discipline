@@ -1,0 +1,749 @@
+//! `diet-drive serve` on a model server nobody registered, as a program: no
+//! `--regimen`, no `--head`, no registry entry of the server's own.
+//!
+//! The server is a stand-in on loopback that reads each request and answers
+//! it as one kind of server would: vLLM, which ignores a field it does not
+//! know and reports its window, or a hosted API, which refuses one, asks for
+//! a key and reports none. Its model is a script: it calls `write`, then
+//! `bash`, then says that it is done.
+//!
+//! **Every test here has `drive` in its name**, as in `drive_serve_cli.rs`.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
+const DIET: &str = env!("CARGO_BIN_EXE_diet");
+
+/// `author:s3cret`, as a browser sends it (base64).
+const AUTHOR: &str = "Authorization: Basic YXV0aG9yOnMzY3JldA==\r\n";
+
+/// One request a stand-in read: its line, its headers and its body.
+#[derive(Debug, Clone)]
+struct Asked {
+    head: String,
+    body: String,
+}
+
+impl Asked {
+    /// Its body's JSON; `null` for a request with none.
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+/// What a stand-in answers: a status, a content type and a body.
+type Answered = (u16, &'static str, String);
+
+/// A model server standing in for the operator's own.
+struct StandIn {
+    address: SocketAddr,
+    asked: Arc<Mutex<Vec<Asked>>>,
+}
+
+impl StandIn {
+    /// One that answers each request with `answer`, for as long as the test
+    /// runs.
+    fn answering(answer: impl Fn(&Asked) -> Answered + Send + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let address = TcpListener::local_addr(&listener).expect("an address");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let Some(request) = request_on(&mut stream) else {
+                    continue;
+                };
+                kept.lock().expect("the requests").push(request.clone());
+                let _ = stream.write_all(rendered(&answer(&request)).as_bytes());
+            }
+        });
+        Self { address, asked }
+    }
+
+    /// The chat requests it was sent, in order.
+    fn chats(&self) -> Vec<Value> {
+        self.asked
+            .lock()
+            .expect("the requests")
+            .iter()
+            .filter(|asked| asked.head.starts_with("POST "))
+            .map(Asked::json)
+            .collect()
+    }
+}
+
+/// One request off `stream`, read whole by its `Content-Length`.
+fn request_on(stream: &mut impl Read) -> Option<Asked> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 16 * 1024];
+    loop {
+        let count = stream.read(&mut chunk).ok().filter(|count| *count > 0)?;
+        bytes.extend_from_slice(&chunk[..count]);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .and_then(|length| length.parse::<usize>().ok())
+            .unwrap_or(0);
+        if body.len() >= length {
+            return Some(Asked {
+                head: head.to_owned(),
+                body: body.to_owned(),
+            });
+        }
+    }
+}
+
+fn rendered((status, kind, body): &Answered) -> String {
+    format!(
+        "HTTP/1.1 {status} S\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A JSON answer.
+fn answer_json(status: u16, body: &Value) -> Answered {
+    (status, "application/json", body.to_string())
+}
+
+/// The scripted model's next step, streamed: `write` first, then `bash`,
+/// then an answer, counted by the tool results it has been shown. Its
+/// thinking goes in `thinking`, and its counts are sent when asked for.
+fn next_step(request: &Value, thinking: &str) -> Answered {
+    let seen = request["messages"]
+        .as_array()
+        .map_or(0, |all| all.iter().filter(|m| m["role"] == "tool").count());
+    let call = |id: &str, name: &str, arguments: Value| {
+        json!({"tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": name, "arguments": arguments.to_string()}}]})
+    };
+    let (delta, stopped) = match seen {
+        0 => (
+            call(
+                "call-1",
+                "write",
+                json!({"path": "made/by-write.txt", "content": "written\n"}),
+            ),
+            "tool_calls",
+        ),
+        1 => (
+            call(
+                "call-2",
+                "bash",
+                json!({"command": "cat made/by-write.txt && echo ran > made/by-bash.txt"}),
+            ),
+            "tool_calls",
+        ),
+        _ => (json!({"content": "Both files are there."}), "stop"),
+    };
+    let choice = |delta: &Value, stopped: Option<&str>| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": stopped}]});
+    let mut events = vec![
+        choice(&json!({"role": "assistant", "content": ""}), None),
+        choice(&json!({thinking: format!("step {seen}: go on")}), None),
+        choice(&delta, None),
+        choice(&json!({}), Some(stopped)),
+    ];
+    if request["stream_options"]["include_usage"] == true {
+        events.push(
+            json!({"choices": [], "usage": {"prompt_tokens": 1200 + 100 * seen,
+            "completion_tokens": 20, "total_tokens": 1220 + 100 * seen}}),
+        );
+    }
+    let mut body: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    body.push_str("data: [DONE]\n\n");
+    (200, "text/event-stream", body)
+}
+
+/// vLLM, as far as these tests go: it ignores a field it does not know,
+/// thinks in `reasoning`, and reports the window it serves.
+fn like_vllm(asked: &Asked) -> Answered {
+    if asked.head.starts_with("GET /v1/models ") {
+        return answer_json(
+            200,
+            &json!({"object": "list", "data": [
+                {"id": "my-model", "object": "model", "owned_by": "vllm", "max_model_len": 65536}]}),
+        );
+    }
+    if !asked.head.starts_with("POST /v1/chat/completions ") {
+        return answer_json(404, &json!({"detail": "Not Found"}));
+    }
+    let request = asked.json();
+    if request["model"] != "my-model" {
+        return answer_json(
+            404,
+            &json!({"error": {"message": format!("The model `{}` does not exist.",
+                request["model"].as_str().unwrap_or_default()),
+                "type": "NotFoundError", "param": "model", "code": 404}}),
+        );
+    }
+    next_step(&request, "reasoning")
+}
+
+/// A hosted API, as far as these tests go: it asks for a key, lists its
+/// models with no window, and refuses a field it does not know, the output
+/// cap under its old name among them.
+fn like_a_hosted_api(asked: &Asked) -> Answered {
+    let refused = |message: String| {
+        answer_json(
+            400,
+            &json!({"error": {"message": message, "type": "invalid_request_error"}}),
+        )
+    };
+    if !asked.head.contains("Authorization: Bearer sk-test-key") {
+        return answer_json(
+            401,
+            &json!({"error": {"message": "Incorrect API key provided.",
+                "type": "invalid_request_error", "code": "invalid_api_key"}}),
+        );
+    }
+    if asked.head.starts_with("GET /api/v1/models ") {
+        return answer_json(200, &json!({"data": [{"id": "my-model"}, {"id": "other"}]}));
+    }
+    if !asked.head.starts_with("POST /api/v1/chat/completions ") {
+        return answer_json(404, &json!({"error": {"message": "Not found"}}));
+    }
+    let request = asked.json();
+    let known = [
+        "model",
+        "messages",
+        "tools",
+        "stream",
+        "max_completion_tokens",
+    ];
+    for field in request.as_object().into_iter().flat_map(|all| all.keys()) {
+        if field == "max_tokens" {
+            return refused(
+                "Unsupported parameter: 'max_tokens' is not supported with this model. Use \
+                 'max_completion_tokens' instead."
+                    .to_owned(),
+            );
+        }
+        if !known.contains(&field.as_str()) {
+            return refused(format!("Unrecognized request argument supplied: {field}"));
+        }
+    }
+    next_step(&request, "reasoning_content")
+}
+
+/// A directory of its own, removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(what: &str) -> Self {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "diet-own-server-{what}-{}-{}",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        Self(dir)
+    }
+
+    fn at(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What one session needs beside its server: a worktree, and a directory
+/// for its credential, key, log and record that no command writes in.
+struct Desk {
+    tree: Dir,
+    kept: Dir,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let desk = Self {
+            tree: Dir::new("tree"),
+            kept: Dir::new("kept"),
+        };
+        std::fs::write(desk.kept.at("auth"), "author:s3cret\n").expect("the credential");
+        desk
+    }
+
+    /// The flags every session here starts with, `endpoint` its server.
+    fn flags(&self, endpoint: &str, more: &[&str]) -> Vec<String> {
+        let own = |text: &str| text.to_owned();
+        [
+            own("serve"),
+            own("--endpoint"),
+            own(endpoint),
+            own("--model"),
+            own("my-model"),
+            own("--worktree"),
+            self.tree.0.to_string_lossy().into_owned(),
+            own("--auth-file"),
+            self.kept.at("auth"),
+        ]
+        .into_iter()
+        .chain(more.iter().map(|flag| own(flag)))
+        .collect()
+    }
+
+    /// The binary, given only what the machine's own settings cannot change.
+    fn command(&self, args: &[String]) -> Command {
+        let mut command = Command::new(DRIVE);
+        command
+            .env_remove("DIET_SANDBOX_SECRETS")
+            .env("XDG_STATE_HOME", self.kept.at("state"))
+            .args(args);
+        command
+    }
+}
+
+/// A running `diet-drive serve`, stopped when dropped.
+struct Served {
+    child: Child,
+    /// Its first line on stdout.
+    announced: Value,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Served {
+    fn start(desk: &Desk, endpoint: &str, more: &[&str]) -> Self {
+        let mut child = desk
+            .command(&desk.flags(endpoint, more))
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("diet-drive starts");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (line, first) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut said = String::new();
+            let _ = reader.read_line(&mut said);
+            let _ = line.send(said);
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        let Ok(first) = first.recv_timeout(Duration::from_secs(20)) else {
+            let _ = child.kill();
+            panic!("diet-drive serve did not announce itself");
+        };
+        Self {
+            child,
+            announced: serde_json::from_str(&first)
+                .unwrap_or_else(|why| panic!("{first:?} is not JSON: {why}")),
+        }
+    }
+
+    fn address(&self) -> &str {
+        self.announced["listening"]
+            .as_str()
+            .unwrap_or_else(|| panic!("it did not start: {}", self.announced))
+    }
+
+    /// `POST /commands`, with the credential: the reply.
+    fn command(&self, command: &Value) -> String {
+        let body = command.to_string();
+        let address = self.address();
+        let mut stream = TcpStream::connect(address).expect("connects");
+        stream
+            .write_all(
+                format!(
+                    "POST /commands HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\
+                     Content-Type: application/json\r\nConnection: close\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .expect("the request is written");
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply
+    }
+
+    /// Ask `text`, then every logged line of the log at `log` once the turn
+    /// has settled and the session waits again.
+    fn ask(&self, text: &str, log: &str) -> Vec<Value> {
+        let settled = |lines: &[Value]| {
+            lines
+                .iter()
+                .filter(|line| line["kind"] == "settlement" && line["to"] == "awaiting")
+                .count()
+        };
+        let before = settled(&logged(log));
+        let reply = self.command(&json!({"kind": "ask", "text": text}));
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        let give_up = Instant::now() + Duration::from_secs(60);
+        loop {
+            let lines = logged(log);
+            if settled(&lines) > before {
+                return lines;
+            }
+            assert!(
+                Instant::now() < give_up,
+                "the turn never settled: {lines:#?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// End the session: its exit code, once its record is written.
+    fn end(mut self) -> Option<i32> {
+        let reply = self.command(&json!({"kind": "end"}));
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < give_up {
+            if let Some(exited) = self.child.try_wait().expect("the child is waited on") {
+                return exited.code();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+}
+
+/// The whole lines of the log at `path`, as JSON.
+fn logged(path: &str) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|why| panic!("{line}: {why}")))
+        .collect()
+}
+
+/// Whether this host can run the built-in regimen's sandbox. Where
+/// `DIET_REQUIRE_SANDBOX` is set it must.
+fn sandboxed() -> bool {
+    let policy = diet::isolation::Policy::merged_usr();
+    match diet::isolation::open(&policy) {
+        Ok(_) => true,
+        Err(why) => {
+            assert!(
+                std::env::var_os("DIET_REQUIRE_SANDBOX").is_none(),
+                "the sandbox must open here: {why}"
+            );
+            eprintln!("not run: no sandbox opens on this host ({why})");
+            false
+        }
+    }
+}
+
+/// The tool calls of `lines`, by name, with their outcomes.
+fn calls(lines: &[Value]) -> Vec<(String, String)> {
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    lines
+        .iter()
+        .filter(|line| line["kind"] == "tool_call")
+        .map(|line| (word(&line["name"]), word(&line["outcome"])))
+        .collect()
+}
+
+/// The two files the scripted model makes, as they stand in `tree`.
+fn made(tree: &Path) -> (Option<String>, Option<String>) {
+    let read = |name: &str| std::fs::read_to_string(tree.join("made").join(name)).ok();
+    (read("by-write.txt"), read("by-bash.txt"))
+}
+
+/// A person with a model server of their own, a folder and nothing else: the
+/// model writes a file and runs a command in the folder, and the session is
+/// logged and recorded.
+#[test]
+fn a_drive_server_with_no_regimen_and_no_head_works_in_the_worktree_on_a_server_nobody_registered()
+{
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let desk = Desk::new();
+    let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+    let served = Served::start(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &["--log", &log, "--record", &record],
+    );
+    // Nothing about the server is declared, and the first line says so; the
+    // window is the one that it reports.
+    let first = &served.announced;
+    assert_eq!(first["substrate"], "own-server", "{first}");
+    assert_eq!(first["server_facts"], "undeclared", "{first}");
+    assert_eq!(first["context_window"], 65_536, "{first}");
+    assert_eq!(first["context_window_from"], "reported", "{first}");
+
+    let lines = served.ask("make the files", &log);
+    assert_eq!(
+        calls(&lines),
+        [
+            ("write".to_owned(), "ran".to_owned()),
+            ("bash".to_owned(), "ran".to_owned())
+        ],
+        "{lines:#?}"
+    );
+    assert_eq!(
+        made(&desk.tree.0),
+        (Some("written\n".to_owned()), Some("ran\n".to_owned()))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "turn.settled" && line["reason"] == "final"),
+        "{lines:#?}"
+    );
+    let start = &lines[0];
+    assert_eq!(start["model"], "my-model", "{start}");
+    assert_eq!(start["serving"]["dialect"], "openai-compatible", "{start}");
+    assert_eq!(start["levers"]["approval"], "none", "{start}");
+    assert_eq!(start["levers"]["meditation_interview"], "on", "{start}");
+
+    // What the server was sent: the tools, the built-in head, and nothing
+    // that it has to know to ignore.
+    let sent = server.chats();
+    assert_eq!(sent.len(), 3, "one request a step: {sent:#?}");
+    for request in &sent {
+        let fields: Vec<&str> = request
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "max_tokens",
+                "messages",
+                "model",
+                "stream",
+                "stream_options",
+                "tools"
+            ],
+            "{request}"
+        );
+        assert!(
+            request["max_tokens"]
+                .as_u64()
+                .is_some_and(|cap| cap < 65_536),
+            "the cap fits the window: {request}"
+        );
+    }
+    let head = sent[0]["messages"][0]["content"]
+        .as_str()
+        .expect("a system message");
+    assert!(
+        head.starts_with("You are a coding assistant working with a person."),
+        "{head}"
+    );
+    // The model's thinking goes back where it came from.
+    assert_eq!(
+        sent[2]["messages"][2]["reasoning"], "step 0: go on",
+        "{}",
+        sent[2]
+    );
+    assert!(
+        sent[2]["messages"][2].get("reasoning_content").is_none(),
+        "{}",
+        sent[2]
+    );
+
+    assert_eq!(served.end(), Some(0));
+    let checked = Command::new(DIET)
+        .args(["check-record", &record])
+        .output()
+        .expect("diet runs");
+    assert_eq!(
+        checked.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+    // The record names the model that was asked, which its entry cannot.
+    let started: Value = serde_json::from_str(
+        std::fs::read_to_string(&record)
+            .expect("the record")
+            .lines()
+            .next()
+            .expect("a start row"),
+    )
+    .expect("JSON");
+    let substrate = &started["regime"]["substrates"][0];
+    assert_eq!(substrate["id"], "own-server", "{started}");
+    assert_eq!(substrate["weights"]["model_id"], "my-model", "{started}");
+}
+
+/// A hosted API refuses the fields it does not know, one at a time. The
+/// session leaves each out and goes on, and does not send it again.
+#[test]
+fn a_drive_server_leaves_out_what_a_hosted_api_refuses_and_assumes_a_window() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_hosted_api);
+    let desk = Desk::new();
+    let (log, key) = (desk.kept.at("session.log"), desk.kept.at("key"));
+    std::fs::write(&key, "sk-test-key\n").expect("the key");
+    // A base URL with a path of its own, as a hosted API gives it.
+    let served = Served::start(
+        &desk,
+        &format!("http://{}/api/v1", server.address),
+        &["--key-file", &key, "--log", &log],
+    );
+    assert_eq!(served.announced["context_window"], 128_000);
+    assert_eq!(served.announced["context_window_from"], "assumed");
+    let lines = served.ask("make the files", &log);
+    assert_eq!(
+        made(&desk.tree.0),
+        (Some("written\n".to_owned()), Some("ran\n".to_owned())),
+        "{lines:#?}"
+    );
+    let sent = server.chats();
+    // Three steps, and one more request for each field it refused.
+    assert_eq!(sent.len(), 5, "{sent:#?}");
+    assert!(sent[2..].iter().all(|request| {
+        request.get("stream_options").is_none()
+            && request.get("max_tokens").is_none()
+            && request["max_completion_tokens"].is_u64()
+    }));
+    // The log says that a request was sent again, and why.
+    let again: Vec<u64> = lines
+        .iter()
+        .filter(|line| line["kind"] == "request.retried")
+        .filter_map(|line| line["status"].as_u64())
+        .collect();
+    assert_eq!(again, [400, 400], "{lines:#?}");
+    assert_eq!(served.end(), Some(0));
+}
+
+/// The window: `--context-window` first, then the server's report.
+#[test]
+fn a_drive_servers_window_is_the_flag_then_the_servers_report() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    for (window, in_force, from) in [
+        ("32768", 32_768, "flag"),
+        // More than the server serves is what the server serves.
+        ("200000", 65_536, "reported"),
+    ] {
+        let desk = Desk::new();
+        let served = Served::start(&desk, &endpoint, &["--context-window", window]);
+        assert_eq!(
+            served.announced["context_window"], in_force,
+            "{}",
+            served.announced
+        );
+        assert_eq!(served.announced["context_window_from"], from);
+    }
+    for bad in ["0", "many", "-1"] {
+        let desk = Desk::new();
+        let out = desk
+            .command(&desk.flags(&endpoint, &["--context-window", bad]))
+            .output()
+            .expect("diet-drive runs");
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+    }
+}
+
+/// What a start that fails prints: its exit code, and its one line's
+/// `error`.
+fn refused(desk: &Desk, args: &[String]) -> (Option<i32>, String) {
+    let out = desk.command(args).output().expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let error = serde_json::from_str::<Value>(said.trim())
+        .ok()
+        .and_then(|line| line["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no refusal: {said:?} {out:?}"));
+    (out.status.code(), error)
+}
+
+/// A server that is not there refuses the start, over http and over https,
+/// which needs no registry entry here; and the commands still need a
+/// credential.
+#[test]
+fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
+    if !sandboxed() {
+        return;
+    }
+    // A port nothing listens on: bound, then let go.
+    let gone = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| TcpListener::local_addr(&listener))
+        .expect("loopback");
+    let desk = Desk::new();
+    for scheme in ["http", "https"] {
+        let (code, error) = refused(&desk, &desk.flags(&format!("{scheme}://{gone}/v1"), &[]));
+        assert_eq!(code, Some(1), "{error}");
+        assert!(
+            error.contains("did not answer") && error.contains("server is running"),
+            "{error}"
+        );
+    }
+    let bare: Vec<String> = desk
+        .flags(&format!("http://{gone}/v1"), &[])
+        .into_iter()
+        .take(7)
+        .collect();
+    let (code, error) = refused(&desk, &bare);
+    assert_eq!(code, Some(2), "{error}");
+    assert!(
+        error.starts_with("the built-in regimen runs commands") && error.contains("--auth-file"),
+        "{error}"
+    );
+}
+
+/// A named regimen still names its head: nothing built in stands in for a
+/// part of it. Neither a regimen nor a worktree is the start it always was.
+#[test]
+fn a_drive_server_with_a_regimen_or_with_no_worktree_still_needs_its_head() {
+    for args in [
+        &[
+            "serve",
+            "--endpoint",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "m",
+        ][..],
+        &[
+            "serve",
+            "--endpoint",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "m",
+            "--regimen",
+            "r.toml",
+            "--worktree",
+            "/nowhere",
+        ],
+    ] {
+        let out = Command::new(DRIVE)
+            .args(args)
+            .output()
+            .expect("diet-drive runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).starts_with("usage: diet-drive serve"),
+            "{args:?}"
+        );
+    }
+}

@@ -42,13 +42,14 @@ use diet::client::stream::{Bearer, HttpStream};
 use diet::client::stub::Stub;
 use diet::client::transport::{Endpoint, Http};
 use diet::drive::attach::Attaching;
+use diet::drive::own_server;
 use diet::drive::regimen::{SUBSTRATE_KEYS, regime_of};
 use diet::drive::serve::{Config, Credential, Server};
 use diet::drive::session::{self, Interview, Session};
 use diet::drive::tool_loop::{self, Tools};
 use diet::drive::{Gym, Halt, canned, run};
-use diet::formats::record::Regime;
 use diet::formats::record::json::{self, Value};
+use diet::formats::record::{Reasoning, Regime};
 use diet::formats::regimen;
 use diet::isolation::{self, Policy as IsolationPolicy};
 use diet::meditation::policy::Policy as MeditationPolicy;
@@ -168,11 +169,15 @@ fn carry_usage(out: &mut String) {
 
 fn serve_usage() -> String {
     let mut out = String::from(
-        "usage: diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
+        "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
+         \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
+         \x20                       [--context-window N] [any flag below]\n\
+         \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
          \x20                       [--log FILE] [--record FILE]\n\
          \x20                       [--allow-origin URL]... [--max-output-tokens N]\n\
+         \x20                       [--context-window N]\n\
          \x20                       [--worktree DIR] [--sandbox-unix-socket PATH]...\n\
          \x20                       [--sandbox-secret PATH]... [--carry LOG [--carry-at SEQ] [--carried-worktree SHA256]\n\
          \x20                       [--carry-trunk FILE] [--carried-root FROM=TO]...] [--stop-after N] [--phase-tool-description FILE]\n\
@@ -180,6 +185,16 @@ fn serve_usage() -> String {
          \x20                       [--run JSON] [--rehearse-as RUNG]\n\
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
+    out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
+    out.push_str("and no --regimen, serve runs under the regimen built into this binary\n");
+    out.push_str("(diet/drive/own-server.toml), and with no --head too, under its system\n");
+    out.push_str("prompt. The model's commands run in --worktree, under the sandbox.\n");
+    out.push_str("Nothing about the server is declared: the first line says so.\n");
+    out.push_str("--context-window is how many tokens the model holds at once; the context\n");
+    out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
+    out.push_str("number above the one the server reports is lowered to that. With neither,\n");
+    out.push_str("the server's GET /v1/models says, and failing that 128000 is assumed, and\n");
+    out.push_str("the first line says which.\n\n");
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
     out.push_str("($XDG_CONFIG_HOME/discipline/drive.toml, or --config); a flag given\n");
     out.push_str("here beats the profile's (#717).\n\n");
@@ -208,7 +223,7 @@ fn serve_usage() -> String {
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
     out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
     out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
-    out.push_str("--record FILE (needs --regimen) writes the session's record there once it\n");
+    out.push_str("--record FILE (needs a regimen) writes the session's record there once it\n");
     out.push_str("ends, projected from its log, beside FILE.unspellable.json naming what\n");
     out.push_str("the record could not spell, and FILE.product.txt, the working memory at\n");
     out.push_str("the end, whose sha256 is the summary's product_sha256; all three digests\n");
@@ -230,7 +245,8 @@ fn serve_usage() -> String {
     out.push_str("reports no build, TabbyAPI's) is not asked: its engine is the declared one,\n");
     out.push_str("and the client speaks the dialect its entry names (llama.cpp by default).\n");
     out.push_str("--endpoint given as a base URL (no path, or /v1) is completed to its\n");
-    out.push_str("/v1/chat/completions; any other path is used as written.\n");
+    out.push_str("/v1/chat/completions; any other path is used as written, but for a server\n");
+    out.push_str("nobody registered, whose base URL may have any path (https://HOST/api/v1).\n");
     out.push_str("--help prints this to stdout and exits 0; a usage error exits 2.\n");
     out.push_str("--worktree DIR, absolute, is where the model's commands run; a regimen\n");
     out.push_str("that runs commands (it declares `allowed_commands`, the pre-seeded set) needs\n");
@@ -265,12 +281,17 @@ fn serve_usage() -> String {
 struct ServeArgs {
     endpoint: String,
     model: String,
-    head: String,
+    /// The system message's file; `None` for the built-in one, which only
+    /// the built-in regimen runs with.
+    head: Option<String>,
     key_file: Option<String>,
     auth_file: Option<String>,
     /// The credential read from standard input at start (#1047), in place
     /// of `auth_file`: no file holds it.
     auth_stdin: bool,
+    /// The regimen's file, or [`own_server::BUILT_IN`] with a worktree and
+    /// no `--regimen`: each reader of it reads through
+    /// [`own_server::read_regimen`].
     regimen_file: Option<String>,
     log_file: Option<String>,
     record_file: Option<String>,
@@ -279,6 +300,8 @@ struct ServeArgs {
     allowed_origins: Vec<String>,
     /// `--max-output-tokens`, when given: it beats the regimen's (#569).
     max_output_tokens: Option<u32>,
+    /// `--context-window`, when given: it beats the regimen's.
+    context_window: Option<u64>,
     worktree: Option<String>,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
@@ -403,6 +426,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut port: u16 = 0;
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
+    let mut context_window = None;
     let mut worktree = None;
     let mut ui = None;
     let mut shown_roots = Vec::new();
@@ -524,6 +548,13 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
                 .parse()
                 .map(|given| max_output_tokens = Some(given))
                 .is_ok()
+        } else if flag == "--context-window" {
+            value
+                .parse()
+                .ok()
+                .filter(|tokens| *tokens > 0)
+                .map(|tokens| context_window = Some(tokens))
+                .is_some()
         } else if flag == "--worktree" {
             // Absolute, as the gym's is resolved before anything runs: a
             // relative one would be resolved again inside a sandbox.
@@ -536,20 +567,31 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             return None;
         }
     }
+    // Commands to run and no regimen to run them under: the built-in one,
+    // whose head is built in too. Any other start names its own head.
+    let built_in = regimen_file.is_none() && worktree.is_some();
+    if head.is_none() && !built_in {
+        return None;
+    }
     Some(ServeArgs {
         endpoint: endpoint?,
         model: model?,
-        head: head?,
+        head,
         key_file,
         auth_file,
         auth_stdin,
-        regimen_file,
+        regimen_file: if built_in {
+            Some(own_server::BUILT_IN.to_owned())
+        } else {
+            regimen_file
+        },
         log_file,
         record_file,
         listen,
         port,
         allowed_origins,
         max_output_tokens,
+        context_window,
         worktree,
         ui,
         shown_roots,
@@ -629,6 +671,7 @@ fn serve(args: &[String]) -> ExitCode {
         port,
         allowed_origins,
         max_output_tokens,
+        context_window,
         worktree,
         ui,
         shown_roots,
@@ -808,9 +851,12 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(endpoint) => (chat_endpoint(endpoint.clone()), endpoint),
         Err(why) => return fail(EXIT_INPUT, &format!("{endpoint} is not an endpoint: {why}")),
     };
-    let system = match std::fs::read_to_string(&head) {
-        Ok(system) => system,
-        Err(why) => return fail(EXIT_INPUT, &format!("{head} cannot be read: {why}")),
+    let system = match head.as_deref().map(|head| {
+        std::fs::read_to_string(head).map_err(|why| format!("{head} cannot be read: {why}"))
+    }) {
+        None => own_server::HEAD.to_owned(),
+        Some(Ok(system)) => system,
+        Some(Err(why)) => return fail(EXIT_INPUT, &why),
     };
     // A per-run nonce first in the head (#932), drawn from the run a
     // repeating runner names, else from this process and the clock, so no
@@ -818,7 +864,7 @@ fn serve(args: &[String]) -> ExitCode {
     let nonced = match regimen_file
         .as_deref()
         .map(|path| {
-            std::fs::read_to_string(path)
+            own_server::read_regimen(path)
                 .map_err(|why| format!("{path} cannot be read: {why}"))
                 .and_then(|text| {
                     diet::formats::regimen::parse(&text)
@@ -843,12 +889,13 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let (regime, mut read_at_start) = match regimen_file
         .as_deref()
-        .map(|path| registered_regime(path, max_output_tokens))
+        .map(|path| registered_regime(path, max_output_tokens, context_window))
         .transpose()
     {
         Ok(read) => read.unzip(),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
+    let regime = regime.map(|regime| own_server::naming(regime, registry(), &model));
     // The flag, else the regimen's, else the default (#569).
     let (max_output_tokens, _) = read_at_start.as_ref().map_or_else(
         || diet::drive::regimen::output_cap(max_output_tokens, None),
@@ -859,8 +906,15 @@ fn serve(args: &[String]) -> ExitCode {
     // pins are one value. Without a regimen, nothing is pinned, as before.
     // `pins = "none"` (#555) is a hosted API's word alone: a server we run
     // would sample at defaults nobody recorded.
+    // The operator's own server is one nobody records a setting of, which
+    // its start says.
+    let own_server = regime.as_ref().is_some_and(|regime| {
+        diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+            .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"))
+    });
     if let Some(regime) = regime.as_ref().filter(|regime| {
         diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
+            && !own_server
             && !diet::drive::registry::identity(registry(), &regime.substrates[0].id)
                 .is_ok_and(|identity| identity.server_kind.as_deref() == Some("api"))
     }) {
@@ -892,7 +946,7 @@ fn serve(args: &[String]) -> ExitCode {
     // commands run, since that is the worktree the model works in.
     let instructions = match (worktree.as_deref(), regimen_file.as_deref()) {
         (Some(tree), Some(path)) => {
-            let on = std::fs::read_to_string(path)
+            let on = own_server::read_regimen(path)
                 .ok()
                 .and_then(|text| regimen::parse(&text).ok())
                 .is_none_or(|read| diet::drive::instructions::enabled(&read));
@@ -909,7 +963,7 @@ fn serve(args: &[String]) -> ExitCode {
     // system prompt from the session's start and never changed after.
     let priming = regimen_file
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| own_server::read_regimen(path).ok())
         .and_then(|text| regimen::parse(&text).ok())
         .and_then(|read| session::priming(&read));
     let system = session::primed(&system, priming);
@@ -953,7 +1007,13 @@ fn serve(args: &[String]) -> ExitCode {
             &regime.substrates[0],
             identity.as_ref(),
         ) {
-            Ok(wire) => {
+            Ok(mut wire) => {
+                // "off" is the record's word for a thinking state that was
+                // not requested. The operator's own server is told nothing
+                // of it, so its own default applies.
+                if own_server && regime.substrates[0].reasoning == Reasoning::Off {
+                    wire.kwargs.remove("enable_thinking");
+                }
                 shape.template_kwargs = wire.kwargs;
                 unsent_budget = wire.unsent_budget;
                 effort_default = wire.reasoning_effort_default;
@@ -1065,10 +1125,14 @@ fn serve(args: &[String]) -> ExitCode {
         .and_then(|identity| identity.dialect.as_deref())
     {
         Some(dialect) => completed(written, Some(dialect)),
+        None if own_server => own_server::chat_endpoint(written),
         None => endpoint,
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
+    if own_server {
+        transport = transport.compatible();
+    }
     if let Some(key_file) = key_file.as_deref() {
         match key_file_in_declared_path(regimen_file.as_deref(), key_file)
             .map_or_else(|| bearer_from(key_file), Err)
@@ -1191,12 +1255,26 @@ fn serve(args: &[String]) -> ExitCode {
         .as_ref()
         .and_then(|read| read.context_window.as_ref());
     let (window, in_force_word) = diet::drive::served::in_force(
-        declared.map(|(tokens, _)| *tokens),
+        declared
+            .map(|(tokens, by, _)| (*tokens, *by))
+            .or_else(|| context_window.map(|tokens| (tokens, "flag"))),
         confirmed.as_ref().and_then(|confirmed| confirmed.window),
     );
+    // The operator's own server, silent on its window: one is assumed, and
+    // said to be, since the context is rebuilt before a window fills.
+    let (window, in_force_word) = match window {
+        None if own_server => (
+            Some((own_server::DEFAULT_CONTEXT_WINDOW, "assumed")),
+            Some(format!(
+                "none:in_force:{}:assumed;served:none",
+                own_server::DEFAULT_CONTEXT_WINDOW
+            )),
+        ),
+        window => (window, in_force_word),
+    };
     // The derived meditations read their window when the regimen was read;
     // a declared one is read again against the window in force.
-    if let (Some((_, text)), Some(interview)) = (declared, interview.as_mut()) {
+    if let (Some((_, _, text)), Some(interview)) = (declared, interview.as_mut()) {
         let read = regimen::parse(text).map_err(|why| format!("{why:?}"));
         match read.and_then(|read| {
             diet::meditation::policy::Served::from_regimen(&read, window.map(|(tokens, _)| tokens))
@@ -1360,7 +1438,7 @@ fn serve(args: &[String]) -> ExitCode {
                 .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
             log_path.as_deref().zip(running.log_held),
             record_file.as_deref().zip(running.record_held),
-            unsent_budget,
+            (unsent_budget, window.filter(|_| own_server)),
         )
     );
     ended(&watching, running)
@@ -1612,7 +1690,9 @@ fn served_session(
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
 /// registry declares `server_kind = "api"`, and refused for any other, or
 /// for none. A server we run is reached in the clear on a network we own;
-/// one we reach over TLS is one we do not, and its entry has to say so.
+/// one we reach over TLS is one we do not, and its entry has to say so. The
+/// operator's own server is reached either way, since its entry says that
+/// nothing about it is known.
 ///
 /// # Errors
 ///
@@ -1625,7 +1705,7 @@ fn tls_only_for_an_api(endpoint: &Endpoint, substrate: Option<&str>) -> Result<(
         .map(|id| {
             let identity = diet::drive::registry::identity(registry(), id)?;
             diet::drive::served::ServerKind::of(id, &identity)
-                .map(|kind| kind == diet::drive::served::ServerKind::Api)
+                .map(|kind| kind != diet::drive::served::ServerKind::Local)
         })
         .transpose()?;
     match (substrate, api) {
@@ -1656,7 +1736,8 @@ fn served_dialect(id: &str) -> Result<Dialect, String> {
         Some(name) => Dialect::named(name).ok_or_else(|| {
             format!(
                 "the registry names `{name}` as `{id}`'s dialect, which this client does not \
-                 speak: `llama.cpp`, `tabbyapi`, `vllm` or `anthropic-messages`"
+                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `openai-compatible` or \
+                 `anthropic-messages`"
             )
         }),
     }
@@ -1721,7 +1802,7 @@ fn serving_interview(
         return Ok(None);
     };
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let read = regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let rules = session::interview_warrant(&read).map_err(|why| format!("{path}: {why}"))?;
     // #784: the mechanical lane fills working memory too, forks or none.
@@ -1937,7 +2018,7 @@ fn serving_tools(
             (None, true) => Ok(None),
         };
     };
-    let text = std::fs::read_to_string(path)
+    let text = own_server::read_regimen(path)
         .map_err(|why| (EXIT_INPUT, format!("{path} cannot be read: {why}")))?;
     let read = regimen::parse(&text)
         .map_err(|why| (EXIT_INPUT, format!("{path} is not a regimen: {why:?}")))?;
@@ -2164,7 +2245,7 @@ fn attaching(
         });
     };
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let read = regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let mut policy = IsolationPolicy::from_regimen(&read)
         .map_err(|why| format!("{path}: its isolation policy: {why}"))?;
@@ -2354,10 +2435,10 @@ struct ReadAtStart {
     output_cap: (u32, &'static str),
     /// How long a streamed call may go silent (#569); `None` for unbounded.
     stream_idle: Option<std::time::Duration>,
-    /// The context window the regimen declares (#1008), and its text, from
-    /// which the derived meditations are read again against the window in
-    /// force.
-    context_window: Option<(u64, String)>,
+    /// The context window declared (#1008), whether by the `flag` or the
+    /// `regimen`, and the regimen's text, from which the derived meditations
+    /// are read again against the window in force.
+    context_window: Option<(u64, &'static str, String)>,
 }
 
 /// Project the ended session, check the record reads back, and write it and
@@ -2595,7 +2676,8 @@ enum Warmed {
     ByServe,
     /// The engine, as its entry declares (`served_warmup = "true"`).
     ByEngine,
-    /// Nothing: a canned server, or an API, which nothing warms.
+    /// Nothing: a canned server, or an API or the operator's own, which
+    /// nothing warms.
     NotApplicable,
 }
 
@@ -2650,9 +2732,21 @@ fn confirmations(
             window,
         });
     }
+    // The operator's own server is asked for its models, and nothing else:
+    // the list names the window, and a server that is not there refuses the
+    // start rather than the first ask.
+    let kind = ServerKind::of(id, &identity)?;
+    if kind == ServerKind::Own {
+        return Ok(Confirmed {
+            fields: Vec::new(),
+            warmed: Warmed::NotApplicable,
+            window: own_server::reported_window(transport, &shape.model)?
+                .map(|tokens| (tokens, "reported")),
+        });
+    }
     // The window each request's output cap is clamped to (#588).
     let serving_context = diet::drive::registry::serving_context(registry(), id);
-    if ServerKind::of(id, &identity)? == ServerKind::Api {
+    if kind == ServerKind::Api {
         let mut fields = served::corroborated(id, &identity, None)?;
         fields.extend(served::draft_corroborated(id, &identity, None)?);
         let window = served::window(&identity, None, serving_context);
@@ -2700,7 +2794,7 @@ fn announcement(
     engine: Option<(&diet::drive::engine::Passed, Warmed)>,
     log: Option<(&str, bool)>,
     record: Option<(&str, bool)>,
-    unsent_budget: Option<u64>,
+    (unsent_budget, assumed_of): (Option<u64>, Option<(u64, &'static str)>),
 ) -> String {
     let mut fields = BTreeMap::from([
         ("listening".to_owned(), Value::String(listening.to_owned())),
@@ -2740,6 +2834,25 @@ fn announcement(
         // Who warmed the server before this line (#509).
         fields.insert("warmed".to_owned(), Value::String(warmed.tag().to_owned()));
     }
+    // The operator's own server: that nothing about it is declared, and the
+    // window the session runs in, with who said so -- the operator (`flag` or
+    // `regimen`), the server (`reported`), or nobody (`assumed`).
+    if let Some((tokens, from)) = assumed_of {
+        fields.extend([
+            (
+                "server_facts".to_owned(),
+                Value::String("undeclared".to_owned()),
+            ),
+            (
+                "context_window".to_owned(),
+                Value::Integer(i64::try_from(tokens).unwrap_or(i64::MAX)),
+            ),
+            (
+                "context_window_from".to_owned(),
+                Value::String(from.to_owned()),
+            ),
+        ]);
+    }
     // A budget the regime declares and no request carries (R1): said, so
     // the operator knows the cap is not in force.
     if let Some(budget) = unsent_budget {
@@ -2768,21 +2881,27 @@ fn announcement(
 /// The regime the regimen at `path` declares, its substrate resolved from the
 /// registry this program was built with (#157 Q2), and what the record's
 /// `start` says of it: the sha256 of the bytes it was read from, the output
-/// cap (`flag`, `--max-output-tokens`, beating the regimen's), and the
-/// levers it sets.
+/// cap (`flag`, `--max-output-tokens`, beating the regimen's), the context
+/// window declared (`window`, `--context-window`, beating the regimen's),
+/// and the levers it sets.
 fn registered_regime(
     path: &str,
     flag: Option<u32>,
+    window: Option<u64>,
 ) -> Result<(diet::formats::record::Regime, ReadAtStart), String> {
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let regimen =
         regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let stream_idle = diet::drive::regimen::stream_idle(Some(&regimen))
         .map_err(|why| format!("{path}: {why}"))?;
     let context_window = diet::drive::served::declared_window(&regimen)
         .map_err(|why| format!("{path}: {why}"))?
-        .map(|tokens| (tokens, text.clone()));
+        .map(|tokens| (tokens, "regimen"));
+    let context_window = window
+        .map(|tokens| (tokens, "flag"))
+        .or(context_window)
+        .map(|(tokens, by)| (tokens, by, text.clone()));
     diet::drive::regimen::regime_registered(&regimen, registry())
         .map(|regime| {
             let output_cap = diet::drive::regimen::output_cap(flag, Some(&regimen));
@@ -2979,7 +3098,7 @@ fn scrubbed(args: &[String]) -> ExitCode {
 
 /// The isolation policy the regimen at `path` declares, if it reads as one.
 fn isolation_policy_of(path: &str) -> Option<IsolationPolicy> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = own_server::read_regimen(path).ok()?;
     IsolationPolicy::from_regimen(&regimen::parse(&text).ok()?).ok()
 }
 
@@ -2991,6 +3110,8 @@ fn usage() -> String {
     out.push_str("       (one interactive session over HTTP; `diet-drive serve --help`)\n");
     out.push_str("       diet-drive serve --profile NAME [--config FILE] [serve's flags]\n");
     out.push_str("       (a profile from the per-user config; `diet-drive serve --help`)\n");
+    out.push_str("       diet-drive serve --endpoint URL --model NAME --worktree DIR ...\n");
+    out.push_str("       (the same on any model server, with nothing else to write)\n");
     out.push_str("       diet-drive check --profile NAME [--config FILE]\n");
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
@@ -3523,9 +3644,15 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(lines) => lines,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let (regime, read) = match registered_regime(&regimen_path, None) {
+    let (regime, read) = match registered_regime(&regimen_path, None, None) {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    let regime = match lines.first().map(|line| &line.event) {
+        Some(diet::formats::log::Event::SessionStart { model, .. }) => {
+            own_server::naming(regime, registry(), model)
+        }
+        _ => regime,
     };
     let recording = recording.map_or_else(
         || {
@@ -4093,12 +4220,14 @@ fn check(args: &[String]) -> ExitCode {
         "engine",
         match regimen_file.as_deref() {
             None => Ok("skipped: no regimen names a substrate to check".to_owned()),
-            Some(path) => registered_regime(path, max_output_tokens).and_then(|(regime, _)| {
-                let id = regime.substrates[0].id.clone();
-                let transport = transport.as_ref().map_err(Clone::clone)?;
-                diet::drive::engine::check_served(transport, &id)
-                    .map(|passed| format!("`{id}`: {}", passed.identity.tag()))
-            }),
+            Some(path) => {
+                registered_regime(path, max_output_tokens, None).and_then(|(regime, _)| {
+                    let id = regime.substrates[0].id.clone();
+                    let transport = transport.as_ref().map_err(Clone::clone)?;
+                    diet::drive::engine::check_served(transport, &id)
+                        .map(|passed| format!("`{id}`: {}", passed.identity.tag()))
+                })
+            }
         },
     );
     said("sandbox", sandbox_available(regimen_file.as_deref()));

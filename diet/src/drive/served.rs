@@ -43,7 +43,9 @@
 //!
 //! **The server's kind** is explicit: `local`, a server we run, is the one
 //! built. An `api` -- a server we neither control nor see into -- is to
-//! come; under it every field stands declared and nothing is probed.
+//! come; under it every field stands declared and nothing is probed. `own`
+//! is the operator's own server, which no entry describes: nothing of it is
+//! declared, and [`super::own_server`] holds what a session on it does.
 
 use std::time::Instant;
 
@@ -95,6 +97,9 @@ pub enum ServerKind {
     /// One we neither control nor see into: every field declared, nothing
     /// probed. Not built beyond that.
     Api,
+    /// The operator's own, which the registry describes nothing of
+    /// ([`super::own_server`]).
+    Own,
 }
 
 impl ServerKind {
@@ -102,14 +107,15 @@ impl ServerKind {
     ///
     /// # Errors
     ///
-    /// A value other than `local` or `api`.
+    /// A value other than `local`, `api` or `own`.
     pub fn of(id: &str, identity: &Identity) -> Result<Self, String> {
         match identity.server_kind.as_deref() {
             None | Some("local") => Ok(Self::Local),
             Some("api") => Ok(Self::Api),
+            Some("own") => Ok(Self::Own),
             Some(other) => Err(format!(
-                "the registry's `server_kind` for `{id}` is \"{other}\"; it takes \"local\" or \
-                 \"api\": the entry is malformed"
+                "the registry's `server_kind` for `{id}` is \"{other}\"; it takes \"local\", \
+                 \"api\" or \"own\": the entry is malformed"
             )),
         }
     }
@@ -183,33 +189,32 @@ pub fn declared_window(regimen: &crate::formats::regimen::Regimen) -> Result<Opt
 }
 
 /// The window in force (#1008), and the start line's word for how: the
-/// smaller of the window the regimen declares and the one the server's
+/// smaller of the window declared -- by the regimen, or by serve's
+/// `--context-window`, `declared` saying which -- and the one the server's
 /// report or its registry entry gives (`served`, from [`window`]); a
 /// declared window above it is clamped to it, and the word says so. With no
 /// served window the declared one is in force, unclamped, and the word says
 /// it was declared. With nothing declared, `served` as it was, and no word.
 #[must_use]
 pub fn in_force(
-    declared: Option<u64>,
+    declared: Option<(u64, &'static str)>,
     served: Option<(u64, &'static str)>,
 ) -> (Option<(u64, &'static str)>, Option<String>) {
-    let Some(declared) = declared else {
+    let Some((declared, by)) = declared else {
         return (served, None);
     };
     // The registry's value is `declared` in `window`'s words; here it is
-    // the registry's, beside the regimen's own declaration.
+    // the registry's, beside the operator's own declaration.
     let named = |from: &'static str| if from == "declared" { "registry" } else { from };
     match served {
         None => (
-            Some((declared, "regimen")),
-            Some(format!(
-                "{declared}:in_force:{declared}:regimen;served:none"
-            )),
+            Some((declared, by)),
+            Some(format!("{declared}:in_force:{declared}:{by};served:none")),
         ),
         Some((tokens, from)) if declared <= tokens => (
-            Some((declared, "regimen")),
+            Some((declared, by)),
             Some(format!(
-                "{declared}:in_force:{declared}:regimen;{}:{tokens}",
+                "{declared}:in_force:{declared}:{by};{}:{tokens}",
                 named(from)
             )),
         ),
@@ -448,21 +453,21 @@ mod tests {
     fn the_window_in_force_is_the_smaller_and_says_where_it_came_from() {
         use super::in_force;
         assert_eq!(
-            in_force(Some(32_768), Some((163_840, "reported"))),
+            in_force(Some((32_768, "regimen")), Some((163_840, "reported"))),
             (
                 Some((32_768, "regimen")),
                 Some("32768:in_force:32768:regimen;reported:163840".to_owned())
             )
         );
         assert_eq!(
-            in_force(Some(200_000), Some((163_840, "reported"))),
+            in_force(Some((200_000, "regimen")), Some((163_840, "reported"))),
             (
                 Some((163_840, "reported")),
                 Some("200000:in_force:163840:reported;reported:163840:clamped".to_owned())
             )
         );
         assert_eq!(
-            in_force(Some(50_000), Some((37_615, "declared"))),
+            in_force(Some((50_000, "regimen")), Some((37_615, "declared"))),
             (
                 Some((37_615, "declared")),
                 Some("50000:in_force:37615:registry;registry:37615:clamped".to_owned())
@@ -470,7 +475,7 @@ mod tests {
             "the registry's window clamps as a report does, named as the registry's"
         );
         assert_eq!(
-            in_force(Some(131_072), None),
+            in_force(Some((131_072, "regimen")), None),
             (
                 Some((131_072, "regimen")),
                 Some("131072:in_force:131072:regimen;served:none".to_owned())
@@ -482,9 +487,17 @@ mod tests {
             (Some((163_840, "reported")), None)
         );
         assert_eq!(in_force(None, None), (None, None));
+        // `--context-window` is named as the flag it is.
+        assert_eq!(
+            in_force(Some((32_768, "flag")), Some((163_840, "reported"))),
+            (
+                Some((32_768, "flag")),
+                Some("32768:in_force:32768:flag;reported:163840".to_owned())
+            )
+        );
         // Equal: the regimen's, and nothing clamped.
         assert_eq!(
-            in_force(Some(4096), Some((4096, "reported"))).0,
+            in_force(Some((4096, "regimen")), Some((4096, "reported"))).0,
             Some((4096, "regimen"))
         );
     }

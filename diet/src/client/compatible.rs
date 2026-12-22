@@ -1,0 +1,627 @@
+//! A chat-completions server nobody registered: what its requests carry,
+//! learned from its own refusals, and those refusals as sentences.
+//!
+//! A registered substrate's entry says how its server is spoken to. The
+//! operator's own server has no such entry ([`crate::drive::own_server`]),
+//! and the servers that call themselves OpenAI-compatible differ in the
+//! optional fields they take. Each field this crate sends beyond the model,
+//! the messages and the tools, and what was found of it at its source:
+//!
+//! * **`return_progress`** is llama.cpp's own. vLLM ignores a field it does
+//!   not know (`vllm/entrypoints/openai/engine/protocol.py`,
+//!   `extra="allow"`); hosted APIs answer 400 or 422. It is never sent.
+//! * **`stream_options`** is how a server is asked for the token counts of a
+//!   streamed answer. Pi (`packages/ai/src/api/openai-completions.ts:834` at
+//!   `42a3497d`) and `OpenCode` 2 (`packages/llm/src/protocols/openai-chat.ts:360`
+//!   at `055d95bb`) both send it, and Pi has a switch for a provider that
+//!   refuses it. It is sent until this server refuses it.
+//! * **The output cap** is `max_tokens`, which "some OpenAI-compatible
+//!   providers only accept" (Pi, the same file, line 844). `OpenAI`'s own
+//!   newer models take only `max_completion_tokens`. The first is sent; a
+//!   server that refuses it is sent the second, and one that refuses both,
+//!   or the number, is sent none and caps the answer itself.
+//! * **Thinking sent back** goes in the field it came in, as Pi sends it
+//!   (line 1343): `reasoning_content` or `reasoning`. A server that refuses
+//!   it there is sent none.
+//! * **`chat_template_kwargs`** goes only when a regimen asks for it, and the
+//!   built-in one does not.
+//!
+//! A refusal is read for the name of a field that was sent, never for what
+//! it means: the server's own complaint, as [`super::Client`]'s retry reads
+//! it. What is learned holds for the session, the forks included.
+
+use std::sync::{Mutex, PoisonError};
+
+use serde_json::Value;
+
+use super::stream::{Ended, Rejection};
+
+/// The field a server that says neither yet is sent thinking back in.
+const REASONING_CONTENT: &str = "reasoning_content";
+
+/// Under which name the output cap goes, if any.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Cap {
+    #[default]
+    MaxTokens,
+    MaxCompletionTokens,
+    /// The server caps the answer itself.
+    Unsent,
+}
+
+/// What one server has been seen to take, as its requests are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Takes {
+    cap: Cap,
+    /// Whether it is asked for its token counts (`stream_options`).
+    pub usage: bool,
+    /// The field its thinking came in, once some has.
+    thinks_in: Option<&'static str>,
+    /// Whether thinking goes back at all.
+    thinking_back: bool,
+}
+
+impl Default for Takes {
+    fn default() -> Self {
+        Self {
+            cap: Cap::default(),
+            usage: true,
+            thinks_in: None,
+            thinking_back: true,
+        }
+    }
+}
+
+impl Takes {
+    /// The field the output cap goes in, or none.
+    #[must_use]
+    pub fn cap_field(&self) -> Option<&'static str> {
+        match self.cap {
+            Cap::MaxTokens => Some("max_tokens"),
+            Cap::MaxCompletionTokens => Some("max_completion_tokens"),
+            Cap::Unsent => None,
+        }
+    }
+
+    /// The field an earlier answer's thinking goes back in, or none.
+    #[must_use]
+    pub fn thinking_field(&self) -> Option<&'static str> {
+        self.thinking_back
+            .then(|| self.thinks_in.unwrap_or(REASONING_CONTENT))
+    }
+
+    /// These, with no output cap.
+    #[must_use]
+    pub fn uncapped(self) -> Self {
+        Self {
+            cap: Cap::Unsent,
+            ..self
+        }
+    }
+
+    /// These, less the one field that `complaint` names of those they send:
+    /// `None` when it names none, and the refusal is about something else.
+    fn less(self, complaint: &str) -> Option<Self> {
+        let names = |field: &str| complaint.contains(field);
+        if self.usage && names("stream_options") {
+            return Some(Self {
+                usage: false,
+                ..self
+            });
+        }
+        if self.cap_field().is_some_and(names) {
+            // A refusal of `max_tokens` that names the other is asking for
+            // it; anything else is about the number, or the cap itself.
+            let cap = match self.cap {
+                Cap::MaxTokens if names("max_completion_tokens") => Cap::MaxCompletionTokens,
+                _ => Cap::Unsent,
+            };
+            return Some(Self { cap, ..self });
+        }
+        if self.thinking_field().is_some_and(names) {
+            return Some(Self {
+                thinking_back: false,
+                ..self
+            });
+        }
+        None
+    }
+}
+
+/// One server, and what it has been seen to take: shared by every clone of
+/// the transport, so what the trunk learned no fork learns again.
+#[derive(Debug, Default)]
+pub struct Compatible {
+    takes: Mutex<Takes>,
+}
+
+impl Compatible {
+    /// What its requests carry now.
+    #[must_use]
+    pub fn takes(&self) -> Takes {
+        *self.takes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Its thinking came in `field`, where it goes back.
+    pub fn thinks_in(&self, field: &'static str) {
+        self.takes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .thinks_in = Some(field);
+    }
+
+    /// Whether the refusal `status`, `body` names an optional field `sent`
+    /// carried, which is then left out from here on: the same request, sent
+    /// again, is another request. `true` too when another lane's call
+    /// learned as much meanwhile.
+    pub fn learned(&self, status: u16, body: &str, sent: Takes) -> bool {
+        if !matches!(status, 400 | 422) || overflowed(status, body) {
+            return false;
+        }
+        let Some(less) = sent.less(&complaint(body)) else {
+            return false;
+        };
+        let mut takes = self.takes.lock().unwrap_or_else(PoisonError::into_inner);
+        if *takes == sent {
+            *takes = less;
+        }
+        true
+    }
+
+    /// `ended`, a refusal's body made the sentence the log and the surface
+    /// show, and its kind read where the server typed none. `retry_after` is
+    /// the wait it asked for, in seconds; `model` what it was asked for;
+    /// `keyed` whether it was sent a key.
+    #[must_use]
+    pub fn said(ended: Ended, retry_after: Option<u64>, model: &str, keyed: bool) -> Ended {
+        match ended {
+            Ended::Rejected {
+                status,
+                body,
+                class,
+            } if status != 0 => Ended::Rejected {
+                class: class
+                    .or_else(|| overflowed(status, &body).then_some(Rejection::ContextOverflow)),
+                body: refusal((status, &body), retry_after, model, keyed),
+                status,
+            },
+            ended => ended,
+        }
+    }
+}
+
+/// Whether `ended` is a refusal of a prompt, or of a prompt and its output
+/// cap, as longer than the server's context.
+#[must_use]
+pub fn overflows(ended: &Ended) -> bool {
+    match ended {
+        Ended::Rejected {
+            status,
+            body,
+            class,
+        } => *class == Some(Rejection::ContextOverflow) || overflowed(*status, body),
+        _ => false,
+    }
+}
+
+/// How a server says that the prompt is longer than it takes, where it types
+/// no kind this client names: each phrase a server's own, as Pi lists them
+/// (`packages/ai/src/utils/overflow.ts` at `42a3497d`), lower case.
+const OVERFLOWS: &[&str] = &[
+    // OpenAI's code, and what gateways repeat of it.
+    "context_length_exceeded",
+    // vLLM, OpenRouter, DeepSeek; a litellm gateway.
+    "maximum context length",
+    // OpenAI.
+    "exceeds the context window",
+    // Z.ai, in its two spellings.
+    "prompt exceeds max length",
+    "prompt too long",
+    "prompt is too long",
+    // llama.cpp, LM Studio.
+    "exceeds the available context size",
+    "greater than the context length",
+    // Together, Groq, xAI, Google, Kimi.
+    "longer than the model's context length",
+    "reduce the length of the messages",
+    "maximum prompt length is",
+    "exceeds the maximum number of tokens",
+    "exceeded model token limit",
+];
+
+/// Whether a refusal says that the prompt overflowed the server's context.
+/// A cost of reading words: one that quotes such a phrase about something
+/// else costs the session one rebuild of its context.
+fn overflowed(status: u16, body: &str) -> bool {
+    let body = body.to_lowercase();
+    matches!(status, 200 | 400 | 413 | 422) && OVERFLOWS.iter().any(|said| body.contains(said))
+        // vLLM says the same words of an output cap that does not fit beside
+        // a prompt that does: `max_tokens` is what it objects to.
+        && !body.contains("is too large")
+}
+
+/// What the server said was wrong: its complaint, wherever this surface's
+/// servers put one, else the body as it came.
+fn complaint(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    // A gateway's own complaint is that a server behind it had one
+    // (OpenRouter's `metadata.raw`).
+    if let Some(raw) = value.pointer("/error/metadata/raw").and_then(Value::as_str)
+        && raw != body
+    {
+        return complaint(raw);
+    }
+    let said = [
+        "/error/message",
+        "/error",
+        "/message",
+        "/detail",
+        "/errors/0/message",
+    ]
+    .iter()
+    .find_map(|at| value.pointer(at).and_then(Value::as_str))
+    .map(str::to_owned);
+    // FastAPI's own refusal: a list, each with where and why.
+    let listed = || {
+        let each: Vec<String> = value
+            .get("detail")?
+            .as_array()?
+            .iter()
+            .filter_map(|one| {
+                let why = one.get("msg")?.as_str()?;
+                let at = one
+                    .get("loc")
+                    .and_then(Value::as_array)
+                    .and_then(|loc| loc.last())
+                    .and_then(Value::as_str);
+                Some(at.map_or_else(|| why.to_owned(), |at| format!("{at}: {why}")))
+            })
+            .collect();
+        (!each.is_empty()).then(|| each.join("; "))
+    };
+    said.or_else(listed).unwrap_or_else(|| body.to_owned())
+}
+
+/// How much of a server's own words a sentence repeats.
+const REPEATED_CHARS: usize = 300;
+
+/// The server's own words, ready to follow a sentence: one line of them, cut
+/// at [`REPEATED_CHARS`]. Nothing for a web page, which a proxy sent.
+fn repeated(body: &str) -> String {
+    let said = complaint(body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if said.is_empty() || said.starts_with('<') {
+        return String::new();
+    }
+    let cut = match said.char_indices().nth(REPEATED_CHARS) {
+        Some((at, _)) => format!("{}…", &said[..at]),
+        None => said,
+    };
+    format!(" The server said: {cut}")
+}
+
+/// A refused chat request as a person reads it: what happened, the next
+/// step, then the server's own words.
+#[must_use]
+pub fn refusal(
+    (status, body): (u16, &str),
+    retry_after: Option<u64>,
+    model: &str,
+    keyed: bool,
+) -> String {
+    let words = complaint(body).to_lowercase();
+    let sentence = if overflowed(status, body) {
+        "The conversation is longer than the model server accepts. If this comes back, start \
+         again with --context-window and the number of tokens that the server takes."
+            .to_owned()
+    } else {
+        match status {
+            401 => refused_key(status, keyed),
+            // An unknown model, by the names servers type it, or a path
+            // that is no chat endpoint.
+            404 | 400 if words.contains("model") && names_no_model(&words) => format!(
+                "The model server does not serve `{model}`. Check the name against the \
+                 models that it lists."
+            ),
+            403 => "The model server does not allow this request (HTTP 403). The key may not be \
+                    allowed to use this model."
+                .to_owned(),
+            404 => "The model server has nothing at this address (HTTP 404). Check the address \
+                    that --endpoint gives."
+                .to_owned(),
+            402 => "The model server asks for payment (HTTP 402). Check the account that the key \
+                    belongs to."
+                .to_owned(),
+            429 => match retry_after {
+                Some(seconds) => format!(
+                    "The model server is limiting how fast it is asked (HTTP 429). Wait \
+                     {seconds} seconds, then send the message again."
+                ),
+                None => "The model server is limiting how fast it is asked (HTTP 429). Wait a \
+                         little, then send the message again."
+                    .to_owned(),
+            },
+            200 => "The model server stopped in the middle of its answer with an error.".to_owned(),
+            500.. => format!(
+                "The model server failed (HTTP {status}). Send the message again, and look at \
+                 the server's own log if it fails again."
+            ),
+            _ => format!("The model server refused the request (HTTP {status})."),
+        }
+    };
+    format!("{sentence}{}", repeated(body))
+}
+
+/// A refused key, or none given (`keyed`), as every route of the server
+/// answers it.
+#[must_use]
+pub fn refused_key(status: u16, keyed: bool) -> String {
+    if keyed {
+        format!(
+            "The model server refused the key (HTTP {status}), so check the key that you gave \
+             (--key-file) and start again."
+        )
+    } else {
+        format!(
+            "The model server asks for a key (HTTP {status}), so give one (--key-file) and \
+             start again."
+        )
+    }
+}
+
+/// Whether a complaint about a model says that there is none by that name:
+/// vLLM's and `OpenAI`'s "does not exist", OpenRouter's "is not a valid model
+/// ID", Ollama's "not found", and `OpenAI`'s `model_not_found`.
+fn names_no_model(words: &str) -> bool {
+    [
+        "does not exist",
+        "not a valid model",
+        "not found",
+        "model_not_found",
+        "unknown model",
+        "no such model",
+    ]
+    .iter()
+    .any(|said| words.contains(said))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One server, sent what it `takes`, refusing with `body`.
+    fn after(server: &Compatible, status: u16, body: &str) -> Option<Takes> {
+        server
+            .learned(status, body, server.takes())
+            .then(|| server.takes())
+    }
+
+    /// `OpenAI`'s refusal of `max_tokens`, as its newer models send it.
+    const WANTS_THE_OTHER_CAP: &str = "{\"error\":{\"message\":\"Unsupported parameter: \
+        'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\",\
+        \"type\":\"invalid_request_error\",\"param\":\"max_tokens\",\
+        \"code\":\"unsupported_parameter\"}}";
+
+    #[test]
+    fn a_refused_cap_goes_under_its_other_name_then_not_at_all() {
+        let server = Compatible::default();
+        assert_eq!(server.takes().cap_field(), Some("max_tokens"));
+        let takes = after(&server, 400, WANTS_THE_OTHER_CAP).expect("it names the cap");
+        assert_eq!(takes.cap_field(), Some("max_completion_tokens"));
+        let takes = after(
+            &server,
+            400,
+            "{\"error\":{\"message\":\"max_completion_tokens is too large: 64000. This model \
+             supports at most 16384 completion tokens\"}}",
+        )
+        .expect("it names the cap again");
+        assert_eq!(takes.cap_field(), None);
+        assert_eq!(
+            after(&server, 400, WANTS_THE_OTHER_CAP),
+            None,
+            "nothing is left to leave out"
+        );
+    }
+
+    #[test]
+    fn a_number_past_the_servers_own_cap_is_not_sent_again() {
+        let server = Compatible::default();
+        let takes = after(
+            &server,
+            400,
+            "{\"error\":{\"message\":\"max_tokens is too large: 64000. This model supports at \
+             most 16384 completion tokens\"}}",
+        )
+        .expect("it names the cap");
+        assert_eq!(takes.cap_field(), None);
+        assert!(takes.usage, "only the field it named is left out");
+    }
+
+    #[test]
+    fn a_refused_stream_options_and_thinking_are_left_out_one_at_a_time() {
+        let server = Compatible::default();
+        // FastAPI's own shape, as a server that forbids extra fields answers.
+        let takes = after(
+            &server,
+            422,
+            "{\"detail\":[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"stream_options\"],\
+             \"msg\":\"Extra inputs are not permitted\"}]}",
+        )
+        .expect("it names the field");
+        assert!(!takes.usage);
+        server.thinks_in("reasoning");
+        assert_eq!(server.takes().thinking_field(), Some("reasoning"));
+        let takes = after(
+            &server,
+            400,
+            "{\"error\":{\"message\":\"property 'messages.1.reasoning' is unsupported\"}}",
+        )
+        .expect("it names the field");
+        assert_eq!(takes.thinking_field(), None);
+        assert_eq!(takes.cap_field(), Some("max_tokens"));
+    }
+
+    #[test]
+    fn a_refusal_about_anything_else_is_not_sent_again() {
+        let server = Compatible::default();
+        for (status, body) in [
+            (401, "{\"error\":\"Unauthorized\"}"),
+            (400, "{\"error\":{\"message\":\"tools are not supported\"}}"),
+            // A rate limit that names a field is still a rate limit.
+            (429, WANTS_THE_OTHER_CAP),
+            // The prompt is what does not fit, whatever else it names.
+            (
+                400,
+                "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens. \
+                 However, your request has 9000 input tokens. Please reduce max_tokens.\"}}",
+            ),
+        ] {
+            assert_eq!(after(&server, status, body), None, "{body}");
+        }
+        assert_eq!(server.takes(), Takes::default());
+    }
+
+    #[test]
+    fn a_call_refused_after_another_learned_is_sent_again_and_learns_nothing_twice() {
+        let server = Compatible::default();
+        let sent = server.takes();
+        assert!(server.learned(400, WANTS_THE_OTHER_CAP, sent));
+        assert!(server.learned(400, WANTS_THE_OTHER_CAP, sent));
+        assert_eq!(
+            server.takes().cap_field(),
+            Some("max_completion_tokens"),
+            "the second refusal is of the first body, not of what is sent now"
+        );
+    }
+
+    /// What `said` makes of a refusal: its sentence, and its kind.
+    fn read(status: u16, body: &str) -> (String, Option<Rejection>) {
+        let ended = Ended::Rejected {
+            status,
+            body: body.to_owned(),
+            class: Rejection::of(body),
+        };
+        match Compatible::said(ended, None, "my-model", true) {
+            Ended::Rejected { body, class, .. } => (body, class),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_refusal_a_person_meets_is_a_sentence_with_the_next_step() {
+        for (status, body, says, repeats) in [
+            // vLLM's, `OpenAI`'s, and a proxy's page.
+            (
+                401,
+                "{\"error\":\"Unauthorized\"}",
+                "refused the key (HTTP 401)",
+                "Unauthorized",
+            ),
+            (
+                401,
+                "{\"error\":{\"message\":\"Incorrect API key provided\",\"code\":\
+                 \"invalid_api_key\"}}",
+                "--key-file",
+                "Incorrect API key provided",
+            ),
+            (
+                404,
+                "{\"error\":{\"message\":\"The model `my-model` does not exist.\",\"type\":\
+                 \"NotFoundError\",\"param\":\"model\",\"code\":404}}",
+                "does not serve `my-model`",
+                "does not exist",
+            ),
+            (
+                400,
+                "{\"error\":{\"message\":\"my-model is not a valid model ID\",\"code\":400}}",
+                "the models that it lists",
+                "not a valid model ID",
+            ),
+            (
+                404,
+                "{\"detail\":\"Not Found\"}",
+                "Check the address",
+                "Not Found",
+            ),
+            (
+                429,
+                "{\"error\":{\"message\":\"Rate limit reached\"}}",
+                "Wait a little",
+                "Rate limit reached",
+            ),
+            (
+                500,
+                "{\"message\":\"CUDA out of memory\"}",
+                "failed (HTTP 500)",
+                "CUDA out of memory",
+            ),
+            // A gateway's complaint is the one it was given.
+            (
+                400,
+                "{\"error\":{\"message\":\"Provider returned error\",\"metadata\":{\"raw\":\
+                 \"{\\\"error\\\":{\\\"message\\\":\\\"tools are not supported\\\"}}\"}}}",
+                "refused the request (HTTP 400)",
+                "tools are not supported",
+            ),
+        ] {
+            let (sentence, _) = read(status, body);
+            assert!(
+                sentence.starts_with("The model server") && sentence.contains(says),
+                "{sentence}"
+            );
+            assert!(
+                sentence.contains(&format!("The server said: {repeats}"))
+                    || sentence.contains(repeats),
+                "{sentence}"
+            );
+            assert!(!sentence.contains('{'), "a raw body: {sentence}");
+        }
+        let (page, _) = read(502, "<html><body>Bad Gateway</body></html>");
+        assert!(!page.contains('<'), "{page}");
+    }
+
+    #[test]
+    fn a_wait_the_server_asks_for_is_named() {
+        let ended = Ended::Rejected {
+            status: 429,
+            body: "{\"error\":{\"message\":\"slow down\"}}".to_owned(),
+            class: None,
+        };
+        let Ended::Rejected { body, .. } = Compatible::said(ended, Some(20), "m", true) else {
+            panic!("a refusal stays one");
+        };
+        assert!(body.contains("Wait 20 seconds"), "{body}");
+    }
+
+    #[test]
+    fn an_overflow_is_read_by_kind_from_each_servers_words() {
+        for body in [
+            // vLLM's (`vllm/renderers/params.py`), `OpenAI`'s, Z.ai's.
+            "{\"error\":{\"message\":\"This model's maximum context length is 32768 tokens. \
+             However, you requested 0 output tokens and your prompt contains 40000 input tokens, \
+             for a total of 40000 tokens. Please reduce the length of the input prompt\",\
+             \"type\":\"BadRequestError\",\"param\":\"input_tokens\",\"code\":400}}",
+            "{\"error\":{\"message\":\"Your input exceeds the context window of this model.\",\
+             \"code\":\"context_length_exceeded\"}}",
+            "{\"error\":{\"code\":\"1261\",\"message\":\"Prompt exceeds max length\"}}",
+        ] {
+            let (sentence, class) = read(400, body);
+            assert_eq!(class, Some(Rejection::ContextOverflow), "{body}");
+            assert!(sentence.contains("--context-window"), "{sentence}");
+        }
+        assert_eq!(
+            read(429, "{\"error\":{\"message\":\"prompt too long\"}}").1,
+            None
+        );
+        // vLLM of an output cap that does not fit beside a prompt that does.
+        let too_large = "{\"error\":{\"message\":\"'max_tokens' or 'max_completion_tokens' is \
+            too large: 64000. This model's maximum context length is 32768 tokens and your \
+            request has 100 input tokens\"}}";
+        assert_eq!(read(400, too_large).1, None);
+        assert!(Compatible::default().learned(400, too_large, Takes::default()));
+    }
+}

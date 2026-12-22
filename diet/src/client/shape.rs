@@ -687,13 +687,15 @@ impl Dialect {
     }
 
     /// The dialect a registry entry names by `dialect`: `llama.cpp`,
-    /// `tabbyapi`, `vllm` or `anthropic-messages`. `None` for any other name.
+    /// `tabbyapi`, `vllm`, `openai-compatible` or `anthropic-messages`.
+    /// `None` for any other name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::llama_cpp(),
             Self::tabbyapi(),
             Self::vllm(),
+            Self::openai_compatible(),
             Self::anthropic_messages(),
         ]
         .into_iter()

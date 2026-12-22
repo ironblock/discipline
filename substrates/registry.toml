@@ -327,6 +327,16 @@ measured_by = "computed as check-fingerprints.py's digest_of over the hosted-api
 provider = "Anthropic"
 api_host = "api.anthropic.com"
 
+[equipment.own-server]
+display_name = "the operator's own server"
+entry_type = "hosted-api"
+hardware_fingerprint = "3242207fe94660bd766b6a717aee187dcd3ad3b041c258fe9519ab176b50cda3"
+role = "a server that whoever runs a session names at start (`serve --endpoint`) and that nobody registered. This registry has seen nothing of it, so the entry says who names it and that its address is not kept. The fingerprint identifies no machine: it is the same for every server driven this way"
+measured = "2026-12-21"
+measured_by = "computed as check-fingerprints.py's digest_of over the hosted-api type's fields; nothing of a server was measured"
+provider = "the operator"
+api_host = "named at start, never recorded"
+
 [equipment.canned-loopback]
 display_name = "the canned loopback server"
 entry_type = "canned-server"
@@ -1527,6 +1537,23 @@ api_sampler_is = "Claude Sonnet 5.5's sampler: \"On Claude Sonnet 5.5, a non-def
 served_vision = "true"
 served_vision_is = "declared from the provider's docs, not a server's: \"All current models support text and image input, text output, multilingual capabilities, vision, and tool use\" (https://platform.claude.com/docs/en/models/overview, the Compare models section, read 2026-10-21), Claude Sonnet 5.5 among them; so an ask's image goes (#815), and a rehearsal for this rung takes one (#926)"
 recommended_absent = "the provider publishes no recommended sampling for Claude Sonnet 5.5, and its API fixes the sampler: \"On Claude Sonnet 5.5, a non-default value returns a 400 error\" for temperature, top_p and top_k (https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide, read 2026-10-14). A run on it samples at the provider's defaults whatever a regimen intends, so a sampler range cannot be read against a card; a regimen that sets a non-default value is refused by the API (HTTP 400) rather than run. Read a result on it as sampled at the provider's fixed defaults, never as a characterisation; whether this key, written for substrates that sample nothing, is the right home for a provider-fixed sampler is flagged to Dispatch for a ruling"
+
+[substrate.own-server]
+equipment = "own-server"
+description = "the operator's own server, nothing measured: what a session names when it drives any OpenAI-compatible endpoint under the regimen built into `diet-drive` (diet/drive/own-server.toml). Every fact about the server is whatever the operator's server does; this entry declares none of them. Never a claim substrate: its weights are of the `hosted` kind, which can be observed and never re-fired, and two sessions that name this entry may have run on different models"
+server_kind = "own"
+server_kind_is = "a server this registry describes nothing of. serve reaches it over http or https, asks it for nothing but its model list, sends it no warm-up, no sampler setting the regimen does not pin and no optional request field it refuses, and says on its first line that the server's facts are undeclared"
+dialect = "openai-compatible"
+dialect_is = "the published chat-completions surface: thinking under `reasoning_content` or `reasoning`, token counts under `usage`, no `timings`"
+engine_name = "undeclared"
+engine_identity = "undeclared"
+engine_identity_is = "a statement, not a digest: nobody said which engine answers, and serve does not ask"
+weights_kind = "hosted"
+weights_provider = "the operator"
+weights_model_id = "undeclared"
+weights_model_id_is = "a session's record names the model its requests asked for (`serve --model`) in place of this word"
+weights_version_or_date_observed = "undeclared"
+recommended_absent = "the model is whatever the operator's server serves, so there is no card to read a recommendation from; the built-in regimen pins no sampler setting and the server's own defaults apply"
 
 # The drive endpoint's engine commit and weights on this host's CPU, served for #29's I0
 # captures (a streamed tool call and its turn 2); not a claim substrate.

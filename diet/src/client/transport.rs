@@ -100,6 +100,19 @@ impl Endpoint {
         })
     }
 
+    /// Its host and port as a URL and a `Host` header write them: the port
+    /// left out where it is the scheme's own, as every client leaves it. A
+    /// gateway that routes by the `Host` it was configured with matches
+    /// `HOST`, and need not match `HOST:443`.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        if self.port == if self.tls { 443 } else { 80 } {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
     /// Its scheme: `https` over TLS, `http` otherwise.
     #[must_use]
     pub fn scheme(&self) -> &'static str {
@@ -257,11 +270,10 @@ pub(super) fn is_timeout(error: &io::Error) -> bool {
 impl Transport for Http {
     fn send(&self, body: &str, deadline: Instant) -> Result<HttpReply, TransportFailure> {
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
              Accept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             self.endpoint.path,
-            self.endpoint.host,
-            self.endpoint.port,
+            self.endpoint.authority(),
             body.len(),
             body
         );

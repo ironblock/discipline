@@ -66,6 +66,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("port", Shape::Count),
     ("allow_origin", Shape::List),
     ("max_output_tokens", Shape::Count),
+    ("context_window", Shape::Count),
     ("worktree", Shape::Path),
     ("ui", Shape::Path),
 ];
@@ -254,7 +255,13 @@ mod tests {
         [profiles.direct]\n\
         endpoint = \"http://127.0.0.1:7901\"\n\
         model = \"m\"\n\
-        head = \"/h.txt\"\n";
+        head = \"/h.txt\"\n\
+        \n\
+        [profiles.own]\n\
+        endpoint = \"http://127.0.0.1:8000/v1\"\n\
+        model = \"m\"\n\
+        worktree = \"~/projects/my-app\"\n\
+        context_window = 32768\n";
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -291,6 +298,20 @@ mod tests {
                 "m",
                 "--head",
                 "/h.txt"
+            ])
+        );
+        // A server of the operator's own: no regimen, no head.
+        assert_eq!(
+            flags(CONFIG, "own", Some(home)).expect("flags"),
+            strings(&[
+                "--endpoint",
+                "http://127.0.0.1:8000/v1",
+                "--model",
+                "m",
+                "--context-window",
+                "32768",
+                "--worktree",
+                "/the-home/projects/my-app",
             ])
         );
     }
