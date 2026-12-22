@@ -17,7 +17,7 @@ export interface OldSession {
  */
 export function oldSession(log: ArrayBuffer): OldSession {
   const lines = new TextDecoder().decode(log).split('\n').flatMap(lineOf);
-  const session = fold(lines);
+  const session = fold(lines, { over: true });
   if (session.eras.length === 0) throw new Error('The log of this session does not begin as a log does, so it cannot be shown.');
   return { session: { ...session, state: 'ended' }, cut: session.state !== 'ended' && session.state !== 'awaiting' };
 }

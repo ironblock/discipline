@@ -18,6 +18,7 @@ const SESSION: KeptSession = {
   from: null,
   whyNot: null,
   running: false,
+  waits: false,
 };
 const NOW = at(2026, 1, 31);
 

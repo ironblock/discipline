@@ -683,6 +683,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                             <WaitingMessage
                               node={said}
                               inTurn={session.state === 'turn'}
+                              over={session.state === 'ended'}
                               {...(composer?.tangents && composer.dispatch
                                 ? {
                                     onTakeBack: () => {

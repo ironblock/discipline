@@ -101,8 +101,11 @@ export type Progress = 'prefill' | 'streaming' | 'done' | 'cancelled' | 'failed'
 /** The settle words that leave a turn off the trunk. */
 export type OffTrunk = 'cancelled' | 'failed' | 'timeout' | 'rolled-back';
 
-/** Why a generation stopped: the response's `finish_reason` as llama.cpp spells it, or `cancelled` for a stopped call. */
-export type Stop = Open<'stop' | 'tool_calls' | 'length' | 'cancelled'>;
+/**
+ * Why a generation stopped: the response's `finish_reason` as llama.cpp spells it, `cancelled` for a stopped call, or
+ * `cut` for one that a log which is over leaves without an end.
+ */
+export type Stop = Open<'stop' | 'tool_calls' | 'length' | 'cancelled' | 'cut'>;
 
 export interface Generation {
   readonly progress: Progress;
@@ -648,14 +651,18 @@ interface GenerationBuilder {
   failed?: LineOf<'request.failed'>;
 }
 
-/** G, drawn; a request that names no slot (v0's never do) is on UNNAMED: the trunk's, or its fork's side slot. */
-function generation(g: GenerationBuilder, unnamed: number): Generation {
+/**
+ * G, drawn; a request that names no slot (v0's never do) is on UNNAMED: the trunk's, or its fork's side slot. In a log
+ * that is over at OVER_AT, one without an end went as far as that.
+ */
+function generation(g: GenerationBuilder, unnamed: number, overAt: number | undefined): Generation {
   const { request, response, cancelled, failed } = g;
   const streamed = (piece: 'text' | 'reasoning') => g.deltas.map((d) => d[piece] ?? '').join('');
   const reasoning = response?.reasoning ?? streamed('reasoning');
   const text = response ? response.text : cancelled ? cancelled.partial : streamed('text');
   const ended = response ?? cancelled ?? failed;
-  const progress: Progress = response ? 'done' : cancelled ? 'cancelled' : failed ? 'failed' : g.deltas.length > 0 ? 'streaming' : 'prefill';
+  const cutAt = ended ? undefined : overAt;
+  const progress: Progress = response ? 'done' : cancelled || cutAt !== undefined ? 'cancelled' : failed ? 'failed' : g.deltas.length > 0 ? 'streaming' : 'prefill';
   return {
     progress,
     reasoning,
@@ -664,8 +671,8 @@ function generation(g: GenerationBuilder, unnamed: number): Generation {
     startedAt: request.t,
     ...(g.deltas[0] ? { writingSince: g.deltas[0].t } : {}),
     lastActivityAt: ended?.t ?? g.deltas.at(-1)?.t ?? request.t,
-    ...(ended ? { endedAt: ended.t, wallMs: ended.t - request.t } : {}),
-    ...(response?.finish_reason !== undefined ? { stop: response.finish_reason } : cancelled ? { stop: 'cancelled' } : {}),
+    ...(ended ? { endedAt: ended.t, wallMs: ended.t - request.t } : cutAt !== undefined ? { endedAt: cutAt } : {}),
+    ...(response?.finish_reason !== undefined ? { stop: response.finish_reason } : cancelled ? { stop: 'cancelled' } : cutAt !== undefined ? { stop: 'cut' } : {}),
     ...(response?.capped ? { capped: true as const } : {}),
     // A stopped call's timings are not a measurement, and v0 gives it none: what the frames said stands.
     ...(response?.timings ? { timings: response.timings } : {}),
@@ -739,10 +746,14 @@ function unended(g: Generation): Omit<Generation, 'endedAt'> {
   return rest;
 }
 
-/** Fold a session's log. Pure; the same log always folds the same. */
-export function fold(written: readonly LogLine[]): Session {
+/**
+ * Fold a session's log. Pure; the same log always folds the same. A log that is OVER gets no more lines: what it leaves
+ * without an end was cut off when its program stopped, and it is drawn so, not as if it still ran.
+ */
+export function fold(written: readonly LogLine[], { over = false }: { readonly over?: boolean } = {}): Session {
   // A v7 log, or a recording, says `seam` where this vocabulary says `meditation` (#583).
   const lines = written.map(respelled);
+  const overAt = over ? (lines.at(-1)?.t ?? 0) : undefined;
   const start = lines.find((e): e is LineOf<'session.start'> => e.kind === 'session.start');
   if (!start) {
     return {
@@ -1419,7 +1430,7 @@ export function fold(written: readonly LogLine[]): Session {
             kind: 'assistant',
             id: id(g.request.seq),
             turn: g.request.turn,
-            ...generation(g, trunkSlot),
+            ...generation(g, trunkSlot, overAt),
             ...(outOf(g.request.turn, g.request.seq) ? { outOfContext: outOf(g.request.turn, g.request.seq)! } : {}),
             ...(g.response ? { logged: loggedOf(g.response) } : {}),
             ...(shadows.has(g.request.seq) ? { shadowed: shadows.get(g.request.seq)! } : {}),
@@ -1444,11 +1455,11 @@ export function fold(written: readonly LogLine[]): Session {
             after: id(c.request),
             call: c.id !== undefined ? { request: c.request, id: c.id } : undefined,
             startedAt,
-            running: line === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
+            running: line === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
             ...(line === undefined && c.id !== undefined && nearTimeouts.has(`${c.request}/${c.id}`)
               ? { nearTimeout: { timeoutMs: nearTimeouts.get(`${c.request}/${c.id}`)!.timeout_ms, at: nearTimeouts.get(`${c.request}/${c.id}`)!.t } }
               : {}),
-            ...(line === undefined && unanswered.has(slot.call) ? { writing: true as const } : line === undefined && notBegun.has(slot.call) ? { waiting: true as const } : {}),
+            ...(line !== undefined ? {} : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : unanswered.has(slot.call) ? { writing: true as const } : notBegun.has(slot.call) ? { waiting: true as const } : {}),
             ...(line
               ? {
                   outcome: line.outcome,
@@ -1578,8 +1589,8 @@ export function fold(written: readonly LogLine[]): Session {
       ...(fork.prefix_tokens !== undefined ? { prefixTokens: fork.prefix_tokens } : {}),
       ...(fork.trigger !== undefined ? { trigger: fork.trigger } : {}),
       // A side call has finished when it settles, after its patches -- not at its response.
-      ...(g ? unended(generation(g, slot)) : {}),
-      ...(settled ? { outcome: settled.outcome, endedAt: settled.t } : {}),
+      ...(g ? unended(generation(g, slot, overAt)) : {}),
+      ...(settled ? { outcome: settled.outcome, endedAt: settled.t } : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : {}),
       ...(settled?.refused !== undefined ? { refused: settled.refused } : {}),
       ...(fork.hazard !== undefined ? { hazard: fork.hazard } : {}),
       ...(fork.chunk !== undefined ? { chunk: chunkOf(fork, g?.request.t, settled?.t) } : {}),
@@ -1616,7 +1627,7 @@ export function fold(written: readonly LogLine[]): Session {
   const forkSlot = new Map([...branches.values()].flat().map((b) => [Number(b.id), b.slot]));
   for (const g of generations.values()) {
     const unnamed = g.request.fork !== undefined ? (forkSlot.get(g.request.fork) ?? sideSlot) : trunkSlot;
-    if (!g.response && !g.cancelled && !g.failed) occupancy[g.request.slot ?? unnamed] = { id: id(g.request.fork ?? g.request.seq), lane: g.request.lane };
+    if (!over && !g.response && !g.cancelled && !g.failed) occupancy[g.request.slot ?? unnamed] = { id: id(g.request.fork ?? g.request.seq), lane: g.request.lane };
   }
 
   const ratifying = openForks.some((f) => f.lane === 'ratify');

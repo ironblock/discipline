@@ -74,6 +74,10 @@
   color: var(--ink-user);
 }
 
+.ex-sessions__facts .ex-sessions__waits {
+  color: var(--warn);
+}
+
 /* The bar over an old session. It is the window's top edge, so it starts past the traffic lights. */
 .ex-old__bar {
   position: sticky;

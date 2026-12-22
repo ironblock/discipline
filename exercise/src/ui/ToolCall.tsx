@@ -173,7 +173,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           'waiting for the call before it'
         ) : refused ? (
           'did not run'
-        ) : node.outcome === 'cancelled' ? (
+        ) : node.outcome === 'cancelled' || node.outcome === 'cut' ? (
           'cut off before it finished'
         ) : landed === 'failed' ? (
           `no change made in ${took(node.ms ?? 0)}`

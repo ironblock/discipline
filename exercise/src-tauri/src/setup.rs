@@ -253,13 +253,17 @@ pub fn server(endpoint: &str) -> Option<String> {
     url.has_host().then(|| url.origin().ascii_serialization())
 }
 
-/// A credential for one start of `serve`, `user:password`: 32 random bytes, so
-/// that nothing but this app's own window can drive the session.
+/// A credential for one start of `serve`, `user:password`, so that nothing but
+/// this app's own window can drive the session.
 pub fn credential() -> Result<String, String> {
+    Ok(format!("exercise:{}", token()?))
+}
+
+/// What nobody can guess: 32 random bytes, as text.
+pub fn token() -> Result<String, String> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|why| format!("no credential could be made: {why}"))?;
-    let password: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("exercise:{password}"))
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// Whether FOLDER holds PATH, each as it resolves. PATH need not exist yet.
