@@ -258,9 +258,9 @@ export interface DriveTransport {
   readonly paths?: (typed: string, signal?: AbortSignal) => Promise<Paths | undefined>;
   /**
    * The person's own slash commands, read from their files now: `serve`'s `GET /slash-commands`. Nothing when the drive
-   * does not answer. Absent: this transport takes no commands.
+   * does not answer before SIGNAL says that nobody waits. Absent: this transport takes no commands.
    */
-  readonly slashCommands?: () => Promise<SlashCommands | undefined>;
+  readonly slashCommands?: (signal?: AbortSignal) => Promise<SlashCommands | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
   /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */

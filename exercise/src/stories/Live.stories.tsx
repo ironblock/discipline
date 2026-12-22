@@ -1474,7 +1474,7 @@ export const ServedCommandList: Story = {
     await waitFor(async () =>
       expect(offered(canvasElement)).toEqual([
         '/commit Commit what is staged',
-        '/team/review Review a file for the team · from the project',
+        '/team/review from the project · Review a file for the team',
         '/refill rebuilds the context from working memory, as the refill button does',
       ]),
     );
@@ -1496,6 +1496,8 @@ export const ServedCommandTaken: Story = {
     await userEvent.keyboard('{Enter}');
     await waitFor(async () => expect(box).toHaveValue('Review src/main.rs.\n\nLook for: missing tests'));
     await expect(posted).toEqual([]);
+    // Not before it could be read.
+    await new Promise((resolve) => setTimeout(resolve, 600));
     await userEvent.keyboard('{Enter}');
     await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Review src/main.rs.\n\nLook for: missing tests' })]));
   },

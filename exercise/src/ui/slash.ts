@@ -48,12 +48,16 @@ export function commandIn(text: string, commands: readonly SlashCommand[]): { re
 
 /** How well NAME is like TYPED, its letters in their order: less is better, and nothing is no match. */
 function like(name: string, typed: string): number | undefined {
-  if (name.startsWith(typed)) return 0;
-  if (name.includes(typed)) return 1;
+  if (name === typed) return 0;
+  if (name.startsWith(typed)) return 1;
+  if (name.includes(typed)) return 2;
   let at = 0;
   for (const letter of name) if (letter === typed[at]) at += 1;
-  return at === typed.length ? 2 : undefined;
+  return at === typed.length ? 3 : undefined;
 }
+
+/** How many of the files that were left out have a line of their own under the list. */
+const LEFT_OUT_SHOWN = 5;
 
 /**
  * The commands like TYPED as the list shows them, and the files that did not read. The built-in one comes after a
@@ -62,7 +66,8 @@ function like(name: string, typed: string): number | undefined {
 export function foundCommands({ commands, left_out }: SlashCommands, typed: string): Found {
   const own = commands.filter(({ name }) => name !== REFILL);
   const choices = own.map(({ name, description, from }): Choice => {
-    const about = [description, from === 'project' ? 'from the project' : undefined].filter((part) => part !== undefined).join(' · ');
+    // Whose it is comes first, where no description hides it.
+    const about = [from === 'project' ? 'from the project' : undefined, description].filter((part) => part !== undefined).join(' · ');
     return { name: `/${name}`, ...(about === '' ? {} : { about }) };
   });
   return {
@@ -74,7 +79,8 @@ export function foundCommands({ commands, left_out }: SlashCommands, typed: stri
       .map(({ choice }) => choice),
     none: 'no command is like that',
     beside: [
-      ...left_out.map(({ file, reason }) => `${file} is left out: ${reason}`),
+      ...left_out.slice(0, LEFT_OUT_SHOWN).map(({ file, reason }) => `${file} is left out: ${reason}`),
+      ...(left_out.length > LEFT_OUT_SHOWN ? [`and ${left_out.length - LEFT_OUT_SHOWN} more are left out`] : []),
       ...(own.length < commands.length ? [`a file for /${REFILL} is left out: that command is built in`] : []),
     ],
     keys: 'enter takes the command · esc closes the list',

@@ -1,10 +1,13 @@
 import { useRef } from 'react';
 
 import type { SlashCommands } from '../drive/transport.ts';
+import { asMessage } from './completion.ts';
 import type { Found } from './completion.ts';
 import { commandIn, filledIn, foundCommands, REFILL, takesWords } from './slash.ts';
+import { within } from './within.ts';
 
-const NONE: SlashCommands = { commands: [], left_out: [] };
+/** How long a message waits to learn whether it is a command: one that a reload kept in the box, whose files are not read yet. */
+const READS_WITHIN_MS = 1_000;
 
 /**
  * What the slash commands of the box do (`slash.ts`). READ answers a person's own, read from their files each time; PUT
@@ -12,35 +15,36 @@ const NONE: SlashCommands = { commands: [], left_out: [] };
  * is a letter like any other.
  */
 export function useSlash({ read, put, refill, refuse }: {
-  readonly read: (() => Promise<SlashCommands | undefined>) | undefined;
+  readonly read: ((signal?: AbortSignal) => Promise<SlashCommands | undefined>) | undefined;
   readonly put: (text: string) => void;
   readonly refill: () => void;
   readonly refuse: (why: string) => void;
 }) {
   /** What the files said when they were last read. */
-  const held = useRef(NONE);
-  /** The text last put in the box, and the command it is from. */
-  const given = useRef({ text: '', name: '' });
+  const held = useRef<SlashCommands | undefined>(undefined);
+  /** The text last put in the box, the command it is from, and when. */
+  const given = useRef({ text: '', name: '', at: 0 });
 
   /** What TEXT, the whole of the box, does when it names a command. */
   const meant = (text: string): (() => void) | undefined => {
-    const named = commandIn(text, held.current.commands);
+    const named = commandIn(text, held.current?.commands ?? []);
     if (named?.command === REFILL) return named.words === '' ? refill : () => refuse(`/${REFILL} takes no words after it`);
     if (!named) return undefined;
     const { name, text: written } = named.command;
-    const filled = filledIn(written, named.words);
+    // With the line breaks that a text field has, whatever the file's are.
+    const filled = filledIn(written, named.words).replace(/\r\n?/g, '\n');
     return () => {
-      // What a file says is text, and never a command: a sign at its start stands after a space.
-      given.current = { text: /^[!/]/.test(filled) ? ` ${filled}` : filled, name };
+      // What a file says is text, and never a command of the box's.
+      given.current = { text: asMessage(filled), name, at: performance.now() };
       put(given.current.text);
     };
   };
 
   return {
     /** The commands like TYPED: the files are read as the list opens, and each letter narrows what they said. */
-    find: async (typed: string): Promise<Found | undefined> => {
-      if (typed === '') {
-        const now = await read?.();
+    find: async (typed: string, signal: AbortSignal): Promise<Found | undefined> => {
+      if (typed === '' || held.current === undefined) {
+        const now = await read?.(signal);
         if (!now) return undefined;
         held.current = now;
       }
@@ -48,22 +52,23 @@ export function useSlash({ read, put, refill, refuse }: {
     },
     /** The list's choice NAME is taken: one that has a place for words waits for them, after its name. */
     take: (name: string) => {
-      const own = held.current.commands.find((command) => `/${command.name}` === name);
+      const own = held.current?.commands.find((command) => `/${command.name}` === name);
       if (own && name !== `/${REFILL}` && takesWords(own.text)) return put(`${name} `);
       meant(name)?.();
     },
-    /** What the message TEXT does in place of being sent, when it names a command as the files stand now. */
+    /** What the message TEXT does in place of being sent, when it names a command. */
     meaning: async (text: string): Promise<(() => void) | undefined> => {
       if (!read || !text.startsWith('/')) return undefined;
-      held.current = (await read()) ?? NONE;
+      if (held.current === undefined && meant(text) === undefined) held.current = await within(READS_WITHIN_MS, new AbortController(), read);
       return meant(text);
     },
+    /** Whether TEXT, the whole of the box, is a command's text that was put there less than MS ago: nobody has read it yet. */
+    justPut: (text: string, ms: number): boolean => text === given.current.text && performance.now() - given.current.at < ms,
     /** What the state line says of TEXT, when it names a command, or is one's text and not yet sent. */
     says: (text: string): string | undefined => {
       if (!read || text === '') return undefined;
-      const lines = text.split('\n').length;
-      if (text === given.current.text) return `${lines === 1 ? '1 line' : `${lines} lines`} from /${given.current.name} · enter sends`;
-      const named = text.startsWith('/') ? commandIn(text, held.current.commands) : undefined;
+      if (text === given.current.text) return `the text of /${given.current.name} · enter sends it`;
+      const named = text.startsWith('/') ? commandIn(text, held.current?.commands ?? []) : undefined;
       return named && (named.command === REFILL ? 'enter refills' : `enter puts the text of /${named.command.name} in the box`);
     },
   };

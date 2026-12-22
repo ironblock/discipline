@@ -8,7 +8,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { foundPaths, pathFor, putIn } from './completion.ts';
+import { asMessage, foundPaths, pathFor, putIn } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
@@ -34,7 +34,7 @@ export interface ComposerProps {
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
   readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
-  readonly slashCommands?: (() => Promise<SlashCommands | undefined>) | undefined;
+  readonly slashCommands?: ((signal?: AbortSignal) => Promise<SlashCommands | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
   readonly tangents?: boolean;
   /** The tangent open now and the live entries born in it, with their text; and the id the next one opens as. */
@@ -170,7 +170,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   useEffect(() => {
     const back = returned.filter(({ steer, text }) => letGo(steer, text));
     if (back.length === 0) return;
-    const joined = (texts: readonly string[]) => texts.filter((text) => text.trim() !== '').join('\n\n');
+    const joined = (texts: readonly string[]) => asMessage(texts.filter((text) => text.trim() !== '').join('\n\n'));
     const before = head.current !== '' && `${box.current}\n\n`.startsWith(`${head.current}\n\n`) ? head.current : '';
     head.current = joined([before, ...back.map(({ text }) => text)]);
     setDraft(joined([head.current, box.current.slice(before.length).replace(/^\n\n/, '')]));
@@ -254,6 +254,8 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
+    // The second half of a double click or a double press, before the text that the first one put here could be read.
+    if (slash.justPut(draft, CONFIRM_AFTER_MS)) return;
     if (draft.startsWith('/')) {
       sending.current = true;
       const does = await slash.meaning(draft).finally(() => {
@@ -293,27 +295,32 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // The list at the box (`useCompletion.ts`): `@` begins a file's name, whose path then stands in the message, and `/` in
   // an empty box a command (`slash.ts`), whose text then does. The caret goes after what was put there.
   const input = useRef<HTMLTextAreaElement>(null);
-  // The box is as tall as the text a command put there, so that all of it is seen before it is sent, until it is empty.
-  const whole = useRef(false);
-  const grown = useRef(false);
+  // The box is as tall as its text, up to a part of the window (composer.css), so that a person sees what they send,
+  // whoever wrote it; and where it holds more than it shows, it says so. A height that they dragged it to stands until the
+  // text needs more.
+  const [hides, setHides] = useState(false);
+  const height = useRef('');
   useLayoutEffect(() => {
     const field = input.current;
-    if (field && whole.current) {
-      grown.current = true;
-      field.style.height = `${field.scrollHeight}px`;
-    } else if (field && draft === '' && grown.current) {
-      grown.current = false;
-      field.style.height = '';
-    }
-    whole.current = false;
-  });
-  const put = (text: string) => {
-    whole.current = true;
-    if (input.current) putIn(input.current, 0, input.current.value.length, text);
-  };
+    if (!field) return;
+    if (field.style.height === height.current) field.style.height = height.current = '';
+    if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
+    setHides(field.scrollHeight > field.clientHeight + 1);
+  }, [draft]);
+  useEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    const watch = new ResizeObserver(() => setHides(field.scrollHeight > field.clientHeight + 1));
+    watch.observe(field);
+    return () => watch.disconnect();
+  }, []);
   const slash = useSlash({
     read: slashCommands,
-    put,
+    put: (text) => {
+      if (!input.current) return;
+      setRefusal(undefined);
+      putIn(input.current, 0, input.current.value.length, text);
+    },
     refill: () => {
       // As the button, which cannot be pressed now.
       if (!idle) return answer({ ok: false, refused: 'in-flight' });
@@ -328,7 +335,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     find:
       typeable && link === 'live'
         ? async (word, signal) => {
-            if (word.sign === '/') return slash.find(word.typed);
+            if (word.sign === '/') return slash.find(word.typed, signal);
             const found = await paths?.(word.typed, signal);
             return found && foundPaths(found);
           }
@@ -526,6 +533,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
                 : list.found && list.choices.length > 0
                   ? list.found.keys
                   : (refusal ?? slash.says(draft) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+          {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
         {/* As `diet` takes it: only while awaiting. Leaving the button, or the composer leaving idle, disarms it. */}

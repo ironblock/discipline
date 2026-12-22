@@ -4,6 +4,7 @@ import type { KeyboardEvent, RefObject } from 'react';
 import { begun, wordAt } from './completion.ts';
 import type { Choice, Found, Word } from './completion.ts';
 import { composes, sends } from './typing.ts';
+import { within } from './within.ts';
 
 /** The list open at the box. */
 interface Listing {
@@ -79,10 +80,7 @@ export function useCompletion({ input, find, take, send }: {
     if (!find) return;
     question.current?.abort();
     const mine = (question.current = new AbortController());
-    const late = setTimeout(() => mine.abort(), ANSWERS_WITHIN_MS);
-    const over = new Promise<undefined>((nothing) => mine.signal.addEventListener('abort', () => nothing(undefined)));
-    const found = await Promise.race([find(word, mine.signal), over]);
-    clearTimeout(late);
+    const found = await within(ANSWERS_WITHIN_MS, mine, (signal) => find(word, signal));
     if (question.current !== mine) return;
     if (!found) return without();
     setListing((now) => now && { ...now, found: { ...found, like: word.typed }, active: 0 });

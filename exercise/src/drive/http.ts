@@ -172,9 +172,9 @@ export class HttpTransport implements DriveTransport {
   };
 
   /** The person's own slash commands (`GET /slash-commands`). */
-  readonly slashCommands = async (): Promise<SlashCommands | undefined> => {
+  readonly slashCommands = async (signal?: AbortSignal): Promise<SlashCommands | undefined> => {
     try {
-      const reply = await this.#web.fetch(`${this.#base}slash-commands`);
+      const reply = await this.#web.fetch(`${this.#base}slash-commands`, signal ? { signal } : undefined);
       const said = (await reply.json()) as Partial<SlashCommands>;
       return said.commands && said.left_out ? { commands: said.commands, left_out: said.left_out } : undefined;
     } catch {

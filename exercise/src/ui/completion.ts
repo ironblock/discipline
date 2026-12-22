@@ -39,6 +39,11 @@ export interface Found {
   readonly again?: boolean;
 }
 
+/** TEXT as the box holds a message that nobody typed there: a sign at its start stands after a space, and begins no command. */
+export function asMessage(text: string): string {
+  return /^[!/]/.test(text) ? ` ${text}` : text;
+}
+
 /** The word of TEXT that the caret stands in, when it begins with `@`, or with `/` at the start of the text. */
 export function wordAt(text: string, caret: number): Word | undefined {
   let from = caret;

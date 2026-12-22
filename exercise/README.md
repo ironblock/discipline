@@ -153,11 +153,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
   person sends it with Enter as any message, so they see what goes to the
   model. The words typed after a command's name stand where its text says
-  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that
-  does not read has a line under the list that says why.
+  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
+  left out has a line under the list that says why.
   - **A project's command was written by whoever wrote the project.** It is
-    only text, and a person sees it before they send it: the box grows to
-    show it, and says how many lines it has.
+    only text, and a person sees it before they send it. The box grows with
+    its text, up to a part of the window, and says when it holds more than it
+    shows. A file that holds a character that does not show is left out.
   - **Some of what OpenCode 2 does with these files is not done here.** A
     shell command in the text (`` !`git diff` ``) is not run, and a file's
     name (`@README.md`) is not replaced by the file: both stay as they are
