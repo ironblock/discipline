@@ -67,8 +67,11 @@ export interface Timings {
   readonly predicted_ms: number;
 }
 
-/** The tools a model may call: the function name as the server spelled it. Only `bash` is drawn by name; any other as `name(args)`. */
-export type Tool = Open<'bash'>;
+/** A call's token counts as a hosted server reports them: `prompt_tokens` is the whole prompt, cached or not. */
+export type Usage = V0.Usage;
+
+/** The tools a model may call: the function name as the server spelled it. `bash` and the standard six are drawn by name; any other as `name(args)`. */
+export type Tool = Open<'bash' | 'read' | 'write' | 'edit' | 'grep' | 'glob'>;
 
 /**
  * What became of a call (v3, #297, ruled 5973541934): it ran; the drive
@@ -357,11 +360,11 @@ export type WrapAccepted = V0.WrapAcceptedLine;
 export type OperatorNote = V0.OperatorNoteLine;
 /** The operator's fork posted while a turn runs, queued for its next step (v48, audit 7): until its `fork` names it. */
 export type ForkQueued = V0.ForkQueuedLine;
-/** What the operator said while a turn ran, held until a later line says what became of it (v52). */
+/** What the operator said while a turn ran, held until a later line says what became of it (v53). */
 export type Steer = V0.SteerLine;
-/** It joined the turn, and the next trunk request carries it (v52). */
+/** It joined the turn, and the next trunk request carries it (v53). */
 export type Steered = V0.SteeredLine;
-/** It came back unsent: taken back, or its turn was cancelled or failed (v52). */
+/** It came back unsent: taken back, or its turn was cancelled or failed (v53). */
 export type SteerReturned = V0.SteerReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */

@@ -5,6 +5,8 @@ import logoDark from '../../../logo/logo-dark.svg?url';
 import logoLight from '../../../logo/logo-light.svg?url';
 import type { Link } from '../drive/transport.ts';
 import type { Levers, Session } from '../session/fold.ts';
+import { ChangedFiles } from './Changed.tsx';
+import { ContextGauge } from './Gauge.tsx';
 import { Settings } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { laneStyle } from './sets.ts';
@@ -112,6 +114,9 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
         ))}
       </span>
       <span className="ex-header__spacer" />
+      {/* How full the context is, and the files the model changed with edit and write: nothing for a session that has neither. */}
+      <ContextGauge session={session} />
+      <ChangedFiles session={session} />
       {surface.curtain && session.unknown.size > 0 ? (
         <span
           className="ex-header__unknown"

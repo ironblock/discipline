@@ -73,7 +73,7 @@ const outOfContext = (why: OffTrunk) => ({
 });
 
 /**
- * What the operator said while a turn ran, before the model has read it (log v52): under the step that runs, marked, with
+ * What the operator said while a turn ran, before the model has read it (log v53): under the step that runs, marked, with
  * the way to take it back. Once a request carries it, it is the message at its place in the turn, or the next turn's ask.
  */
 export function WaitingMessage({ node, inTurn, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; readonly onTakeBack?: () => void }) {

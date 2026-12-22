@@ -1,0 +1,93 @@
+name: build-app
+
+# The desktop app (`exercise/src-tauri`), built when a person asks for it, for
+# Apple silicon and for Intel, each on a runner of that processor, and kept as
+# a download of the run. The steps are the ones the shell's README lists.
+#
+# The app is not notarized, so macOS holds back a copy that a browser
+# downloaded. `gh run download` leaves no such mark on it.
+#
+# Every check of the tree is verify.yml's. This builds, and keeps what it built.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: app-${{ matrix.processor }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - processor: aarch64
+            runner: macos-15
+          - processor: x86_64
+            runner: macos-15-intel
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve the pinned toolchain
+        run: |
+          cargo --version
+          rustc -vV
+
+      - name: Restore the Cargo cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: app-${{ matrix.processor }}
+          workspaces: |
+            .
+            exercise/src-tauri
+
+      # The page's shell gate needs the wasm32 target and the wasm-bindgen CLI
+      # at the version `diet/wasm` pins; the bundle needs the Tauri CLI at the
+      # version the shell's README pins. Both are read from where they are
+      # pinned, so none of them can drift.
+      - name: Add the wasm32 target and the two pinned CLIs
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          bindgen="$(sed -n 's/^wasm-bindgen = { version = "=\([0-9.]*\)".*/\1/p' diet/wasm/Cargo.toml)"
+          tauri="$(sed -n 's/.*cargo install tauri-cli --version \([0-9.]*\) --locked.*/\1/p' exercise/src-tauri/README.md | head -n 1)"
+          test -n "$bindgen"
+          test -n "$tauri"
+          cargo install wasm-bindgen-cli --version "$bindgen" --locked
+          cargo install tauri-cli --version "$tauri" --locked
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: exercise/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: exercise/pnpm-lock.yaml
+
+      - name: Build the page, the sidecar and the app
+        run: |
+          set -euo pipefail
+          pnpm --dir exercise install --frozen-lockfile
+          pnpm --dir exercise gate
+          pnpm --dir exercise build:drive
+          exercise/src-tauri/sidecar.sh
+          cd exercise/src-tauri
+          cargo tauri build --bundles app
+
+      # An artifact is a zip, which drops the bits that make a file run: the
+      # app goes in as a tar.
+      - name: Pack the app
+        run: tar -C exercise/src-tauri/target/release/bundle/macos -czf "exercise-${{ matrix.processor }}.tar.gz" exercise.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exercise-${{ matrix.processor }}
+          path: exercise-${{ matrix.processor }}.tar.gz
+          if-no-files-found: error

@@ -3,8 +3,3 @@
 {"from":"awaiting","kind":"settlement","seq":2,"t":10,"to":"turn"}
 {"kind":"request","lane":"trunk","seq":3,"t":15,"turn":1}
 {"kind":"steer","seq":4,"t":20,"text":"Use pnpm.","turn":1}
-{"kind":"delta","request":3,"seq":5,"t":25,"text":"Started."}
-{"finish_reason":"stop","kind":"response","seq":6,"t":30,"text":"Started.","to_request":3}
-{"kind":"turn.settled","reason":"final","seq":7,"t":35,"turn":1}
-{"from":"turn","kind":"settlement","seq":8,"t":40,"to":"awaiting"}
-{"from":"awaiting","kind":"settlement","seq":9,"t":45,"to":"ended"}

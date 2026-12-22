@@ -165,6 +165,8 @@ export interface ToolEnd extends At {
   readonly approval?: Approval;
   /** The files its result is (#372): placed as references, their bytes served by digest. */
   readonly files?: readonly ScriptedFile[];
+  /** A standard tool's call (`read`, `write`, `edit`, `grep`, `glob`): `diet` logs the text the model was shown and no exit or streams, so none is placed. */
+  readonly standard?: true;
 }
 
 /** A file a call left: what the log references (`FileRef`), and the bytes a source answers its digest with. */

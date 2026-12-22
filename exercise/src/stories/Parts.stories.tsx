@@ -891,15 +891,15 @@ export const UnknownTool: Story = {
   name: 'Unknown · a tool',
   render: () => {
     const session = variantAt(MOMENTS.firstSettled, (e) =>
-      e['kind'] === 'tool.begin' && e['id'] === 't/1' ? { ...e, tool: 'read', args: { path: 'src/report.rs', lines: [40, 88] } } : e,
+      e['kind'] === 'tool.begin' && e['id'] === 't/1' ? { ...e, tool: 'fetch', args: { url: 'docs/report.md', lines: [40, 88] } } : e,
     );
     const node = session.eras[0]?.nodes.find((n) => n.id === session.idOf('t/1'));
     if (node?.kind !== 'tool') throw new Error('no tool t/1');
     return <ToolBlock node={node} first />;
   },
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.ex-block--tool .ex-block__label')?.textContent).toBe('read');
-    await expect(canvasElement.textContent).toContain('read({"path":"src/report.rs","lines":[40,88]})');
+    await expect(canvasElement.querySelector('.ex-block--tool .ex-block__label')?.textContent).toBe('fetch');
+    await expect(canvasElement.textContent).toContain('fetch({"url":"docs/report.md","lines":[40,88]})');
     await expect(canvasElement.querySelector('.ex-tool__prompt')).toBeNull();
   },
 };

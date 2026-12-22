@@ -671,7 +671,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                         </div>
                       );
                     })}
-                    {/* What the operator said since, under the step that runs, until a request carries it (log v52). */}
+                    {/* What the operator said since, under the step that runs, until a request carries it (log v53). */}
                     {era.index === lastEra
                       ? session.waiting.map((said) => (
                           <div className="ex-trunk__node" key={`waiting/${said.steer}`} data-kind="waiting">

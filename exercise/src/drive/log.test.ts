@@ -251,8 +251,8 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.lane])).toEqual([['r3/call-1/fact', 'The parser drops blank lines before it tokenizes.', 'live', 'self-capture']]);
   });
 
-  it('folds what the operator said while a turn ran: waiting, then at its place in the turn, the next turn’s ask, or returned (v52)', () => {
-    const log = logOf('a-v52-messages-sent-while-a-turn-ran.jsonl');
+  it('folds what the operator said while a turn ran: waiting, then at its place in the turn, the next turn’s ask, or returned (v53)', () => {
+    const log = logOf('a-v53-messages-sent-while-a-turn-ran.jsonl');
     const at = (seq: number) => fold(log.filter((line) => line.seq <= seq));
     const waits = (seq: number) => at(seq).waiting.map((said) => said.text);
     expect(waits(7)).toEqual(['Use pnpm.', 'Never mind that.']);
@@ -282,8 +282,8 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.returned.map((back) => back.text)).toEqual(['Never mind that.', 'Stop there.']);
   });
 
-  it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v51)', () => {
-    const session = fold(logOf('a-v51-the-operators-pin-told-edited-and-retired.jsonl'));
+  it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
+    const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
     expect([...session.unknown.keys()]).toEqual([]);
     expect(session.keepsMemory).toBe(true);
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.pinned])).toEqual([

@@ -268,7 +268,7 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
-//! v52 carries what the operator says while a turn runs. A `steer` line is
+//! v53 carries what the operator says while a turn runs. A `steer` line is
 //! their message as it was taken, its `turn` the latest, its `text` and its
 //! `files` as an `ask`'s: the conversation does not hold it yet. A
 //! `steered` line names one, by its `seq`, as the conversation takes it: a
@@ -281,18 +281,30 @@
 //! before that turn's first request. A `steer.returned`
 //! line names one the conversation never took: its turn was cancelled or
 //! failed, the operator took it back, or the session ended. The commands
-//! `steer` and `take-back` arrive. Each is refused in a log that declares 51
+//! `steer` and `take-back` arrive. Each is refused in a log that declares 52
 //! or less. For a reader of earlier logs, the migration is nothing: an ask
 //! sent while a turn ran was refused.
 //!
-//! v51 carries the operator's pins, facts they wrote in their own words. A
+//! v52 carries the operator's pins, facts they wrote in their own words. A
 //! `patch` entry's `pinned`, `true` or absent, says the entry is a pin: on
 //! the operator's `add` that wrote it, and on the operator's `supersede` of
 //! one, which is the pin from there. No other patch carries it. The next
 //! ask tells the model of it in a `notice`, and each refill's render
 //! carries it word for word. The command `pin` arrives. Each is refused in
-//! a log that declares 50 or less. For a reader of earlier logs, the
+//! a log that declares 51 or less. For a reader of earlier logs, the
 //! migration is nothing: no session wrote one.
+//!
+//! v51 names the steps a refill under a running turn kept with their outputs
+//! collapsed (`meditation_collapsed_tokens`): a `meditation` line's
+//! `turn_steps_collapsed` is how many of its `turn_steps_kept` they are, the
+//! oldest of them. Each rode as it was but for its tool results, collapsed by
+//! `meditation::render::collapsed`, so a reader rebuilds every later head from
+//! the calls' own lines. It is written only when it is above 0, and it is
+//! never more than one less than `turn_steps_kept`, since the turn's last step
+//! rides whole. A step kept whole that an earlier refill of the turn collapsed
+//! rides as that one left it. A log that declares 50 or less and carries the
+//! key is refused. For a reader of earlier logs, the migration is nothing: no
+//! step rode collapsed.
 //!
 //! v50 (#1151) stops a session where it was told to: a `turn.settled`
 //! whose `reason` is `stopped` is a turn whose next trunk request was never
@@ -581,13 +593,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 52;
+pub const VERSION: i64 = 53;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52,
+    50, 51, 52, 53,
 ];
 
 /// How recent an input event must be, at the moment a turn settles, for the
@@ -663,11 +675,11 @@ vocabulary! {
         /// turn's next request boundary (v48, audit 7).
         ForkQueued => "fork.queued",
         /// The operator's message taken while a turn runs, which the
-        /// conversation does not hold yet (v52).
+        /// conversation does not hold yet (v53).
         Steer => "steer",
-        /// A held message joined the conversation (v52).
+        /// A held message joined the conversation (v53).
         Steered => "steered",
-        /// A held message the conversation never took (v52).
+        /// A held message the conversation never took (v53).
         SteerReturned => "steer.returned",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
@@ -971,11 +983,11 @@ vocabulary! {
         Correction => "correction",
         /// The operator retired an entry of their own (v41, #1050).
         RetireEntry => "retire-entry",
-        /// The operator pinned a fact in their own words (v51).
+        /// The operator pinned a fact in their own words (v52).
         Pin => "pin",
-        /// The operator said something while a turn ran (v52).
+        /// The operator said something while a turn ran (v53).
         Steer => "steer",
-        /// The operator took back what they said before it was sent (v52).
+        /// The operator took back what they said before it was sent (v53).
         TakeBack => "take-back",
     }
 }
@@ -1029,7 +1041,7 @@ vocabulary! {
         /// An ask while a meditation is held for the operator (v7, #150's gate).
         MeditationHeld => "meditation-held",
         /// A refill-anyway with no meditation held (v7, #150's gate), or a
-        /// take-back of a message that is not held (v52).
+        /// take-back of a message that is not held (v53).
         NothingHeld => "nothing-held",
         /// An edit that restates an entry working memory holds (v8, #729).
         Restates => "restates",
@@ -1837,7 +1849,7 @@ pub enum Event {
         /// The turn a carried refill cut, resumed (v50, #1151): this ask is
         /// the one that rode after the kept trunk, its steps sent with it.
         resumed: Option<Resumed>,
-        /// The `steer` line it was taken on (v52), when the turn it was sent
+        /// The `steer` line it was taken on (v53), when the turn it was sent
         /// during ended before the conversation took it.
         steer: Option<u64>,
     },
@@ -2464,7 +2476,7 @@ pub enum Event {
         /// The question the fork will ask, as its `fork` line will carry it.
         question: String,
     },
-    /// The operator's message taken while a turn runs (v52), held until a
+    /// The operator's message taken while a turn runs (v53), held until a
     /// `steered` line, an `ask` or a `steer.returned` line names it.
     Steer {
         /// The latest turn: the one that runs, or the one whose gap does.
@@ -2474,7 +2486,7 @@ pub enum Event {
         /// The files the operator attached to it, as an ask's.
         files: Option<Vec<RecordedFile>>,
     },
-    /// A held message joined the conversation (v52): after the results of
+    /// A held message joined the conversation (v53): after the results of
     /// the turn's latest step, or, before the turn's first request, after
     /// its ask. The turn's next trunk request is the first to carry it.
     Steered {
@@ -2483,7 +2495,7 @@ pub enum Event {
         /// Its `steer` line, by `seq`.
         steer: u64,
     },
-    /// A held message the conversation never took (v52): its turn was
+    /// A held message the conversation never took (v53): its turn was
     /// cancelled or failed, the operator took it back, or the session
     /// ended.
     SteerReturned {
@@ -2762,7 +2774,8 @@ pub enum Event {
         summary_tokens: Option<u64>,
         /// A `window` meditation under a running turn (v8, #813): its steps
         /// kept after its ask, and those compacted with the turns before
-        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither.
+        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither,
+        /// and beside them `turn_steps_collapsed` (v51) when it is above 0.
         turn_steps: Option<TurnSteps>,
         /// Its audit fitted to the window (v8, #821): the trunk at the cut
         /// and every live note numbered would have passed the window's line,
@@ -2795,6 +2808,9 @@ pub struct TurnSteps {
     pub kept: u64,
     /// Its earlier steps, compacted.
     pub compacted: u64,
+    /// Of the kept, how many rode with their outputs collapsed (v51), the
+    /// oldest of them; 0 when the line names none.
+    pub collapsed: u64,
 }
 
 /// What fired a `window` meditation (v7, #617).
@@ -2873,7 +2889,7 @@ pub struct PatchEntry {
     /// The entry this note checks against tool output (v42, #1050): c4's
     /// `confirms`, on an `observed` note's line.
     pub confirms: Option<String>,
-    /// Whether it is the operator's pin (v51): `true`, or absent. Only on
+    /// Whether it is the operator's pin (v52): `true`, or absent. Only on
     /// the operator's own `add` or `supersede`.
     pub pinned: Option<bool>,
 }
@@ -4456,7 +4472,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     // The operator's queued forks (v48, audit 7), by their line's `t`, not
     // yet named by the `fork` that fired: each with its question.
     let mut queued_forks: BTreeMap<u64, String> = BTreeMap::new();
-    // What the operator said while a turn ran (v52).
+    // What the operator said while a turn ran (v53).
     let mut steers = Steers::default();
     let mut claimed = false;
     let mut last_t = 0_u64;
@@ -4568,7 +4584,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 if *turn != turns + 1 {
                     return Err(at(index, format!("turn {turn} follows turn {turns}")));
                 }
-                // The oldest message still held, sent as the ask it is (v52),
+                // The oldest message still held, sent as the ask it is (v53),
                 // which no other ask goes ahead of.
                 if let (None, Some((held, ..))) = (steer, steers.held.first()) {
                     return Err(at(
@@ -4939,7 +4955,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     wraps(lines).map_err(|(index, why)| at(index, why))
 }
 
-/// The operator's messages sent while a turn ran (v52), and what each
+/// The operator's messages sent while a turn ran (v53), and what each
 /// step's calls have come to, so that none joins between a call and its
 /// result.
 #[derive(Default)]
@@ -5729,7 +5745,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 ));
             }
             let entry = fields.entry("entry")?;
-            // The operator pins, and an edit of a pin is one (v51).
+            // The operator pins, and an edit of a pin is one (v52).
             if entry.pinned.is_some()
                 && (lane.as_deref() != Some(crate::object::OPERATOR)
                     || !matches!(op, PatchOp::Add | PatchOp::Supersede))
@@ -6087,12 +6103,20 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             carry: fields.optional_tag("carry", MeditationCarry::from_tag)?,
             summary_tokens: fields.optional_count("summary_tokens")?,
             // Built only when its two keys are carried ([`all_or_none`]).
-            turn_steps: match (
-                fields.optional_count("turn_steps_kept")?,
-                fields.optional_count("turn_steps_compacted")?,
-            ) {
-                (Some(kept), Some(compacted)) => Some(TurnSteps { kept, compacted }),
-                _ => None,
+            turn_steps: {
+                let kept = fields.optional_count("turn_steps_kept")?;
+                let collapsed = collapsed_of(
+                    kept.unwrap_or(0),
+                    fields.optional_count("turn_steps_collapsed")?,
+                )?;
+                match (kept, fields.optional_count("turn_steps_compacted")?) {
+                    (Some(kept), Some(compacted)) => Some(TurnSteps {
+                        kept,
+                        compacted,
+                        collapsed,
+                    }),
+                    _ => None,
+                }
             },
             audit_notes_unreached: fields.optional_count("audit_notes_unreached")?,
             audit_notes: match (
@@ -6181,6 +6205,20 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         t: fields.count("t")?,
         event,
     })
+}
+
+/// A `meditation`'s `turn_steps_collapsed` (v51), 0 when it carries none:
+/// from 1 to one less than `kept`, its `turn_steps_kept`, since the turn's
+/// last step rides whole.
+fn collapsed_of(kept: u64, collapsed: Option<u64>) -> Result<u64, String> {
+    match collapsed {
+        None => Ok(0),
+        Some(n) if n > 0 && n < kept => Ok(n),
+        Some(n) => Err(format!(
+            "`turn_steps_collapsed` is {n} where `turn_steps_kept` is {kept}: the turn's last \
+             step rides whole, so it is from 1 to one less than the steps kept"
+        )),
+    }
 }
 
 /// Each output stream's text and the key that carries its length in bytes.
@@ -7048,7 +7086,7 @@ pub const PATCH_ENTRY: &[Field] = &[
         key: "pinned",
         holds: Holds::Flag,
         required: false,
-        since: 51,
+        since: 52,
     },
 ];
 
@@ -7207,23 +7245,33 @@ const fn must_v48(key: &'static str, holds: Holds) -> Field {
     }
 }
 
-/// A key that arrived in v52 and is required wherever its kind is written.
-const fn must_v52(key: &'static str, holds: Holds) -> Field {
+/// A key that arrived in v53 and is required wherever its kind is written.
+const fn must_v53(key: &'static str, holds: Holds) -> Field {
     Field {
         key,
         holds,
         required: true,
-        since: 52,
+        since: 53,
     }
 }
 
-/// An optional key that arrived in v52.
-const fn may_v52(key: &'static str, holds: Holds) -> Field {
+/// A key that arrived in v51, optional on its kind.
+const fn may_v51(key: &'static str, holds: Holds) -> Field {
     Field {
         key,
         holds,
         required: false,
-        since: 52,
+        since: 51,
+    }
+}
+
+/// An optional key that arrived in v53.
+const fn may_v53(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 53,
     }
 }
 
@@ -7731,7 +7779,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::OperatorNote => 36,
         Kind::Correction => 41,
         Kind::ForkQueued => 48,
-        Kind::Steer | Kind::Steered | Kind::SteerReturned => 52,
+        Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
         _ => 0,
     }
 }
@@ -7803,7 +7851,7 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
     }
     // The operator's pin.
     if tags == Tags::Command && Command::from_tag(tag) == Some(Command::Pin) {
-        return 51;
+        return 52;
     }
     // What the operator says while a turn runs.
     if tags == Tags::Command
@@ -7812,7 +7860,7 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
             Some(Command::Steer | Command::TakeBack)
         )
     {
-        return 52;
+        return 53;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -8031,7 +8079,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v50("resumed_meditation_seq", Count),
                 may_v50("resumed_turn_steps_kept", Count),
                 may_v50("resumed_steps_sha256", Holds::Digest),
-                may_v52("steer", Count),
+                may_v53("steer", Count),
             ];
             F
         }
@@ -8271,18 +8319,18 @@ pub fn schema(kind: Kind) -> &'static [Field] {
         }
         Kind::Steer => {
             const F: &[Field] = &[
-                must_v52("turn", Count),
-                must_v52("text", Text),
-                may_v52("files", Holds::Files),
+                must_v53("turn", Count),
+                must_v53("text", Text),
+                may_v53("files", Holds::Files),
             ];
             F
         }
         Kind::Steered => {
-            const F: &[Field] = &[must_v52("turn", Count), must_v52("steer", Count)];
+            const F: &[Field] = &[must_v53("turn", Count), must_v53("steer", Count)];
             F
         }
         Kind::SteerReturned => {
-            const F: &[Field] = &[must_v52("steer", Count)];
+            const F: &[Field] = &[must_v53("steer", Count)];
             F
         }
         Kind::WrapAccepted => {
@@ -8428,6 +8476,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("audit_notes_unreached", Count),
                 may_v8("audit_window_line", Count),
                 may_v8("turn_steps_compacted", Count),
+                may_v51("turn_steps_collapsed", Count),
             ];
             F
         }
@@ -9904,6 +9953,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(steps) = turn_steps {
                 put("turn_steps_kept", count(steps.kept));
                 put("turn_steps_compacted", count(steps.compacted));
+                if steps.collapsed > 0 {
+                    put("turn_steps_collapsed", count(steps.collapsed));
+                }
             }
             if let Some(notes) = audit_notes {
                 put("audit_notes", count(notes.audited));
@@ -11553,6 +11605,33 @@ mod tests {
         assert_eq!(settled_as_written(&lines), SETTLED);
     }
 
+    /// v51: a meditation's collapsed steps are from 1 to one less than the
+    /// steps it kept. None is the key's absence, and the turn's last step
+    /// rides whole.
+    #[test]
+    fn a_meditations_collapsed_steps_are_from_1_to_one_less_than_those_it_kept() {
+        const LOG: &str = include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        );
+        const NAMED: &str =
+            r#""turn_steps_collapsed":1,"turn_steps_compacted":1,"turn_steps_kept":2"#;
+        assert_eq!(LOG.matches(NAMED).count(), 1);
+        let read = |named: &str| super::parse(&LOG.replace(NAMED, named)).map(|_| ());
+        assert_eq!(read(NAMED), Ok(()));
+        assert_eq!(
+            read(r#""turn_steps_compacted":1,"turn_steps_kept":2"#),
+            Ok(())
+        );
+        for refused in [
+            r#""turn_steps_collapsed":0,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":2,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":1"#,
+        ] {
+            let why = read(refused).expect_err(refused).why;
+            assert!(why.starts_with("`turn_steps_collapsed` is "), "{why}");
+        }
+    }
+
     /// #1094: a v43 `fork.settled` whose every call ran writes the list
     /// empty: the key is required from v43, so `[]` and "unknown" differ.
     #[test]
@@ -11609,16 +11688,16 @@ mod tests {
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, and what
-    /// they say while a turn runs: this module writes v52.
+    /// they say while a turn runs: this module writes v53.
     #[test]
-    fn this_module_writes_v52_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 52);
+    fn this_module_writes_v53_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 53);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53
             ]
         );
     }
@@ -12516,7 +12595,7 @@ mod tests {
         events.push(Event::ForkQueued {
             question: "why 5182?".to_owned(),
         });
-        // v51: the operator's pin.
+        // v52: the operator's pin.
         events.push(Event::Patch {
             fork: None,
             lane: Some(crate::object::OPERATOR.to_owned()),
@@ -12535,7 +12614,7 @@ mod tests {
             reason: None,
             refuted: None,
         });
-        // v52: what the operator said while turn 6 ran, the second message
+        // v53: what the operator said while turn 6 ran, the second message
         // taken back: the first is turn 7's ask, and the third joins it.
         let asked = events.len() as u64;
         let ask = |turn, text: &str, steer| Event::Ask {

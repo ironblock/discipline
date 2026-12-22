@@ -30,8 +30,8 @@ import toolCallRan from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call
 import forks from '../../../diet/formats/log/fixtures/valid/a-v5-scoping-fork-that-patched-and-a-read-fork-that-declined.jsonl?raw';
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
-import pins from '../../../diet/formats/log/fixtures/valid/a-v51-the-operators-pin-told-edited-and-retired.jsonl?raw';
-import steered from '../../../diet/formats/log/fixtures/valid/a-v52-messages-sent-while-a-turn-ran.jsonl?raw';
+import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
+import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1169,7 +1169,7 @@ export const ServedKeepFromTheRawText: Story = {
   },
 };
 
-/** The v51 fixture's session as it stood awaiting: a pin of two lines, told to the model, then edited. */
+/** The v52 fixture's session as it stood awaiting: a pin of two lines, told to the model, then edited. */
 const pinned = pins
   .trimEnd()
   .split('\n')
@@ -1247,7 +1247,7 @@ export const ServedNoPinOnceEnded: Story = {
   },
 };
 
-/** The v52 fixture's session up to the line at SEQ. */
+/** The v53 fixture's session up to the line at SEQ. */
 const steeredTo = (seq: number) => steered.trimEnd().split('\n').slice(0, seq + 1).join('\n');
 
 /** `?drive`: a turn runs, and the box stays open. Enter sends what is typed to the model, stopping nothing; the state

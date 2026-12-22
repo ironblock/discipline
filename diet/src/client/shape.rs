@@ -96,7 +96,7 @@ pub struct Message {
     /// Whether a [`Role::Tool`] result reports a failed call (#555): what a
     /// hosted API's `is_error` says.
     pub tool_error: bool,
-    /// Whether the operator sent it while a turn ran (log v52): it is that
+    /// Whether the operator sent it while a turn ran (log v53): it is that
     /// turn's, and begins none of its own ([`Message::begins_turn`]). The
     /// session's own mark: no request carries it.
     pub steered: bool,

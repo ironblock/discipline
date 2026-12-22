@@ -844,7 +844,7 @@ pub fn riding(
     }
     // The request the recording sent after the refill: the turn's next on
     // the trunk, before the turn settled. What the operator said joins the
-    // turn between the two (v52), and rides with it.
+    // turn between the two (v53), and rides with it.
     let (sent_at, _, next_at) = ride_requests(lines, at);
     let joins = |i: usize| {
         sent_at.is_some_and(|sent| i < sent)
@@ -985,7 +985,7 @@ fn kept_messages(dir: &std::path::Path, sha256: &str) -> Option<Vec<Message>> {
 }
 
 /// What rode into a resumed turn after its ask (#1151's re-review), from the
-/// messages: what joined the turn before its first step (v52), then the
+/// messages: what joined the turn before its first step (v53), then the
 /// steps, each an assistant message, its calls, the result shown each, and
 /// what joined the turn after them.
 fn ridden_steps(messages: &[Message]) -> (Vec<Message>, Vec<Step>) {
@@ -1092,13 +1092,13 @@ struct Walk<'a> {
     /// Each turn's tool steps so far, in order: what the session sent after
     /// the ask, and what it put back on the trunk.
     steps: BTreeMap<u32, Vec<Step>>,
-    /// What the operator said while a turn ran (v52), by its `steer` line:
+    /// What the operator said while a turn ran (v53), by its `steer` line:
     /// its words and the files attached to it.
     said_meanwhile: BTreeMap<u64, (String, Option<Vec<log::RecordedFile>>)>,
-    /// What joined each turn after its ask and before its first step (v52),
+    /// What joined each turn after its ask and before its first step (v53),
     /// and why an attachment among it could not be read back.
     joined_the_ask: BTreeMap<u32, (Vec<Message>, Option<String>)>,
-    /// The turn whose latest message is one that joined it (v52): the notes
+    /// The turn whose latest message is one that joined it (v53): the notes
     /// after it ride in that message, and not in the ask's.
     joined: Option<u32>,
     /// The steps that rode into a resumed turn from the log this one was
@@ -1154,7 +1154,7 @@ struct Step {
     /// it was shown anything: `read`'s images on it, read back (#557).
     calls: Vec<(ToolCall, Option<Message>)>,
     /// What the operator said while it ran, which joined the turn after its
-    /// results (v52).
+    /// results (v53).
     after: Vec<Message>,
     /// Why a result's image could not be read back, from the first that
     /// could not: every head that carries the step names it (#557).
@@ -1172,6 +1172,18 @@ impl Step {
         messages.extend(self.calls.iter().filter_map(|(_, shown)| shown.clone()));
         messages.extend(self.after.iter().cloned());
         messages
+    }
+
+    /// The step as a refill that kept it collapsed carries it
+    /// ([`crate::meditation::render::collapsed`]).
+    fn collapse(&mut self) {
+        for shown in self
+            .calls
+            .iter_mut()
+            .filter_map(|(_, shown)| shown.as_mut())
+        {
+            *shown = crate::meditation::render::collapsed(shown);
+        }
     }
 }
 
@@ -1554,7 +1566,7 @@ impl<'a> Walk<'a> {
                 self.joined = None;
                 self.ask(line.seq, *turn, files.as_ref());
             }
-            // What the operator said while a turn ran (v52): no row of its
+            // What the operator said while a turn ran (v53): no row of its
             // own; the trunk it rebuilds the next heads from carries it.
             Line::Steer { text, files, .. } => {
                 self.said_meanwhile
@@ -1943,23 +1955,35 @@ impl<'a> Walk<'a> {
         // still held the compacted steps, and they rejoined the trunk with
         // the turn when it settled.
         // The steps that rode into a resumed turn (#1151) are its first, so
-        // a compaction takes them first.
+        // a compaction takes them first, and those it leaves are the oldest
+        // of the ones that ride collapsed (v51).
         let compacted_steps = turn_steps.map(|steps| {
             let ridden = self.ridden.entry(at_turn).or_default();
             let from_ridden = (*ridden).min(steps.compacted);
             *ridden -= from_ridden;
             log::TurnSteps {
                 compacted: steps.compacted - from_ridden,
+                collapsed: steps.collapsed.saturating_sub(*ridden),
                 ..steps
             }
         });
-        if let Some(log::TurnSteps { compacted, .. }) = compacted_steps.as_ref()
+        if let Some(log::TurnSteps {
+            compacted,
+            collapsed,
+            ..
+        }) = compacted_steps
             && let Some(steps) = self.steps.get_mut(&at_turn)
         {
-            let compacted = usize::try_from(*compacted).unwrap_or(usize::MAX);
+            let compacted = usize::try_from(compacted).unwrap_or(usize::MAX);
             let out: Vec<Step> = steps.drain(..compacted.min(steps.len())).collect();
             if !self.compaction_persists {
                 self.compacted.entry(at_turn).or_default().extend(out);
+            }
+            // The kept steps that ride collapsed, by the session's own
+            // function: every later head carries them so.
+            let collapsed = usize::try_from(collapsed).unwrap_or(usize::MAX);
+            for step in steps.iter_mut().take(collapsed) {
+                step.collapse();
             }
         }
         // Every change addressed is the log's `unaddressed: []` and the
@@ -2206,7 +2230,7 @@ impl<'a> Walk<'a> {
     }
 
     /// What the operator said at the `steer` line `steer`, joined to turn
-    /// `turn` as the session joins it (v52): after its last step's results,
+    /// `turn` as the session joins it (v53): after its last step's results,
     /// or after its ask when it has taken none.
     fn steered(&mut self, turn: u32, steer: u64) {
         let (text, files) = self.said_meanwhile.remove(&steer).unwrap_or_default();
@@ -2229,7 +2253,7 @@ impl<'a> Walk<'a> {
     }
 
     /// A note of the harness's in turn `turn`: in the message that joined it
-    /// last (v52), or in its ask.
+    /// last (v53), or in its ask.
     fn noted(&mut self, turn: u32, text: &str) {
         let joined = if self.joined == Some(turn) {
             match self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
@@ -3366,6 +3390,55 @@ mod tests {
             .expect("a meditation row");
         assert_eq!(row, (Some(10_000), Some(1), true));
         validates(&projection);
+    }
+
+    /// The steps a refill kept collapsed (v51) are the oldest it kept. In a
+    /// resumed turn those are first the steps that rode in from the log it
+    /// was carried from, which this log may not hold (#1151). Here two rode:
+    /// the refill compacts one, and of the three it collapses the other is
+    /// one. So this log's first two steps are collapsed, and its last is not.
+    #[test]
+    fn a_refills_collapsed_steps_count_those_this_log_does_not_hold_first() {
+        let mut lines = log::parse(include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        ))
+        .expect("the fixture");
+        for line in &mut lines {
+            match &mut line.event {
+                Line::Request { head_sha256, .. } => *head_sha256 = Some(head()),
+                Line::Meditation { turn_steps, .. } => {
+                    *turn_steps = Some(log::TurnSteps {
+                        kept: 4,
+                        compacted: 1,
+                        collapsed: 3,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let refill = lines
+            .iter()
+            .position(|line| matches!(line.event, Line::Meditation { .. }))
+            .expect("its refill");
+        let mut walk = walk_of(&lines, (String::new(), None), None).expect("a walk");
+        walk.ridden.insert(1, 2);
+        for line in &lines[1..=refill] {
+            walk.line(line).expect("a line");
+        }
+        let results: Vec<String> = walk.steps[&1]
+            .iter()
+            .flat_map(Step::messages)
+            .filter(|message| message.role == crate::client::shape::Role::Tool)
+            .map(|message| message.content)
+            .collect();
+        assert_eq!(
+            results[..2],
+            [
+                "recorded: r3/call-1/fact",
+                "(Output not kept: 464 characters, 11 lines. The same call shows it again.)"
+            ]
+        );
+        assert!(results[2].starts_with("08:30 the tests of part 1"));
     }
 
     #[test]

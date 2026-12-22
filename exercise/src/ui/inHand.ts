@@ -1,5 +1,5 @@
 /**
- * What the operator said from this page while a turn ran, until the log says what became of it (log v52): a message that
+ * What the operator said from this page while a turn ran, until the log says what became of it (log v53): a message that
  * comes back unsent goes into the box of the page it was sent from, or taken back on, and into no other. Kept in the
  * tab's session storage, as the draft is, so a reload meanwhile loses nothing.
  */

@@ -51,7 +51,7 @@ export interface ComposerProps {
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
-  /** What was said while a turn ran and came back unsent (log v52): this page's goes back in the box. */
+  /** What was said while a turn ran and came back unsent (log v53): this page's goes back in the box. */
   readonly returned?: readonly { readonly steer: number; readonly text: string }[];
 }
 
@@ -147,7 +147,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!idle) setEnding(false);
   }, [idle]);
   const running = state === 'turn' || state === 'capture' || state === 'ratify';
-  // The served drive takes what is said while it works (log v52): the model reads it after the step in flight, or, the
+  // The served drive takes what is said while it works (log v53): the model reads it after the step in flight, or, the
   // turn over, it starts the next one.
   const steering = tangents && dispatch !== undefined && link === 'live' && (state === 'turn' || state === 'capture');
   // The pictures of what was sent that way, by its `steer` line: they come back with it.
