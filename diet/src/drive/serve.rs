@@ -160,7 +160,7 @@ impl Emptied {
     }
 }
 
-/// How soon a comment follows the last line of a stream. WebKit's network
+/// How soon a comment follows the last line of a stream. `WebKit`'s network
 /// stack, which the desktop app reads through, may hold a write back when it
 /// comes within a millisecond of the one before it, until more comes. A turn's
 /// last lines come that close together, so the page got them a heartbeat late
