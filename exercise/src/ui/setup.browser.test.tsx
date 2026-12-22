@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
+import { nativeShell } from '../drive/shell.ts';
 import type { Entered, Models, Shell } from '../drive/shell.ts';
 import { ShellPages } from './ShellPages.tsx';
 
@@ -23,13 +24,11 @@ afterEach(() => {
 async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
   const started: Entered[] = [];
   const shell: Shell = {
+    ...nativeShell({}),
     kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, keyFor: null, back: false, instead: null }),
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
-    openSettings: async () => {},
-    closeSettings: async () => {},
-    tryAgain: async () => {},
   };
   const host = document.createElement('div');
   document.body.append(host);

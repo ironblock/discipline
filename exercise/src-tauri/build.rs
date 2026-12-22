@@ -10,8 +10,13 @@ fn main() {
             "list_models",
             "start_session",
             "open_settings",
-            "close_settings",
             "try_again",
+            "go_back",
+            "list_sessions",
+            "read_session",
+            "show_session",
+            "old_log",
+            "old_file",
         ]),
     ))
     .expect("the shell's build script");

@@ -1,6 +1,6 @@
 # The native shell (#719)
 
-The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts: the setup page, the menu, and the folder that each session is kept in.
+The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature of a session lives only here. What lives only here is how a session starts and where it is kept: the setup page, the menu, the folder that each session has, and the list of the old ones.
 
 This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. The checks of a pull request do not build it. The workflow `.github/workflows/build-app.yml` builds it when a person asks for it, and it is checked by hand, as below.
 
@@ -65,10 +65,13 @@ With no settings the app opens on a setup page. The page asks for five things:
 |---|---|---|
 | File, New Session | Cmd-N | It ends this session and starts another in the same folder. |
 | File, Open Folder… | Cmd-O | It does the same in a folder that you pick. The next launch opens that folder. |
+| File, Sessions… | Cmd-Shift-O | It lists the sessions that the app has kept, and you open one to read. Cancel goes back to the session that runs. |
 | exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
 | Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
 
 The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
+
+The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session that you ended is an old one like the others, and Cancel then says that the session has ended. A session in which nothing was asked is not listed.
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
@@ -124,7 +127,18 @@ The page renders model output and holds a credential, so its CSP (`tauri.conf.js
 
 When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does. The sidecar then has ten seconds to write its record before the app kills it. A `SIGKILL` of the app leaves the sidecar running. When another session takes its place, the sidecar writes its record in its own time.
 
-The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell starts nothing for another page: the page that draws the model's output can neither start a session nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
+The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell refuses them to every other page. The page that draws the model's output can neither start a session, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
+
+A command counts only from the page that the shell shows now. Two things decide that, and both are needed:
+
+- **The page's token** says which page a command comes from. The shell gives each page a token of its own, 32 random bytes in the page's address, and a new one each time that it shows a page. The page gives its token with each command (`src/drive/ipc.ts`), and the shell refuses every other token, before it looks at what the command asks for. Without the token, a command that the page before had sent could be taken for one of the page that is shown now.
+- **The window's arrival** says that the page before has stopped. A page goes on running for a moment after the shell has sent the window to another one, and a script in it can stop that load. The page can also read the next page's address, with the token in it, because WebKit gives it that address in an event as it goes (`pageswap`). So a token counts only once its own page has begun in the window. Without the arrival, the page that is sent away could use the next page's token.
+
+A command that goes on for a while has the token looked at again when it takes anything from the shell for its page. So a page gets nothing that was opened after it.
+
+A token is good for one load. The page that is sent away can also write the next address in the place of its own, and **Back** would then bring that page to life at the new address. So when the window moves by itself, as it does for **Reload** and for **Back**, the shell shows its page again with a new token.
+
+The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs.
 
 ## Notifications
 

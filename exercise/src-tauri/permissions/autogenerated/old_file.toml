@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-old-file"
+description = "Enables the old_file command without any pre-configured scope."
+commands.allow = ["old_file"]
+
+[[permission]]
+identifier = "deny-old-file"
+description = "Denies the old_file command without any pre-configured scope."
+commands.deny = ["old_file"]

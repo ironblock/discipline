@@ -2,11 +2,19 @@
  * The native shell's own pages, while the window has no session on it (`ui/ShellPages.tsx`). The shell opens the window
  * on `?shell=setup` when nothing says what to drive, and else at once on `?shell=starting` (the app audit, finding 6),
  * then on the drive's page. A start that fails, or a sidecar that stops by itself, sends it to `?shell=failed&why=…`,
- * with `again=no` when the start may not be made once more. A browser never sees them, and a page with a drive is none
- * of these.
+ * with `again=no` when the start may not be made once more. Over any of these a person may open the list of the kept
+ * sessions, `?shell=sessions`, and from it an old session to read, `?shell=old&began=…&folder=…`. The way back to the
+ * list names that session (`from=…`). A browser never sees them, and a page with a drive is none of these.
  */
 
-export type ShellPage = { readonly kind: 'setup' } | { readonly kind: 'starting' } | { readonly kind: 'failed'; readonly why: string; readonly again: boolean };
+export type ShellPage =
+  | { readonly kind: 'setup' }
+  | { readonly kind: 'starting' }
+  | { readonly kind: 'failed'; readonly why: string; readonly again: boolean }
+  /** `from` is the session that the person comes back from, when the list is not opened anew. */
+  | { readonly kind: 'sessions'; readonly from: string | null }
+  /** Whose the old session was, and when it began, in milliseconds since the Unix epoch. The shell holds which it is. */
+  | { readonly kind: 'old'; readonly folder: string | null; readonly began: number };
 
 /** Which of the shell's pages this is, from the page's query; none on any other page. */
 export function shellPage(search: string): ShellPage | undefined {
@@ -16,6 +24,10 @@ export function shellPage(search: string): ShellPage | undefined {
       return { kind: 'setup' };
     case 'starting':
       return { kind: 'starting' };
+    case 'sessions':
+      return { kind: 'sessions', from: params.get('from') };
+    case 'old':
+      return { kind: 'old', folder: params.get('folder'), began: Number(params.get('began')) };
     case 'failed':
       return { kind: 'failed', why: params.get('why') ?? 'the shell could not start its drive', again: params.get('again') !== 'no' };
     default:

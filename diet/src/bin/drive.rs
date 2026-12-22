@@ -121,6 +121,9 @@ const RECORD: &str = "record";
 /// The subcommand that derives an operator script from a run's log (#908).
 const SCRIPT: &str = "script";
 
+/// The subcommand that lists the sessions whose logs a folder keeps.
+const SESSIONS: &str = "sessions";
+
 /// The port `diet-drive replay` listens on unless told another.
 const REPLAY_PORT: u16 = 7902;
 
@@ -3257,6 +3260,8 @@ fn usage() -> String {
     out.push_str("       (the same on any model server, with nothing else to write)\n");
     out.push_str("       diet-drive models --endpoint URL [--key-file FILE]\n");
     out.push_str("       (the models a server lists; `diet-drive models --help`)\n");
+    out.push_str("       diet-drive sessions FOLDER...\n");
+    out.push_str("       (the sessions whose logs a folder keeps; `diet-drive sessions --help`)\n");
     out.push_str("       diet-drive check --profile NAME [--config FILE]\n");
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
@@ -3936,7 +3941,8 @@ fn script_usage() -> String {
 }
 
 /// `diet-drive record` (#879) and `diet-drive script` (#908), which read a
-/// log and write beside it; `None` for any other subcommand.
+/// log and write beside it, and `diet-drive sessions`, which reads the logs
+/// of a folder; `None` for any other subcommand.
 fn offline(args: &[String]) -> Option<ExitCode> {
     match args.first().map(String::as_str) {
         Some(RECORD) if asks_for_help(&args[1..]) => {
@@ -3945,7 +3951,53 @@ fn offline(args: &[String]) -> Option<ExitCode> {
         }
         Some(RECORD) => Some(record_from_log(&args[1..])),
         Some(SCRIPT) => Some(operator_script(&args[1..])),
+        Some(SESSIONS) => Some(sessions(&args[1..])),
         _ => None,
+    }
+}
+
+fn sessions_usage() -> String {
+    String::from(
+        "usage: diet-drive sessions FOLDER...\n\
+         The sessions whose logs are in each FOLDER, and in each folder directly in it,\n\
+         newest first: one JSON line for each file that ends in `.log` and begins with a\n\
+         session. Each line has every key, null where the log does not say:\n\
+         \x20 log       the path of the log\n\
+         \x20 opened    when the session began, in milliseconds since the Unix epoch\n\
+         \x20 from      the `opened` of the session that it goes on from\n\
+         \x20 worktree  the folder that its commands ran in\n\
+         \x20 model     the model it asked for\n\
+         \x20 ask       the first words of its first message, on one line\n\
+         \x20 turns     how many turns it has had\n\
+         \x20 resumes   whether another session can go on from it\n\
+         \x20 why_not   why none can, as a sentence\n\
+         Only the two ends of a log are read, so a long one takes no more time than a\n\
+         short one. When a FOLDER cannot be read it exits 1 and prints\n\
+         {\"ok\": false, \"error\": WHY}.\n",
+    )
+}
+
+/// `diet-drive sessions`: one line for each session that the folders named
+/// keep a log of, whose shape the desktop shell reads.
+fn sessions(args: &[String]) -> ExitCode {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{}", sessions_usage());
+        return ExitCode::SUCCESS;
+    }
+    if args.is_empty() || args.iter().any(|arg| arg.starts_with('-')) {
+        eprint!("{}", sessions_usage());
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let folders: Vec<std::path::PathBuf> = args.iter().map(std::path::PathBuf::from).collect();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match diet::drive::sessions::kept_in(&folders, home.as_deref()) {
+        Ok(kept) => {
+            for session in kept {
+                println!("{}", session.line());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(EXIT_INPUT, &why),
     }
 }
 

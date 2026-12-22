@@ -14952,6 +14952,16 @@ pub fn start_cwd_note(cwd: &str) -> String {
         .expect("START_CWD's one hole is `cwd`")
 }
 
+/// The working directory that `line` names, when it is [`start_cwd_note`]'s.
+#[must_use]
+pub fn cwd_named(line: &str) -> Option<&str> {
+    let marked = start_cwd_note("\u{1}");
+    let (before, after) = marked.split_once('\u{1}')?;
+    line.strip_prefix(before)?
+        .strip_suffix(after)
+        .filter(|cwd| !cwd.is_empty())
+}
+
 /// Whether two lines naming a working directory, as [`start_cwd_note`]
 /// words them, name one directory (#1157): word for word, or, where both
 /// resolve -- a `~` path under this machine's home, a symlinked parent --
@@ -14960,12 +14970,8 @@ fn same_cwd(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let marked = start_cwd_note("\u{1}");
-    let Some((before, after)) = marked.split_once('\u{1}') else {
-        return false;
-    };
     let resolved = |line: &str| {
-        let cwd = line.strip_prefix(before)?.strip_suffix(after)?;
+        let cwd = cwd_named(line)?;
         let cwd = match cwd.strip_prefix("~/") {
             Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
             None => std::path::PathBuf::from(cwd),
@@ -14988,22 +14994,12 @@ fn named_cwd(trunk: &[Message]) -> Option<String> {
 /// their notes -- that names a working directory as [`start_cwd_note`]
 /// words it.
 fn cwd_lines(trunk: &[Message]) -> impl Iterator<Item = String> + '_ {
-    let marked = start_cwd_note("\u{1}");
-    let (before, after) = marked
-        .split_once('\u{1}')
-        .map(|(before, after)| (before.to_owned(), after.to_owned()))
-        .unwrap_or_default();
     trunk
         .iter()
         .filter(|message| matches!(message.role, Role::User | Role::System))
         .flat_map(|message| std::iter::once(&message.content).chain(&message.notes))
         .flat_map(|text| text.lines())
-        .filter(move |line| {
-            !before.is_empty()
-                && line.len() > before.len() + after.len()
-                && line.starts_with(&before)
-                && line.ends_with(&after)
-        })
+        .filter(|line| cwd_named(line).is_some())
         .map(str::to_owned)
 }
 

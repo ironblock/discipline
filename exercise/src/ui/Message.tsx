@@ -76,13 +76,13 @@ const outOfContext = (why: OffTrunk) => ({
  * What the operator said while a turn ran, before the model has read it (log v53): under the step that runs, marked, with
  * the way to take it back. Once a request carries it, it is the message at its place in the turn, or the next turn's ask.
  */
-export function WaitingMessage({ node, inTurn, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; readonly onTakeBack?: () => void }) {
+export function WaitingMessage({ node, inTurn, over = false, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; /** The session is over, and it was never sent. */ readonly over?: boolean; readonly onTakeBack?: () => void }) {
   return (
     <Block
       tone="user"
       label="user"
       stats={[
-        { value: <span className="ex-waiting-said">{inTurn ? 'waiting · sent after this step' : 'waiting · starts the next turn'}</span>, title: 'the model has not read this yet' },
+        { value: <span className="ex-waiting-said">{over ? 'never sent' : inTurn ? 'waiting · sent after this step' : 'waiting · starts the next turn'}</span>, title: over ? 'the session ended before the model read this' : 'the model has not read this yet' },
         onTakeBack && {
           value: (
             <button type="button" className="ex-more" aria-label={`Take back message ${node.steer}`} onClick={onTakeBack}>

@@ -1,3 +1,6 @@
+import { asking } from './ipc.ts';
+import type { Scope } from './ipc.ts';
+
 /**
  * What the native shell's own pages ask of it (`src-tauri/src/main.rs`), each a command granted to the `main` window
  * alone. A page names no path: the shell opens the system's folder panel, holds the folder that was picked, and decides
@@ -37,6 +40,22 @@ export interface Entered {
   readonly contextWindow: string;
 }
 
+/** A kept session, as the list shows it. */
+export interface KeptSession {
+  /** The shell's name for it, which is what the page gives back. */
+  readonly id: string;
+  /** The project folder that it worked in; null when its log does not say. */
+  readonly folder: string | null;
+  /** When it began, in milliseconds since the Unix epoch. */
+  readonly began: number;
+  readonly model: string;
+  readonly turns: number;
+  /** The first words of its first ask; null when nothing was asked. */
+  readonly ask: string | null;
+  /** It is the session that runs now. */
+  readonly running: boolean;
+}
+
 export interface Shell {
   readonly kept: () => Promise<Kept>;
   /** The folder picked in the system's panel; null when it was closed. */
@@ -45,21 +64,26 @@ export interface Shell {
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
   readonly start: (entered: Entered) => Promise<boolean>;
   readonly openSettings: () => Promise<void>;
-  readonly closeSettings: () => Promise<void>;
   readonly tryAgain: () => Promise<void>;
-}
-
-/** What the native shell exposes to its page: Tauri's IPC. Absent in a browser. */
-interface Scope {
-  readonly __TAURI_INTERNALS__?: { readonly invoke: (command: string, args?: unknown) => Promise<unknown> };
+  /** One page back: from an old session to the list, and else to the session. */
+  readonly goBack: () => Promise<void>;
+  /** The kept sessions, newest first. */
+  readonly sessions: () => Promise<readonly KeptSession[]>;
+  /** Open one of them to read, by its `id`. */
+  readonly read: (id: string) => Promise<void>;
+  /** Open its folder in the Finder. */
+  readonly showFolder: (id: string) => Promise<void>;
+  /** The log of the old session that the window shows, and a picture of it by its digest. The page names no session. */
+  readonly oldLog: () => Promise<ArrayBuffer>;
+  readonly oldFile: (sha256: string) => Promise<ArrayBuffer>;
 }
 
 /** The shell that this page is in. In a browser there is none, and each of its commands fails with a sentence. */
 export function nativeShell(scope: Scope = globalThis as Scope): Shell {
   const ask = async <T>(command: string, args?: unknown): Promise<T> => {
-    const invoke = scope.__TAURI_INTERNALS__?.invoke;
-    if (!invoke) throw new Error('This page works in the desktop app alone.');
-    return (await invoke(command, args)) as T;
+    const shell = asking(scope);
+    if (!shell) throw new Error('This page works in the desktop app alone.');
+    return (await shell(command, args)) as T;
   };
   return {
     kept: () => ask('kept_setup'),
@@ -67,8 +91,13 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),
-    closeSettings: () => ask('close_settings'),
     tryAgain: () => ask('try_again'),
+    goBack: () => ask('go_back'),
+    sessions: () => ask('list_sessions'),
+    read: (id) => ask('read_session', { id }),
+    showFolder: (id) => ask('show_session', { id }),
+    oldLog: () => ask('old_log'),
+    oldFile: (sha256) => ask('old_file', { sha256 }),
   };
 }
 

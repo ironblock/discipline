@@ -34,12 +34,15 @@ const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, par
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
 
-/** One of the shell's own pages in place of the app: the setup, the start, or why it has no drive (the app audit, finding 6). */
+/** One of the shell's own pages in place of the app: the setup, the start, why it has no drive (the app audit, finding 6), or the kept sessions. */
 function mountShellPage(page: ShellPage): void {
   createRoot(root!).render(
     <StrictMode>
-      <Preferred overrides={overrides}>
-        <ShellPages page={page} shell={nativeShell()} />
+      {/* What moves on a session's page is what happens now, and in an old session nothing does. */}
+      <Preferred overrides={overrides} still={page.kind === 'old'}>
+        <Titlebar.Provider value={titlebarInset(window.location.search)}>
+          <ShellPages page={page} shell={nativeShell()} />
+        </Titlebar.Provider>
       </Preferred>
     </StrictMode>,
   );

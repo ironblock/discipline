@@ -124,6 +124,7 @@ pub mod serve;
 pub mod served;
 pub mod services;
 pub mod session;
+pub mod sessions;
 pub mod shell_gate;
 pub mod shown;
 pub mod shown_files;
