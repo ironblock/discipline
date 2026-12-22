@@ -154,9 +154,7 @@ pub fn flags(text: &str, name: &str, home: Option<&Path>) -> Result<Vec<String>,
                     values.entry("key_file").or_insert_with(|| value.clone());
                 }
                 ("header_file", Value::String(_)) => {
-                    values
-                        .entry("header_file")
-                        .or_insert_with(|| value.clone());
+                    values.entry("header_file").or_insert_with(|| value.clone());
                 }
                 _ => {
                     return Err(format!(

@@ -69,7 +69,8 @@ pub struct Takes {
 
 /// What stands in an image's place for a server that takes none: the model
 /// is told that something was there.
-pub const UNSEEN: &str = "(An image was here. This model server takes no images, so it was left out.)";
+pub const UNSEEN: &str =
+    "(An image was here. This model server takes no images, so it was left out.)";
 
 impl Default for Takes {
     fn default() -> Self {

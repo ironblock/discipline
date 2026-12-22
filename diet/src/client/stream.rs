@@ -560,11 +560,9 @@ impl Headers {
 
     /// The lines, as a request carries them.
     fn lines(&self) -> String {
-        self.0
-            .iter()
-            .fold(String::new(), |lines, (name, value)| {
-                lines + name + ": " + value + "\r\n"
-            })
+        self.0.iter().fold(String::new(), |lines, (name, value)| {
+            lines + name + ": " + value + "\r\n"
+        })
     }
 }
 
@@ -597,10 +595,14 @@ impl HttpStream {
     /// The same, for an OpenAI-compatible server nobody registered: each
     /// request carries only what the server takes, learned from its own
     /// refusals, and a refusal is read into a sentence
-    /// ([`super::compatible`]).
+    /// ([`super::compatible`]). Over TLS, the operating system's authorities
+    /// are trusted beside the bundled ones.
     #[must_use]
     pub fn compatible(mut self) -> Self {
         self.compatible = Some(Arc::new(Compatible::default()));
+        if self.endpoint.tls {
+            self.trust = super::tls::Trust::with_the_systems();
+        }
         self
     }
 

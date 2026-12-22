@@ -668,26 +668,10 @@ mod tests {
     #[test]
     fn a_base_url_is_completed_whatever_comes_before_its_v1() {
         for (given, chat, models) in [
-            (
-                "http://HOST:8000",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "http://HOST:8000/",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "http://HOST:8000/v1",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "http://HOST:8000/v1/",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
+            ("http://HOST:8000", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/v1", "/v1/chat/completions", "/v1/models"),
+            ("http://HOST:8000/v1/", "/v1/chat/completions", "/v1/models"),
             (
                 "https://openrouter.ai/api/v1",
                 "/api/v1/chat/completions",

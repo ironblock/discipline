@@ -4,7 +4,9 @@
 //! **TLS is bought, not written** (ruling 7: a cryptographic primitive is
 //! the canonical buy). `rustls` with `ring`'s primitives, and the Mozilla
 //! root store as `webpki-roots` carries it, so a certificate is checked the
-//! same way on every machine and nothing is read from the platform. An
+//! same way on every machine and nothing is read from the platform. The one
+//! exception is the operator's own server ([`Trust::with_the_systems`]),
+//! which the operating system's authorities may vouch for too. An
 //! `https` endpoint is spoken over TLS or not at all: a handshake that
 //! fails is a connection that was never made, never a fallback to the
 //! clear.
@@ -39,6 +41,12 @@ mod unsupported {
         /// Always: this build has no TLS.
         pub fn only(_root: &[u8]) -> Result<Self, String> {
             Err("this build has no TLS".to_owned())
+        }
+
+        /// No roots here either.
+        #[must_use]
+        pub fn with_the_systems() -> Self {
+            Self
         }
     }
 
@@ -140,6 +148,22 @@ mod native {
     }
 
     impl Trust {
+        /// The Mozilla root store and, beside it, the authorities that the
+        /// operating system trusts, read once per process: a company may have
+        /// signed its server's certificate with one of its own. A store that
+        /// cannot be read adds none, and the bundled roots stand alone.
+        #[must_use]
+        pub fn with_the_systems() -> Self {
+            static SYSTEMS: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+            Self(Arc::clone(SYSTEMS.get_or_init(|| {
+                let mut roots = RootCertStore {
+                    roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+                };
+                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+                Arc::new(config(roots))
+            })))
+        }
+
         /// Trust exactly `root`, a DER certificate, and nothing else: a local
         /// server's own self-signed root, which is how the TLS path is tested
         /// without a call leaving the machine.

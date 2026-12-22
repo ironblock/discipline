@@ -1163,8 +1163,8 @@ fn serve(args: &[String]) -> ExitCode {
         ("--key-file", key_file.as_deref()),
         ("--header-file", header_file.as_deref()),
     ] {
-        if let Some(why) = file
-            .and_then(|file| secret_in_declared_path(regimen_file.as_deref(), (flag, file)))
+        if let Some(why) =
+            file.and_then(|file| secret_in_declared_path(regimen_file.as_deref(), (flag, file)))
         {
             return fail(EXIT_INPUT, &why);
         }
@@ -2145,9 +2145,8 @@ fn serving_tools(
     }
     for (flag, file) in [("--key-file", key_file), ("--header-file", header_file)] {
         let Some(file) = file else { continue };
-        isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).map_err(
-            |path| (EXIT_INPUT, declared_open((flag, file), &path)),
-        )?;
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(file))
+            .map_err(|path| (EXIT_INPUT, declared_open((flag, file), &path)))?;
     }
     // The run's own sockets (#942), beside the regimen's: a per-run fact,
     // as the worktree is, so the regimen's bytes stay the arm's.
@@ -3077,10 +3076,7 @@ fn is_an_origin(value: &str) -> bool {
 ///
 /// It joins the session's secret set (#299 review of 0706745, O), and a
 /// regimen whose isolation does not read is refused rather than skipped.
-fn secret_in_declared_path(
-    regimen: Option<&str>,
-    (flag, file): (&str, &str),
-) -> Option<String> {
+fn secret_in_declared_path(regimen: Option<&str>, (flag, file): (&str, &str)) -> Option<String> {
     let regimen = regimen?;
     let Some(mut policy) = isolation_policy_of(regimen) else {
         return Some(format!(
@@ -3088,7 +3084,8 @@ fn secret_in_declared_path(
              lie cannot be checked; refusing to start"
         ));
     };
-    let path = isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).err()?;
+    let path =
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).err()?;
     Some(declared_open((flag, file), &path))
 }
 
@@ -3123,9 +3120,12 @@ fn scrubbed(args: &[String]) -> ExitCode {
         .environment;
     // The operator's deny list (#1014) crosses to the drive, which applies
     // it; a command is given only its policy's variables, never this one.
-    let secrets = diet::drive::probe::SECRETS.to_owned();
-    if !names.contains(&secrets) {
-        names.push(secrets);
+    // So does where the system's certificate authorities are, when the
+    // environment says: paths, and no secret.
+    for name in [diet::drive::probe::SECRETS, "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        if !names.iter().any(|named| named == name) {
+            names.push(name.to_owned());
+        }
     }
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
@@ -4253,7 +4253,7 @@ fn models_at(
             ),
         )
     })?;
-    let transport = credentialed(HttpStream::new(endpoint), files)
+    let transport = credentialed(HttpStream::new(endpoint).compatible(), files)
         .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
     own_server::models(&transport)
 }
@@ -4305,16 +4305,21 @@ fn check(args: &[String]) -> ExitCode {
                 registered_regime(path, None, None).is_ok_and(|(regime, _)| on_own_server(&regime))
             });
             credentialed(
-                if own { transport.compatible() } else { transport },
+                if own {
+                    transport.compatible()
+                } else {
+                    transport
+                },
                 (key_file.as_deref(), header_file.as_deref()),
             )
         }
         Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
     };
     // The endpoint, and the models it lists beside its chat requests.
-    let list = transport
-        .as_ref()
-        .map_or_else(|_| String::new(), |transport| transport.endpoint().models_path());
+    let list = transport.as_ref().map_or_else(
+        |_| String::new(),
+        |transport| transport.endpoint().models_path(),
+    );
     let listed = transport
         .as_ref()
         .map_err(Clone::clone)
