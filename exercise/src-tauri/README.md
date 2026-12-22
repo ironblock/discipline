@@ -65,13 +65,15 @@ With no settings the app opens on a setup page. The page asks for five things:
 |---|---|---|
 | File, New Session | Cmd-N | It ends this session and starts another in the same folder. |
 | File, Open Folder… | Cmd-O | It does the same in a folder that you pick. The next launch opens that folder. |
-| File, Sessions… | Cmd-Shift-O | It lists the sessions that the app has kept, and you open one to read. Cancel goes back to the session that runs. |
+| File, Sessions… | Cmd-Shift-O | It lists the sessions that the app has kept. You open one to read, or go on with it. Cancel goes back to the session that runs. |
 | exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
 | Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
 
 The app asks you first when the model is working on a turn, because that turn is lost. On Linux the key is Ctrl, and Settings… is in the File menu.
 
 The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session in which nothing was asked is not listed.
+
+**Go on** starts a new session from where an old one stopped. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the server and the model that Settings holds now, which may be others than before. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When a session cannot go on, the list says why, and you can still read it. The app never goes on with a session by itself.
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
@@ -129,7 +131,7 @@ When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the
 
 The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell starts nothing for another page: the page that draws the model's output can neither start a session nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
 
-The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs.
+The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder, or to go on with it. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs. The page can ask to go on with the session that it shows, and it names no session, no folder, no server and no model: the shell takes the folder from the session's log and the rest from the settings. The page of a session that goes on from another one can ask the shell to open that one to read, and it does not name it either.
 
 ## Notifications
 

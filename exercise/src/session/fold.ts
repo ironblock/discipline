@@ -533,6 +533,8 @@ export interface Session {
   readonly waiting: readonly Folded<Waiting>[];
   /** What the operator said that came back unsent. */
   readonly returned: readonly Returned[];
+  /** The session that this one goes on from (its start line's `resumed_from`), when there is one: when that opened, and the turns it had. */
+  readonly goesOnFrom?: { readonly opened: number; readonly turns: number };
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -1643,6 +1645,7 @@ export function fold(written: readonly LogLine[]): Session {
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
+    ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',

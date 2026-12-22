@@ -111,14 +111,22 @@ impl Setup {
 
     /// `serve`'s arguments for this setup: the model server's key from KEY when
     /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
-    /// the log and the record in SESSION. It names no regimen and no head:
-    /// `diet-drive` has its own of both.
-    pub fn serve_args(&self, key: Option<&Path>, origin: &str, session: &Path) -> Vec<String> {
+    /// the log and the record in SESSION. RESUME is the log of the session that
+    /// this one goes on from, when it goes on from one. It names no regimen and no
+    /// head: `diet-drive` has its own of both.
+    pub fn serve_args(
+        &self,
+        key: Option<&Path>,
+        origin: &str,
+        session: &Path,
+        resume: Option<&Path>,
+    ) -> Vec<String> {
         let path = |path: &Path| path.to_string_lossy().into_owned();
         let key = key.map(path);
         let window = self.context_window.map(|tokens| tokens.to_string());
         let log = path(&session.join("session.log"));
         let record = path(&session.join("session.record.jsonl"));
+        let resume = resume.map(path);
         let mut args = vec!["serve", "--endpoint", &self.endpoint];
         if let Some(key) = &key {
             args.extend(["--key-file", key]);
@@ -132,6 +140,9 @@ impl Setup {
         }
         args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
         args.extend(["--log", &log, "--record", &record]);
+        if let Some(resume) = &resume {
+            args.extend(["--resume", resume]);
+        }
         args.into_iter().map(str::to_owned).collect()
     }
 }
@@ -336,6 +347,7 @@ mod tests {
             Some(Path::new("/config/endpoint.key")),
             "tauri://localhost",
             Path::new("/data/sessions/one"),
+            None,
         );
         assert_eq!(
             args,
@@ -366,10 +378,23 @@ mod tests {
             context_window: None,
             ..setup()
         };
-        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"));
+        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"), None);
         for absent in ["--key-file", "--context-window", "--header-file"] {
             assert!(!args.iter().any(|arg| arg == absent), "{absent}");
         }
+    }
+
+    /// Going on with a session is a start like any other, with a log of its own,
+    /// and one flag more that names the log to go on from.
+    #[test]
+    fn going_on_starts_serve_with_resume() {
+        let (origin, session) = ("tauri://localhost", Path::new("/data/sessions/two"));
+        let start = setup().serve_args(None, origin, session, None);
+        let earlier = Path::new("/data/sessions/one/session.log");
+        let going_on = setup().serve_args(None, origin, session, Some(earlier));
+        let (same, more) = going_on.split_at(start.len());
+        assert_eq!(same, start);
+        assert_eq!(more, ["--resume", "/data/sessions/one/session.log"]);
     }
 
     /// A gateway's headers: written into settings.json by hand, given to `serve`
@@ -383,7 +408,7 @@ mod tests {
             "header_file": "/config/headers",
         });
         let kept = Setup::read(&by_hand).expect("a setup");
-        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"));
+        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"), None);
         assert!(
             args.windows(2)
                 .any(|two| two == ["--header-file", "/config/headers"])

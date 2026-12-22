@@ -18,7 +18,7 @@ import './shell.css';
  * edge moves the window, as the session's header does (`data-tauri-drag-region`). An old session has the whole window.
  */
 export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly shell: Shell }) {
-  if (page.kind === 'old') return <OldSession folder={page.folder} began={page.began} shell={shell} />;
+  if (page.kind === 'old') return <OldSession old={page} shell={shell} />;
   return (
     <main className="ex-shell">
       <div className="ex-shell__bar" data-tauri-drag-region="" />
@@ -34,7 +34,7 @@ export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly
         ) : page.kind === 'starting' ? (
           <p role="status">Starting the session…</p>
         ) : (
-          <Failed why={page.why} again={page.again} shell={shell} />
+          <Failed why={page.why} again={page.again} earlier={page.earlier} shell={shell} />
         )}
       </section>
     </main>
@@ -42,7 +42,7 @@ export function ShellPages({ page, shell }: { readonly page: ShellPage; readonly
 }
 
 /** Why there is no session, in the sentence that the shell was given, and what to do about it. */
-function Failed({ why, again, shell }: { readonly why: string; readonly again: boolean; readonly shell: Shell }) {
+function Failed({ why, again, earlier, shell }: { readonly why: string; readonly again: boolean; readonly earlier: boolean; readonly shell: Shell }) {
   const [refused, setRefused] = useState<string>();
   const said = (asked: Promise<void>) => void asked.catch((why: unknown) => setRefused(sentenceOf(why)));
   return (
@@ -60,6 +60,12 @@ function Failed({ why, again, shell }: { readonly why: string; readonly again: b
         <button type="button" autoFocus={!again} onClick={() => said(shell.openSettings())}>
           Settings…
         </button>
+        {/* It was to go on from an old session, which is there to read all the same. */}
+        {earlier ? (
+          <button type="button" onClick={() => said(shell.readEarlier())}>
+            Read the old session
+          </button>
+        ) : null}
         {refused !== undefined ? (
           <p className="ex-shell__why" role="alert">
             {refused}

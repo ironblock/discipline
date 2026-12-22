@@ -23,9 +23,11 @@
 //!
 //! The menu also opens a list of the kept sessions (`src/ui/Sessions.tsx`),
 //! which `diet-drive sessions` makes from their logs, and a person opens one of
-//! them to read (`src/ui/OldSession.tsx`). The page of an old session draws what
-//! a model wrote, as a session's does. So it is given that session's log and
-//! pictures, and it can ask for no other.
+//! them to read (`src/ui/OldSession.tsx`), or goes on with it. That starts a new
+//! session from its log (`serve --resume`), in its own project folder, with the
+//! server and the model that the settings hold. The page of an old session draws
+//! what a model wrote, as a session's does. So it is given that session's log and
+//! pictures, and it can ask to go on with that session and with no other.
 //!
 //! The page names no path. The project folder is the one that the person picks
 //! in the system's own panel, which the shell opens, and every file that the
@@ -118,14 +120,17 @@ struct Now {
     start: u64,
     /// What the session was started from, when that is the setup page's.
     setup: Option<Setup>,
+    /// The kept session that it goes on from, when it goes on from one.
+    going_on: Option<Old>,
     /// The session's own folder, where its log and its record are.
     folder: Option<PathBuf>,
     /// The page that the start has come to: what Cancel goes back to. None
     /// before the first start.
     page: Option<String>,
-    /// The page of the shell's own that is open over it, and that no start moves
-    /// the window from. It alone says what the window's page may ask for.
-    over: Option<Over>,
+    /// The pages of the shell's own that are open over it, the last one on top.
+    /// No start moves the window from them, and the top one alone says what the
+    /// window's page may ask for.
+    over: Vec<Over>,
     /// The kept sessions as the list last had them. The page names one by its id.
     sessions: Vec<Old>,
     /// There is no session, and the window says why. Its page may then ask for
@@ -141,13 +146,15 @@ struct Now {
 }
 
 impl Now {
-    /// Another start, from SETUP: its number. The window is on the start.
-    fn begin(&mut self, setup: Option<Setup>) -> u64 {
+    /// Another start, from SETUP, and from where GOING_ON stopped when that is
+    /// one: its number. The window is on the start.
+    fn begin(&mut self, setup: Option<Setup>, going_on: Option<Old>) -> u64 {
         self.start += 1;
         self.setup = setup;
+        self.going_on = going_on;
         self.folder = None;
         self.page = shell_page("starting", &[]).ok();
-        self.over = None;
+        self.over.clear();
         self.failed = false;
         self.again = false;
         self.start
@@ -161,7 +168,7 @@ impl Now {
             return None;
         }
         self.page = Some(page);
-        self.page.clone().filter(|_| self.over.is_none())
+        self.page.clone().filter(|_| self.over.is_empty())
     }
 
     /// START has come to no session, or lost the one that it had (RAN), for the
@@ -172,12 +179,11 @@ impl Now {
         }
         self.failed = true;
         self.again = !ran || self.setup.is_some();
-        let more: &[_] = if self.again {
-            &[("why", why)]
-        } else {
-            &[("why", why), ("again", "no")]
-        };
-        let page = shell_page("failed", more).ok()?;
+        let mut more = vec![("why", why)];
+        more.extend((!self.again).then_some(("again", "no")));
+        // One that could not go on from an old session leaves that one to read.
+        more.extend(self.going_on.is_some().then_some(("earlier", "yes")));
+        let page = shell_page("failed", &more).ok()?;
         self.come_to(start, page)
     }
 
@@ -188,7 +194,7 @@ impl Now {
     /// When the window is not on that page: a call from any other is not the
     /// person's.
     fn chosen(&self) -> Result<Option<String>, String> {
-        if self.over == Some(Over::Settings) {
+        if self.over.last() == Some(&Over::Settings) {
             Ok(self.picked.clone())
         } else {
             Err("The settings are not open.".to_owned())
@@ -213,21 +219,21 @@ impl Now {
     /// The setup page, open on the project folder FOLDER. None when the window
     /// is on it already, since showing it again would empty its fields.
     fn open_settings(&mut self, folder: Option<String>) -> Option<String> {
-        if self.over == Some(Over::Settings) {
+        if self.over.last() == Some(&Over::Settings) {
             return None;
         }
         self.picked = folder;
-        self.over = Some(Over::Settings);
+        self.over = vec![Over::Settings];
         shell_page("setup", &[]).ok()
     }
 
     /// The list of the kept sessions. None when the window is on it already,
     /// since showing it again would empty its field.
     fn open_sessions(&mut self) -> Option<String> {
-        if self.over == Some(Over::Sessions) {
+        if self.over.last() == Some(&Over::Sessions) {
             return None;
         }
-        self.over = Some(Over::Sessions);
+        self.over = vec![Over::Sessions];
         shell_page("sessions", &[]).ok()
     }
 
@@ -237,7 +243,7 @@ impl Now {
     ///
     /// When it is not: a call from any other page is not the person's.
     fn on_list(&self) -> Result<(), String> {
-        if self.over == Some(Over::Sessions) {
+        if self.over.last() == Some(&Over::Sessions) {
             Ok(())
         } else {
             Err("The list of sessions is not open.".to_owned())
@@ -261,37 +267,64 @@ impl Now {
     /// list.
     fn open_old(&mut self, id: &str) -> Result<String, String> {
         let old = self.listed(id)?.clone();
-        let page = old_page(&old, self.titlebar)?;
-        self.over = Some(Over::Old(old));
+        self.read(old)
+    }
+
+    /// The page that shows the session which the one on this page goes on from:
+    /// the one that runs, or the old one that is open.
+    ///
+    /// # Errors
+    ///
+    /// When there is none, or when its log is not among the kept sessions.
+    fn open_earlier(&mut self) -> Result<String, String> {
+        let earlier = match self.over.last() {
+            None => self.going_on.clone(),
+            Some(Over::Old(old)) => {
+                let mut sessions = self.sessions.iter();
+                let from = old.from;
+                sessions
+                    .find(|kept| from.is_some_and(|from| kept.began == from))
+                    .cloned()
+            }
+            Some(_) => None,
+        };
+        self.read(earlier.ok_or("The earlier session is not among the ones that are kept.")?)
+    }
+
+    /// The page that shows OLD, over the one that is open.
+    fn read(&mut self, old: Old) -> Result<String, String> {
+        let page = old_page(&old, self.over.last(), self.titlebar)?;
+        self.over.push(Over::Old(old));
         Ok(page)
     }
 
     /// The old session that the window shows: the one that its page may ask for.
     fn old(&self) -> Result<&Old, String> {
-        match &self.over {
+        match self.over.last() {
             Some(Over::Old(old)) => Ok(old),
             _ => Err("No old session is open.".to_owned()),
         }
     }
 
-    /// One page back: from an old session to the list, and else to the session,
-    /// or to what its start has come to since. None when no page of the shell's
-    /// own is open, or when there is nothing behind it.
+    /// One page back, to the one that this one was opened over: another of the
+    /// shell's own, or the session, or what its start has come to since. None when
+    /// no page of the shell's own is open, or when there is nothing behind it.
     fn go_back(&mut self) -> Option<String> {
-        match self.over.as_ref()? {
+        let left = self.over.pop()?;
+        match (self.over.pop(), left) {
             // The list says where the person was in it.
-            Over::Old(old) => {
-                let page = shell_page("sessions", &[("from", &old.id)]).ok();
-                self.over = Some(Over::Sessions);
-                page
+            (Some(Over::Sessions), Over::Old(old)) => {
+                self.over = vec![Over::Sessions];
+                shell_page("sessions", &[("from", &old.id)]).ok()
             }
+            (Some(Over::Old(old)), _) => self.read(old).ok(),
             // Before the first start there is the setup page alone.
-            Over::Settings if self.page.is_none() => None,
-            Over::Sessions if self.page.is_none() => self.open_settings(self.picked.clone()),
-            _ => {
-                self.over = None;
-                self.page.clone()
+            (_, left) if self.page.is_none() => {
+                let there = left == Over::Settings;
+                let page = self.open_settings(self.picked.clone());
+                page.filter(|_| !there)
             }
+            _ => self.page.clone(),
         }
     }
 }
@@ -366,7 +399,7 @@ enum Auth {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn drive_authorization(app: AppHandle) -> Option<String> {
-    let on_session = now(&app).over.is_none();
+    let on_session = now(&app).over.is_empty();
     let credential = locked(&app.state::<Credential>().inner().0).clone();
     credential.filter(|_| on_session)
 }
@@ -515,11 +548,49 @@ async fn start_session(
             return Ok(false);
         }
         keep(&app, &setup, key.as_deref())?;
-        begin(&app, Some(setup));
+        begin(&app, Some(setup), None);
         Ok(true)
     })
     .await
     .map_err(|why| why.to_string())?
+}
+
+/// Start a session that goes on from a kept one: the one that the list names ID,
+/// or, with none, the old session that the window shows. It works in that one's
+/// own project folder, with the server and the model that the settings hold. False
+/// when a turn is running and the person would rather not lose it.
+///
+/// # Errors
+///
+/// A sentence for the page to show, when the page may not ask for that session, or
+/// when no session can go on from it.
+#[tauri::command]
+async fn go_on(app: AppHandle, id: Option<String>) -> Result<bool, String> {
+    let old = match id {
+        Some(id) => now(&app).listed(&id)?.clone(),
+        None => now(&app).old()?.clone(),
+    };
+    let mut setup = kept(&app)
+        .ok_or("The app has no model server yet. Open Settings… from the menu to choose one.")?;
+    old.goes_on_in()?.clone_into(&mut setup.folder);
+    spawn_blocking(move || {
+        if !may_end(&app) {
+            return Ok(false);
+        }
+        keep(&app, &setup, None)?;
+        begin(&app, Some(setup), Some(old));
+        Ok(true)
+    })
+    .await
+    .map_err(|why| why.to_string())?
+}
+
+/// The session that the one on this page goes on from, opened to read. The page
+/// names none.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn read_earlier(app: AppHandle) -> Result<(), String> {
+    open(&app, Now::open_earlier)
 }
 
 /// The setup page, from the page that says why there is no session, and from no
@@ -572,8 +643,16 @@ async fn list_sessions(app: AppHandle) -> Result<Vec<serde_json::Value>, String>
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn read_session(app: AppHandle, id: String) -> Result<(), String> {
+    open(&app, |now| now.open_old(&id))
+}
+
+/// Show the page that WHICH opens, or say why it opens none.
+fn open(
+    app: &AppHandle,
+    which: impl FnOnce(&mut Now) -> Result<String, String>,
+) -> Result<(), String> {
     let mut opened = Ok(());
-    show(&app, |now| match now.open_old(&id) {
+    show(app, |now| match which(now) {
         Ok(page) => Some(page),
         Err(why) => {
             opened = Err(why);
@@ -622,12 +701,12 @@ async fn bytes_of(path: PathBuf) -> Result<Response, String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn try_again(app: AppHandle) {
-    let (again, setup) = {
+    let (again, setup, going_on) = {
         let now = now(&app);
-        (now.again, now.setup.clone())
+        (now.again, now.setup.clone(), now.going_on.clone())
     };
     if again {
-        begin(&app, setup);
+        begin(&app, setup, going_on);
     }
 }
 
@@ -695,8 +774,10 @@ fn main() {
             list_sessions,
             read_session,
             show_session,
+            go_on,
             old_log,
-            old_file
+            old_file,
+            read_earlier
         ])
         .setup(|app| {
             // A window that cannot open says why and exits, as a refused flag
@@ -841,7 +922,7 @@ fn another_session(app: &AppHandle, elsewhere: bool) {
             .blocking_show();
         return;
     }
-    begin(app, Some(setup));
+    begin(app, Some(setup), None);
 }
 
 /// A panel or a question of the shell's, while it is open ([`ASKING`]).
@@ -962,17 +1043,17 @@ fn start(app: &mut tauri::App) -> Result<(), String> {
         Ok(Some(Drive::Own(setup))) => Some(setup),
         _ => None,
     };
-    let mine = now(&handle).begin(setup.clone());
+    let mine = now(&handle).begin(setup.clone(), None);
     refresh_menu(&handle);
     drive(&handle, mine, setup);
     Ok(())
 }
 
 /// Start a session from SETUP or, with none, from what the environment and
-/// settings.json name, in place of the one that runs. The window says so at
-/// once.
-fn begin(app: &AppHandle, setup: Option<Setup>) {
-    let mine = now(app).begin(setup.clone());
+/// settings.json name, in place of the one that runs, and from where GOING_ON
+/// stopped when that is one. The window says so at once.
+fn begin(app: &AppHandle, setup: Option<Setup>, going_on: Option<Old>) {
+    let mine = now(app).begin(setup.clone(), going_on);
     refresh_menu(app);
     show(app, |now| now.page.clone().filter(|_| now.start == mine));
     drive(app, mine, setup);
@@ -1050,7 +1131,8 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
             Drive::Own(setup) => {
                 let folder = own_folder(app, setup)?;
                 let key = Some(config_dir(app)?.join(KEY_FILE)).filter(|key| key.exists());
-                let args = setup.serve_args(key.as_deref(), ORIGIN, &folder);
+                let resume = now(app).going_on.as_ref().map(Old::log);
+                let args = setup.serve_args(key.as_deref(), ORIGIN, &folder, resume.as_deref());
                 now(app).folder = Some(folder);
                 args
             }
@@ -1144,13 +1226,16 @@ fn shell_page(kind: &str, more: &[(&str, &str)]) -> Result<String, String> {
     page_with(&[&[("shell", kind)], more].concat())
 }
 
-/// The page that shows OLD, which says whose session it was and when. It draws to
-/// the window's top edge, as a session's page does.
-fn old_page(old: &Old, titlebar: Option<f64>) -> Result<String, String> {
+/// The page that shows OLD, which says whose session it was and when, why none can
+/// go on from it when none can, and whether the way BACK is to the list. It draws
+/// to the window's top edge, as a session's page does.
+fn old_page(old: &Old, back: Option<&Over>, titlebar: Option<f64>) -> Result<String, String> {
     let began = old.began.to_string();
     let edge = edge(titlebar);
     let mut said = vec![("began", began.as_str())];
     said.extend(old.project.as_deref().map(|folder| ("folder", folder)));
+    said.extend(old.why_not.as_deref().map(|why| ("why", why)));
+    said.extend((back == Some(&Over::Sessions)).then_some(("back", "list")));
     said.extend(edge.as_deref().map(|edge| ("titlebar", edge)));
     shell_page("old", &said)
 }
@@ -1700,7 +1785,7 @@ mod tests {
     #[test]
     fn a_failed_start_offers_a_way_on() {
         let mut now = Now::default();
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         assert!(!now.failed && !now.again);
         let why = now.may_open_settings().expect_err("a start is no failure");
         assert!(why.contains("from the menu"), "{why}");
@@ -1711,16 +1796,16 @@ mod tests {
         );
         assert!(now.failed && now.again);
         assert_eq!(now.may_open_settings(), Ok(()));
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         now.come_to(start, "the session".to_owned());
         assert!(!now.failed && !now.again);
         assert!(now.fail(start, "it stopped", true).is_some());
         assert!(now.failed && now.again, "its log is its own");
 
-        let profile = now.begin(None);
+        let profile = now.begin(None, None);
         assert!(now.fail(profile, "refused", false).is_some());
         assert!(now.again, "a refused start has emptied nothing");
-        let profile = now.begin(None);
+        let profile = now.begin(None, None);
         now.come_to(profile, "the session".to_owned());
         let page = now.fail(profile, "it stopped", true).expect("a page");
         assert!(page.ends_with("&again=no"), "{page}");
@@ -1735,7 +1820,7 @@ mod tests {
         let mut now = Now::default();
         now.open_settings(Some("/projects/my-app".to_owned()));
         assert_eq!(now.chosen(), Ok(Some("/projects/my-app".to_owned())));
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         now.come_to(start, "the session".to_owned());
         assert!(now.chosen().is_err());
         now.open_settings(Some("/projects/my-app".to_owned()));
@@ -1756,7 +1841,7 @@ mod tests {
     #[test]
     fn the_list_of_sessions_opens_over_the_session_and_cancel_goes_back() {
         let mut now = Now::default();
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         let page = now.open_sessions();
         assert_eq!(page.as_deref(), Some("index.html?shell=sessions"));
         assert_eq!(now.open_sessions(), None, "it is there already");
@@ -1776,7 +1861,7 @@ mod tests {
     #[test]
     fn an_old_session_is_opened_from_the_list_and_leads_back_to_it() {
         let mut now = Now::default();
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         now.come_to(start, "the session".to_owned());
         now.titlebar = Some(77.2);
         with_sessions(&mut now);
@@ -1784,7 +1869,7 @@ mod tests {
         assert_eq!(
             now.open_old("one").as_deref(),
             Ok(
-                "index.html?shell=old&began=1790998444960&folder=%2Fprojects%2Fmy-app\
+                "index.html?shell=old&began=1790998444960&folder=%2Fprojects%2Fmy-app&back=list\
                  &titlebar=78"
             )
         );
@@ -1795,13 +1880,78 @@ mod tests {
         assert_eq!(now.go_back().as_deref(), Some("the session"));
     }
 
+    /// A session that goes on from another leads to it, and back: the one that
+    /// runs, and an old one to the one before it.
+    #[test]
+    fn a_session_leads_to_the_one_that_it_goes_on_from_and_back() {
+        let mut first = sessions::of_a_test("first");
+        let mut second = sessions::of_a_test("second");
+        (first.began, second.began) = (1, 2);
+        second.from = Some(first.began);
+        let mut now = Now {
+            sessions: vec![second.clone(), first.clone()],
+            ..Now::default()
+        };
+        let start = now.begin(Some(setup()), Some(second));
+        now.come_to(start, "the session".to_owned());
+        let to_second = now.open_earlier().expect("the one that it goes on from");
+        assert_eq!(now.old().map(|old| old.id.as_str()), Ok("second"));
+        assert!(!to_second.contains("back=list"), "{to_second}");
+        now.open_earlier().expect("the one before that");
+        assert_eq!(now.old().map(|old| old.id.as_str()), Ok("first"));
+        assert!(now.open_earlier().is_err(), "it goes on from none");
+        assert_eq!(now.old().map(|old| old.id.as_str()), Ok("first"));
+
+        assert_eq!(now.go_back(), Some(to_second));
+        assert_eq!(now.old().map(|old| old.id.as_str()), Ok("second"));
+        assert_eq!(now.go_back().as_deref(), Some("the session"));
+
+        // From the list, the way back ends in the list, on the one that was opened there.
+        now.open_sessions();
+        now.open_old("second").expect("opened");
+        now.open_earlier().expect("the one before that");
+        assert!(
+            now.go_back()
+                .is_some_and(|page| page.ends_with("&back=list"))
+        );
+        assert_eq!(
+            now.go_back().as_deref(),
+            Some("index.html?shell=sessions&from=second")
+        );
+
+        // Another start goes on from none.
+        let start = now.begin(Some(setup()), None);
+        now.come_to(start, "a new one".to_owned());
+        assert!(now.open_earlier().is_err());
+        now.sessions = vec![first];
+        assert!(now.open_earlier().is_err());
+    }
+
+    /// A start that failed is made again as it was: one that went on from an old
+    /// session goes on from it.
+    #[test]
+    fn a_start_that_went_on_from_a_session_goes_on_from_it_again() {
+        let mut now = Now::default();
+        let start = now.begin(Some(setup()), Some(sessions::of_a_test("one")));
+        let page = now.fail(start, "refused", false);
+        let failed = "index.html?shell=failed&why=refused&earlier=yes";
+        assert_eq!(page.as_deref(), Some(failed));
+        assert!(now.again);
+        assert_eq!(now.going_on, Some(sessions::of_a_test("one")));
+        now.open_earlier().expect("it is still there to read");
+        assert_eq!(now.old().map(|old| old.id.as_str()), Ok("one"));
+        assert_eq!(now.go_back().as_deref(), Some(failed));
+        now.begin(Some(setup()), None);
+        assert_eq!(now.going_on, None);
+    }
+
     /// A page asks for what the person opened, and for nothing else: the page of
     /// a session, old or new, can neither open another one nor name one.
     #[test]
     fn a_page_is_given_the_old_session_that_is_open_and_no_other() {
         let mut now = Now::default();
         with_sessions(&mut now);
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         now.come_to(start, "the session".to_owned());
         assert!(now.listed("one").is_err(), "from the session's page");
         assert!(now.old().is_err(), "from the session's page");
@@ -1817,7 +1967,7 @@ mod tests {
         assert_eq!(now.old().map(|old| old.id.as_str()), Ok("one"));
         assert!(now.open_old("two").is_err(), "from an old session's page");
         assert!(now.listed("two").is_err(), "from an old session's page");
-        now.begin(Some(setup()));
+        now.begin(Some(setup()), None);
         assert!(now.old().is_err(), "from the page of a start");
     }
 
@@ -1847,8 +1997,8 @@ mod tests {
     #[test]
     fn a_later_start_takes_the_window_from_the_one_before_it() {
         let mut now = Now::default();
-        let first = now.begin(Some(setup()));
-        let second = now.begin(Some(setup()));
+        let first = now.begin(Some(setup()), None);
+        let second = now.begin(Some(setup()), None);
         assert_eq!(
             now.come_to(second, "second".to_owned()).as_deref(),
             Some("second")
@@ -1862,7 +2012,7 @@ mod tests {
     #[test]
     fn nothing_takes_the_setup_page_away_while_it_is_filled_in() {
         let mut now = Now::default();
-        let start = now.begin(Some(setup()));
+        let start = now.begin(Some(setup()), None);
         let page = now.open_settings(Some("/projects/my-app".to_owned()));
         assert_eq!(page.as_deref(), Some("index.html?shell=setup"));
         assert_eq!(now.come_to(start, "the session".to_owned()), None);
@@ -2121,8 +2271,10 @@ mod tests {
                 "allow-list-sessions",
                 "allow-read-session",
                 "allow-show-session",
+                "allow-go-on",
                 "allow-old-log",
                 "allow-old-file",
+                "allow-read-earlier",
                 "core:window:allow-start-dragging"
             ])
         );

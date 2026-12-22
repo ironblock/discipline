@@ -23,7 +23,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, running: false, ...over });
+const session = (id: string, ask: string, over: Partial<KeptSession> = {}): KeptSession => ({ id, folder: '/projects/my-app', began: Date.now() - 60_000, model: 'my-model', turns: 3, ask, from: null, whyNot: null, running: false, ...over });
 const SESSIONS = [
   session('now', 'Write the release notes', { running: true }),
   session('two', 'Fix the parser for an empty line'),
@@ -40,6 +40,7 @@ async function mount(page: ShellPage, over: Partial<Shell> = {}): Promise<string
     ...nativeShell({}),
     sessions: async () => SESSIONS,
     read: async (id) => void asked.push(`read ${id}`),
+    goOn: async (id) => (asked.push(`go on ${id}`), true),
     goBack: async () => void asked.push('back'),
     ...over,
   };
@@ -97,8 +98,32 @@ test('Enter in the field opens the first session that is left, and the one that 
   expect(asked).toEqual(['read one', 'back']);
 });
 
+/** An old session's page, opened from the list. */
+const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000, whyNot: null, back: 'list' } as const;
+const oldLog = async () => new TextEncoder().encode(served).buffer;
+
+test('the keyboard goes on with a session from the list, and from the session itself', async () => {
+  let asked = await mount(LIST);
+  await expect.poll(listed).toHaveLength(3);
+  await userEvent.keyboard('empty{ArrowDown}{Tab}');
+  expect(focused()).toBe('Go on');
+  // One start at a time: the window goes on to it. Meanwhile the focus stays where it was.
+  await userEvent.keyboard('{Enter}{Enter}');
+  expect(asked).toEqual(['go on two']);
+  expect(focused()).toBe('Go on');
+  expect(document.activeElement?.getAttribute('aria-disabled')).toBe('true');
+
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  asked = await mount(OLD, { oldLog });
+  await userEvent.keyboard('{Tab}');
+  expect(focused()).toBe('Back to the list');
+  await userEvent.keyboard('{Tab}{Enter}');
+  expect(asked).toEqual(['go on null']);
+});
+
 test('a past session opens as a replay, with no drive and no box to ask in', async () => {
-  const asked = await mount({ kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000 }, { oldLog: async () => new TextEncoder().encode(served).buffer });
+  const asked = await mount(OLD, { oldLog });
   await expect.poll(() => document.querySelectorAll('.ex-trunk [data-tone="user"]').length).toBe(4);
   expect(document.querySelector('textarea, .ex-composer')).toBeNull();
   expect(document.querySelector('.ex-old__bar p')?.textContent).toMatch(/^This is an old session of my-app\. It began today at /);

@@ -248,7 +248,7 @@ export const Starting: Story = {
 
 export const Failed: Story = {
   name: 'a start that failed: why, and two ways on',
-  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.', again: true } },
+  args: { page: { kind: 'failed', why: 'The model server at http://localhost:8000 did not answer. Start it, or correct its address in Settings.', again: true, earlier: false } },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(page.getByRole('alert').textContent).toMatch(/did not answer/);
@@ -263,7 +263,7 @@ export const Failed: Story = {
 export const NoCredential: Story = {
   name: 'a session’s page that got no credential: Settings… says the other way there',
   args: {
-    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false },
+    page: { kind: 'failed', why: 'the shell did not hand over the drive’s credential: not allowed', again: false, earlier: false },
     shell: shellWith(NOTHING, LISTED, { openSettings: fn(async () => Promise.reject('Open Settings… from the menu.')) }),
   },
   play: async ({ canvasElement }) => {
@@ -275,7 +275,7 @@ export const NoCredential: Story = {
 
 export const StoppedProfile: Story = {
   name: 'a profile’s session that stopped: no second start, which would empty its log',
-  args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false } },
+  args: { page: { kind: 'failed', why: 'The session’s program, diet-drive, stopped with exit code 101.', again: false, earlier: false } },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
     await expect(page.queryByRole('button', { name: 'Try again' })).toBeNull();
