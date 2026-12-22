@@ -11823,51 +11823,69 @@ fn operator_carried(state: &mut State) -> (Option<Vec<log::OperatorChange>>, Opt
 }
 
 /// `patches`, less each one a model lane made that targets an entry the
-/// operator wrote (#150), with the refusal each of those is logged as.
+/// operator wrote (#150), with the refusal each of those is logged as. Each
+/// is read against what the ones before it leave: a claim a refutation
+/// quotes and voids at once can be the words of the operator's entry, which
+/// its addition then names.
 fn guarded(
     patches: &[Patch],
     object: &WorkingObject,
     fork: Option<u64>,
 ) -> (Vec<Patch>, Vec<Event>) {
+    let mut staged = object.clone();
     let mut kept = Vec::new();
     let mut refused = Vec::new();
     for patch in patches {
-        match guard_refuses(patch, object) {
-            Some((op, target)) => {
-                // What its chip shows (#1050): a supersede's words, and the
-                // model's reason when the change carries one.
-                let (text, why) = match patch {
-                    Patch::Supersede {
-                        content, refuted, ..
-                    } => (
-                        Some(content.clone()),
-                        refuted.as_ref().map(|refuted| refuted.because.clone()),
-                    ),
-                    _ => (None, None),
-                };
-                refused.push(Event::PatchRefused {
-                    fork,
-                    lane: fork.is_none().then(|| patch.provenance().lane.clone()),
-                    op,
-                    entry: target.as_str().to_owned(),
-                    text,
-                    why,
-                    change: Box::new(patch.clone()),
-                });
-            }
-            None => kept.push(patch.clone()),
-        }
+        let Some((op, target)) = guard_refuses(patch, &staged) else {
+            let _ = staged.apply(patch);
+            kept.push(patch.clone());
+            continue;
+        };
+        // What its chip shows (#1050): a supersede's words, and the model's
+        // reason when the change carries one.
+        let (text, why) = match patch {
+            Patch::Supersede {
+                content, refuted, ..
+            } => (
+                Some(content.clone()),
+                refuted.as_ref().map(|refuted| refuted.because.clone()),
+            ),
+            _ => (None, None),
+        };
+        refused.push(Event::PatchRefused {
+            fork,
+            lane: fork.is_none().then(|| patch.provenance().lane.clone()),
+            op,
+            entry: target.as_str().to_owned(),
+            text,
+            why,
+            change: Box::new(on_entry(patch, &target)),
+        });
     }
     (kept, refused)
 }
 
+/// `patch`, naming the entry it changes as `target`, the id the object
+/// holds it under.
+fn on_entry(patch: &Patch, target: &crate::object::EntryId) -> Patch {
+    let mut patch = patch.clone();
+    match &mut patch {
+        Patch::Add { .. } => {}
+        Patch::Supersede { voids: named, .. }
+        | Patch::Resolve { target: named, .. }
+        | Patch::Retire { target: named, .. }
+        | Patch::Park { target: named, .. } => named.clone_from(target),
+    }
+    patch
+}
+
 /// The op and the operator's entry `patch` would change, when the guard
 /// refuses it (#150): a patch not the operator's own, on an entry the
-/// operator wrote.
-fn guard_refuses<'a>(
-    patch: &'a Patch,
+/// operator wrote, by its own id or an alias of it.
+fn guard_refuses(
+    patch: &Patch,
     object: &WorkingObject,
-) -> Option<(log::PatchOp, &'a crate::object::EntryId)> {
+) -> Option<(log::PatchOp, crate::object::EntryId)> {
     let (op, target) = match patch {
         Patch::Add { .. } => return None,
         Patch::Supersede { voids, .. } => (log::PatchOp::Supersede, voids),
@@ -11876,7 +11894,9 @@ fn guard_refuses<'a>(
         Patch::Park { target, .. } => (log::PatchOp::Park, target),
     };
     let theirs = patch.provenance().lane != crate::object::OPERATOR;
-    (theirs && object.by_operator(target)).then_some((op, target))
+    (theirs && object.by_operator(target))
+        .then(|| object.canonical(target).map(|target| (op, target)))
+        .flatten()
 }
 
 /// A meditation `reason` fired (#504): refilled now; or, when the regimen asks
@@ -32896,6 +32916,89 @@ pub(in crate::drive) mod tests {
             "{rendered}"
         );
         reads_whole(&session);
+    }
+
+    /// The model changes no pin, by any of its lanes: not by resolving it,
+    /// not by superseding it, and not by refuting a claim it quotes in the
+    /// pin's own words, whose addition is the pin itself. Each is refused,
+    /// naming the pin, and the pin stands.
+    #[test]
+    fn the_model_changes_no_pin() {
+        let session = self_capturing(vec![deltas(&["hello"])], 9);
+        let pin = session.pin("fact: the cache is cold").expect("pinned");
+        let mut state = session.shared.lock();
+        let object = &mut state.interview.as_mut().expect("memory").object;
+        let by = |index: u32| crate::object::Provenance {
+            turn: 1,
+            lane: "trunk".to_owned(),
+            fork: None,
+            tangent: None,
+            index,
+        };
+        let changes = [
+            Patch::Resolve {
+                target: entry_id(&pin),
+                provenance: by(0),
+            },
+            Patch::Retire {
+                target: entry_id(&pin),
+                provenance: by(1),
+            },
+            Patch::Supersede {
+                id: entry_id("r1/call-1/fact"),
+                content: "fact: the cache is warm".to_owned(),
+                voids: entry_id(&pin),
+                provenance: by(2),
+                refuted: None,
+            },
+            // A quoted claim (#878): added, and voided at once.
+            Patch::Add {
+                id: entry_id("r1/call-2.1-claim"),
+                content: "fact: the cache is cold".to_owned(),
+                provenance: by(3),
+            },
+            Patch::Supersede {
+                id: entry_id("r1/call-2.1"),
+                content: "fact: the cache is warm now".to_owned(),
+                voids: entry_id("r1/call-2.1-claim"),
+                provenance: by(4),
+                refuted: None,
+            },
+        ];
+        let (kept, refused) = guarded(&changes, object, None);
+        assert_eq!(kept, [changes[3].clone()], "the claim's own addition");
+        object.apply_turn(&kept).expect("applied");
+        let refused: Vec<(log::PatchOp, String)> = refused
+            .into_iter()
+            .map(|event| match event {
+                Event::PatchRefused {
+                    op, entry, change, ..
+                } => {
+                    let named = match *change {
+                        Patch::Supersede { voids, .. } => voids,
+                        Patch::Resolve { target, .. } | Patch::Retire { target, .. } => target,
+                        other => panic!("{other:?}"),
+                    };
+                    assert_eq!(named.as_str(), entry, "its chip names the entry it changes");
+                    (op, entry)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                (log::PatchOp::Resolve, pin.clone()),
+                (log::PatchOp::Retire, pin.clone()),
+                (log::PatchOp::Supersede, pin.clone()),
+                (log::PatchOp::Supersede, pin.clone()),
+            ]
+        );
+        drop(state);
+        assert_eq!(
+            live_entries(&session),
+            [(pin, "fact: the cache is cold".to_owned())]
+        );
     }
 
     /// A native summary carries no working memory (#936), and carries the
