@@ -13883,8 +13883,13 @@ fn no_room_for(state: &State, shape: &RequestShape) -> Option<Refusal> {
     let window = shape.limits.context_window?;
     let mut next = shape.clone();
     next.messages.clone_from(&state.trunk);
-    let (native, fork_room) = reserve_of(window, shape, state.interview.as_ref());
-    let reserve = native.saturating_add(fork_room.unwrap_or(0));
+    // Where nothing is rebuilt no room is kept free for a rebuild, only for an answer.
+    let reserve = if state.tangent.is_none() && carries_native(state) {
+        let (native, fork_room) = reserve_of(window, shape, state.interview.as_ref());
+        native.saturating_add(fork_room.unwrap_or(0))
+    } else {
+        CLAMP_FLOOR
+    };
     if state.prompt_of(&next) <= window.saturating_sub(reserve) {
         return None;
     }
@@ -39615,6 +39620,43 @@ pub(in crate::drive) mod tests {
             for (model, window) in larger {
                 assert_eq!(change(&session, model, Some(window)), Ok(()), "{name}");
             }
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// Where nothing is rebuilt, no room is kept free for a rebuild: a small
+    /// model that has room for the conversation and an answer is taken, while
+    /// a tangent is open and where the regimen turns the rebuild off.
+    #[test]
+    fn a_small_model_with_room_for_an_answer_is_taken_where_nothing_is_rebuilt() {
+        use crate::meditation::policy::Meditating;
+        type Lay = fn(&Session<Canned>);
+        let cases: [(&str, Lay); 2] = [
+            ("tangent", |session| {
+                session.open_tangent("t/1").expect("opened");
+            }),
+            ("window-off", |session| {
+                let mut state = session.shared.lock();
+                let interview = state.interview.as_mut().expect("it keeps some");
+                interview.meditations.meditating = Meditating::WindowOff;
+            }),
+        ];
+        for (name, lay) in cases {
+            let tree = scratch(&format!("model-room-for-an-answer-{name}"));
+            let short = vec![
+                Step::Delta("the cache is in src/cache.rs".to_owned()),
+                measured(28_200),
+            ];
+            let session = rebuilding(&tree, true, vec![short]);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            lay(&session);
+            assert_eq!(
+                change(&session, "small-model", Some(32_768)),
+                Ok(()),
+                "{name}"
+            );
             reads_whole(&session);
             tidy(&[&tree]);
         }
