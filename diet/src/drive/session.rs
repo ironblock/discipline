@@ -10505,12 +10505,15 @@ fn audit_line(template: &RequestShape, interview: Option<&Interview>) -> Option<
 /// and its output cap. No native summary is written where one is asked, so on
 /// a window above 33,000 tokens the 20,000 of the native reserve that hold
 /// one's output ([`crate::meditation::native::OUTPUT_CAP`]) are released: up
-/// to 220,000 tokens 13,000 is held, the clamp's margin of 10,000
-/// ([`margin`]) and 3,000 for the step that ends past the line before the
-/// interview is cut from it. On a smaller window the native reserve is 15% of
-/// the window, which holds no summary's output, and it is held whole. With
-/// both on, the larger room is held; with neither, none, and a session
-/// reserves exactly the native room.
+/// to 220,000 tokens 13,000 is held, for the step that ends past the line
+/// before the interview is cut from it. The interview may write to within
+/// [`crate::meditation::native::OUTPUT_MARGIN`] of the window ([`fire_on`]),
+/// so it has its whole output cap while that step ends within 11,976 tokens
+/// of the line. The turn's own requests keep the clamp's margin ([`margin`]).
+/// On a smaller window the native reserve is 15% of the window, which holds
+/// no summary's output, and it is held whole. With both on, the larger room
+/// is held; with neither, none, and a session reserves exactly the native
+/// room.
 fn reserve_of(
     window: u64,
     template: &RequestShape,
@@ -15012,7 +15015,19 @@ fn fire_on<S>(
     }
     // Sized aside (#889): a gap fork moves no measurement the trunk's next
     // request is sized from, as a fork cut beside the trunk moves none.
-    let max_tokens = state.aside_sizing(|state| state.sized_at(&mut shape, ceiling, prompt));
+    let mut max_tokens = state.aside_sizing(|state| state.sized_at(&mut shape, ceiling, prompt));
+    // A meditation's interview may write past the clamp's margin, up to a
+    // native summary's: an answer its cap cuts keeps nothing, and the context
+    // is rebuilt without it.
+    if let Some(window) = shape.limits.context_window
+        && why == log::Warrant::Meditation
+    {
+        let room = window
+            .saturating_sub(prompt)
+            .saturating_sub(crate::meditation::native::OUTPUT_MARGIN);
+        max_tokens = max_tokens.max(u32::try_from(room).unwrap_or(u32::MAX).min(ceiling));
+        shape.limits.max_output_tokens = max_tokens;
+    }
     shape.cache_prefix = Some(state.cached_prefix(&shape));
     let request = state.push(Event::Requested {
         turn,
@@ -37073,6 +37088,62 @@ pub(in crate::drive) mod tests {
         // Under a native summary nothing is asked, and nothing is held.
         interview.meditations.carry = log::MeditationCarry::NativeSummary;
         assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
+    }
+
+    /// The interview has room for its answer, whose cap would otherwise cut
+    /// it and keep nothing: its whole 8,192 tokens after a step that ends
+    /// well past the line, and after a longer one what the window has left
+    /// less 1,024.
+    #[test]
+    fn the_interview_may_write_up_to_1_024_short_of_the_window() {
+        let asked_after = |past: u64| -> (u64, u64) {
+            let tree = scratch(&format!("interview-room-{past}"));
+            let lines = usize::try_from(past / 25).expect("a small file");
+            std::fs::write(
+                tree.join("big.txt"),
+                format!("{:<99}\n", "a line").repeat(lines),
+            )
+            .expect("written");
+            let mut interview = interviewing(&[]);
+            interview.meditations.interview = true;
+            let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+            tools.output_cap = crate::drive::output::OutputCap::Keep;
+            shape.limits.context_window = Some(131_072);
+            shape.limits.max_output_tokens = 64_000;
+            let line = window_line(&shape, Some(&interview)).expect("a line");
+            let session = Session::open_with(
+                Canned::new(vec![
+                    step_measured("call-1", 1_000),
+                    vec![bash("call-2", "cat big.txt"), measured(line)],
+                    deltas(&["NONE\n\nPLAN\n1. go on"]),
+                    deltas(&["done"]),
+                ]),
+                shape,
+                None,
+                Some(tools),
+                None,
+                Some(interview),
+            );
+            session.ask("build it", None).expect("accepted");
+            let log = wait_until(&session, "the turn", settled);
+            let fired = window_meditations(&log)[0].2.expect("its sizes");
+            let cap = log.iter().find_map(|logged| match &logged.event {
+                Event::Requested {
+                    lane: Lane::Interview,
+                    max_tokens,
+                    ..
+                } => Some(u64::from(*max_tokens)),
+                _ => None,
+            });
+            tidy(&[&tree]);
+            (fired.prompt_tokens - line, cap.expect("the interview"))
+        };
+        for past in [500, 7_200, 11_900] {
+            assert_eq!(asked_after(past).1, 8_192, "{past}");
+        }
+        let (past, cap) = asked_after(14_000);
+        assert!((14_000..14_100).contains(&past), "{past}");
+        assert_eq!(cap, 8_192 - (past - 11_976), "{past}");
     }
 
     /// Where the interview is asked, the 20,000 of a native summary's output
