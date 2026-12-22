@@ -23,8 +23,8 @@ const FILLED: Kept = {
 const LISTED: Models = {
   ok: true,
   models: [
-    { id: 'my-model', context: 131_072 },
-    { id: 'my-other-model', context: null },
+    { id: 'my-model', context: 131_072, session: 131_072 },
+    { id: 'my-other-model', context: null, session: 128_000 },
   ],
 };
 
@@ -106,9 +106,28 @@ export const Chosen: Story = {
     await expect(page.getByLabelText('Context window')).toHaveValue('131072');
     await expect(page.getByText('The server says that this model holds 131,072.')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Start session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '131072' });
+    // Nobody typed the number, so the session takes it by itself and says who gave it.
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '' });
     // The window goes on to the session from here, so the page starts one alone.
     await expect(await page.findByRole('button', { name: 'Starting…' })).toBeDisabled();
+  },
+};
+
+/** A server that offers a very large window: the field holds the default, the server's own stands beside it, and a person can type it. */
+export const OffersMore: Story = {
+  name: 'the server offers more than a session takes by default',
+  args: { shell: shellWith(NOTHING, { ok: true, models: [{ id: 'my-model', context: 262_144, session: 131_072 }] }) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await userEvent.click(await page.findByRole('button', { name: 'Choose…' }));
+    await ask(canvasElement);
+    const window = page.getByLabelText('Context window');
+    await waitFor(async () => expect(window).toHaveValue('131072'));
+    await expect(page.getByText('131,072 is the default. The server offers 262,144. Type a larger number to use more of it.')).toBeVisible();
+    await userEvent.clear(window);
+    await userEvent.type(window, '262144');
+    await userEvent.click(page.getByRole('button', { name: 'Start session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '262144' });
   },
 };
 
@@ -189,7 +208,7 @@ export const Filled: Story = {
     await userEvent.click(page.getByRole('button', { name: 'Remove the key' }));
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '' });
   },
 };
 

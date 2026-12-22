@@ -1,4 +1,4 @@
-import type { Entered, Kept, Model, Models } from '../drive/shell.ts';
+import type { Entered, Kept, Models, Offered } from '../drive/shell.ts';
 
 /**
  * What the setup page's fields hold, and what each thing that happens does to them (`Setup.tsx` draws it). Pure, so
@@ -20,7 +20,7 @@ export type Asked =
   | { readonly state: 'not-asked' }
   /** `ask` is the one under way: an answer to an earlier one is not heard. */
   | { readonly state: 'asking'; readonly ask: symbol }
-  | { readonly state: 'listed'; readonly models: readonly Model[] }
+  | { readonly state: 'listed'; readonly models: readonly Offered[] }
   | { readonly state: 'failed'; readonly why: string; readonly kind: string };
 
 export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', asked: { state: 'not-asked' } };
@@ -80,10 +80,15 @@ function refusedKey(now: Fields): string {
 /** What else may have refused: a company's gateway answers as a server without a key does. */
 const GATEWAY = 'If a gateway stands in front of the server, it may want a header of its own. The app’s README says how to give one.';
 
-/** MODEL chosen: its context window with it, when the server says one, for the person to edit. */
+/** MODEL chosen: with it the context window that a session takes, for the person to edit. */
 function modelled(now: Fields, model: string): Fields {
-  const listed = now.asked.state === 'listed' ? now.asked.models.find(({ id }) => id === model) : undefined;
-  return { ...now, model, ...(now.asked.state === 'listed' ? { contextWindow: tokens(listed?.context ?? null) } : {}) };
+  const chosen = { ...now, model };
+  return now.asked.state === 'listed' ? { ...chosen, contextWindow: tokens(offered(chosen)?.session ?? null) } : chosen;
+}
+
+/** The model in the fields as the server lists it, when it does. */
+export function offered({ asked, model }: Fields): Offered | undefined {
+  return asked.state === 'listed' ? asked.models.find(({ id }) => id === model) : undefined;
 }
 
 const tokens = (count: number | null) => (count === null ? '' : String(count));
@@ -103,9 +108,14 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
   return folder !== null && endpoint.trim() !== '' && model.trim() !== '';
 }
 
-/** What the fields hold, for the shell to keep and to start from. */
+/**
+ * What the fields hold, for the shell to keep and to start from. The window that a session takes by itself is not the
+ * person's word, so it is not passed as one.
+ */
 export function entered(fields: Fields): Entered {
-  return { endpoint: fields.endpoint, key: keyOf(fields), model: fields.model, contextWindow: fields.contextWindow };
+  const { endpoint, model, contextWindow } = fields;
+  const filledIn = offered(fields)?.session === Number(contextWindow.replace(/[,_\s]/g, ''));
+  return { endpoint, key: keyOf(fields), model, contextWindow: filledIn ? '' : contextWindow };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

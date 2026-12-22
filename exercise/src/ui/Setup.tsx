@@ -3,7 +3,8 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 
 import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, Shell } from '../drive/shell.ts';
-import { EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf } from './setup.ts';
+import { count } from './format.ts';
+import { EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
 import type { Asked, Fields, Happening } from './setup.ts';
 
 /**
@@ -273,11 +274,12 @@ function ModelField({ fields, onModel }: { readonly fields: Fields; readonly onM
   );
 }
 
-/** Where the number of tokens comes from. */
-function windowHint({ asked, model }: Fields): string {
-  const listed = asked.state === 'listed' ? asked.models.find(({ id }) => id === model) : undefined;
+/** Where the number of tokens comes from, and the server's own beside it when that is larger. */
+function windowHint(fields: Fields): string {
+  const listed = offered(fields);
   if (!listed) return 'How much text the model can hold at once. The server may say.';
-  return listed.context === null
-    ? 'The server does not say how much this model can hold. Type the number if you know it.'
-    : `The server says that this model holds ${listed.context.toLocaleString('en-US')}.`;
+  const { context, session } = listed;
+  if (context === null) return `The server does not say how much this model can hold, so the session assumes ${count(session)}. Type the number if you know it.`;
+  if (context > session) return `${count(session)} is the default. The server offers ${count(context)}. Type a larger number to use more of it.`;
+  return `The server says that this model holds ${count(context)}.`;
 }
