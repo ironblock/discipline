@@ -2,7 +2,7 @@
 
 The same web surface in a native window: the webview loads the bundle `pnpm build:drive` writes (`../dist/app`), and `serve` runs as the shell's sidecar, or, by a setting, the shell drives a `serve` running elsewhere. No feature lives only here.
 
-This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. CI does not build it: it is built and checked by hand, as below.
+This crate is its own Cargo workspace, outside the repository's, so CI's cargo never needs a webview's libraries. The checks of a pull request do not build it. The workflow `.github/workflows/build-app.yml` builds it when a person asks for it, and it is checked by hand, as below.
 
 ## Pins
 
