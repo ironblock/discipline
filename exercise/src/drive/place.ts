@@ -212,6 +212,8 @@ export class Placer {
                 { outcome: 'refused', reason: e.refused, ...argv }
               : e.cancelled
               ? { outcome: 'cancelled', ...(call.command !== undefined ? { ...argv, isolation: 'unrecorded', network: 'unrecorded' } : {}), ...approval }
+              : e.standard
+              ? { outcome: 'ran', shown: e.output }
               : {
                   outcome: 'ran',
                   ...(call.command !== undefined ? { ...argv, isolation: 'unrecorded', network: 'unrecorded' } : {}),

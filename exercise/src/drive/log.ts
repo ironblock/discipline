@@ -67,8 +67,11 @@ export interface Timings {
   readonly predicted_ms: number;
 }
 
-/** The tools a model may call: the function name as the server spelled it. Only `bash` is drawn by name; any other as `name(args)`. */
-export type Tool = Open<'bash'>;
+/** A call's token counts as a hosted server reports them: `prompt_tokens` is the whole prompt, cached or not. */
+export type Usage = V0.Usage;
+
+/** The tools a model may call: the function name as the server spelled it. `bash` and the standard six are drawn by name; any other as `name(args)`. */
+export type Tool = Open<'bash' | 'read' | 'write' | 'edit' | 'grep' | 'glob'>;
 
 /**
  * What became of a call (v3, #297, ruled 5973541934): it ran; the drive

@@ -12,7 +12,7 @@
  * node waits on, which is what the gaps overlay outlines.
  */
 
-import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal } from '../drive/log.ts';
+import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
 import { needsOf } from '../drive/log.ts';
 import { receiptOf } from './receipt.ts';
 import type { Receipt } from './receipt.ts';
@@ -113,6 +113,8 @@ export interface Generation {
   /** Session time it finished -- its response, or its failure; absent while it runs. */
   readonly endedAt?: number;
   readonly timings?: Timings;
+  /** The server's own token counts, on a dialect that reports no `timings`. */
+  readonly usage?: Usage;
   /** Request to response, wall clock. */
   readonly wallMs?: number;
   /** Why no response will come: the request failed. */
@@ -348,7 +350,7 @@ export interface MeditationNode extends Provenance {
   /** What the refill carried (log v6): working-memory entries, and turns of the old trunk. */
   readonly carried?: { readonly entries: number; readonly turns: number };
   /** An automatic meditation's size (log v7, #633): the prompt it was fired at, and the window that fired it. */
-  readonly size?: { readonly promptTokens: number; readonly window: number };
+  readonly size?: { readonly promptTokens: number; readonly window: number; /** What it keeps free of the window: the native reserve and, with forks, a fork's room. */ readonly reserve?: number };
   /** What the operator changed in working memory since the last meditation (log v7, #150), and the flags this meditation left open. */
   readonly operatorChanges?: readonly { readonly entry: string; readonly kind: string }[];
   /**
@@ -631,6 +633,7 @@ function generation(g: GenerationBuilder, unnamed: number): Generation {
     ...(response?.capped ? { capped: true as const } : {}),
     // A stopped call's timings are not a measurement, and v0 gives it none: what the frames said stands.
     ...(response?.timings ? { timings: response.timings } : {}),
+    ...(response?.usage ? { usage: response.usage } : {}),
     ...(response?.calls_from ? { callsFrom: response.calls_from } : {}),
     ...(failed && !response
       ? {
@@ -1422,7 +1425,7 @@ export function fold(written: readonly LogLine[]): Session {
             ? { carried: { entries: meditationLine.carried_entries, turns: meditationLine.carried_turns } }
             : {}),
           ...(meditationLine.warm ? { warm: meditationLine.warm } : {}),
-          ...(meditationLine.prompt_tokens !== undefined && meditationLine.window !== undefined ? { size: { promptTokens: meditationLine.prompt_tokens, window: meditationLine.window } } : {}),
+          ...(meditationLine.prompt_tokens !== undefined && meditationLine.window !== undefined ? { size: { promptTokens: meditationLine.prompt_tokens, window: meditationLine.window, ...(meditationLine.native_reserve !== undefined ? { reserve: meditationLine.native_reserve + (meditationLine.fork_room ?? 0) } : {}) } } : {}),
           ...(meditationLine.operator_changes !== undefined && meditationLine.operator_changes.length > 0 ? { operatorChanges: meditationLine.operator_changes } : {}),
           ...(meditationLine.unaddressed !== undefined && meditationLine.unaddressed.length > 0 ? { unaddressed: meditationLine.unaddressed } : {}),
           ...(meditationLine.background !== undefined ? { background: backgroundListed(meditationLine.background) } : {}),
