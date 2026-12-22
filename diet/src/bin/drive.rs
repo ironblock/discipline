@@ -38,7 +38,7 @@ use diet::client::Client;
 use diet::client::shape::{
     Concurrency, Dialect, Limits, Message, RequestShape, Role, SamplerCard, Serving,
 };
-use diet::client::stream::{Bearer, HttpStream};
+use diet::client::stream::{Bearer, Headers, HttpStream};
 use diet::client::stub::Stub;
 use diet::client::transport::{Endpoint, Http};
 use diet::drive::attach::Attaching;
@@ -174,13 +174,13 @@ fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
-         \x20                       [--context-window N] [any flag below]\n\
+         \x20                       [--header-file FILE] [--context-window N] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
          \x20                       [--log FILE] [--record FILE]\n\
          \x20                       [--allow-origin URL]... [--max-output-tokens N]\n\
-         \x20                       [--context-window N]\n\
+         \x20                       [--context-window N] [--header-file FILE]\n\
          \x20                       [--worktree DIR] [--sandbox-unix-socket PATH]...\n\
          \x20                       [--sandbox-secret PATH]... [--carry LOG [--carry-at SEQ] [--carried-worktree SHA256]\n\
          \x20                       [--carry-trunk FILE] [--carried-root FROM=TO]...] [--stop-after N] [--phase-tool-description FILE]\n\
@@ -223,6 +223,9 @@ fn serve_usage() -> String {
     out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
+    out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
+    out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
+    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n");
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
     out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
     out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
@@ -288,6 +291,9 @@ struct ServeArgs {
     /// the built-in regimen runs with.
     head: Option<String>,
     key_file: Option<String>,
+    /// `--header-file`: header lines for every request to the endpoint, as
+    /// secret as the key.
+    header_file: Option<String>,
     auth_file: Option<String>,
     /// The credential read from standard input at start (#1047), in place
     /// of `auth_file`: no file holds it.
@@ -421,6 +427,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut model = None;
     let mut head = None;
     let mut key_file = None;
+    let mut header_file = None;
     let mut auth_file = None;
     let mut regimen_file = None;
     let mut log_file = None;
@@ -465,6 +472,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--key-file" {
             key_file = Some(value.clone());
+            true
+        } else if flag == "--header-file" {
+            header_file = Some(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -581,6 +591,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         model: model?,
         head,
         key_file,
+        header_file,
         auth_file,
         auth_stdin,
         regimen_file: if built_in {
@@ -665,6 +676,7 @@ fn serve(args: &[String]) -> ExitCode {
         model,
         head,
         key_file,
+        header_file,
         auth_file,
         auth_stdin,
         regimen_file,
@@ -1045,7 +1057,11 @@ fn serve(args: &[String]) -> ExitCode {
             worktree.as_deref(),
             (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
         ),
-        (key_file.as_deref(), auth_file.as_deref(), auth_stdin),
+        (
+            [key_file.as_deref(), header_file.as_deref()],
+            auth_file.as_deref(),
+            auth_stdin,
+        ),
     ) {
         Ok(tools) => tools,
         Err((code, why)) => return fail(code, &why),
@@ -1057,7 +1073,11 @@ fn serve(args: &[String]) -> ExitCode {
     let attaching = match attaching(
         regimen_file.as_deref(),
         tools.as_ref(),
-        (key_file.as_deref(), auth_file.as_deref()),
+        [
+            key_file.as_deref(),
+            header_file.as_deref(),
+            auth_file.as_deref(),
+        ],
         log_file.as_deref().or(record_file.as_deref()),
     ) {
         Ok(attaching) => attaching,
@@ -1135,14 +1155,20 @@ fn serve(args: &[String]) -> ExitCode {
     if own_server {
         transport = transport.compatible();
     }
-    if let Some(key_file) = key_file.as_deref() {
-        match key_file_in_declared_path(regimen_file.as_deref(), key_file)
-            .map_or_else(|| bearer_from(key_file), Err)
+    for (flag, file) in [
+        ("--key-file", key_file.as_deref()),
+        ("--header-file", header_file.as_deref()),
+    ] {
+        if let Some(why) = file
+            .and_then(|file| secret_in_declared_path(regimen_file.as_deref(), (flag, file)))
         {
-            Ok(bearer) => transport = transport.with_bearer(bearer),
-            Err(why) => return fail(EXIT_INPUT, &why),
+            return fail(EXIT_INPUT, &why);
         }
     }
+    transport = match credentialed(transport, (key_file.as_deref(), header_file.as_deref())) {
+        Ok(transport) => transport,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
     // A hosted API (#555): its key, from the file or the harnesses' own
     // variable, and its wire, checked against its entry before anything
     // binds; what the entry leaves unchecked is named in the start row.
@@ -1993,7 +2019,7 @@ fn operator_deny(
 fn serving_tools(
     regimen: Option<&str>,
     (worktree, (sockets, secrets, operator)): (Option<&str>, RunConfinement<'_>),
-    (key_file, auth_file, auth_stdin): (Option<&str>, Option<&str>, bool),
+    ([key_file, header_file], auth_file, auth_stdin): ([Option<&str>; 2], Option<&str>, bool),
 ) -> Result<Option<Tools>, (u8, String)> {
     let no_commands = |path: &str| {
         Err((
@@ -2113,18 +2139,10 @@ fn serving_tools(
             },
         )?;
     }
-    if let Some(key_file) = key_file {
-        isolation::declared::add_credential(&mut policy, std::path::Path::new(key_file)).map_err(
-            |path| {
-                (
-                    EXIT_INPUT,
-                    format!(
-                        "--key-file {key_file} lies in `{}`, which the regimen declares readable \
-                         or writable: a command could read the key",
-                        path.display()
-                    ),
-                )
-            },
+    for (flag, file) in [("--key-file", key_file), ("--header-file", header_file)] {
+        let Some(file) = file else { continue };
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).map_err(
+            |path| (EXIT_INPUT, declared_open((flag, file), &path)),
         )?;
     }
     // The run's own sockets (#942), beside the regimen's: a per-run fact,
@@ -2217,13 +2235,13 @@ fn serving_tools(
 /// under, when the regimen runs commands -- the confinement then reads each
 /// file, so the kernel judges the open; otherwise the regimen's own policy,
 /// read directly (no command runs to swap a path), with the
-/// drive's key and auth files among its secrets, and no worktree; with no
+/// drive's key, header and auth files among its secrets, and no worktree; with no
 /// regimen, no read scope, so nothing attaches. The copies go beside
 /// `recorded_at`, the log (or, with none, the record).
 fn attaching(
     regimen: Option<&str>,
     tools: Option<&Tools>,
-    credentials: (Option<&str>, Option<&str>),
+    credentials: [Option<&str>; 3],
     recorded_at: Option<&str>,
 ) -> Result<Attaching, String> {
     let recording = recorded_at.map(|path| {
@@ -2254,8 +2272,7 @@ fn attaching(
     let read = regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let mut policy = IsolationPolicy::from_regimen(&read)
         .map_err(|why| format!("{path}: its isolation policy: {why}"))?;
-    let (key_file, auth_file) = credentials;
-    for file in [key_file, auth_file].into_iter().flatten() {
+    for file in credentials.into_iter().flatten() {
         let file = std::path::Path::new(file);
         // A regimen that runs no commands may declare the file's directory
         // readable; it is still never attached.
@@ -2972,6 +2989,37 @@ fn bearer_from(path: &str) -> Result<Bearer, String> {
         .ok_or_else(|| format!("{path} holds no usable key: empty, or holding a control character"))
 }
 
+/// The headers every request to the endpoint carries, from a FILE, as
+/// secret as the key: a refusal names the file and the line, never what the
+/// line holds.
+fn headers_from(path: &str) -> Result<Headers, String> {
+    let written =
+        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    Headers::read(&written).map_err(|why| format!("{path}: {why}"))
+}
+
+/// `transport` with the operator's key and headers, each from its file when
+/// one is named.
+fn credentialed(
+    mut transport: HttpStream,
+    (key_file, header_file): (Option<&str>, Option<&str>),
+) -> Result<HttpStream, String> {
+    if let Some(key_file) = key_file {
+        transport = transport.with_bearer(bearer_from(key_file)?);
+    }
+    if let Some(header_file) = header_file {
+        let headers = headers_from(header_file)?;
+        if key_file.is_some() && headers.authorize() {
+            return Err(format!(
+                "{header_file} holds an `Authorization` header and --key-file names a key, which \
+                 is sent as one: give the endpoint one of the two"
+            ));
+        }
+        transport = transport.with_headers(headers);
+    }
+    Ok(transport)
+}
+
 /// The drive server's own credential, from a FILE, as `--key-file` reads the
 /// endpoint's: `user:password` on one line, one trailing line break the
 /// file's. A line with no `:`, or with a control character, is refused.
@@ -3019,28 +3067,34 @@ fn is_an_origin(value: &str) -> bool {
         .is_some_and(|(_, authority)| !authority.is_empty() && !authority.contains('/'))
 }
 
-/// Why `key_file` may not be read: it lies in a path the regimen declares
-/// readable or writable, which a command can read (#299, ruling 5983673467,
-/// H(1)).
+/// Why the file that `flag` names may not be read: it lies in a path the
+/// regimen declares readable or writable, which a command can read (#299,
+/// ruling 5983673467, H(1)).
 ///
-/// The key file joins the session's secret set (#299 review of 0706745, O),
-/// and a regimen whose isolation does not read is refused rather than
-/// skipped.
-fn key_file_in_declared_path(regimen: Option<&str>, key_file: &str) -> Option<String> {
+/// It joins the session's secret set (#299 review of 0706745, O), and a
+/// regimen whose isolation does not read is refused rather than skipped.
+fn secret_in_declared_path(
+    regimen: Option<&str>,
+    (flag, file): (&str, &str),
+) -> Option<String> {
     let regimen = regimen?;
     let Some(mut policy) = isolation_policy_of(regimen) else {
         return Some(format!(
-            "{regimen}'s isolation lines do not read as a policy, so where --key-file may \
+            "{regimen}'s isolation lines do not read as a policy, so where {flag} may \
              lie cannot be checked; refusing to start"
         ));
     };
-    let path =
-        isolation::declared::add_credential(&mut policy, std::path::Path::new(key_file)).err()?;
-    Some(format!(
-        "--key-file {key_file} lies in `{}`, which the regimen declares readable or writable: \
-         a command could read the key",
-        path.display()
-    ))
+    let path = isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).err()?;
+    Some(declared_open((flag, file), &path))
+}
+
+/// The refusal of a secret's file that lies in a path the regimen declares.
+fn declared_open((flag, file): (&str, &str), declared: &std::path::Path) -> String {
+    format!(
+        "{flag} {file} lies in `{}`, which the regimen declares readable or writable: a command \
+         could read the key",
+        declared.display()
+    )
 }
 
 /// Re-execute this program under only the regimen's environment
@@ -4139,12 +4193,13 @@ fn mcp(args: &[String]) -> ExitCode {
 
 fn models_usage() -> String {
     String::from(
-        "usage: diet-drive models --endpoint URL [--key-file FILE]\n\
+        "usage: diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]\n\
          The models that the OpenAI-compatible server at URL lists, as one JSON line:\n\
          {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}]}, `context` its\n\
          context window in tokens, or null where the server gives none. URL is the\n\
-         server's base URL (http://localhost:8000/v1), and --key-file names a file\n\
-         holding its key. When there is no list it exits 1 and prints\n\
+         server's base URL (http://localhost:8000/v1). --key-file names a file\n\
+         holding its key, and --header-file one of `Name: value` lines to send, as for\n\
+         `diet-drive serve`. When there is no list it exits 1 and prints\n\
          {\"ok\": false, \"error\": WHY, \"kind\": KIND}, KIND being unreachable,\n\
          refused (the key) or not-a-model-server.\n",
     )
@@ -4155,11 +4210,13 @@ fn models_usage() -> String {
 fn models(args: &[String]) -> ExitCode {
     let mut endpoint = None;
     let mut key_file = None;
+    let mut header_file = None;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         match (flag.as_str(), rest.next()) {
             ("--endpoint", Some(value)) => endpoint = Some(value.clone()),
             ("--key-file", Some(value)) => key_file = Some(value.clone()),
+            ("--header-file", Some(value)) => header_file = Some(value.clone()),
             _ => {
                 eprint!("{}", models_usage());
                 return ExitCode::from(EXIT_USAGE);
@@ -4170,15 +4227,18 @@ fn models(args: &[String]) -> ExitCode {
         eprint!("{}", models_usage());
         return ExitCode::from(EXIT_USAGE);
     };
-    let (line, code) = own_server::listing(models_at(&endpoint, key_file.as_deref()));
+    let (line, code) = own_server::listing(models_at(
+        &endpoint,
+        (key_file.as_deref(), header_file.as_deref()),
+    ));
     println!("{line}");
     ExitCode::from(code)
 }
 
-/// The models at `endpoint`, asked with the key in `key_file`.
+/// The models at `endpoint`, asked with the key and the headers in `files`.
 fn models_at(
     endpoint: &str,
-    key_file: Option<&str>,
+    files: (Option<&str>, Option<&str>),
 ) -> Result<Vec<own_server::Model>, (own_server::NoList, String)> {
     let endpoint = Endpoint::parse(endpoint).map_err(|why| {
         (
@@ -4189,12 +4249,8 @@ fn models_at(
             ),
         )
     })?;
-    let mut transport = HttpStream::new(endpoint);
-    if let Some(key_file) = key_file {
-        let bearer = bearer_from(key_file)
-            .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
-        transport = transport.with_bearer(bearer);
-    }
+    let transport = credentialed(HttpStream::new(endpoint), files)
+        .map_err(|why| (own_server::NoList::Refused, format!("{why}.")))?;
     own_server::models(&transport)
 }
 
@@ -4216,6 +4272,7 @@ fn check(args: &[String]) -> ExitCode {
         endpoint,
         model,
         key_file,
+        header_file,
         regimen_file,
         max_output_tokens,
         ..
@@ -4237,14 +4294,10 @@ fn check(args: &[String]) -> ExitCode {
         println!("{what:<9}{word:<9}{why}");
     };
     let transport = match Endpoint::parse(&endpoint) {
-        Ok(parsed) => {
-            let transport = HttpStream::new(parsed.for_chat());
-            match key_file.as_deref().map(bearer_from).transpose() {
-                Ok(Some(bearer)) => Ok(transport.with_bearer(bearer)),
-                Ok(None) => Ok(transport),
-                Err(why) => Err(why),
-            }
-        }
+        Ok(parsed) => credentialed(
+            HttpStream::new(parsed.for_chat()),
+            (key_file.as_deref(), header_file.as_deref()),
+        ),
         Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
     };
     // The endpoint, and the models it lists beside its chat requests.

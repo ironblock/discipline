@@ -14,7 +14,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
    cargo build -p discipline-diet --bin diet-drive
    ```
 
-2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`.
+2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`. For a company gateway that wants headers of its own, write them into a file, one `Name: value` on a line, and name it with `--header-file`.
 
    ```
    target/debug/diet-drive models --endpoint http://localhost:8000/v1
@@ -26,7 +26,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
    mkdir -p ~/.config/discipline && (umask 077 && printf 'driver:%s\n' "$(openssl rand -hex 16)" > ~/.config/discipline/drive.auth)
    ```
 
-4. Start the session in your project's folder. Add `--key-file` here too if your server wants a key. The log is kept outside the project's folder, where the model's commands cannot write.
+4. Start the session in your project's folder. Add `--key-file` and `--header-file` here too if your server wants them. The log is kept outside the project's folder, where the model's commands cannot write.
 
    ```
    mkdir -p ~/drives
@@ -41,7 +41,7 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 
 **What you get.** The model reads, searches, edits and runs commands in your project's folder.
 
-- **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), the key file and the password file. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
+- **No command asks you first.** Each command runs inside the operating system's sandbox instead. It can write in your project's folder and in a temporary folder, and nowhere else. It cannot read your keys and passwords: `~/.ssh`, `~/.aws` and the others in `DEFAULT_SECRETS` (`diet/src/isolation/policy.rs`), the key file, the header file and the password file. It can read everything else, and it can use the network. On Linux a command reads only the system's folders and your project's folder, because the sandbox there cannot allow more and still keep the secrets.
 - **Your project's `AGENTS.md` is read** when there is one. No file of your own from outside the project is.
 - **A long session goes on.** Before the model's context fills, the session asks the model what it knows that is written nowhere, and then rebuilds the context from the answer and from what you kept.
 
@@ -100,6 +100,7 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
 
 - **The endpoint:** the model server's URL. A base URL has no path, or a path that ends in `/v1`, such as `https://HOST/api/v1`. It is completed with `/chat/completions`. Any other path is used as written. The endpoint goes on the command line, never in a file.
 - **The key**, when the model server asks for one: a file holding it, named with `--key-file`. It is sent as a bearer credential, never taken as an argument, and never written to the log or the record.
+- **The headers**, when a gateway in front of the model server asks for more than a key: a file of `Name: value` lines, named with `--header-file`. Each goes with every request to the model server. They are kept as the key is: none is written to the log or the record, and no command of the model's reads the file.
 - **The worktree:** an empty directory, named absolutely with `--worktree`, where the model's commands run and write. It is the code the model works on, so it lives on the harness host (**Three roles**), outside this checkout.
 - **The auth file:** a file holding `user:password`, named with `--auth-file`. A regimen that runs commands makes `serve` ask every request for it, and the surface presents it for the page. Keep it outside the checkout, where no commit can take it and the model's sandbox never reads it (it joins the session's secrets).
 - **The head:** the trunk's system message, a file you name with `--head`. [`heads/floor.md`](heads/floor.md) is a worked example: the head the 2026-10-03 rehearsal ran with. Edit it, or bring your own. The log carries the head the session ran with, and each request's `head_sha256`, so a recording cites whatever ran.
@@ -264,7 +265,7 @@ port = 7801
 ```
 
 - **Keys:** a profile's keys are `serve`'s flags without their dashes, with `_` for `-`.
-- **`endpoint`:** names an `[endpoints]` table, which supplies its `url`, and its `key_file` unless the profile names one. It can instead be a URL itself.
+- **`endpoint`:** names an `[endpoints]` table, which supplies its `url`, and its `key_file` and `header_file` unless the profile names its own. It can instead be a URL itself.
 - **Credentials:** a key or credential is named by its file's path. No key holds one written in, so a profile cannot inline a secret.
 - **Paths:** a leading `~` means the home directory.
 

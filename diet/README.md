@@ -153,7 +153,9 @@ The block is in the result's shown text, so the log carries it and the projectio
 - **A refusal is a sentence** in `request.failed`: a refused key, an unknown model, a rate limit, a conversation that is too long. It names the next step and repeats the server's own words. A refusal in the words that common servers use for a prompt that is too long is a `context_overflow`, so the context is rebuilt and the request goes again, once a turn.
 - **An image is sent** and a server that refuses it is sent words in its place, so a picture that the model reads does not end the session.
 
-`diet-drive models --endpoint URL [--key-file FILE]` prints the models that a server lists and the window of each, as one JSON line.
+`--header-file FILE` names a file of `Name: value` lines that go with every request to the model server, on any substrate, for a gateway that asks for more than a key. The values are secrets, as the key is.
+
+`diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]` prints the models that a server lists and the window of each, as one JSON line.
 
 **Warrants by what a step produced** (#783): `interview_warrant` may also name `evidence`, `trouble` and `open`. Each is gated on every trunk step, the final answer included. The gates, their numbers and their order are the predecessor's, its intent (`diet/src/drive/warrants.rs`).
 - **`evidence`:** a call to `read` or `bash` whose shown result is at least 3000 characters. The first 2 in call order each fire the pinned EVIDENCE ask, filled with the call (`bash of <command>`) and its size. A directory listing never forks, and an output a fork already covered this turn forks no second time.

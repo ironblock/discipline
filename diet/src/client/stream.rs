@@ -397,6 +397,7 @@ pub struct HttpStream {
     endpoint: Endpoint,
     reply_cap: usize,
     bearer: Option<Bearer>,
+    headers: Headers,
     trust: super::tls::Trust,
     wire: Wire,
     budget: Option<Arc<RequestBudget>>,
@@ -493,6 +494,88 @@ impl fmt::Debug for Bearer {
     }
 }
 
+/// Header lines sent with every request, beside the key: what a gateway in
+/// front of a model server asks for. Each value is a secret, as a [`Bearer`]
+/// is, and is never printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Headers(Vec<(String, String)>);
+
+/// The headers each request sets itself, lower case.
+const REQUESTS_OWN: &[&str] = &[
+    "accept",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "transfer-encoding",
+];
+
+impl Headers {
+    /// The headers in `text`, one `Name: value` a line, blank lines aside.
+    ///
+    /// # Errors
+    ///
+    /// Which line is not one, by its number and never by its text, which may
+    /// be a secret.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let mut headers = Vec::new();
+        for (at, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let at = at + 1;
+            let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+            let Some((name, value)) = line
+                .split_once(':')
+                .map(|(name, value)| (name, value.trim()))
+                .filter(|(name, value)| {
+                    !name.is_empty()
+                        && name.chars().all(token)
+                        && !value.is_empty()
+                        && !value.chars().any(char::is_control)
+                })
+            else {
+                return Err(format!("line {at} is not a header, `Name: value`"));
+            };
+            if REQUESTS_OWN
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(name))
+            {
+                return Err(format!(
+                    "line {at} names `{name}`, which each request sets itself"
+                ));
+            }
+            headers.push((name.to_owned(), value.to_owned()));
+        }
+        Ok(Self(headers))
+    }
+
+    /// Whether one of them is the `Authorization` that a key is sent as.
+    #[must_use]
+    pub fn authorize(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+    }
+
+    /// The lines, as a request carries them.
+    fn lines(&self) -> String {
+        self.0
+            .iter()
+            .fold(String::new(), |lines, (name, value)| {
+                lines + name + ": " + value + "\r\n"
+            })
+    }
+}
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
 impl HttpStream {
     /// A streaming transport pointed at `endpoint`, reading at most
     /// [`transport::MAX_REPLY_BYTES`].
@@ -502,6 +585,7 @@ impl HttpStream {
             endpoint,
             reply_cap: transport::MAX_REPLY_BYTES,
             bearer: None,
+            headers: Headers::default(),
             trust: super::tls::Trust::default(),
             wire: Wire::OpenAi,
             budget: None,
@@ -769,6 +853,13 @@ impl HttpStream {
         self
     }
 
+    /// The same, sending `headers` with every request.
+    #[must_use]
+    pub fn with_headers(mut self, headers: Headers) -> Self {
+        self.headers = headers;
+        self
+    }
+
     /// Anthropic's header lines (#555): the key as `x-api-key` when there
     /// is one, the API version, and the betas `options` ask for.
     fn anthropic_headers(&self, options: &super::anthropic::Options) -> String {
@@ -780,8 +871,9 @@ impl HttpStream {
             .beta()
             .map_or_else(String::new, |beta| format!("anthropic-beta: {beta}\r\n"));
         format!(
-            "{key}anthropic-version: {}\r\n{beta}",
-            super::anthropic::VERSION
+            "{key}anthropic-version: {}\r\n{beta}{}",
+            super::anthropic::VERSION,
+            self.headers.lines()
         )
     }
 
@@ -791,20 +883,22 @@ impl HttpStream {
         &self.endpoint
     }
 
-    /// Whether it sends a key.
+    /// Whether it sends a key: a bearer, or a header of the operator's own,
+    /// which may be one under another name.
     #[must_use]
     pub fn is_keyed(&self) -> bool {
-        self.bearer.is_some()
+        self.bearer.is_some() || !self.headers.0.is_empty()
     }
 
-    /// The `Authorization` header line every request carries, or nothing
-    /// when there is no bearer.
+    /// The header lines every request carries of the operator's: the key as
+    /// `Authorization`, when there is one, then the headers.
     fn authorization(&self) -> String {
         self.bearer
             .as_ref()
             .map_or_else(String::new, |Bearer(key)| {
                 format!("Authorization: Bearer {key}\r\n")
             })
+            + &self.headers.lines()
     }
 
     /// The server's `GET /props`, at the root of the endpoint's host and
@@ -854,6 +948,7 @@ impl HttpStream {
             endpoint,
             reply_cap,
             bearer: None,
+            headers: Headers::default(),
             trust: super::tls::Trust::default(),
             wire: Wire::OpenAi,
             budget: None,
