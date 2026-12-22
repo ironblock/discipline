@@ -166,6 +166,27 @@ test('an Enter that comes before the answer takes the best of what was typed, an
   await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'src/drive/serve.rs @nobody' }]);
 });
 
+test('an Enter over a list whose next answer is slow never sends the half of a word', async () => {
+  const { sent } = await mount('awaiting', async (typed) => {
+    if (typed !== '') await new Promise((resolve) => setTimeout(resolve, 700));
+    return like(typed);
+  });
+  await userEvent.keyboard('Read @');
+  await expect.poll(listed).toEqual(FILES);
+  await userEvent.keyboard('s{Enter}');
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  expect(sent).toEqual([]);
+  expect(value()).toBe('Read @s');
+});
+
+test('an Enter that waits for its answer still sends when the box loses the focus', async () => {
+  const { sent } = await mount('awaiting', () => new Promise(() => undefined));
+  await userEvent.keyboard('Read @s{Enter}');
+  expect(sent).toEqual([]);
+  act(() => document.querySelector('textarea')!.blur());
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Read @s' }]);
+});
+
 test('the keys that pick a word from an input method are not the list’s', async () => {
   await mount();
   await userEvent.keyboard('@');

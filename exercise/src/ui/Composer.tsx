@@ -473,7 +473,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
           list.typed();
         }}
         onSelect={list.moved}
-        onBlur={list.shut}
+        onBlur={list.left}
         onKeyDown={onKey}
         onPaste={onPaste}
         placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
