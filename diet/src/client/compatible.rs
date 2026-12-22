@@ -23,6 +23,10 @@
 //! * **Thinking sent back** goes in the field it came in, as Pi sends it
 //!   (line 1343): `reasoning_content` or `reasoning`. A server that refuses
 //!   it there is sent none.
+//! * **Images** go as `image_url` parts. A model that reads none refuses the
+//!   request, and every later one that carries the image, so a server that
+//!   refuses one is sent words in its place ([`UNSEEN`]), as `OpenCode` 2
+//!   does for a model that it knows takes none.
 //! * **`chat_template_kwargs`** goes only when a regimen asks for it, and the
 //!   built-in one does not.
 //!
@@ -59,7 +63,13 @@ pub struct Takes {
     thinks_in: Option<&'static str>,
     /// Whether thinking goes back at all.
     thinking_back: bool,
+    /// Whether an image goes as one, and not as [`UNSEEN`].
+    pub images: bool,
 }
+
+/// What stands in an image's place for a server that takes none: the model
+/// is told that something was there.
+pub const UNSEEN: &str = "(An image was here. This model server takes no images, so it was left out.)";
 
 impl Default for Takes {
     fn default() -> Self {
@@ -68,6 +78,7 @@ impl Default for Takes {
             usage: true,
             thinks_in: None,
             thinking_back: true,
+            images: true,
         }
     }
 }
@@ -124,6 +135,15 @@ impl Takes {
                 ..self
             });
         }
+        // `image_url`, "image input is not supported" (llama.cpp), "At most
+        // 0 image(s) may be provided" (vLLM), "not a multimodal model".
+        let complaint = complaint.to_lowercase();
+        if self.images && (complaint.contains("image") || complaint.contains("multimodal")) {
+            return Some(Self {
+                images: false,
+                ..self
+            });
+        }
         None
     }
 }
@@ -155,10 +175,16 @@ impl Compatible {
     /// again, is another request. `true` too when another lane's call
     /// learned as much meanwhile.
     pub fn learned(&self, status: u16, body: &str, sent: Takes) -> bool {
-        if !matches!(status, 400 | 422) || overflowed(status, body) {
+        if overflowed(status, body) {
             return false;
         }
-        let Some(less) = sent.less(&complaint(body)) else {
+        let less = sent.less(&complaint(body)).filter(|less| {
+            // An image is refused with a 404 (OpenRouter, which finds no
+            // endpoint for one) or a 500 (llama.cpp) too.
+            matches!(status, 400 | 422)
+                || (less.images != sent.images && matches!(status, 404 | 415 | 500))
+        });
+        let Some(less) = less else {
             return false;
         };
         let mut takes = self.takes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -392,6 +418,12 @@ fn names_no_model(words: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::shape::{Image, Limits, Message, RequestShape, Role, SamplerCard};
+    use super::super::stream::{Cancel, HttpStream, Piece, Streaming as _};
+    use super::super::stub::{Act, Stub};
+    use super::super::transport::Endpoint;
     use super::*;
 
     /// One server, sent what it `takes`, refusing with `body`.
@@ -467,6 +499,30 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_refuses_an_image_is_sent_words_in_its_place() {
+        for (status, body) in [
+            (
+                400,
+                "{\"error\":{\"message\":\"At most 0 image(s) may be provided in one prompt.\"}}",
+            ),
+            (
+                500,
+                "{\"error\":{\"message\":\"image input is not supported - hint: if this is \
+                 unexpected, you may need to provide the mmproj\"}}",
+            ),
+            (
+                404,
+                "{\"error\":{\"message\":\"No endpoints found that support image input\"}}",
+            ),
+        ] {
+            let server = Compatible::default();
+            let takes = after(&server, status, body).expect(body);
+            assert!(!takes.images, "{body}");
+            assert_eq!(after(&server, status, body), None, "{body}");
+        }
+    }
+
+    #[test]
     fn a_refusal_about_anything_else_is_not_sent_again() {
         let server = Compatible::default();
         for (status, body) in [
@@ -496,6 +552,175 @@ mod tests {
             server.takes().cap_field(),
             Some("max_completion_tokens"),
             "the second refusal is of the first body, not of what is sent now"
+        );
+    }
+
+    /// A request with one ask, and a picture beside it when `pictured`.
+    fn asking(pictured: bool) -> RequestShape {
+        let mut ask = Message::new(Role::User, "hi");
+        if pictured {
+            ask.images.push(Image::carried(
+                "image/png".to_owned(),
+                "AAAA".to_owned(),
+                Some((1, 1)),
+            ));
+        }
+        RequestShape {
+            model: "my-model".to_owned(),
+            cache_prefix: None,
+            messages: vec![Message::new(Role::System, "s"), ask],
+            sampler: SamplerCard::empty(),
+            limits: Limits {
+                attempt: Duration::from_secs(10),
+                call: Duration::from_secs(10),
+                max_output_tokens: 64,
+                retries: 0,
+                context_window: None,
+                idle: None,
+            },
+            grammar: None,
+            template_kwargs: std::collections::BTreeMap::new(),
+            tools: Vec::new(),
+        }
+    }
+
+    /// One streamed answer whose only delta is `delta`.
+    fn streamed(delta: &str) -> Act {
+        Act::Answer(format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":null}}]}}\n\n\
+             data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+             data: [DONE]\n\n"
+        ))
+    }
+
+    /// Each of `shapes` sent to a server that plays `acts`: how each call
+    /// ended, the calls and resends each delivered, and every body the
+    /// server was sent.
+    fn sent(acts: Vec<Act>, shapes: &[RequestShape]) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
+        let stub = Stub::serving(acts).expect("loopback");
+        let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
+        let transport = HttpStream::new(endpoint).compatible();
+        let mut delivered = Vec::new();
+        let ended = shapes
+            .iter()
+            .map(|shape| {
+                transport
+                    .stream(
+                        shape,
+                        Instant::now() + Duration::from_secs(10),
+                        &Cancel::new(),
+                        &mut |piece| match piece {
+                            Piece::ToolCall {
+                                index,
+                                id,
+                                arguments,
+                                ..
+                            } => delivered.push(format!("{index} {id:?} {arguments}")),
+                            Piece::Retried { status, .. } => delivered.push(format!("{status}")),
+                            _ => {}
+                        },
+                    )
+                    .expect("the server answered")
+            })
+            .collect();
+        let bodies = stub
+            .received()
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("JSON"))
+            .collect();
+        (ended, delivered, bodies)
+    }
+
+    /// vLLM's refusal of a prompt and its cap together.
+    const TOO_LONG: &str = "{\"error\":{\"message\":\"This model's maximum context length is 100 \
+        tokens. However, you requested 64 output tokens and your prompt contains 40 input \
+        tokens, for a total of 104 tokens.\"}}";
+
+    #[test]
+    fn a_prompt_is_asked_with_no_cap_before_it_is_called_too_long() {
+        // The prompt fits, and only its cap did not: the answer stands, and
+        // the next request is capped as ever.
+        let (ended, delivered, bodies) = sent(
+            vec![
+                Act::Status(400, TOO_LONG.to_owned()),
+                streamed("{\"content\":\"yes\"}"),
+                streamed("{\"content\":\"yes\"}"),
+            ],
+            &[asking(false), asking(false)],
+        );
+        assert!(
+            ended
+                .iter()
+                .all(|ended| matches!(ended, Ended::Finished { .. })),
+            "{ended:?}"
+        );
+        assert_eq!(delivered, ["400"]);
+        let caps: Vec<bool> = bodies
+            .iter()
+            .map(|body| body.get("max_tokens").is_some())
+            .collect();
+        assert_eq!(caps, [true, false, true]);
+        // Refused either way, it is the prompt that is too long.
+        let (ended, _, bodies) = sent(
+            vec![
+                Act::Status(400, TOO_LONG.to_owned()),
+                Act::Status(400, TOO_LONG.to_owned()),
+            ],
+            &[asking(false)],
+        );
+        assert!(
+            matches!(
+                &ended[..],
+                [Ended::Rejected {
+                    status: 400,
+                    class: Some(Rejection::ContextOverflow),
+                    ..
+                }]
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(bodies.len(), 2);
+    }
+
+    #[test]
+    fn an_image_a_server_refuses_is_words_from_then_on() {
+        let (ended, _, bodies) = sent(
+            vec![
+                Act::Status(
+                    400,
+                    "{\"error\":{\"message\":\"my-model is not a multimodal model\"}}".to_owned(),
+                ),
+                streamed("{\"content\":\"yes\"}"),
+                streamed("{\"content\":\"yes\"}"),
+            ],
+            &[asking(true), asking(true)],
+        );
+        assert!(matches!(ended[1], Ended::Finished { .. }), "{ended:?}");
+        let parts = |body: &Value| {
+            body["messages"][1]["content"]
+                .as_array()
+                .expect("parts")
+                .iter()
+                .map(|part| part["type"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parts(&bodies[0]), ["image_url", "text"]);
+        for body in &bodies[1..] {
+            assert_eq!(parts(body), ["text", "text"]);
+            assert_eq!(body["messages"][1]["content"][0]["text"], UNSEEN);
+        }
+    }
+
+    #[test]
+    fn calls_a_server_does_not_number_are_told_apart_by_their_ids() {
+        let calls = "{\"tool_calls\":[\
+            {\"id\":\"a\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
+            {\"function\":{\"arguments\":\"}\"}},\
+            {\"id\":\"b\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(
+            delivered,
+            ["0 Some(\"a\") {", "0 None }", "1 Some(\"b\") {}"]
         );
     }
 

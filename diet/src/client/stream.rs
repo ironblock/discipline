@@ -1069,6 +1069,8 @@ struct Reading {
     /// The server nobody registered whose reply this is, told which field
     /// its thinking comes in.
     compatible: Option<Arc<Compatible>>,
+    /// The calls such a server has begun without saying which is which.
+    unindexed: u64,
 }
 
 impl Reading {
@@ -1265,10 +1267,23 @@ impl Reading {
             .and_then(Value::as_array)
         {
             for call in calls {
-                let Some(index) = call.get("index").and_then(Value::as_u64) else {
-                    return Err(TransportFailure::Framing(format!(
-                        "a streamed tool call carries no `index`: {data}"
-                    )));
+                let index = match call.get("index").and_then(Value::as_u64) {
+                    Some(index) => index,
+                    // A server that leaves the index out, as Pi allows for
+                    // (`packages/ai/src/api/openai-completions.ts:500`): a
+                    // fragment with an id begins the next call, and one
+                    // without goes on with the last.
+                    None if self.compatible.is_some() => {
+                        if call.get("id").is_some_and(Value::is_string) {
+                            self.unindexed += 1;
+                        }
+                        self.unindexed.saturating_sub(1)
+                    }
+                    None => {
+                        return Err(TransportFailure::Framing(format!(
+                            "a streamed tool call carries no `index`: {data}"
+                        )));
+                    }
                 };
                 on_delta(Piece::ToolCall {
                     index,

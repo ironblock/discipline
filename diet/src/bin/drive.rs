@@ -1343,8 +1343,11 @@ fn serve(args: &[String]) -> ExitCode {
         );
     }
     // A substrate whose served configuration takes no images (#815): an
-    // ask carrying one is refused rather than dropped by the engine.
+    // ask carrying one is refused rather than dropped by the engine. Nobody
+    // declared whether the operator's own server does, so it is asked: one
+    // that refuses an image is sent words in its place.
     let blind = substrate
+        .filter(|_| !own_server)
         .filter(|id| {
             diet::drive::registry::identity(registry(), id)
                 .is_ok_and(|identity| !diet::drive::served::takes_images(&identity))

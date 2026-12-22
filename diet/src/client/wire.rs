@@ -137,24 +137,36 @@ impl Error for WireError {}
 /// drift guard: it asserts `body(shape).starts_with(&head(shape))`.
 #[must_use]
 pub fn body(shape: &RequestShape) -> String {
-    body_as(shape, Some(THINKING), Some("max_tokens"))
+    body_as(shape, CANONICAL, Some("max_tokens"))
 }
 
-/// The field an earlier answer's thinking goes back in, in every request's
-/// head.
-const THINKING: &str = "reasoning_content";
+/// How each message is written, where servers differ.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    /// The field an earlier answer's thinking goes back in; none leaves it
+    /// out.
+    thinking: Option<&'a str>,
+    /// Whether an image goes as one, or as the words in its place.
+    images: bool,
+}
 
-/// [`body`], its thinking sent back in `thinking` and its output cap in
-/// `cap`, each left out where there is none.
-fn body_as(shape: &RequestShape, thinking: Option<&str>, cap: Option<&str>) -> String {
-    let mut out = head_as(shape, thinking);
+/// How every request's head is written.
+const CANONICAL: Written<'static> = Written {
+    thinking: Some("reasoning_content"),
+    images: true,
+};
+
+/// [`body`], its messages as `written` and its output cap in `cap`, left out
+/// where there is none.
+fn body_as(shape: &RequestShape, written: Written<'_>, cap: Option<&str>) -> String {
+    let mut out = head_as(shape, written);
     // The MUTABLE TAIL: the one message the head deliberately leaves out.
     // `head` ends mid-array, so this closes it.
     if let Some(last) = shape.messages.last() {
         if shape.messages.len() > 1 {
             out.push(',');
         }
-        message(last, thinking, &mut out);
+        message(last, written, &mut out);
     }
     out.push(']');
 
@@ -223,14 +235,18 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 ///
 /// [`head`] stays the canonical one, and is what the log hashes: these bytes
 /// differ from it only where this server is sent an earlier answer's
-/// thinking in another field, or in none.
+/// thinking in another field or in none, or words in an image's place.
 ///
 /// # Panics
 ///
 /// Never, as [`streaming_body`].
 #[must_use]
 pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
-    let whole = body_as(shape, takes.thinking_field(), takes.cap_field());
+    let written = Written {
+        thinking: takes.thinking_field(),
+        images: takes.images,
+    };
+    let whole = body_as(shape, written, takes.cap_field());
     let open = whole
         .strip_suffix('}')
         .expect("`body` closes its object as the last thing it writes");
@@ -266,11 +282,11 @@ pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) ->
 /// mutation; a server prefills the same bytes either way.
 #[must_use]
 pub fn head(shape: &RequestShape) -> String {
-    head_as(shape, Some(THINKING))
+    head_as(shape, CANONICAL)
 }
 
-/// [`head`], its thinking sent back in `thinking`, or left out.
-fn head_as(shape: &RequestShape, thinking: Option<&str>) -> String {
+/// [`head`], its messages as `written`.
+fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     let mut out = String::from("{\"model\":");
     string(&shape.model, &mut out);
 
@@ -319,7 +335,7 @@ fn head_as(shape: &RequestShape, thinking: Option<&str>) -> String {
         if index > 0 {
             out.push(',');
         }
-        message(message_of_the_head, thinking, &mut out);
+        message(message_of_the_head, written, &mut out);
     }
     out
 }
@@ -333,7 +349,7 @@ fn head_as(shape: &RequestShape, thinking: Option<&str>) -> String {
 /// (`turn2-openai.request.json`), which T12 holds byte for byte. A message
 /// with images sends `content` as an array of parts, images first; one with
 /// none sends the plain string it always did, so no head moves.
-fn message(message: &super::shape::Message, thinking: Option<&str>, out: &mut String) {
+fn message(message: &super::shape::Message, written: Written<'_>, out: &mut String) {
     out.push_str("{\"role\":");
     string(message.role.tag(), out);
     if let Some(id) = &message.tool_call_id {
@@ -358,15 +374,21 @@ fn message(message: &super::shape::Message, thinking: Option<&str>, out: &mut St
             out.push_str("},");
         }
         for image in &message.images {
-            out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
-            string(&image.data_uri(), out);
-            out.push_str("}},");
+            if written.images {
+                out.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":");
+                string(&image.data_uri(), out);
+                out.push_str("}},");
+            } else {
+                out.push_str("{\"type\":\"text\",\"text\":");
+                string(super::compatible::UNSEEN, out);
+                out.push_str("},");
+            }
         }
         out.push_str("{\"type\":\"text\",\"text\":");
         string(&message.content, out);
         out.push_str("}]");
     }
-    if let Some((field, reasoning)) = thinking.zip(message.reasoning.as_ref()) {
+    if let Some((field, reasoning)) = written.thinking.zip(message.reasoning.as_ref()) {
         out.push(',');
         string(field, out);
         out.push(':');
