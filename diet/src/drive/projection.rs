@@ -1489,34 +1489,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A fact the record has no row for at all, named once per kind.
+    /// A fact the record has no row for at all, named once per kind, by the
+    /// kind it is written as.
     fn no_row(&mut self, line: &log::Line) {
-        let kind = match &line.event {
-            Line::IdleGap { .. } => log::Kind::IdleGap,
-            Line::Refused { .. } => log::Kind::Refused,
-            Line::Capture { .. } => log::Kind::Capture,
-            Line::PhaseRuled { .. } => log::Kind::PhaseRuled,
-            Line::PhaseProposed { .. } => log::Kind::PhaseProposed,
-            Line::PhaseAnswered { .. } => log::Kind::PhaseAnswered,
-            Line::PhaseStarted { .. } => log::Kind::PhaseStarted,
-            Line::BackgroundEnded { .. } => log::Kind::BackgroundEnded,
-            Line::TimeoutNear { .. } => log::Kind::TimeoutNear,
-            Line::ForkSkipped { .. } => log::Kind::ForkSkipped,
-            Line::ForkShadowed { .. } => log::Kind::ForkShadowed,
-            Line::Suggestion { .. } => log::Kind::Suggestion,
-            Line::Correction { .. } => log::Kind::Correction,
-            Line::Wrapped { .. } => log::Kind::Wrapped,
-            Line::WrapAccepted { .. } => log::Kind::WrapAccepted,
-            Line::OperatorNote { .. } => log::Kind::OperatorNote,
-            Line::Flag { .. } => log::Kind::Flag,
-            Line::MeditationHeld { .. } => log::Kind::MeditationHeld,
-            Line::MeditationSkipped { .. } => log::Kind::MeditationSkipped,
-            Line::PatchRefused { .. } => log::Kind::PatchRefused,
-            // The trunk's own self-capture patch (#609), fork-less.
-            Line::Patch { .. } => log::Kind::Patch,
-            _ => log::Kind::Progress,
-        }
-        .tag();
+        let Some(kind) = log::kind_of(line).and_then(|kind| log::Kind::from_tag(&kind)) else {
+            return;
+        };
+        let kind = kind.tag();
         if self.named_kinds.insert(kind) {
             self.name(
                 line.seq,
@@ -3047,10 +3026,11 @@ mod tests {
         }
     }
 
-    /// #609: a trunk self-capture's `patch` line -- no fork -- has no record
-    /// row and is named as the `patch` line it is, never as `progress`.
+    /// A line with no record row is named by its own kind, never as
+    /// `progress`: a trunk self-capture's `patch`, which has no fork (#609),
+    /// and what the session logs beside its turns.
     #[test]
-    fn a_trunk_patch_is_named_a_patch_line() {
+    fn a_line_with_no_row_is_named_by_its_own_kind() {
         let mut events = vec![start()];
         events.extend(answered(1, 3, None, None));
         events.push(Line::Patch {
@@ -3071,13 +3051,58 @@ mod tests {
             reason: None,
             refuted: None,
         });
+        let steer = events.len() as u64;
+        events.extend([
+            Line::Steer {
+                turn: 1,
+                text: "and the tests".to_owned(),
+                files: None,
+            },
+            Line::Steered { turn: 1, steer },
+            Line::SteerReturned { steer },
+            Line::ForkQueued {
+                question: "what next?".to_owned(),
+            },
+            Line::TrunkClamped {
+                turn: 1,
+                window_cap: 8_192,
+                cap: 4_096,
+                forks: Vec::new(),
+            },
+            Line::TrunkWaited {
+                turn: 1,
+                forks: Vec::new(),
+                wait_ms: 5,
+                window_cap: 8_192,
+                cap: 4_096,
+            },
+            Line::RequestRetried {
+                request: 3,
+                status: 429,
+                retry_after: None,
+                attempt: 1,
+                wait_ms: 5,
+            },
+        ]);
         let projection = project(&numbered(events), &regime(), None).expect("projected");
         let kinds: Vec<&str> = projection
             .unspellable
             .iter()
             .map(|item| item.kind)
             .collect();
-        assert!(kinds.contains(&"patch"), "{kinds:?}");
+        let own = [
+            "patch",
+            "steer",
+            "steered",
+            "steer.returned",
+            "fork.queued",
+            "trunk.clamped",
+            "trunk.waited",
+            "request.retried",
+        ];
+        for kind in own {
+            assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+        }
         assert!(!kinds.contains(&"progress"), "{kinds:?}");
     }
 
