@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 /** The box of a session in STATE, whose drive answers each command with ACK: what it posts. */
-async function mount(state: SessionState = 'awaiting', { ack = { ok: true }, link = 'live', served = true }: { readonly ack?: Ack; readonly link?: Link; readonly served?: boolean } = {}) {
+async function mount(state: SessionState = 'awaiting', { ack = { ok: true }, link = 'live', served = true }: { readonly ack?: Ack | Promise<Ack>; readonly link?: Link; readonly served?: boolean } = {}) {
   sessionStorage.clear();
   const sent: Command[] = [];
   const host = document.createElement('div');
@@ -59,6 +59,19 @@ test.each(['turn', 'capture', 'ratify'] as const)('a command runs at once while 
   await userEvent.click(button());
   await expect.poll(() => sent).toEqual([{ kind: 'shell', command: 'npm test' }]);
   await expect.poll(value).toBe('');
+});
+
+test('a letter typed in the moment that a command is taken does not bring the command back', async () => {
+  let take: ((ack: Ack) => void) | undefined;
+  await mount('awaiting', { ack: new Promise((resolve) => (take = resolve)) });
+  await userEvent.keyboard('!npm test{Enter}');
+  const box = document.querySelector('textarea')!;
+  take!({ ok: true });
+  // What follows the answer at once has run, and no later task of the page has.
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, `${box.value}A`);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  await expect.poll(value).toBe('A');
 });
 
 test('a command that is refused stays in the box, with the reason in a sentence', async () => {

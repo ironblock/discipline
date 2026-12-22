@@ -266,6 +266,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // session is doing.
   const shell = tangents && dispatch !== undefined && draft.startsWith('!');
   const runnable = shell && typeable && link === 'live' && draft.slice(1).trim() !== '';
+  // The drive took what the box held, and what was typed while it was out stays. The box is drawn at once: a letter that
+  // came before a later drawing would be read off a box that still held the rest, and bring it back.
+  const taken = () => flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
   const runInShell = async () => {
     if (!dispatch || !runnable || sending.current) return;
     sending.current = true;
@@ -273,7 +276,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       sending.current = false;
     });
     answer(ack);
-    if (ack.ok) setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
+    if (ack.ok) taken();
   };
 
   const send = async (e?: FormEvent) => {
@@ -303,9 +306,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     answer(ack);
     if (ack.ok) {
-      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
-      // would be read off a box that still held the message, and bring it back.
-      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
+      taken();
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
