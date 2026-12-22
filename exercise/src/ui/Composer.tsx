@@ -8,7 +8,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { foundPaths, withPath } from './completion.ts';
+import { foundPaths, pathFor, putIn } from './completion.ts';
 import { hold, letGo } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
@@ -32,7 +32,7 @@ export interface ComposerProps {
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
   readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
-  readonly paths?: ((typed: string) => Promise<Paths | undefined>) | undefined;
+  readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
   readonly slashCommands?: (() => Promise<SlashCommands | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
@@ -293,28 +293,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // The list at the box (`useCompletion.ts`): `@` begins a file's name, whose path then stands in the message, and `/` in
   // an empty box a command (`slash.ts`), whose text then does. The caret goes after what was put there.
   const input = useRef<HTMLTextAreaElement>(null);
-  const placed = useRef<{ readonly caret: number; readonly whole?: boolean } | undefined>(undefined);
   // The box is as tall as the text a command put there, so that all of it is seen before it is sent, until it is empty.
+  const whole = useRef(false);
   const grown = useRef(false);
   useLayoutEffect(() => {
-    const [field, at] = [input.current, placed.current];
-    placed.current = undefined;
-    if (field && at) field.setSelectionRange(at.caret, at.caret);
-    if (field && at?.whole) {
+    const field = input.current;
+    if (field && whole.current) {
       grown.current = true;
       field.style.height = `${field.scrollHeight}px`;
     } else if (field && draft === '' && grown.current) {
       grown.current = false;
       field.style.height = '';
     }
+    whole.current = false;
   });
-  const put = (next: { readonly text: string; readonly caret: number; readonly whole?: boolean }) => {
-    placed.current = next;
-    setDraft(next.text);
+  const put = (text: string) => {
+    whole.current = true;
+    if (input.current) putIn(input.current, 0, input.current.value.length, text);
   };
   const slash = useSlash({
     read: slashCommands,
-    put: (text) => put({ text, caret: text.length, whole: true }),
+    put,
     refill: () => {
       // As the button, which cannot be pressed now.
       if (!idle) return answer({ ok: false, refused: 'in-flight' });
@@ -328,19 +327,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     input,
     find:
       typeable && link === 'live'
-        ? async (word) => {
+        ? async (word, signal) => {
             if (word.sign === '/') return slash.find(word.typed);
-            const found = await paths?.(word.typed);
+            const found = await paths?.(word.typed, signal);
             return found && foundPaths(found);
           }
         : undefined,
-    take: ({ folder = '', name }, word) => (word.sign === '/' ? slash.take(name) : put(withPath(draft, word, folder + name))),
+    take: ({ folder = '', name }, word) => {
+      if (word.sign === '/') return slash.take(name);
+      if (!input.current) return;
+      const path = pathFor(input.current.value, word, folder + name);
+      putIn(input.current, word.from, path.to, path.text);
+    },
     send: () => void send(),
   });
   const listId = useId();
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!list.key(e) && sends(e)) void send(e);
+    if (list.key(e) || !sends(e)) return;
+    // A held Enter repeats: the press that took a path sends nothing after it.
+    if (e.repeat) return e.preventDefault();
+    void send(e);
   };
 
   // Esc, from anywhere on the page, arms a cancel of the running turn, and a second one sends it (the app audit's page

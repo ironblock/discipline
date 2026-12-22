@@ -6207,11 +6207,17 @@ impl<S: Streaming + 'static> Session<S> {
     }
 
     /// The files of the session's project
-    /// ([`super::standard::project_files`]), or why they could not be
-    /// listed; `None` when the session has no project folder.
-    pub fn project_files(&self, stop: &dyn Fn() -> bool) -> Option<Result<Vec<String>, String>> {
-        let tools = self.shared.tools.as_ref()?;
-        Some(super::standard::project_files(tools, stop))
+    /// ([`super::standard::project_files`]): none in a session with no
+    /// project folder.
+    ///
+    /// # Errors
+    ///
+    /// Why they could not be listed.
+    pub fn project_files(&self, stop: &dyn Fn() -> bool) -> Result<super::paths::Listed, String> {
+        self.shared.tools.as_ref().map_or_else(
+            || Ok(super::paths::Listed::default()),
+            |tools| super::standard::project_files(tools, stop),
+        )
     }
 
     /// Working memory as the session holds it, as `GET /memory` answers it

@@ -17,32 +17,48 @@ interface Listing {
 
 const NONE: readonly Choice[] = [];
 
+/** How long an answer may take: a drive that is slower offers no list. */
+const ANSWERS_WITHIN_MS = 3_000;
+
+/** How long after an answer that is not whole yet it is asked again. */
+const ASK_AGAIN_MS = 500;
+
+/** How long an Enter that came before its answer waits for it: no answer holds a message for longer. */
+const EARLY_MS = 400;
+
 /**
  * The list that completes a word in the box INPUT: it opens as the word's sign is typed, each letter narrows it, and
  * TAKE is told the choice and the word it stands for. The focus stays in the box, whose keys, changes and caret this
- * reads. FIND answers what is like the word, or nothing where there is no list to offer; without FIND there is none.
+ * reads. FIND answers what is like the word until its signal says that nobody waits, or nothing where there is no list to
+ * offer; without FIND there is none.
  */
 export function useCompletion({ input, find, take, send }: {
   readonly input: RefObject<HTMLTextAreaElement | null>;
-  readonly find: ((word: Word) => Promise<Found | undefined>) | undefined;
+  readonly find: ((word: Word, signal: AbortSignal) => Promise<Found | undefined>) | undefined;
   readonly take: (choice: Choice, word: Word) => void;
   /** What Enter does with no list open. */
   readonly send: () => void;
 }) {
   const [listing, setListing] = useState<Listing | undefined>();
   const choices = listing?.found?.choices ?? NONE;
-  /** The word whose answer is still to come. */
-  const wanted = useRef<Word | undefined>(undefined);
-  const asking = useRef(false);
+  /** The question whose answer is still to come: the last letter's alone, as each one ends the question before it. */
+  const question = useRef<AbortController | undefined>(undefined);
   /** The Enter or Tab that came before the answer. */
   const early = useRef<string | undefined>(undefined);
   const sendNow = useRef(send);
   sendNow.current = send;
 
   const shut = () => {
-    wanted.current = undefined;
+    question.current?.abort();
+    question.current = undefined;
     early.current = undefined;
     setListing(undefined);
+  };
+  /** Close the list, and do what an early key does where there is none. */
+  const without = () => {
+    const enter = early.current === 'Enter';
+    shut();
+    if (enter) sendNow.current();
   };
   const offered = find !== undefined;
   useEffect(() => {
@@ -58,34 +74,27 @@ export function useCompletion({ input, find, take, send }: {
     if (choice !== undefined && word) take(choice, word);
   };
 
-  /** Ask what is like WORD: one question at a time, so the letters typed while one is out are the next. */
+  /** Ask what is like WORD. */
   const ask = async (word: Word) => {
-    wanted.current = word;
-    if (asking.current || !find) return;
-    asking.current = true;
-    while (wanted.current !== undefined) {
-      const asked: Word = wanted.current;
-      const found = await find(asked);
-      if (wanted.current !== asked) continue;
-      wanted.current = undefined;
-      if (found) setListing((now) => now && { ...now, found: { ...found, like: asked.typed }, active: 0 });
-      else {
-        const enter = early.current === 'Enter';
-        shut();
-        if (enter) sendNow.current();
-      }
-    }
-    asking.current = false;
+    if (!find) return;
+    question.current?.abort();
+    const mine = (question.current = new AbortController());
+    const late = setTimeout(() => mine.abort(), ANSWERS_WITHIN_MS);
+    const over = new Promise<undefined>((nothing) => mine.signal.addEventListener('abort', () => nothing(undefined)));
+    const found = await Promise.race([find(word, mine.signal), over]);
+    clearTimeout(late);
+    if (question.current !== mine) return;
+    if (!found) return without();
+    setListing((now) => now && { ...now, found: { ...found, like: word.typed }, active: 0 });
+    if (found.again) setTimeout(() => question.current === mine && void ask(word), ASK_AGAIN_MS);
   };
 
   // A fast hand's Enter comes before the answer to its last letter: it takes the best of that answer, and never of an
   // older one.
   useEffect(() => {
     if (early.current === undefined || !listing?.found || listing.found.like !== listing.typed) return;
-    const enter = early.current === 'Enter';
-    if (choices.length > 0) return pick(0);
-    shut();
-    if (enter) sendNow.current();
+    if (choices.length > 0) pick(0);
+    else without();
   }, [listing]);
 
   return {
@@ -113,10 +122,19 @@ export function useCompletion({ input, find, take, send }: {
       const takes = sends(e) || (e.key === 'Tab' && !e.shiftKey);
       const moves = (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
       if (e.key === 'Escape') shut();
-      else if (takes && listing.found?.like !== listing.typed) early.current = e.key;
-      else if (takes && choices.length > 0) pick(listing.active);
-      else if (moves && choices.length > 0) setListing({ ...listing, active: (listing.active + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length });
-      else {
+      else if (takes && listing.found?.like !== listing.typed) {
+        const asked = question.current;
+        early.current = e.key;
+        setTimeout(() => early.current !== undefined && question.current === asked && without(), EARLY_MS);
+      } else if (takes && choices.length > 0) pick(listing.active);
+      else if (moves && choices.length > 0) {
+        const by = e.key === 'ArrowDown' ? 1 : -1;
+        // From the list as it stands now: an answer may have come since it was drawn.
+        setListing((now) => {
+          const count = now?.found?.choices.length ?? 0;
+          return now && { ...now, active: count === 0 ? 0 : (now.active + by + count) % count };
+        });
+      } else {
         if (takes) shut();
         return false;
       }

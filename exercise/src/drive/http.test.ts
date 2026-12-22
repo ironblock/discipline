@@ -517,9 +517,27 @@ describe('HttpTransport: the project’s files like what was typed', () => {
   };
 
   it('asks serve for them as typed, and answers them in its order', async () => {
-    const { transport, asked } = answered(() => Response.json({ paths: ['src/été b.md', 'src/'] }));
-    expect(await transport.paths('src/é b')).toEqual({ paths: ['src/été b.md', 'src/'] });
-    expect(asked).toEqual(['paths?like=src%2F%C3%A9%20b']);
+    const { transport, asked } = answered(() => Response.json({ paths: ['src/a b.md', 'src/'] }));
+    expect(await transport.paths('src/a b')).toEqual({ paths: ['src/a b.md', 'src/'] });
+    expect(asked).toEqual(['paths?like=src%2Fa%20b']);
+  });
+
+  it('seeks an accent as one letter and as two, whichever way it was typed', async () => {
+    for (const typed of ['caf\u00e9', 'cafe\u0301']) {
+      const { transport, asked } = answered(() => Response.json({ paths: [] }));
+      await transport.paths(typed);
+      expect(asked).toEqual(['paths?like=caf%C3%A9&like=cafe%CC%81']);
+    }
+  });
+
+  it('answers why files may be missing, and gives up when nobody waits', async () => {
+    expect(await answered(() => Response.json({ paths: [], missing: 'reading' })).transport.paths('')).toEqual({ paths: [], missing: 'reading' });
+    expect(await answered(() => Response.json({ paths: ['a.rs'], missing: 'cut' })).transport.paths('')).toEqual({ paths: ['a.rs'], missing: 'cut' });
+    const stop = new AbortController();
+    const fetch = async (_: string, init?: RequestInit) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('gone', 'AbortError'))));
+    const waiting = new HttpTransport('', { EventSource: FakeSource, fetch }).paths('', stop.signal);
+    stop.abort();
+    expect(await waiting).toBeUndefined();
   });
 
   it('answers why they could not be listed, and nothing where there is no project or no drive', async () => {
