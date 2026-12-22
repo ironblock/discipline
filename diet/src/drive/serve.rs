@@ -39,7 +39,8 @@
 //!   project's, read from their files now ([`super::slash`]), as
 //!   `{"commands": [{"name", "description"?, "text", "from"}], "left_out":
 //!   [{"file", "reason"}]}`: `from` is `person` or `project`, and
-//!   `left_out` names each file that did not read. It logs nothing.
+//!   `left_out` names each file or folder that was left out. It logs
+//!   nothing.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
 //!   with its tag, and the session has logged it (D8). A malformed command
 //!   is `400`, logging nothing; one carrying keys its kind does not take

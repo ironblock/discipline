@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
 import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
@@ -91,6 +92,9 @@ const SHELL_LINE = 'a command for the shell · enter runs it in the project fold
 
 /** The same line while a file's name is being completed in such a command. */
 const SHELL_LIST_LINE = 'tab takes the path · enter runs the command · esc closes the list';
+
+/** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
+const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
 
 /** None came back: one array, so a page with none runs nothing on each line of the log. */
 const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
@@ -299,8 +303,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     answer(ack);
     if (ack.ok) {
-      // What was typed while it was out stays.
-      setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
+      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
+      // would be read off a box that still held the message, and bring it back.
+      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
@@ -327,12 +332,12 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!field) return;
     if (field.style.height === height.current) field.style.height = height.current = '';
     if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
-    setHides(field.scrollHeight > field.clientHeight + 1);
+    setHides(holdsMore(field));
   }, [draft]);
   useEffect(() => {
     const field = input.current;
     if (!field) return;
-    const watch = new ResizeObserver(() => setHides(field.scrollHeight > field.clientHeight + 1));
+    const watch = new ResizeObserver(() => setHides(holdsMore(field)));
     watch.observe(field);
     return () => watch.disconnect();
   }, []);

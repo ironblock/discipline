@@ -125,7 +125,6 @@ impl Held {
             };
             found.walk(&folder);
             entries = found.entries;
-            found.files.sort();
             for (at, why) in found.left_out {
                 self.left_out.push((named(&at), why));
             }
@@ -160,8 +159,10 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
-    /// Every `*.md` under `folder`, through links, each folder once. What is
-    /// there and cannot be read, or leads out of the project, is left out.
+    /// Every `*.md` under `folder`, through links, each folder once, and the
+    /// folder's own files before those of the folders in it, whose place no
+    /// large folder takes then. What is there and cannot be read, or leads
+    /// out of the project, is left out. A `.git` holds no commands.
     fn walk(&mut self, folder: &Path) {
         let Ok(real) = folder.canonicalize() else {
             return;
@@ -177,19 +178,22 @@ impl Found<'_> {
             return left_out("the folder cannot be read");
         };
         self.seen.insert(real);
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if self.entries == 0 {
-                if !std::mem::replace(&mut self.full, true) {
-                    let why = HOLDS_MORE.to_owned();
-                    self.left_out.push((folder.to_path_buf(), why));
-                }
-                return;
-            }
-            self.entries -= 1;
-            if path.is_dir() {
-                self.walk(&path);
-            } else if path.extension().is_some_and(|extension| extension == "md") {
-                self.files.push(path);
+        let entries = entries.flatten().map(|entry| entry.path());
+        let mut entries: Vec<PathBuf> = entries.take(self.entries + 1).collect();
+        if entries.len() > self.entries {
+            entries.truncate(self.entries);
+            self.full = true;
+            left_out(HOLDS_MORE);
+        }
+        self.entries -= entries.len();
+        entries.sort();
+        let (folders, files): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|path| path.is_dir());
+        let markdown = |path: &PathBuf| path.extension().is_some_and(|it| it == "md");
+        self.files.extend(files.into_iter().filter(markdown));
+        for folder in folders {
+            if !self.full && !folder.ends_with(".git") {
+                self.walk(&folder);
             }
         }
     }
@@ -225,11 +229,7 @@ fn command(
     let (description, text) = parted(&whole)?;
     let text = text.trim();
     let read = [name, description.as_deref().unwrap_or_default(), text];
-    if let Some(unseen) = read
-        .iter()
-        .flat_map(|part| part.chars())
-        .find(|c| unseen(*c))
-    {
+    if let Some(unseen) = read.iter().find_map(|part| unseen(part)) {
         return Err(format!(
             "it holds a character that does not show, U+{:04X}",
             u32::from(unseen)
@@ -250,28 +250,60 @@ fn cut(description: &str) -> String {
     }
 }
 
-/// Whether `c` is sent to the model and does not show in the ask box: the tag
-/// characters, which say the ASCII letters unseen; the marks that turn the
-/// direction of a text, so that it reads as another; the spaces of no width;
-/// and the control characters but a line break, a tab and a carriage return.
-/// The two joiners are none of these, U+200C and U+200D: Persian is written
-/// with the one, and many an emoji with the other.
-pub(super) fn unseen(c: char) -> bool {
-    matches!(
-        c,
-        '\u{e0000}'..='\u{e007f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200b}'
-            | '\u{2060}'
-            | '\u{feff}'
-    ) || (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+/// The characters that draw nothing: all that Unicode calls
+/// default-ignorable. In ranges, each by its first and its last, as Unicode
+/// 18.0 has the property `Default_Ignorable_Code_Point`.
+const IGNORABLE: [(char, char); 17] = [
+    ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
+    ('\u{180b}', '\u{180f}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
+    ('\u{fff0}', '\u{fff8}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0000}', '\u{e0fff}'),
+];
+
+/// Those of [`IGNORABLE`] that ordinary text needs. Persian is written with
+/// the first, many an emoji is joined by the second, and the other two choose
+/// between a character's plain picture and its coloured one.
+const NEEDED: [char; 4] = ['\u{200c}', '\u{200d}', '\u{fe0e}', '\u{fe0f}'];
+
+/// The most of [`NEEDED`] that stand side by side in ordinary text. A longer
+/// row of them could spell a text that nobody sees.
+const SIDE_BY_SIDE: usize = 2;
+
+/// The first character of `text` that would go to the model and does not show
+/// in the ask box: one of [`IGNORABLE`], but for the [`NEEDED`] up to
+/// [`SIDE_BY_SIDE`]; or a control character other than a line break, a tab
+/// and a carriage return. The tag characters among them say the ASCII letters
+/// unseen, and the marks of direction make a text read as another.
+pub(super) fn unseen(text: &str) -> Option<char> {
+    let mut row = 0;
+    text.chars().find(|c| {
+        row = if NEEDED.contains(c) { row + 1 } else { 0 };
+        let ignorable = |(first, last): &(char, char)| (first..=last).contains(&c);
+        match row {
+            0 if c.is_control() => !matches!(c, '\n' | '\t' | '\r'),
+            0 => !c.is_ascii() && IGNORABLE.iter().any(ignorable),
+            row => row > SIDE_BY_SIDE,
+        }
+    })
 }
 
 /// `label` with each character that does not show written out.
 fn shown(label: &str) -> String {
     let written = |c: char| {
-        if unseen(c) || c.is_control() {
+        if c.is_control() || unseen(c.encode_utf8(&mut [0; 4])).is_some() {
             c.escape_unicode().to_string()
         } else {
             c.to_string()
@@ -338,7 +370,7 @@ fn description(head: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Held, Slash, parted, read};
+    use super::{Held, IGNORABLE, Slash, parted, read};
     use crate::drive::tool_loop::tests::scratch;
     use std::path::{Path, PathBuf};
 
@@ -488,34 +520,55 @@ mod tests {
     /// A person sees all of a command's text before they send it: a file with
     /// a character that does not show, in its text, its description or its
     /// name, is left out, a person's own as a project's, and its line names
-    /// the character. The joiners that Persian and many an emoji need, a line
-    /// break, a tab and a mark at the start of the file are no such thing.
+    /// the character. What Persian and many an emoji need is no such thing,
+    /// until three of it stand side by side. Nor is a line break, a tab or a
+    /// mark at the start of the file.
     #[test]
     fn a_file_that_holds_what_does_not_show_is_left_out() {
         let (home, person, project) = homes("slash-unseen");
         let commands = project.join(".opencode/commands");
-        for (n, c) in [
-            '\u{e0001}',
-            '\u{e0054}',
-            '\u{e007f}',
-            '\u{202a}',
-            '\u{202e}',
-            '\u{2066}',
-            '\u{2069}',
-            '\u{200b}',
-            '\u{2060}',
-            '\u{feff}',
-            '\0',
-            '\u{1b}',
-            '\u{7f}',
-            '\u{85}',
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let hidden = [
+            "\u{e0001}",
+            "\u{e0054}",
+            "\u{e007f}",
+            "\u{e0080}",
+            "\u{e01ef}",
+            "\u{e0fff}",
+            "\u{202a}",
+            "\u{202e}",
+            "\u{2066}",
+            "\u{2069}",
+            "\u{200e}",
+            "\u{200f}",
+            "\u{61c}",
+            "\u{200b}",
+            "\u{2060}",
+            "\u{2064}",
+            "\u{206a}",
+            "\u{206f}",
+            "\u{feff}",
+            "\u{ad}",
+            "\u{34f}",
+            "\u{fe00}",
+            "\u{fe0d}",
+            "\u{115f}",
+            "\u{180f}",
+            "\u{3164}",
+            "\u{ffa0}",
+            "\u{fff8}",
+            "\u{1bca0}",
+            "\u{1d17a}",
+            "\0",
+            "\u{1b}",
+            "\u{7f}",
+            "\u{85}",
+            "\u{200d}\u{200d}\u{200d}",
+            "\u{fe0f}\u{200c}\u{fe0e}",
+        ];
+        for (n, unseen) in hidden.into_iter().enumerate() {
             write(
                 &commands.join(format!("{n}.md")),
-                &format!("Explain{c} it."),
+                &format!("Explain{unseen} it."),
             );
         }
         write(
@@ -525,11 +578,12 @@ mod tests {
         write(&commands.join("na\u{202e}me.md"), "Explain it.");
         write(&person.join("commands/own.md"), "Explain it.\u{e0054}");
         let shown = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} \
-                     \u{1f469}\u{200d}\u{1f4bb}\r\n\tCaf\u{e9}.";
+                     \u{1f469}\u{200d}\u{1f4bb} \u{2764}\u{fe0f}\u{200d}\u{1f525} \
+                     \u{260e}\u{fe0e}\r\n\tCaf\u{e9}.";
         write(&commands.join("fine.md"), &format!("\u{feff}{shown}"));
         let held = read(Some(&person), Some(&project), Some(&home));
         assert_eq!(texts(&held), [("fine", shown)]);
-        assert_eq!(held.left_out.len(), 17, "{:?}", held.left_out);
+        assert_eq!(held.left_out.len(), 39, "{:?}", held.left_out);
         let named = |file: &str, code: &str| {
             let why = format!("it holds a character that does not show, U+{code}");
             held.left_out.contains(&(file.to_owned(), why))
@@ -537,7 +591,40 @@ mod tests {
         assert!(named("~/.config/opencode/commands/own.md", "E0054"));
         assert!(named(".opencode/commands/told.md", "200B"));
         assert!(named(".opencode/commands/na\\u{202e}me.md", "202E"));
-        assert!(named(".opencode/commands/11.md", "001B"));
+        assert!(named(".opencode/commands/31.md", "001B"));
+        assert!(named(".opencode/commands/34.md", "200D"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The table holds as many characters as Unicode's own list counts, in
+    /// order and each once.
+    #[test]
+    fn the_table_of_what_draws_nothing_is_whole() {
+        let size = |(first, last): &(char, char)| u32::from(*last) - u32::from(*first) + 1;
+        assert_eq!(IGNORABLE.iter().map(size).sum::<u32>(), 4_174);
+        assert!(IGNORABLE.windows(2).all(|two| two[0].1 < two[1].0));
+    }
+
+    /// A folder's own commands are read before those of the folders in it,
+    /// so that no large one takes their place, and nothing of its `.git` is.
+    #[test]
+    fn a_folders_own_commands_come_before_those_of_the_folders_in_it() {
+        let (home, _, project) = homes("slash-order");
+        let commands = project.join(".opencode/commands");
+        for n in 0..2_001 {
+            write(&commands.join(format!("a-set/{n}.md")), "One of many.");
+        }
+        write(&commands.join(".git/notes.md"), "Not a command.");
+        write(&commands.join("a.md"), "Its own.");
+        write(&commands.join("z.md"), "Its own.");
+        let held = read(None, Some(&project), Some(&home));
+        let own = |name: &str| held.commands.contains_key(name);
+        assert!(own("a") && own("z") && !own(".git/notes"));
+        let [(folder, why)] = held.left_out.as_slice() else {
+            panic!("one line: {:?}", held.left_out);
+        };
+        assert_eq!(folder, ".opencode/commands/a-set");
+        assert_eq!(why, super::HOLDS_MORE);
         let _ = std::fs::remove_dir_all(&home);
     }
 

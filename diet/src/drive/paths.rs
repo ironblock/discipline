@@ -182,7 +182,7 @@ impl Paths {
     /// into a message, and a person must see all of what they send.
     fn hold(&self, read: Result<Listed, String>) {
         let read = read.map(|mut listed| {
-            listed.files.retain(|file| !file.contains(unseen));
+            listed.files.retain(|file| unseen(file).is_none());
             (with_folders(&listed.files), listed.cut)
         });
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -342,6 +342,8 @@ mod tests {
         let files = [
             "src/main.rs\u{e0054}\u{e0068}",
             "src/gpj.\u{202e}sr.main",
+            "src/main\u{200f}.rs",
+            "src/main\u{200d}\u{200d}\u{200d}.rs",
             "src\u{200b}/main.rs",
             "src/main\u{200c}.rs",
         ];

@@ -126,6 +126,11 @@ test('the box is as tall as its text, whoever wrote it, and says when it holds m
   // What a person pastes is no different.
   await userEvent.fill(page.getByLabelText('your ask'), text(201));
   await expect.poll(says).toBe('your turn · the box holds more than it shows');
+  await userEvent.clear(page.getByLabelText('your ask'));
+  await expect.poll(says).toBe('your turn');
+  // No browser breaks a row of joined emoji, so it is cut at the right.
+  await userEvent.fill(page.getByLabelText('your ask'), Array.from({ length: 90 }, () => '\u{1f469}').join('\u200d'));
+  await expect.poll(says).toBe('your turn · the box holds more than it shows');
 });
 
 test('Cmd-Z takes back a command’s text, all at once', async () => {

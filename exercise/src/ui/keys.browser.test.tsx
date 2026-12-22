@@ -182,6 +182,23 @@ test('while a turn runs, Enter sends what is typed and Shift+Enter is a new line
   await expect.poll(() => sent.length).toBe(2);
 });
 
+test('a letter typed in the moment that a message is taken does not bring the message back', async () => {
+  sessionStorage.clear();
+  let take: (() => void) | undefined;
+  const post = () => new Promise<{ ok: true }>((resolve) => (take = () => resolve({ ok: true })));
+  await mount(() => <Composer state="awaiting" phase="spec" phases={PHASES} dispatch={post} />);
+  const box = document.querySelector('textarea')!;
+  await userEvent.click(box);
+  await userEvent.keyboard('Use pnpm.{Enter}');
+  await expect.poll(() => take).toBeDefined();
+  take!();
+  // What follows the answer at once has run, and no later task of the page has.
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, `${box.value}A`);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  await expect.poll(() => box.value).toBe('A');
+});
+
 test('what comes back unsent goes back in the box, ahead of what was typed since, once and in order', async () => {
   const { show, box } = await steering();
   await userEvent.click(box);
