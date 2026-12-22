@@ -83,7 +83,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 use tauri::async_runtime::{Receiver, spawn_blocking};
-use tauri::ipc::{Invoke, Response};
+use tauri::http::HeaderMap;
+use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError, Response};
 use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry};
@@ -110,6 +111,13 @@ const OF_THE_SETUP_PAGE: [&str; 4] = [
     "list_models",
     "start_session",
 ];
+
+/// The commands that count from the list of the kept sessions alone.
+const OF_THE_LIST: [&str; 3] = ["list_sessions", "read_session", "show_session"];
+
+/// Why a command from a page before does not count.
+const NOT_SHOWN: &str =
+    "The app does not show this page any more. Choose what to do next from its menu.";
 
 /// Where the drive is.
 enum Drive {
@@ -241,16 +249,16 @@ impl Now {
     /// # Errors
     ///
     /// Why it does not, as a sentence: the shell shows another page now, or it is
-    /// the setup page's command, and this is another page.
+    /// the setup page's command, or the list's, and this is another page.
     fn counts(&self, token: Option<&str>, command: &str) -> Result<(), String> {
         if !self.shows(token) {
-            return Err(
-                "The app does not show this page any more. Choose what to do next from its menu."
-                    .to_owned(),
-            );
+            return Err(NOT_SHOWN.to_owned());
         }
         if OF_THE_SETUP_PAGE.contains(&command) {
             self.on_settings()?;
+        }
+        if OF_THE_LIST.contains(&command) {
+            self.on_list()?;
         }
         Ok(())
     }
@@ -451,6 +459,43 @@ fn now<R: Runtime>(app: &AppHandle<R>) -> MutexGuard<'_, Now> {
     locked(&app.state::<Shell>().inner().now)
 }
 
+/// The page that asks for a command, by the token that came with it.
+struct Page(Option<String>);
+
+impl Page {
+    /// The page whose message has HEADERS.
+    fn of(headers: &HeaderMap) -> Self {
+        let token = headers
+            .get(PAGE_HEADER)
+            .and_then(|token| token.to_str().ok());
+        Self(token.map(str::to_owned))
+    }
+
+    /// [`now`], while the shell still shows this page. An async command begins
+    /// after [`counted`] has let it through, on a thread of its own, and the window
+    /// can be on another page by then. So what such a command reads or changes for
+    /// its page, it does through this: the check and the rest are under one lock.
+    ///
+    /// # Errors
+    ///
+    /// When the shell shows another page now.
+    fn now<'a, R: Runtime>(&self, app: &'a AppHandle<R>) -> Result<MutexGuard<'a, Now>, String> {
+        let now = now(app);
+        if now.shows(self.0.as_deref()) {
+            Ok(now)
+        } else {
+            Err(NOT_SHOWN.to_owned())
+        }
+    }
+}
+
+/// A command that names a `Page` among its arguments is given the one that asks.
+impl<'a, R: Runtime> CommandArg<'a, R> for Page {
+    fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
+        Ok(Self::of(command.message.headers()))
+    }
+}
+
 /// The menu's items that can be chosen only at times ([`refresh_menu`]).
 struct Items {
     new: MenuItem<Wry>,
@@ -558,11 +603,11 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
 /// The project folder that the person picks in the system's own panel, for the
 /// setup page to show; none when they close the panel. The page names none.
 #[tauri::command]
-async fn choose_folder(app: AppHandle) -> Option<String> {
+async fn choose_folder(app: AppHandle, page: Page) -> Option<String> {
     spawn_blocking(move || {
-        let from = now(&app).picked.clone();
+        let from = page.now(&app).ok()?.picked.clone();
         let picked = pick_folder(&app, from.as_deref())?;
-        now(&app).picked = Some(picked.clone());
+        page.now(&app).ok()?.picked = Some(picked.clone());
         Some(picked)
     })
     .await
@@ -636,12 +681,13 @@ async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
 #[tauri::command]
 async fn start_session(
     app: AppHandle,
+    page: Page,
     endpoint: String,
     key: Option<String>,
     model: String,
     context_window: String,
 ) -> Result<bool, String> {
-    let folder = now(&app).chosen()?;
+    let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
     let setup = Setup::entered(kept.as_ref(), folder, &endpoint, &model, &context_window)?;
     spawn_blocking(move || {
@@ -678,11 +724,9 @@ fn go_back(app: AppHandle) {
 ///
 /// # Errors
 ///
-/// A sentence for the page to show, when the window is not on that page, or when
-/// the sessions cannot be listed.
+/// A sentence for the page to show, when the sessions cannot be listed.
 #[tauri::command]
-async fn list_sessions(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
-    now(&app).on_list()?;
+async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Value>, String> {
     let dir = sessions_dir(&app)?;
     let printed = if dir.is_dir() {
         // The person's shell is asked first, away from the thread that others await on.
@@ -696,7 +740,7 @@ async fn list_sessions(app: AppHandle) -> Result<Vec<serde_json::Value>, String>
         let app = app.clone();
         spawn_blocking(move || waits_for_approval(&app)).await
     };
-    let mut now = now(&app);
+    let mut now = page.now(&app)?;
     now.sessions = listed;
     let running = now.running();
     let told = now.sessions.iter().map(|old| {
@@ -733,8 +777,8 @@ fn show_session(app: AppHandle, id: String) -> Result<(), String> {
 
 /// The log of the old session that the window shows. Its page names no session.
 #[tauri::command]
-async fn old_log(app: AppHandle) -> Result<Response, String> {
-    let log = now(&app).old()?.log();
+async fn old_log<R: Runtime>(app: AppHandle<R>, page: Page) -> Result<Response, String> {
+    let log = page.now(&app)?.old()?.log();
     bytes_of(log)
         .await
         .map_err(|why| format!("The log of this session cannot be read: {why}."))
@@ -742,8 +786,12 @@ async fn old_log(app: AppHandle) -> Result<Response, String> {
 
 /// A picture of the old session that the window shows, by its digest.
 #[tauri::command]
-async fn old_file(app: AppHandle, sha256: String) -> Result<Response, String> {
-    let picture = now(&app).old()?.picture(&sha256);
+async fn old_file<R: Runtime>(
+    app: AppHandle<R>,
+    page: Page,
+    sha256: String,
+) -> Result<Response, String> {
+    let picture = page.now(&app)?.old()?.picture(&sha256);
     bytes_of(picture.ok_or("That is no picture of this session.")?).await
 }
 
@@ -872,10 +920,9 @@ fn counted<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let message = &invoke.message;
-        let token = message.headers().get(PAGE_HEADER);
-        let token = token.and_then(|token| token.to_str().ok());
+        let page = Page::of(message.headers());
         let shell = message.webview_ref().state::<Shell>();
-        let counts = locked(&shell.inner().now).counts(token, message.command());
+        let counts = locked(&shell.inner().now).counts(page.0.as_deref(), message.command());
         match counts {
             Ok(()) => commands(invoke),
             Err(why) => {
@@ -1841,9 +1888,10 @@ mod tests {
     use tauri::Manager as _;
 
     use super::{
-        Auth, Drive, Now, PAGE_HEADER, Setup, Shell, basic, chosen_auth, command_request, counted,
-        csp_admits, end, kept_drive, locked, openable, page, profile_args, remote, running_turn,
-        sessions, shell_page, show, status_of, stopped, turn_of, waiting_turn,
+        Auth, Drive, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page, Setup,
+        Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive, locked,
+        old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
+        shell_page, show, status_of, stopped, turn_of, waiting_turn,
     };
 
     fn setup() -> Setup {
@@ -2159,6 +2207,90 @@ mod tests {
         let setup = shown("index.html?shell=setup");
         assert!(answers("list_models", token(&setup)) && answered(token(&setup)));
         assert!(!answers("list_models", token(&list)), "the page before");
+    }
+
+    /// The setup page's commands count from that page alone, and the list's from the
+    /// list alone. Any other counts from every page, and looks at the page itself.
+    #[test]
+    fn a_command_of_one_page_counts_from_that_page_alone() {
+        type Open = fn(&mut Now) -> Option<String>;
+        let mut now = Now::default();
+        with_sessions(&mut now);
+        let start = now.begin(Some(setup()));
+        now.come_to(start, "index.html?drive=x".to_owned());
+        let pages: [(Open, &[&str]); 4] = [
+            (|now| now.page.clone(), &[]),
+            (Now::open_sessions, &OF_THE_LIST),
+            (|now| now.open_old("one").ok(), &[]),
+            (|now| now.open_settings(None), &OF_THE_SETUP_PAGE),
+        ];
+        for (open, own) in pages {
+            let page = open(&mut now).expect("a page");
+            let address = now.address(&page);
+            arrive(&mut now, &address);
+            for command in OF_THE_LIST.iter().chain(&OF_THE_SETUP_PAGE) {
+                let counts = now.counts(token(&address), command).is_ok();
+                assert_eq!(counts, own.contains(command), "{command} from {page}");
+            }
+            assert_eq!(now.counts(token(&address), "old_log"), Ok(()), "{page}");
+        }
+    }
+
+    /// An async command begins after its check, and the window can be on another page
+    /// by then. The page that asked is answered while it is shown. After that it gets
+    /// neither its own session nor the one that is open now.
+    #[test]
+    fn an_async_command_is_answered_for_the_page_that_asked() {
+        use tauri::async_runtime::block_on;
+        use tauri::ipc::{InvokeResponseBody, IpcResponse as _};
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let dir = std::env::temp_dir().join(format!("exercise-asked-{}", std::process::id()));
+        let picture = "0123456789abcdef".repeat(4);
+        let app = mock_builder()
+            .manage(Shell::default())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let app = app.handle();
+        let state = app.state::<Shell>();
+        for id in ["one", "two"] {
+            let mut old = sessions::of_a_test(id);
+            old.folder = dir.join(id);
+            std::fs::create_dir_all(old.folder.join("files")).expect("a folder");
+            std::fs::write(old.log(), format!("the log of {id}")).expect("a log");
+            let file = old.picture(&picture).expect("a picture's place");
+            std::fs::write(file, format!("the picture of {id}")).expect("a picture");
+            locked(&state.inner().now).sessions.push(old);
+        }
+        let open = |id: &str| {
+            let mut now = locked(&state.inner().now);
+            now.open_sessions();
+            let page = now.open_old(id).expect("opened");
+            let address = now.address(&page);
+            arrive(&mut now, &address);
+            token(&address).map(str::to_owned)
+        };
+        let text = |answer: Result<super::Response, String>| match answer.map(|told| told.body()) {
+            Ok(Ok(InvokeResponseBody::Raw(bytes))) => String::from_utf8(bytes).expect("text"),
+            Ok(_) => "no bytes".to_owned(),
+            Err(why) => why,
+        };
+        let log = |asks: &Option<String>| text(block_on(old_log(app.clone(), Page(asks.clone()))));
+        let file = |asks: &Option<String>| {
+            let asked = old_file(app.clone(), Page(asks.clone()), picture.clone());
+            text(block_on(asked))
+        };
+
+        let one = open("one");
+        assert_eq!(log(&one), "the log of one");
+        assert_eq!(file(&one), "the picture of one");
+        let two = open("two");
+        assert_eq!(log(&two), "the log of two");
+        assert_eq!(file(&two), "the picture of two");
+        for gone in [&one, &None] {
+            assert_eq!(log(gone), NOT_SHOWN);
+            assert_eq!(file(gone), NOT_SHOWN);
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     /// Another thread's page is shown by the main thread, between what else the main
@@ -2570,7 +2702,7 @@ mod tests {
                 .expect("the capability reads");
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         let granted = capability["permissions"].as_array().expect("a list");
-        for command in super::OF_THE_SETUP_PAGE {
+        for command in OF_THE_SETUP_PAGE.iter().chain(&OF_THE_LIST) {
             let named = format!("allow-{}", command.replace('_', "-"));
             assert!(granted.iter().any(|grant| *grant == named), "{command}");
         }
