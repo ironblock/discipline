@@ -78,7 +78,10 @@ export const EditAsDiff: Story = {
     const block = canvasElement.querySelector('.ex-block--tool') as HTMLElement;
     await expect(block.querySelector('.ex-block__label')?.textContent).toBe('edit');
     await expect(block.querySelector('.ex-block__head .ex-tool__path')?.textContent).toBe('src/report.rs');
-    await expect(block.querySelector('.ex-tool__delta')?.textContent).toBe(' · +5 −1');
+    await expect(block.querySelector('.ex-tool__delta [aria-hidden]')?.textContent).toBe('+5 −1');
+    // Its words are text a screen reader has, not a name on a span with no role.
+    await expect(block.querySelector('.ex-tool__delta .ex-diff__said')?.textContent).toBe('5 lines added, 1 lines taken out');
+    await expect(canvasElement.querySelector('[aria-label="5 lines added, 1 lines taken out"]')).toBeNull();
     // Two unchanged lines, the one taken out, the five put in, the unchanged lines after.
     await expect(lineOf(canvasElement)).toEqual([
       'same:    let width = columns.len();',
@@ -177,6 +180,44 @@ export const EditFailed: Story = {
     // What was tried is still drawn.
     await expect(lineOf(canvasElement)).toEqual(['del:let width = cols.len();', 'add:let width = columns.len();']);
     await expect(contrast(block.querySelector('.ex-tool__why') as HTMLElement)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** A refused call changed nothing: it is not drawn as a change made, and a failed write is not drawn as the text written. */
+export const NotDone: Story = {
+  name: 'Edit and write · a refused or failed call is drawn as not done',
+  render: () => {
+    const session = variantAt(MOMENTS.done, (e) => {
+      if (e['id'] === 't/1' && e['kind'] === 'tool.begin') return { ...e, tool: 'edit', args: { file_path: 'a.rs', old_string: 'x', new_string: 'y\nz' } };
+      if (e['id'] === 't/1' && e['kind'] === 'tool.end') return { ...e, refused: 'denylist' };
+      if (e['id'] === 't/2' && e['kind'] === 'tool.begin') return { ...e, tool: 'write', args: { path: 'b.rs', content: 'one\ntwo' } };
+      if (e['id'] === 't/2' && e['kind'] === 'tool.end') return { ...e, standard: true, output: 'Error writing file: read-only' };
+      return e;
+    });
+    return (
+      <div style={{ display: 'grid', gap: '0.5rem' }}>
+        {['t/1', 't/2'].map((label) => (
+          <ToolBlock key={label} node={nodeOf(session, label)} />
+        ))}
+      </div>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const [edit, write] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-block--tool')];
+    await expect(edit!.querySelector('.ex-tool__delta')).toBeNull();
+    await expect(edit!.querySelector('.ex-diff')?.getAttribute('aria-label')).toBe('changes to a.rs that were not made');
+    await expect(write!.querySelector('.ex-written')?.getAttribute('aria-label')).toBe('the text that was not written to b.rs');
+    await expect(write!.querySelector('.ex-written')?.getAttribute('data-applied')).toBe('no');
+  },
+};
+
+/** A change to the closing newline alone has no line to show, so it is said. */
+export const EditNewlineOnly: Story = {
+  name: 'Edit · a change to the closing newline alone is said in words',
+  render: () => <Call spec={{ tool: 'edit', args: { file_path: 'a.txt', old_string: 'one\ntwo', new_string: 'one\ntwo\n' }, output: updated('a.txt') }} />,
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-diff__note')?.textContent).toBe('The only change is a newline added at the end.');
+    await expect(canvasElement.querySelector('.ex-diff__line[data-sign="add"]')).toBeNull();
   },
 };
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { diffLines, tally, withContext } from './diff.ts';
+import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
 import type { DiffLine } from './diff.ts';
 
 const signs = (lines: readonly DiffLine[]) => lines.map((l) => `${l.sign}${l.text}`);
@@ -27,7 +27,19 @@ describe('the lines an edit took out and put in', () => {
 
   it('counts a closing newline as the end of a line only when both strings have one', () => {
     expect(signs(diffLines('a\nb\n', 'a\nc\n'))).toEqual([' a', '-b', '+c']);
-    expect(signs(diffLines('a\nb', 'a\nb\n'))).toEqual([' a', ' b', '+']);
+  });
+
+  it('strips a closing newline from each text on its own: one that ends a text alone is not a line', () => {
+    expect(signs(diffLines('a\nb', 'a\nb\n'))).toEqual([' a', ' b']);
+    expect(tally(diffLines('x\n', 'y'))).toEqual({ added: 1, removed: 1 });
+    expect(tally(diffLines('', 'x\ny\n'))).toEqual({ added: 2, removed: 0 });
+  });
+
+  it('says in words when the closing newline is the only change', () => {
+    expect(newlineOnly('a\nb', 'a\nb\n')).toBe('The only change is a newline added at the end.');
+    expect(newlineOnly('a\nb\n', 'a\nb')).toBe('The only change is the newline at the end taken out.');
+    expect(newlineOnly('a\nb', 'a\nc\n')).toBeUndefined();
+    expect(newlineOnly('a\n', 'a\n')).toBeUndefined();
   });
 
   it('tells added from removed lines, and never counts an unchanged one', () => {

@@ -31,16 +31,26 @@ export type Row = DiffLine | Skipped;
  */
 const MOST_EDITS = 800;
 
-/** A text as lines. One closing newline ends the last line rather than starting an empty one, when both texts end so. */
-function split(before: string, after: string): readonly [string[], string[]] {
-  const both = before.endsWith('\n') && after.endsWith('\n');
-  const cut = (text: string) => (text === '' ? [] : (both ? text.slice(0, -1) : text).split('\n'));
-  return [cut(before), cut(after)];
+/** A text as lines. One closing newline ends the last line rather than starting an empty one, on each text by itself, as `wc -l` counts. */
+function cut(text: string): string[] {
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  return text === '' ? [] : body.split('\n');
+}
+
+/**
+ * What the two texts differ by when their lines are the same and only the closing newline is not, in words: no line
+ * shows it, and a diff that shows nothing would read as no change. Absent otherwise.
+ */
+export function newlineOnly(before: string, after: string): string | undefined {
+  if (before.endsWith('\n') === after.endsWith('\n') || before === '' || after === '') return undefined;
+  const same = cut(before).join('\n') === cut(after).join('\n');
+  return same ? (after.endsWith('\n') ? 'The only change is a newline added at the end.' : 'The only change is the newline at the end taken out.') : undefined;
 }
 
 /** Every line of `before` and `after`, each marked as kept, taken out or put in; a removal comes before the insertion that replaces it. */
 export function diffLines(before: string, after: string): DiffLine[] {
-  const [a, b] = split(before, after);
+  const a = cut(before);
+  const b = cut(after);
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;

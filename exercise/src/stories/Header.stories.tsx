@@ -68,7 +68,8 @@ export const ChangedList: Story = {
     await expect(details.open).toBe(true);
     const rows = [...canvasElement.querySelectorAll<HTMLElement>('.ex-changed__row')].map((row) => row.textContent);
     // Most recently changed first; the failed edit of src/cli.rs is not there.
-    await expect(rows).toEqual(['src/report.rs2 edits+3 −2', 'src/parts.rs1 edit+3 −0']);
+    await expect(rows).toEqual(['src/report.rs2 edits+3 −23 lines added, 2 lines taken out', 'src/parts.rs1 edit+3 −03 lines added, 0 lines taken out']);
+    await expect(canvasElement.querySelector('.ex-changed__lines[aria-label]')).toBeNull();
     const link = canvasElement.querySelector('.ex-changed__path') as HTMLAnchorElement;
     await expect(link.getAttribute('href')).toBe(`#${WORKED.idOf('t/3')}`);
     await expect(canvasElement.querySelector('.ex-changed__note')?.textContent).toBe('Only calls to edit and write are listed. A change made through bash is not.');

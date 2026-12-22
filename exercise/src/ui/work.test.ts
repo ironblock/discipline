@@ -22,8 +22,18 @@ describe('what an edit or write call names', () => {
     expect(writeOf({ path: 'a.ts' })).toBeUndefined();
   });
 
-  it('reads ./a and a//b as the files they are', () => {
+  it('reads ./a, a//b, a/./b and a closing slash as the files they are', () => {
     expect(samePath('./src//a.ts')).toBe('src/a.ts');
+    expect(samePath('src/./a.ts')).toBe('src/a.ts');
+    expect(samePath('src/')).toBe('src');
+  });
+
+  it('writes an absolute path under the call’s directory relative to it, and guesses at no other', () => {
+    expect(samePath('/work/p/src/a.ts', '/work/p')).toBe('src/a.ts');
+    expect(samePath('/work/p/./src/a.ts', '/work/p/')).toBe('src/a.ts');
+    expect(samePath('/elsewhere/a.ts', '/work/p')).toBe('/elsewhere/a.ts');
+    expect(samePath('/work/p/src/a.ts')).toBe('/work/p/src/a.ts');
+    expect(samePath('~/p/src/a.ts', '/work/p')).toBe('~/p/src/a.ts');
   });
 });
 
@@ -59,6 +69,11 @@ describe('the files a session changed', () => {
       { path: 'a.ts', edits: 2, added: 3, removed: 2, overwritten: false, replaceAll: false, last: 't/3' },
       { path: 'b.ts', edits: 1, added: 3, removed: 0, overwritten: false, replaceAll: false, last: 't/2' },
     ]);
+  });
+
+  it('joins an absolute path with the relative one when the log names the directory the call ran in', () => {
+    const at = (id: string, path: string) => ({ ...(edit(id, path, 'x', 'y') as object), cwd: '/work/p' }) as never;
+    expect(changesOf(session(at('t/1', '/work/p/src/a.ts'), at('t/2', 'src/./a.ts'))).map((c) => [c.path, c.edits])).toEqual([['src/a.ts', 2]]);
   });
 
   it('leaves out a call that failed, was refused, has no result, or is a bash command', () => {

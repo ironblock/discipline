@@ -21,9 +21,16 @@ export function pathOf(args: Readonly<Record<string, unknown>>): string | undefi
   return typeof named === 'string' && named !== '' ? named : undefined;
 }
 
-/** The same file, spelled the same: no leading `./`, no doubled slash. */
-export function samePath(path: string): string {
-  return path.replace(/\/{2,}/g, '/').replace(/^(\.\/)+/, '');
+/**
+ * The same file, spelled the same: no `./` or `/./` segment, no doubled or closing slash, and an absolute path
+ * under the directory the call ran in (`cwd`, where the log names it) written relative to it. A `~/` path is
+ * kept as written: the log does not name the home directory, so it is not guessed.
+ */
+export function samePath(path: string, cwd?: string): string {
+  const folded = (text: string) => text.replace(/\/{2,}/g, '/').replace(/(\/\.)+(?=\/|$)/g, '').replace(/^(\.\/)+/, '').replace(/(.)\/$/, '$1');
+  const there = cwd === undefined ? undefined : folded(cwd);
+  const whole = folded(path);
+  return there !== undefined && there !== '/' && whole.startsWith(`${there}/`) ? whole.slice(there.length + 1) : whole;
 }
 
 export interface EditCall {
@@ -130,7 +137,7 @@ export function changesOf(session: Pick<Session, 'eras'>): Change[] {
       const write = node.tool === 'write' ? writeOf(node.args) : undefined;
       const named = edit ?? write;
       if (!named) continue;
-      const path = samePath(named.path);
+      const path = samePath(named.path, node.cwd);
       const earlier = by.get(path);
       const counts = edit ? tallyOf(edit.before, edit.after) : { added: linesIn(write!.content), removed: 0 };
       const replaced = write !== undefined && overwrote(node.output) === true;

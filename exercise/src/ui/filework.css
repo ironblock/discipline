@@ -82,7 +82,15 @@
 .ex-tool__delta { color: var(--ink-faint); }
 
 /* What a failed edit tried: still drawn, but as what was not done. */
-.ex-diff[data-applied='no'] {
+.ex-diff[data-applied='no'],
+.ex-written[data-applied='no'] {
   opacity: 0.6;
 }
 .ex-tool__delta { white-space: nowrap; }
+
+/* What no line of the diff shows: a change to the closing newline alone. */
+.ex-diff__note {
+  margin: 0.35rem 0 0;
+  color: var(--ink-faint);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+}

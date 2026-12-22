@@ -42,9 +42,9 @@ function Line({ line }: { readonly line: DiffLine }) {
 }
 
 /** A file a `write` call made, as its text: the first lines until opened. `lines` is split once by the caller, not per render. */
-export function Written({ lines, shown, path }: { readonly lines: readonly string[]; readonly shown: number; readonly path: string }) {
+export function Written({ lines, shown, path, notApplied = false }: { readonly lines: readonly string[]; readonly shown: number; readonly path: string; readonly notApplied?: boolean }) {
   return (
-    <pre className="ex-written" role="group" aria-label={`the text written to ${path}`}>
+    <pre className="ex-written" role="group" aria-label={notApplied ? `the text that was not written to ${path}` : `the text written to ${path}`} data-applied={notApplied ? 'no' : undefined}>
       {lines.slice(0, shown).join('\n')}
       {lines.length > shown ? <span className="ex-tool__clip">{'\n'}…</span> : null}
     </pre>

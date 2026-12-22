@@ -14,6 +14,11 @@ describe('how full the context is', () => {
     expect(gaugeOf(session(LIMITS, { nodes: [{ kind: 'user' }] }))).toBeUndefined();
   });
 
+  it('leaves out a request the model no longer has in its context', () => {
+    const gone = { ...answered(9000), outOfContext: 'failed' };
+    expect(gaugeOf(session(LIMITS, { nodes: [answered(100), gone] }))?.used).toBe(100);
+  });
+
   it('reads the window the start line says is in force, else the one a meditation fired against', () => {
     expect(gaugeOf(session(LIMITS, { nodes: [answered(10)] }))?.window).toBe(37615);
     expect(gaugeOf(session({ context_window: '50000:in_force:37615:registry;registry:37615:clamped' }, { nodes: [answered(10)] }))?.window).toBe(37615);

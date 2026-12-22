@@ -25,8 +25,11 @@ export function ChangedFiles({ session }: { readonly session: Pick<Session, 'era
               <span className="ex-changed__edits">
                 {count(change.edits)} {change.edits === 1 ? 'edit' : 'edits'}
               </span>
-              <span className="ex-changed__lines" aria-label={`${change.added} lines added, ${change.removed} lines taken out${change.overwritten ? ', not counting the lines an overwrite replaced' : ''}`}>
-                <span className="ex-tool__added">+{count(change.added)}</span> <span className="ex-tool__removed">−{count(change.removed)}</span>
+              <span className="ex-changed__lines">
+                <span aria-hidden="true">
+                  <span className="ex-tool__added">+{count(change.added)}</span> <span className="ex-tool__removed">−{count(change.removed)}</span>
+                </span>
+                <span className="ex-diff__said">{`${change.added} lines added, ${change.removed} lines taken out${change.overwritten ? ', not counting the lines an overwrite replaced' : ''}`}</span>
                 {change.overwritten ? <span title="a write replaced the whole file and does not say how many lines it took out"> or more</span> : null}
                 {change.replaceAll ? <span title="an edit replaced every occurrence: its lines are counted once, as the call wrote them"> per occurrence</span> : null}
               </span>

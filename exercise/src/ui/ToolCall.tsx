@@ -6,7 +6,7 @@ import { bytes, count, lines, size, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { ForkAction, KeepAction, WrapAction } from './Gestures.tsx';
 import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } from './sets.ts';
-import { diffLines, tally, withContext } from './diff.ts';
+import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { usePromptOf } from './Approval.tsx';
@@ -54,6 +54,8 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
   const write = node.tool === 'write' ? writeOf(node.args) : undefined;
   const filework = edit ?? write;
   const landed = filework ? landing(node) : undefined;
+  // A call that failed, or that the drive refused or cut off, changed nothing: what it tried is drawn as not done.
+  const undone = landed === 'failed' || landed === 'stopped';
   // Taken apart once per call, not per render, as the output is: a diff of a long edit is not cheap.
   const diff = useMemo(() => (edit ? diffLines(edit.before, edit.after) : undefined), [edit?.before, edit?.after]);
   const diffRows = useMemo(() => (diff ? withContext(diff, AROUND) : []), [diff]);
@@ -73,10 +75,13 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       <span className="ex-tool__path" title={filework.path}>
         {filework.path}
       </span>
-      {changed && landed !== 'failed' ? (
-        <span className="ex-tool__delta" aria-label={`${changed.added} lines added, ${changed.removed} lines taken out`}>
+      {changed && !undone ? (
+        <span className="ex-tool__delta">
           {' · '}
-          <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
+          <span aria-hidden="true">
+            <span className="ex-tool__added">+{count(changed.added)}</span> <span className="ex-tool__removed">−{count(changed.removed)}</span>
+          </span>
+          <span className="ex-diff__said">{`${changed.added} lines added, ${changed.removed} lines taken out`}</span>
           {edit?.replaceAll ? ' · every occurrence' : ''}
         </span>
       ) : null}
@@ -200,9 +205,9 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {/* What the gate read, re-derived from the logged argv: the live prompt's rows, in a replay (#389). */}
       {node.argv && !prompt && (node.approval?.why !== undefined || node.refusal === 'denylist' || node.refusal === 'declined') ? <JudgedSegments argv={node.argv} /> : null}
       {edit ? (
-        <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(landed === 'failed' ? { notApplied: true } : {})} />
+        <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(undone ? { notApplied: true } : {})} />
       ) : write ? (
-        <Written lines={written} shown={open ? Infinity : FILE_PEEK} path={write.path} />
+        <Written lines={written} shown={open ? Infinity : FILE_PEEK} path={write.path} {...(undone ? { notApplied: true } : {})} />
       ) : (
         <pre className="ex-tool__call">
           {call.prompt ? <span className="ex-tool__prompt">{call.prompt} </span> : null}
@@ -210,6 +215,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           {!open && script.length > PEEK ? <span className="ex-tool__clip">{'\n'}…</span> : null}
         </pre>
       )}
+      {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-diff__note">{newlineOnly(edit.before, edit.after)}</p> : null}
       {landed === 'failed' ? <p className="ex-tool__why">{output}</p> : null}
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}

@@ -34,7 +34,7 @@ export function gaugeOf(session: Pick<Session, 'eras' | 'levers'>): Gauge | unde
     const era = session.eras[e]!;
     for (let n = era.nodes.length - 1; n >= 0; n--) {
       const node = era.nodes[n]!;
-      if (node.kind !== 'assistant') continue;
+      if (node.kind !== 'assistant' || node.outOfContext) continue;
       const held = node.timings ? node.timings.prompt_n + node.timings.cache_n : node.usage?.prompt_tokens;
       if (held === undefined) continue;
       used = held;
