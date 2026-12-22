@@ -30,6 +30,10 @@ pub struct Setup {
     pub model: String,
     /// In tokens. None leaves it to `serve`.
     pub context_window: Option<u64>,
+    /// A file of the headers that a gateway in front of the server asks for
+    /// (`--header-file`). The page has no field for it: a person writes it into
+    /// settings.json by hand.
+    pub header_file: Option<String>,
 }
 
 impl Setup {
@@ -41,6 +45,7 @@ impl Setup {
             endpoint: text("endpoint")?,
             model: text("model")?,
             context_window: serve.get("context_window").and_then(Value::as_u64),
+            header_file: text("header_file"),
         })
     }
 
@@ -55,17 +60,21 @@ impl Setup {
         if let Some(tokens) = self.context_window {
             serve["context_window"] = json!(tokens);
         }
+        if let Some(file) = &self.header_file {
+            serve["header_file"] = json!(file);
+        }
         format!("{:#}\n", json!({ "serve": serve }))
     }
 
     /// The setup that the page's fields hold, FOLDER the one the shell's own
-    /// panel picked.
+    /// panel picked. The file of headers in KEPT stays while the server does.
     ///
     /// # Errors
     ///
     /// The first part that is missing or cannot be used, as a sentence for the
     /// person who typed it.
     pub fn entered(
+        kept: Option<&Self>,
         folder: Option<String>,
         endpoint: &str,
         model: &str,
@@ -93,6 +102,7 @@ impl Setup {
         };
         Ok(Self {
             folder,
+            header_file: headers_for(kept, &endpoint).map(str::to_owned),
             endpoint,
             model: model.to_owned(),
             context_window,
@@ -112,6 +122,9 @@ impl Setup {
         let mut args = vec!["serve", "--endpoint", &self.endpoint];
         if let Some(key) = &key {
             args.extend(["--key-file", key]);
+        }
+        if let Some(headers) = &self.header_file {
+            args.extend(["--header-file", headers]);
         }
         args.extend(["--model", &self.model, "--worktree", &self.folder]);
         if let Some(window) = &window {
@@ -149,11 +162,15 @@ pub fn address(typed: &str) -> Result<String, String> {
     Ok(typed.to_owned())
 }
 
-/// `diet-drive models`' arguments for the server at ENDPOINT.
-pub fn models_args(endpoint: &str, key: Option<&str>) -> Vec<String> {
+/// `diet-drive models`' arguments for the server at ENDPOINT, asked with the
+/// files KEY and HEADERS when there are any.
+pub fn models_args(endpoint: &str, key: Option<&str>, headers: Option<&str>) -> Vec<String> {
     let mut args = vec!["models", "--endpoint", endpoint];
     if let Some(key) = key {
         args.extend(["--key-file", key]);
+    }
+    if let Some(headers) = headers {
+        args.extend(["--header-file", headers]);
     }
     args.into_iter().map(str::to_owned).collect()
 }
@@ -199,16 +216,24 @@ pub enum Key<'a> {
 /// none when the person left the kept key as it is: that one was typed for the
 /// server it is kept with, and goes to no other.
 pub fn key_for<'a>(kept: Option<&Setup>, endpoint: &str, typed: Option<&'a str>) -> Key<'a> {
-    let its_own = || {
-        let asked = server(endpoint);
-        asked.is_some() && kept.is_some_and(|kept| server(&kept.endpoint) == asked)
-    };
     match typed.map(str::trim) {
         Some("") => Key::None,
         Some(key) => Key::Typed(key),
-        None if its_own() => Key::Kept,
+        None if on_its_server(kept, endpoint).is_some() => Key::Kept,
         None => Key::None,
     }
+}
+
+/// The file of headers that KEPT names for the server at ENDPOINT. Its values
+/// are secrets as the key is, and go to no other server either.
+pub fn headers_for<'a>(kept: Option<&'a Setup>, endpoint: &str) -> Option<&'a str> {
+    on_its_server(kept, endpoint)?.header_file.as_deref()
+}
+
+/// KEPT, when ENDPOINT is on the server that it was kept for.
+fn on_its_server<'a>(kept: Option<&'a Setup>, endpoint: &str) -> Option<&'a Setup> {
+    let asked = server(endpoint)?;
+    kept.filter(|kept| server(&kept.endpoint) == Some(asked))
 }
 
 /// The server that an address is on: its scheme, host and port.
@@ -272,8 +297,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Key, Setup, address, credential, holds, key_for, models_answer, models_args, refusal,
-        session_folder, write_private,
+        Key, Setup, address, credential, headers_for, holds, key_for, models_answer, models_args,
+        refusal, session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -282,6 +307,7 @@ mod tests {
             endpoint: "http://localhost:8000/v1".to_owned(),
             model: "my-model".to_owned(),
             context_window: Some(131_072),
+            header_file: None,
         }
     }
 
@@ -341,18 +367,58 @@ mod tests {
             ..setup()
         };
         let args = least.serve_args(None, "tauri://localhost", Path::new("/s"));
-        assert!(!args.iter().any(|arg| arg == "--key-file"));
-        assert!(!args.iter().any(|arg| arg == "--context-window"));
+        for absent in ["--key-file", "--context-window", "--header-file"] {
+            assert!(!args.iter().any(|arg| arg == absent), "{absent}");
+        }
+    }
+
+    /// A gateway's headers: written into settings.json by hand, given to `serve`
+    /// and `models` alike, and kept by the setup page for their own server.
+    #[test]
+    fn a_file_of_headers_goes_with_its_server_and_to_no_other() {
+        let by_hand = serde_json::json!({
+            "worktree": "/projects/my app",
+            "endpoint": "http://localhost:8000/v1",
+            "model": "my-model",
+            "header_file": "/config/headers",
+        });
+        let kept = Setup::read(&by_hand).expect("a setup");
+        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"));
+        assert!(
+            args.windows(2)
+                .any(|two| two == ["--header-file", "/config/headers"])
+        );
+        let same = "http://localhost:8000";
+        assert_eq!(headers_for(Some(&kept), same), Some("/config/headers"));
+        assert_eq!(
+            models_args(same, None, headers_for(Some(&kept), same)),
+            [
+                "models",
+                "--endpoint",
+                same,
+                "--header-file",
+                "/config/headers"
+            ]
+        );
+        let started = |endpoint| {
+            let folder = Some("/projects/another".to_owned());
+            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "");
+            let written: serde_json::Value =
+                serde_json::from_str(&entered.expect("a setup").settings()).expect("it reads");
+            written["serve"]["header_file"].clone()
+        };
+        assert_eq!(started(same), "/config/headers");
+        assert_eq!(started("https://HOST/v1"), serde_json::Value::Null);
     }
 
     #[test]
     fn the_models_are_asked_of_the_server_by_its_address_and_a_key_file() {
         assert_eq!(
-            models_args("https://HOST/v1", None),
+            models_args("https://HOST/v1", None, None),
             ["models", "--endpoint", "https://HOST/v1"]
         );
         assert_eq!(
-            models_args("https://HOST/v1", Some("/dev/stdin")),
+            models_args("https://HOST/v1", Some("/dev/stdin"), None),
             [
                 "models",
                 "--endpoint",
@@ -414,6 +480,7 @@ mod tests {
     fn a_missing_or_unusable_part_is_named_in_a_sentence() {
         let folder = || Some("/projects/my app".to_owned());
         let entered = Setup::entered(
+            None,
             folder(),
             " http://localhost:8000/v1 ",
             " my-model ",
@@ -428,7 +495,7 @@ mod tests {
             (folder(), server, "my-model", "128k", "context window"),
             (folder(), server, "my-model", "0", "context window"),
         ] {
-            let why = Setup::entered(folder, endpoint, model, window).expect_err(part);
+            let why = Setup::entered(None, folder, endpoint, model, window).expect_err(part);
             assert!(why.contains(part), "{why}");
         }
     }

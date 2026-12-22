@@ -306,7 +306,8 @@ async fn ask_models(
 ) -> Result<serde_json::Value, String> {
     let endpoint = setup::address(endpoint)?;
     let kept_key = config_dir(app)?.join(KEY_FILE);
-    let key = setup::key_for(kept(app).as_ref(), &endpoint, key);
+    let kept = kept(app);
+    let key = setup::key_for(kept.as_ref(), &endpoint, key);
     let file = match key {
         Key::Kept if kept_key.exists() => Some(kept_key.to_string_lossy().into_owned()),
         Key::Kept | Key::None => None,
@@ -314,7 +315,8 @@ async fn ask_models(
     };
     // The person's shell is asked first, away from the thread that others await on.
     let _ = spawn_blocking(login_shell::env).await;
-    let args = setup::models_args(&endpoint, file.as_deref());
+    let headers = setup::headers_for(kept.as_ref(), &endpoint);
+    let args = setup::models_args(&endpoint, file.as_deref(), headers);
     let (mut events, mut child) = diet_drive(app, args)?;
     if let Key::Typed(key) = key {
         let _ = child.write(key.as_bytes());
@@ -350,7 +352,8 @@ async fn start_session(
     context_window: String,
 ) -> Result<bool, String> {
     let folder = now(&app).picked.clone();
-    let setup = Setup::entered(folder, &endpoint, &model, &context_window)?;
+    let kept = kept(&app);
+    let setup = Setup::entered(kept.as_ref(), folder, &endpoint, &model, &context_window)?;
     spawn_blocking(move || {
         if !may_end(&app) {
             return Ok(false);
@@ -1380,6 +1383,7 @@ mod tests {
             endpoint: "http://localhost:8000/v1".to_owned(),
             model: "my-model".to_owned(),
             context_window: None,
+            header_file: None,
         }
     }
 

@@ -96,7 +96,7 @@ The first of these that is set:
 - `EXERCISE_PROFILE`: a `serve` profile in the per-user config (`diet-drive serve --profile`), run as the sidecar with that origin admitted.
 - `settings.json` (**Where things are kept**, above). It names exactly one of these:
   - `{"drive": "<url>"}` or `{"profile": "<name>"}`, which you write by hand, and optionally `"auth_file"` or `"auth": "keychain"`.
-  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint`, `model` and `context_window`, each named as `serve`'s flag is, as in a profile.
+  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint`, `model` and `context_window`, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
 
