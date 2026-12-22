@@ -6197,6 +6197,29 @@ impl<S: Streaming + 'static> Session<S> {
         object(status)
     }
 
+    /// The session's project folder, when it has one.
+    #[must_use]
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.shared
+            .tools
+            .as_ref()
+            .map(|tools| tools.worktree.as_path())
+    }
+
+    /// The files of the session's project
+    /// ([`super::standard::project_files`]): none in a session with no
+    /// project folder.
+    ///
+    /// # Errors
+    ///
+    /// Why they could not be listed.
+    pub fn project_files(&self, stop: &dyn Fn() -> bool) -> Result<super::paths::Listed, String> {
+        self.shared.tools.as_ref().map_or_else(
+            || Ok(super::paths::Listed::default()),
+            |tools| super::standard::project_files(tools, stop),
+        )
+    }
+
     /// Working memory as the session holds it, as `GET /memory` answers it
     /// (#756): `entries`, each as the object's dump writes it (`id`,
     /// `content`, `state`, `provenances`, and its links), the live ones

@@ -1,4 +1,6 @@
 .ex-composer {
+  /* The list at the box is placed against it. */
+  position: relative;
   display: grid;
   gap: 0.5rem;
   padding: 0.75rem 0.9rem 0.6rem;
