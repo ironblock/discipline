@@ -247,9 +247,9 @@ fn serve_usage() -> String {
     out.push_str("A substrate whose entry declares engine_check = \"declared\" (an engine that\n");
     out.push_str("reports no build, TabbyAPI's) is not asked: its engine is the declared one,\n");
     out.push_str("and the client speaks the dialect its entry names (llama.cpp by default).\n");
-    out.push_str("--endpoint given as a base URL (no path, or /v1) is completed to its\n");
-    out.push_str("/v1/chat/completions; any other path is used as written, but for a server\n");
-    out.push_str("nobody registered, whose base URL may have any path (https://HOST/api/v1).\n");
+    out.push_str("--endpoint given as a base URL (no path, or one that ends in /v1, such as\n");
+    out.push_str("https://HOST/api/v1) is completed with /chat/completions; any other path is\n");
+    out.push_str("used as written.\n");
     out.push_str("--help prints this to stdout and exits 0; a usage error exits 2.\n");
     out.push_str("--worktree DIR, absolute, is where the model's commands run; a regimen\n");
     out.push_str("that runs commands (it declares `allowed_commands`, the pre-seeded set) needs\n");
@@ -851,7 +851,7 @@ fn serve(args: &[String]) -> ExitCode {
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     let (endpoint, written) = match Endpoint::parse(&endpoint) {
-        Ok(endpoint) => (chat_endpoint(endpoint.clone()), endpoint),
+        Ok(endpoint) => (endpoint.clone().for_chat(), endpoint),
         Err(why) => return fail(EXIT_INPUT, &format!("{endpoint} is not an endpoint: {why}")),
     };
     let system = match head.as_deref().map(|head| {
@@ -1128,7 +1128,6 @@ fn serve(args: &[String]) -> ExitCode {
         .and_then(|identity| identity.dialect.as_deref())
     {
         Some(dialect) => completed(written, Some(dialect)),
-        None if own_server => own_server::chat_endpoint(written),
         None => endpoint,
     };
     let trunk_endpoint = endpoint.clone();
@@ -2600,28 +2599,12 @@ fn trunk(
     }
 }
 
-/// The chat endpoint a base URL names: an endpoint given with no path, or
-/// with only `/v1`, is the server's `/v1/chat/completions` -- the path every
-/// engine `serve` speaks to answers on. A server's bare base URL was a 404
-/// on the first request (#496's live turn). Any other path is the
-/// operator's, kept as written.
-fn chat_endpoint(mut endpoint: Endpoint) -> Endpoint {
-    if matches!(endpoint.path.as_str(), "/" | "/v1" | "/v1/") {
-        CHAT_COMPLETIONS.clone_into(&mut endpoint.path);
-    }
-    endpoint
-}
-
-/// The path [`chat_endpoint`] completes a base URL to.
-const CHAT_COMPLETIONS: &str = "/v1/chat/completions";
-
 /// The path a hosted Messages API's base URL is completed to (#731).
 const MESSAGES: &str = "/v1/messages";
 
 /// `endpoint` completed for the server's `dialect` (#731): a base URL (no
 /// path, or `/v1`) on an `anthropic-messages` entry to [`MESSAGES`], any
-/// other to [`CHAT_COMPLETIONS`] as [`chat_endpoint`] does; a written path
-/// as it is.
+/// other as [`Endpoint::for_chat`] does; a written path as it is.
 fn completed(mut endpoint: Endpoint, dialect: Option<&str>) -> Endpoint {
     if dialect == Some("anthropic-messages")
         && matches!(endpoint.path.as_str(), "/" | "/v1" | "/v1/")
@@ -2629,7 +2612,7 @@ fn completed(mut endpoint: Endpoint, dialect: Option<&str>) -> Endpoint {
         MESSAGES.clone_into(&mut endpoint.path);
         return endpoint;
     }
-    chat_endpoint(endpoint)
+    endpoint.for_chat()
 }
 
 /// The address `serve` may listen on: `listen`, refused when it is a
@@ -4252,7 +4235,7 @@ fn check(args: &[String]) -> ExitCode {
     };
     let transport = match Endpoint::parse(&endpoint) {
         Ok(parsed) => {
-            let transport = HttpStream::new(chat_endpoint(parsed));
+            let transport = HttpStream::new(parsed.for_chat());
             match key_file.as_deref().map(bearer_from).transpose() {
                 Ok(Some(bearer)) => Ok(transport.with_bearer(bearer)),
                 Ok(None) => Ok(transport),
@@ -4261,23 +4244,26 @@ fn check(args: &[String]) -> ExitCode {
         }
         Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
     };
-    // The endpoint, and the models it lists, by `GET /v1/models`.
+    // The endpoint, and the models it lists beside its chat requests.
+    let list = transport
+        .as_ref()
+        .map_or_else(|_| String::new(), |transport| transport.endpoint().models_path());
     let listed = transport
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|transport| {
             transport
                 .get(
-                    "/v1/models",
+                    &list,
                     std::time::Instant::now() + std::time::Duration::from_secs(10),
                 )
-                .map_err(|why| format!("{endpoint} did not answer GET /v1/models: {why:?}"))
+                .map_err(|why| format!("{endpoint} did not answer GET {list}: {why:?}"))
         });
     said(
         "endpoint",
         listed
             .as_ref()
-            .map(|reply| format!("{endpoint} answered GET /v1/models {}", reply.status))
+            .map(|reply| format!("{endpoint} answered GET {list} {}", reply.status))
             .map_err(Clone::clone),
     );
     said("model", model_listed(&listed, &model));
@@ -4313,7 +4299,7 @@ fn model_listed(
     match listed {
         Err(_) => Err("nothing to list it: the endpoint did not answer".to_owned()),
         Ok(reply) if reply.status != 200 => Err(format!(
-            "GET /v1/models answered {}, listing nothing",
+            "the model list answered {}, listing nothing",
             reply.status
         )),
         Ok(reply) => {

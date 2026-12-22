@@ -14,7 +14,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
    cargo build -p discipline-diet --bin diet-drive
    ```
 
-2. Ask your server which models it has. Give the address that you would give any OpenAI client, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`.
+2. Ask your server which models it has. Give the address as your server's own guide writes it, which usually ends in `/v1`. For a server that wants a key, write the key into a file and name the file with `--key-file`.
 
    ```
    target/debug/diet-drive models --endpoint http://localhost:8000/v1
@@ -98,7 +98,7 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
 
 ## What you bring
 
-- **The endpoint:** the model server's URL. A base URL (no path, or `/v1`) is completed to `/v1/chat/completions`. It goes on the command line, never in a file.
+- **The endpoint:** the model server's URL. A base URL has no path, or a path that ends in `/v1`, such as `https://HOST/api/v1`. It is completed with `/chat/completions`. Any other path is used as written. The endpoint goes on the command line, never in a file.
 - **The key**, when the model server asks for one: a file holding it, named with `--key-file`. It is sent as a bearer credential, never taken as an argument, and never written to the log or the record.
 - **The worktree:** an empty directory, named absolutely with `--worktree`, where the model's commands run and write. It is the code the model works on, so it lives on the harness host (**Three roles**), outside this checkout.
 - **The auth file:** a file holding `user:password`, named with `--auth-file`. A regimen that runs commands makes `serve` ask every request for it, and the surface presents it for the page. Keep it outside the checkout, where no commit can take it and the model's sandbox never reads it (it joins the session's secrets).
@@ -278,7 +278,7 @@ A flag given on the command line beats the profile's, and `--config FILE` names 
 
 **The first-run check.** `diet-drive check --profile floor` (or with `serve`'s flags) starts nothing and binds nothing. It reports four results on one screen, each `ok`, `failed` or `skipped`, with why:
 
-1. **endpoint:** whether the endpoint answers `GET /v1/models`.
+1. **endpoint:** whether the endpoint answers `GET …/models`, beside its chat requests.
 2. **model:** whether it lists the model.
 3. **engine:** whether the regimen's engine check passes, as `serve` runs it before it binds.
 4. **sandbox:** whether the sandbox opens on this host: Seatbelt on macOS, `bwrap` on Linux.

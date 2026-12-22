@@ -5,9 +5,9 @@
 //! head built into the binary ([`regimen`], [`HEAD`]). The regimen's
 //! substrate, `own-server`, is the registry's entry for a server that nobody
 //! measured (`server_kind = "own"`), so what a registered session reads from
-//! its entry is found out here instead: where a base URL's requests go, which
-//! models the server lists, and the window it gives each. What its requests
-//! may carry is the client's to learn ([`crate::client::compatible`]).
+//! its entry is found out here instead: which models the server lists, and
+//! the window it gives each. What its requests may carry is the client's to
+//! learn ([`crate::client::compatible`]).
 
 use std::time::{Duration, Instant};
 
@@ -86,41 +86,6 @@ pub fn naming(mut regime: Regime, registry: &str, model: &str) -> Regime {
     regime
 }
 
-/// The path of the chat requests under a base URL.
-const CHAT_COMPLETIONS: &str = "/chat/completions";
-
-/// `endpoint` with the path its chat requests go to. A URL that ends in
-/// `/chat/completions` is that. Any other is the base URL that every client
-/// of this surface is given, and what follows it is added:
-/// `https://HOST/api/v1` asks `https://HOST/api/v1/chat/completions`. One
-/// with no path at all is served under `/v1`.
-#[must_use]
-pub fn chat_endpoint(mut endpoint: Endpoint) -> Endpoint {
-    let (path, query) = split_query(&endpoint.path);
-    let base = path.trim_end_matches('/');
-    if base.ends_with(CHAT_COMPLETIONS) {
-        return endpoint;
-    }
-    let base = if base.is_empty() { "/v1" } else { base };
-    endpoint.path = format!("{base}{CHAT_COMPLETIONS}{query}");
-    endpoint
-}
-
-/// The path of the model list beside `endpoint`'s chat requests.
-fn models_path(endpoint: &Endpoint) -> String {
-    let chat = chat_endpoint(endpoint.clone()).path;
-    let (path, query) = split_query(&chat);
-    let base = path.trim_end_matches('/');
-    let base = base.strip_suffix(CHAT_COMPLETIONS).unwrap_or(base);
-    format!("{base}/models{query}")
-}
-
-/// A path and the query after it, its `?` with it: some gateways name an
-/// API version there, on every route.
-fn split_query(path: &str) -> (&str, &str) {
-    path.find('?').map_or((path, ""), |at| path.split_at(at))
-}
-
 /// One model a server lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -196,7 +161,7 @@ pub fn listing(models: Result<Vec<Model>, (NoList, String)>) -> (String, u8) {
 /// Why it lists none, and one sentence that names the next step.
 pub fn models(transport: &HttpStream) -> Result<Vec<Model>, (NoList, String)> {
     let endpoint = transport.endpoint();
-    let path = models_path(endpoint);
+    let path = endpoint.models_path();
     let at = format!("{}://{}{path}", endpoint.scheme(), endpoint.authority());
     let reply = transport
         .get(&path, Instant::now() + LIST_DEADLINE)
@@ -389,48 +354,6 @@ mod tests {
         let t1 = include_str!("../../drive/heads/t1.md");
         assert!(t1.starts_with(HEAD), "{HEAD}");
         assert!(!HEAD.contains("server"), "{HEAD}");
-    }
-
-    #[test]
-    fn a_base_url_is_completed_and_a_chat_url_is_kept() {
-        for (given, chat, models) in [
-            (
-                "http://localhost:8000",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "http://localhost:8000/v1/",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "http://localhost:8000/v1/chat/completions",
-                "/v1/chat/completions",
-                "/v1/models",
-            ),
-            (
-                "https://example.com/api/v1",
-                "/api/v1/chat/completions",
-                "/api/v1/models",
-            ),
-            (
-                "https://example.com/api/paas/v4",
-                "/api/paas/v4/chat/completions",
-                "/api/paas/v4/models",
-            ),
-            (
-                "https://example.com/openai/v1?api-version=1",
-                "/openai/v1/chat/completions?api-version=1",
-                "/openai/v1/models?api-version=1",
-            ),
-        ] {
-            let endpoint = Endpoint::parse(given).expect(given);
-            assert_eq!(models_path(&endpoint), models, "{given}");
-            let endpoint = chat_endpoint(endpoint);
-            assert_eq!(endpoint.path, chat, "{given}");
-            assert_eq!(models_path(&endpoint), models, "{given}, completed");
-        }
     }
 
     #[test]

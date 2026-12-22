@@ -100,6 +100,39 @@ impl Endpoint {
         })
     }
 
+    /// The same, its path the one that chat requests go to. A base URL --
+    /// one with no path, or whose path ends in `/v1`, whatever comes before
+    /// it, as providers write theirs (`https://HOST/api/v1`) -- is completed
+    /// with `/chat/completions`. A server's bare base URL was a 404 on the
+    /// first request (#496's live turn). Any other path is the operator's,
+    /// kept as written.
+    #[must_use]
+    pub fn for_chat(mut self) -> Self {
+        let (path, query) = split_query(&self.path);
+        let base = path.trim_end_matches('/');
+        let completed = match base {
+            "" => format!("/v1{CHAT_COMPLETIONS}{query}"),
+            base if base.ends_with("/v1") => format!("{base}{CHAT_COMPLETIONS}{query}"),
+            _ => return self,
+        };
+        self.path = completed;
+        self
+    }
+
+    /// The path of the server's model list: beside its chat requests, under
+    /// the same base, and `/v1/models` for a path that names no base.
+    #[must_use]
+    pub fn models_path(&self) -> String {
+        let chat = self.clone().for_chat().path;
+        let (path, query) = split_query(&chat);
+        path.trim_end_matches('/')
+            .strip_suffix(CHAT_COMPLETIONS)
+            .map_or_else(
+                || "/v1/models".to_owned(),
+                |base| format!("{base}/models{query}"),
+            )
+    }
+
     /// Its host and port as a URL and a `Host` header write them: the port
     /// left out where it is the scheme's own, as every client leaves it. A
     /// gateway that routes by the `Host` it was configured with matches
@@ -118,6 +151,15 @@ impl Endpoint {
     pub fn scheme(&self) -> &'static str {
         if self.tls { "https" } else { "http" }
     }
+}
+
+/// The path of the chat requests under a base URL.
+const CHAT_COMPLETIONS: &str = "/chat/completions";
+
+/// A path and the query after it, its `?` with it: some gateways name an API
+/// version there, on every route.
+fn split_query(path: &str) -> (&str, &str) {
+    path.find('?').map_or((path, ""), |at| path.split_at(at))
 }
 
 /// What a server sent back at the HTTP layer.
@@ -620,6 +662,81 @@ pub(super) fn status_of(headers: &str) -> Result<u16, TransportFailure> {
 #[cfg(test)]
 mod tests {
     use super::{Chunked, Endpoint, EndpointError, Framing, dechunk, framing};
+
+    /// A base URL as each provider writes it reaches its chat requests and
+    /// its model list, under one base; any other path is used as written.
+    #[test]
+    fn a_base_url_is_completed_whatever_comes_before_its_v1() {
+        for (given, chat, models) in [
+            (
+                "http://HOST:8000",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "http://HOST:8000/",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "http://HOST:8000/v1",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "http://HOST:8000/v1/",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "/api/v1/chat/completions",
+                "/api/v1/models",
+            ),
+            (
+                "https://bedrock-mantle.REGION.api.aws/v1",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "https://bedrock-mantle.REGION.api.aws/openai/v1",
+                "/openai/v1/chat/completions",
+                "/openai/v1/models",
+            ),
+            (
+                "https://HOST/openai/v1?api-version=1",
+                "/openai/v1/chat/completions?api-version=1",
+                "/openai/v1/models?api-version=1",
+            ),
+            // Its chat path already: as written, its models beside it.
+            (
+                "http://HOST:8000/v1/chat/completions",
+                "/v1/chat/completions",
+                "/v1/models",
+            ),
+            (
+                "https://openrouter.ai/api/v1/chat/completions",
+                "/api/v1/chat/completions",
+                "/api/v1/models",
+            ),
+            (
+                "https://HOST/api/v4/chat/completions",
+                "/api/v4/chat/completions",
+                "/api/v4/models",
+            ),
+            // No base this client knows: as written.
+            ("http://HOST:8000/chat", "/chat", "/v1/models"),
+            ("https://HOST/api/v4", "/api/v4", "/v1/models"),
+            ("https://HOST/apiv1", "/apiv1", "/v1/models"),
+        ] {
+            let endpoint = Endpoint::parse(given).expect(given);
+            assert_eq!(endpoint.models_path(), models, "{given}");
+            let endpoint = endpoint.for_chat();
+            assert_eq!(endpoint.path, chat, "{given}");
+            assert_eq!(endpoint.models_path(), models, "{given}, completed");
+            assert_eq!(endpoint.clone().for_chat(), endpoint, "{given}, twice");
+        }
+    }
 
     #[test]
     fn a_chunked_body_is_whole_only_when_its_terminator_has_arrived() {

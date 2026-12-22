@@ -330,8 +330,9 @@ pub fn refusal(
             403 => "The model server does not allow this request (HTTP 403). The key may not be \
                     allowed to use this model."
                 .to_owned(),
-            404 => "The model server has nothing at this address (HTTP 404). Check the address \
-                    that --endpoint gives."
+            404 => "The model server has nothing at this address (HTTP 404). Check --endpoint: \
+                    an address that does not end in /v1 is used as written, so it needs its \
+                    /chat/completions."
                 .to_owned(),
             402 => "The model server asks for payment (HTTP 402). Check the account that the key \
                     belongs to."
@@ -544,7 +545,7 @@ mod tests {
             (
                 404,
                 "{\"detail\":\"Not Found\"}",
-                "Check the address",
+                "Check --endpoint",
                 "Not Found",
             ),
             (
