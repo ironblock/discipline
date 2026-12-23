@@ -112,6 +112,12 @@
     {
       "changes": [
         {
+          "path": ".env"
+        },
+        {
+          "path": "/tmp/page.html"
+        },
+        {
           "added": 61,
           "change": "new",
           "path": "docs/page.md",
@@ -204,6 +210,14 @@
       "from": 8,
       "kind": "turn.undone",
       "left": [
+        {
+          "path": ".env",
+          "why": "ignored"
+        },
+        {
+          "path": "/tmp/page.html",
+          "why": "outside"
+        },
         {
           "path": "src/page.ts",
           "why": "changed-since"

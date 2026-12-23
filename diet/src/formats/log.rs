@@ -274,6 +274,8 @@
 //! names each file, whether it is new or gone, and the lines that came in and went
 //! out, whoever wrote them. `more` counts the files that it does not name, and
 //! `lines_sha256` names a text beside the log that gives the changed lines. A
+//! file that git does not list, or that stands outside the project folder, is
+//! named when an `edit` or a `write` wrote it, and nothing more is said of it. A
 //! turn with no such line says nothing about its files. A `turn.undone` line takes
 //! the last turn back, between turns: its `turn`, with the `ask` line `from` that
 //! it began on. No line from that one on holds any more, and the next turn has its
@@ -927,6 +929,11 @@ vocabulary! {
         InTheWay => "in-the-way",
         /// It could not be written.
         Unwritable => "unwritable",
+        /// Git does not list it: it ignores it, or the file is in a submodule. An
+        /// `edit` or a `write` of the turn wrote it, and no copy of it is made.
+        Ignored => "ignored",
+        /// The same, of a file outside the project folder.
+        Outside => "outside",
     }
 }
 
@@ -1791,11 +1798,11 @@ pub struct UndoneFiles {
     /// The ones that stay as they are, and how many more.
     pub left: Vec<LeftFile>,
     pub left_more: Option<u64>,
-    /// The commit that the turn left the project at, where it made one: the
-    /// undo leaves it there.
+    /// The commit that the turn left the project at, where that is another than
+    /// before it: one that it made, or another branch's. The undo leaves it there.
     pub commit: Option<String>,
-    /// The git tree that holds the files as the turn left them, in the store
-    /// beside the log, where the undo changed any.
+    /// The git tree that holds each file that the undo changed as the turn had
+    /// left it, in a store beside the log.
     pub as_left: Option<String>,
     /// Why there is no copy to go back to, in a sentence: every file stays.
     pub no_copies: Option<String>,
@@ -15999,7 +16006,7 @@ mod tests {
         );
         assert_eq!(
             tags(FileStays::ALL.iter().map(|it| it.tag()).collect()),
-            "changed-since not-the-turns older no-copy in-the-way unwritable"
+            "changed-since not-the-turns older no-copy in-the-way unwritable ignored outside"
         );
     }
 

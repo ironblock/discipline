@@ -1400,6 +1400,79 @@ fn a_turn_says_which_files_it_changed() {
     tidy(&[&tree, &dir]);
 }
 
+/// A file that git ignores does not go back. A turn whose `write` or `edit` changed
+/// it names it, and so does the undo. A call that failed changed nothing.
+#[test]
+fn a_file_that_git_ignores_is_named_where_a_call_wrote_it() {
+    let (tree, dir) = (scratch("undo-ignored-tree"), scratch("undo-ignored"));
+    furnished(&tree);
+    for (name, text) in [(".gitignore", "*.env\n"), (".env", "PORT=1\n")] {
+        std::fs::write(tree.join(name), text).expect("written");
+    }
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&tree)
+        .status();
+    assert!(init.expect("git").success());
+    let calls = [
+        (
+            "edit",
+            serde_json::json!({"file_path": "./.env", "old_string": "1", "new_string": "2"}),
+        ),
+        (
+            "edit",
+            serde_json::json!({"file_path": "notes.md", "old_string": "no such text", "new_string": ""}),
+        ),
+        (
+            "write",
+            serde_json::json!({"path": tree.join("of/a.env"), "content": "PORT=3\n"}),
+        ),
+        (
+            "bash",
+            serde_json::json!({"command": "echo PORT=4 > its.env"}),
+        ),
+    ];
+    let calls = (0..)
+        .zip(&calls)
+        .map(|(n, (tool, call))| Step::call(n, &format!("call-{n}"), tool, &call.to_string()));
+    let (shape, tools, interview) = fitted((&tree, &dir));
+    let session = Session::open_with(
+        Canned::new([calls.collect(), deltas(&["Done."])]),
+        shape,
+        None,
+        Some(tools),
+        None,
+        Some(interview),
+    );
+    session.keep_copies();
+    session.ask("another port", None).expect("accepted");
+    rested(&session);
+    let named = session
+        .events_from(0)
+        .into_iter()
+        .find_map(|logged| match logged.event {
+            Event::FilesChanged { changes, .. } => Some(changes),
+            _ => None,
+        });
+    let files = [".env", "of/a.env"].map(str::to_owned);
+    let bare = files.clone().map(|path| log::ChangedFile {
+        path,
+        change: None,
+        added: None,
+        removed: None,
+    });
+    assert_eq!(named.expect("its files"), bare);
+    session.undo(1).expect("undone");
+    let left = files.map(|path| log::LeftFile {
+        path,
+        why: log::FileStays::Ignored,
+    });
+    assert_eq!(undone(&session).left, left);
+    reads_whole(&session);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
 /// Where the files have no copies, the conversation goes back all the same, and the
 /// line says that the files stay.
 #[test]

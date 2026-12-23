@@ -2797,6 +2797,10 @@ fn drive_t1_given(
     assert_eq!(report["receipt"], receipt_path.as_str(), "{report}");
     let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
     let _ = std::fs::remove_file(&receipt_path);
+    // Last, it deletes the copies of the project's files (#1180), which are beside
+    // the log.
+    let ended = served.child.wait().expect("it ends");
+    assert_eq!(ended.code(), Some(0));
     // The log reads, and the record projected from it, tool turn and all.
     for (check, file) in [("check-log", &log.0), ("check-record", &record.0)] {
         let checked = Command::new(DIET)
@@ -3011,7 +3015,7 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
         auth.0.to_string_lossy().into_owned(),
         log.0.to_string_lossy().into_owned(),
     );
-    let served = start_as_with(
+    let mut served = start_as_with(
         "a-model",
         &stub.url(),
         &[
@@ -3053,7 +3057,8 @@ fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
     assert_eq!(result["tool_call_id"], "call-1", "{sent}");
     assert_eq!(said["role"], "user", "{sent}");
     assert_eq!(said["content"], "use pnpm", "{sent}");
-    drop(served);
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     let checked = Command::new(DIET)
         .arg("check-log")
         .arg(&log.0)
@@ -4133,7 +4138,7 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let path = record.0.to_string_lossy().into_owned();
-    let served = start_with(
+    let mut served = start_with(
         &replayed.endpoint,
         &[
             "--regimen",
@@ -4184,6 +4189,8 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
         .said
         .recv_timeout(Duration::from_secs(10))
         .expect("the record's report");
+    // The copies of the project's files (#1180) go with it.
+    served.child.wait().expect("it ends");
     the_tool_turn_record_reads(&record.0);
     let _ = std::fs::remove_file(format!("{path}.unspellable.json"));
 }

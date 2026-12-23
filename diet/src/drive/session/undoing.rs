@@ -30,10 +30,12 @@
 //! stopped. The model would not know of it, and it could write the files again.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::super::call_changes::Keys;
 use super::super::resume::{self, Before};
 use super::super::undo::{Change, Copies, NoState, Span, Stays, Turn};
 use super::super::{attach, background, shell};
@@ -179,6 +181,8 @@ pub(super) struct Files {
     ask: u64,
     /// What ran since the latest turn began that can change a file.
     ran: Vec<Ran>,
+    /// The files that the latest turn's `edit`s and `write`s wrote.
+    wrote: BTreeSet<String>,
     /// What each turn that ran a call did, by its `ask` line.
     turns: Vec<(u64, Result<Turn, NoState>)>,
 }
@@ -207,11 +211,13 @@ enum Who {
 enum Look {
     /// As a turn begins.
     Before,
-    /// As a turn has ended, with when its calls ran.
+    /// As a turn has ended, with when its calls ran, and which files they named
+    /// that they wrote.
     After {
         ask: u64,
         turn: u32,
         calls: Vec<Span>,
+        wrote: BTreeSet<String>,
     },
 }
 
@@ -281,8 +287,13 @@ impl Files {
     fn settled(&mut self, turn: u32) {
         let calls = self.spans(false);
         if !calls.is_empty() {
-            let ask = self.ask;
-            self.ask_for(Look::After { ask, turn, calls });
+            let (ask, wrote) = (self.ask, std::mem::take(&mut self.wrote));
+            self.ask_for(Look::After {
+                ask,
+                turn,
+                calls,
+                wrote,
+            });
         }
     }
 }
@@ -316,6 +327,17 @@ pub(super) fn runs<'a, S>(shared: &'a Shared<S>, cancel: &Cancel) -> Runs<'a, S>
     Runs(shared)
 }
 
+/// An `edit` or a `write` of the turn has written the file that it `named`, in the
+/// project folder `worktree` or outside it. Git may not list it, and then this is
+/// all that is known of it.
+pub(super) fn wrote<S>(shared: &Shared<S>, worktree: &Path, named: &str) {
+    let keys = Keys::of(worktree);
+    let path = keys.named(&keys.key(named));
+    if let Some(files) = &mut shared.lock().files {
+        files.wrote.insert(path);
+    }
+}
+
 /// Takes each state of the files that is `asked` for, until the session is gone.
 /// Once a turn's is compared with the one before it, a line names what it changed.
 fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Receiver<Look>) {
@@ -334,8 +356,13 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
                 let _ = copies.begin();
                 None
             }
-            Look::After { ask, turn, calls } => {
-                let did = copies.end(&calls, theirs);
+            Look::After {
+                ask,
+                turn,
+                calls,
+                wrote,
+            } => {
+                let did = copies.end((&calls, &wrote), theirs);
                 let lines = did.as_ref().map(|did| given(&copies, did));
                 Some((ask, turn, lines.unwrap_or_default(), did))
             }
@@ -392,6 +419,8 @@ fn why(stays: Stays) -> log::FileStays {
         Stays::NoCopy => log::FileStays::NoCopy,
         Stays::InTheWay => log::FileStays::InTheWay,
         Stays::Unwritable => log::FileStays::Unwritable,
+        Stays::Ignored => log::FileStays::Ignored,
+        Stays::Outside => log::FileStays::Outside,
     }
 }
 
@@ -476,7 +505,7 @@ impl State {
     /// `lines`, kept in the recording.
     fn changed(&self, turn: u32, did: &Turn, lines: Option<String>) -> Event {
         let changes = the_turns(did).take(NAMED).map(|change| log::ChangedFile {
-            path: change.path.clone(),
+            path: self.shown_roots.text(&change.path),
             change: match (change.is_new(), change.is_gone()) {
                 (true, _) => Some(log::FileChange::New),
                 (_, true) => Some(log::FileChange::Gone),
@@ -566,9 +595,10 @@ impl State {
             Ok(back) => back,
             Err(why) => return no_copies(why.to_string()),
         };
+        let shown = &self.shown_roots;
         log::UndoneFiles {
             back_more: more(back.back.len()),
-            as_left: (!back.back.is_empty()).then(|| did.as_left().to_owned()),
+            as_left: back.as_left,
             back: back.back.into_iter().take(NAMED).collect(),
             left_more: more(back.left.len()),
             left: back
@@ -576,7 +606,7 @@ impl State {
                 .into_iter()
                 .take(NAMED)
                 .map(|(path, stays)| log::LeftFile {
-                    path,
+                    path: shown.text(&path),
                     why: why(stays),
                 })
                 .collect(),
@@ -698,7 +728,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// Keep copies of the project's files as each turn begins and has ended
     /// (#1180): an undo puts them back, and a line names what each turn changed.
     /// They are in a folder of the recording that names this session by when it
-    /// opened, since another's log can be beside its own: `undo-OPENED.git`.
+    /// opened, since another's log can be beside its own: `undo-OPENED.git`, and a
+    /// second one once that is full, `undo-OPENED-2.git`.
     /// Nothing for a session that keeps no recording, or that runs no commands.
     pub fn keep_copies(&self) {
         let store = format!("undo-{}.git", self.opened());
@@ -720,6 +751,7 @@ impl<S: Streaming + 'static> Session<S> {
                 begins: false,
                 ask: 0,
                 ran: Vec::new(),
+                wrote: BTreeSet::new(),
                 turns: Vec::new(),
             });
         }

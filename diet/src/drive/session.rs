@@ -10349,6 +10349,9 @@ fn standard_call<S>(
     let named = super::standard::shown_file(&call.name, &call.arguments)
         .filter(|_| writes)
         .map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
+    if let Some((file, true)) = &named {
+        undoing::wrote(shared, &tools.worktree, file);
+    }
     let shown = match shown {
         Some(shown) if writes => Some(hooks_after(shared, tools, sent, named.as_ref(), shown)),
         shown => shown,

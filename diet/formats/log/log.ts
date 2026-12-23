@@ -365,6 +365,8 @@ export type FileStays =
   | "no-copy"
   | "in-the-way"
   | "unwritable"
+  | "ignored"
+  | "outside"
 ;
 
 export interface HeadMessage {

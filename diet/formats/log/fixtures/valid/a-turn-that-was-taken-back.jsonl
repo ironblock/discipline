@@ -12,13 +12,13 @@
 {"finish_reason":"stop","kind":"response","seq":11,"t":55,"text":"It is open.","to_request":10}
 {"kind":"turn.settled","reason":"final","seq":12,"t":60,"turn":2}
 {"from":"turn","kind":"settlement","seq":13,"t":65,"to":"awaiting"}
-{"changes":[{"added":61,"change":"new","path":"docs/page.md","removed":0},{"path":"logo.png"},{"added":0,"change":"gone","path":"old.md","removed":7},{"added":4,"path":"src/page.ts","removed":2}],"kind":"files.changed","lines_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","more":12,"seq":14,"t":70,"turn":2}
+{"changes":[{"path":".env"},{"path":"/tmp/page.html"},{"added":61,"change":"new","path":"docs/page.md","removed":0},{"path":"logo.png"},{"added":0,"change":"gone","path":"old.md","removed":7},{"added":4,"path":"src/page.ts","removed":2}],"kind":"files.changed","lines_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","more":12,"seq":14,"t":70,"turn":2}
 {"at_turn":2,"id":"t/1","kind":"tangent.open","seq":15,"t":75,"trunk_messages":5}
 {"entry":{"authority":"operator","id":"user-pin-16","pinned":true,"text":"The port is 5182."},"kind":"patch","lane":"operator","op":"add","seq":16,"t":80,"tangent":"t/1"}
 {"at_turn":2,"dropped":[],"id":"t/1","kept":["user-pin-16"],"kind":"tangent.close","parked":[],"prefix_intact":true,"rolled_back":0,"seq":17,"t":85}
 {"command":"npm test","cwd":"~/projects/my-app","isolation":"sandbox","kind":"shell","network":"none","seq":18,"t":90}
 {"exit":1,"kind":"shell.ended","outcome":"exited","seq":19,"shell":18,"shown":"3 failed\n","t":95}
-{"as_left":"cccccccccccccccccccccccccccccccccccccccc","back":["docs/page.md","old.md"],"back_more":11,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","from":8,"kind":"turn.undone","left":[{"path":"src/page.ts","why":"changed-since"}],"left_more":1,"seq":20,"stays":[16,18,19],"t":100,"turn":2}
+{"as_left":"cccccccccccccccccccccccccccccccccccccccc","back":["docs/page.md","old.md"],"back_more":11,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","from":8,"kind":"turn.undone","left":[{"path":".env","why":"ignored"},{"path":"/tmp/page.html","why":"outside"},{"path":"src/page.ts","why":"changed-since"}],"left_more":1,"seq":20,"stays":[16,18,19],"t":100,"turn":2}
 {"kind":"ask","seq":21,"t":105,"text":"Open it on port 5182.","turn":2}
 {"from":"awaiting","kind":"settlement","seq":22,"t":110,"to":"turn"}
 {"kind":"request","lane":"trunk","seq":23,"t":115,"turn":2}
