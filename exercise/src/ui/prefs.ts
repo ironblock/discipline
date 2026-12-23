@@ -8,9 +8,10 @@ import type { Bend, Crossing } from './harness.ts';
  * how the lines between things are drawn -- as TRACES routed like a circuit
  * board (harness.ts), whose crossings hop or break and whose corners are
  * round, cut at 45 degrees or square, or as SWEEPS, curves -- whether
- * things move, whether side calls draw lines into working memory, and
- * whether the minimap is shown. Remembered in the browser; the address may
- * override any of them for one visit (`?theme=paper&connectors=sweep`).
+ * things move, whether side calls draw lines into working memory, whether
+ * the minimap is shown, and whether a session's page shows its details or is
+ * the plain one (`SessionView.tsx`). Remembered in the browser; the address
+ * may override any of them for one visit (`?theme=paper&connectors=sweep`).
  */
 export const PREFS = {
   theme: THEMES,
@@ -21,6 +22,7 @@ export const PREFS = {
   motion: ['system', 'on', 'off'],
   memoryLines: ['on', 'off'],
   minimap: ['on', 'off'],
+  details: ['off', 'on'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type PrefName = keyof typeof PREFS;
@@ -35,6 +37,7 @@ export const DEFAULT_PREFS: Prefs = {
   motion: 'system',
   memoryLines: 'on',
   minimap: 'on',
+  details: 'off',
 };
 
 /** How each is named where a person picks it. */
@@ -47,10 +50,12 @@ export const PREF_LABELS: Readonly<Record<PrefName, string>> = {
   motion: 'motion',
   memoryLines: 'lines into memory',
   minimap: 'minimap',
+  details: 'details',
 };
 
-/** Choices that only mean something while another is made: a trace's crossings and corners. */
+/** Whether the settings offer a choice: a trace's crossings and corners only while there are traces, and never the details, which have a button of their own. */
 export function applies(name: PrefName, prefs: Prefs): boolean {
+  if (name === 'details') return false;
   return name === 'crossings' || name === 'corners' ? prefs.connectors === 'trace' : true;
 }
 
@@ -87,7 +92,17 @@ export function readPrefs(stored: string | null, overrides: Readonly<Record<stri
     motion: pick('motion'),
     memoryLines: pick('memoryLines'),
     minimap: pick('minimap'),
+    details: pick('details'),
   };
+}
+
+/**
+ * What the address ASKED sets for one visit: each choice that it names. The kitchen sink shows one of everything, so it
+ * opens with the details where the address does not say.
+ */
+export function visitOf(asked: URLSearchParams): Readonly<Record<string, string | null>> {
+  const named = Object.fromEntries(Object.keys(PREFS).map((name) => [name, asked.get(name)]));
+  return { ...named, details: named['details'] ?? (asked.get('session') === 'kitchen-sink' ? 'on' : null) };
 }
 
 /** The mode drawn: the one chosen, or the system's (`prefersDark`) when that is the choice. */

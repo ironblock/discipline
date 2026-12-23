@@ -159,31 +159,62 @@ Compare runs with each other, not with a machine.
 
 CI runs the same thing as the repository's `exercise` check (`./verify.sh --only exercise`, owned in the repository's `.github/check-owners.tsv`, run by its `.github/workflows/pkg-exercise.yml`).
 
-- **The trunk is a conversation.** One block per message, role by fill,
-  prose proportional, chain-of-thought italic. Each block's header says what
-  went in -- its role, and what it read -- and its footer what came out, in
-  one shape for both: `+100 tok in 5.0 s (20 t/s pp)`, counting up while it
-  runs (and, while it reads, its top edge fills with the new part). A tool
-  call is one block after the message that wrote it, by the same rule: its
-  header what writing it took, its body like a REPL -- the command, and what
-  it printed under it, first lines until opened from under them -- and its
-  footer the tool's stats instead of tokens: `18 lines · 475 B in 30 ms`,
-  and its exit.
+- **The page is plain until a person opens its details.** It shows what they
+  asked, what the model said, one line for each thing that it did, and the
+  box. A line opens to the output of a command, or to the lines that an edit
+  changed. Under a finished turn stands which files it changed. `Details`, at
+  the top, opens the page that shows how all of it was done, and
+  `close details` goes back. The block that the person reads stays where it
+  stood. The browser keeps the choice, and `?details=on` in the address makes
+  it for one visit.
+  - **What a person must know or answer is on the plain page.** A question to
+    them stands over the box. A message, an answer, a command of their own or
+    an output that the model does not have is marked. A call that never began
+    is not said to have run. A request that failed says why,
+    and a button offers the next step: to ask again, to go on, or to make
+    room when the conversation is too long. A rebuild of the context is one
+    line that says whether the model still has all of the conversation. How
+    full the context is stands at the top from three quarters on. While the
+    page has no connection, it says why. The box keeps what is typed then, also
+    before the first connection.
+  - **Nothing on it moves by itself.** What is new comes in at the end, and
+    whoever scrolls up stays where they went, on either page. What
+    the model does now, and for how long, stands in a row over the box, and
+    the row keeps its height when it is empty. A call has its line once it
+    runs. While the model still writes it, the row says so, with the name of
+    the file and how many lines there are.
+  - **A press counts for what the person saw.** Stop and Send have places of
+    their own. The second half of a double click does nothing, and a question
+    takes no answer in its first half second. After a press, the keyboard is
+    in the box.
+  - **Forks, keeps, wraps, working memory, the numbers and the levers** are
+    with the details.
+- **With the details open, the trunk is a conversation of blocks.** One block
+  per message, role by fill, prose proportional, chain-of-thought italic. Each
+  block's header says what went in -- its role, and what it read -- and its
+  footer what came out, in one shape for both:
+  `+100 tok in 5.0 s (20 t/s pp)`, counting up while it runs (and, while it
+  reads, its top edge fills with the new part). A tool call is one block after
+  the message that wrote it, by the same rule: its header what writing it
+  took, its body like a REPL -- the command, and what it printed under it,
+  first lines until opened from under them -- and its footer the tool's stats
+  instead of tokens: `18 lines · 475 B in 30 ms`, and its exit.
 - **The box stays open while the model works,** in a session that is
   driven. Enter sends what is typed and stops nothing. The message stands
   under the running step, marked `waiting`, until the model reads it. Then
   it stands at its place in the turn, or it is the next turn's ask. Until
   then `take back` puts it back in the box. A turn that is cancelled or
   fails puts it back too. Esc twice cancels the turn.
-- **The model's name** stands in the header. Where the session runs on a
-  person's own server and that server lists another model, the name opens the
-  list, by the mouse or the keyboard. Typing narrows it. The next message goes
-  to the model that is taken. The page marks where the model was changed, and
-  says how much the model can take or that the server does not say it. Until a
-  message has gone, it says that the new model reads the conversation from the
-  start. The model in use can be taken again. The session then reads again how
-  much it can take. While a turn runs the list says when a model can be taken.
-  On any other session, and on a replay, the name is only a name.
+- **The model's name** stands in the box, and in the header of the details.
+  Where the session runs on a person's own server and that server lists
+  another model, the name opens the list, by the mouse or the keyboard. Typing
+  narrows it. The next message goes to the model that is taken. The page marks
+  where the model was changed, and says how much the model can take or that
+  the server does not say it. Until a message has gone, it says that the new
+  model reads the conversation from the start. The model in use can be taken
+  again. The session then reads again how much it can take. While a turn runs
+  the list says when a model can be taken. On any other session, and on a
+  replay, the name is only a name.
 - **The level of effort** stands beside the model in a session on a person's
   own server. It is how much the model is asked to think. It opens a list in
   the same way: the server's own default, `low`, `medium` and `high`, and any
@@ -204,10 +235,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   says so when files may be missing from it: while a large project is read for
   the first time, and when it was too large to read whole. A replay lists
   nothing, and neither does a session with no project folder.
-- **`/` in an empty box lists commands.** `/refill` is built in and does what
-  the refill button does. The others are the person's own. They are the
-  Markdown files that OpenCode 2 reads: those under `commands/` or `command/`
-  in the project's `.opencode`, and in `~/.config/opencode` or the folder that
+- **`/` in an empty box lists commands.** Two are built in. `/refill` rebuilds
+  the context, as the refill button of the details does. `/pin` and a fact
+  pins the fact, as the field of working memory does, and also while a turn
+  runs. The others are the person's own. They are the Markdown files that
+  OpenCode 2 reads: those under `commands/` or `command/` in the project's
+  `.opencode`, and in `~/.config/opencode` or the folder that
   `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
   person sends it with Enter as any message, so they see what goes to the
   model. The words typed after a command's name stand where its text says
@@ -237,40 +270,41 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   the exit code and the output. A session with no project folder runs no
   commands and says so. `@` lists files here too, and Tab takes one. Enter
   always runs the command as it is typed.
-- **Behind the curtain**, each server slot other than the trunk's is a
-  column. An interview sits level with the trunk message it came from, in
-  the slot that served it, with the patches it landed, cabled to it. A meditation
-  is drawn across every column, as the one deliberate prefill event.
-  Condensed, each side call is a bar that keeps its place and grows as it
-  writes. Narrow, the curtain draws no more than the row has room for:
-  bars when whole side calls do not fit, closed when bars do not either;
-  then a side call opens under the message it came from.
-- **Working memory** is always on the right: a column when the row has
-  room, a drawer on the right edge when it does not. Each side call on
-  screen has a line into every entry it wrote. While a session that keeps
-  working memory is driven, its field **Pin a fact** takes a fact in the
-  person's own words: Enter pins it, and Shift+Enter starts a new line.
-  The model learns it with the next message, and each rebuild of the context
-  carries it. A pin is marked `pinned by you`, and `edit` and `retire`
-  work on it.
+- **Behind the curtain** of the details, each server slot other than the
+  trunk's is a column. An interview sits level with the trunk message it came
+  from, in the slot that served it, with the patches it landed, cabled to it.
+  A meditation is drawn across every column, as the one deliberate prefill
+  event. Condensed, each side call is a bar that keeps its place and grows as
+  it writes. Narrow, the curtain draws no more than the row has room for: bars
+  when whole side calls do not fit, closed when bars do not either; then a
+  side call opens under the message it came from.
+- **Working memory** is on the right of the details: a column when the row has
+  room, a drawer on the right edge when it does not. Each side call on screen
+  has a line into every entry it wrote. While a session that keeps working
+  memory is driven, its field **Pin a fact** takes a fact in the person's own
+  words: Enter pins it, and Shift+Enter starts a new line. The model learns it
+  with the next message, and each rebuild of the context carries it. A pin is
+  marked `pinned by you`, and `edit` and `retire` work on it.
 - **Lines** -- the trunk's cables to its side calls, and those into working
   memory -- are traces by default, routed as a wiring harness
   (`src/ui/harness.ts`): each net on its own track in a gutter, forking to
   where it goes, hopping what it crosses. They can be sweeps (curves)
   instead; see settings.
-- **Settings** (the header's `settings`, `src/ui/prefs.ts`) are what a
-  person may prefer: theme, mode (dark, light, the system's), connectors
-  (traces or sweeps, and a trace's crossings and corners), motion (the
-  system's, on, off), lines into memory, the minimap. Remembered in the
+- **Settings** (`settings`, in the header of the details, `src/ui/prefs.ts`)
+  are what a person may prefer: theme, mode (dark, light, the system's),
+  connectors (traces or sweeps, and a trace's crossings and corners), motion
+  (the system's, on, off), lines into memory, the minimap. Remembered in the
   browser; any may be set for one visit from the address by name
   (`?theme=paper&mode=light&connectors=sweep`). Each is a toolbar switch in
-  Storybook.
-- **"What diet can't emit yet"** outlines everything on screen drawn from
-  a field `diet` does not write yet -- a session's arm and system prompt
-  size (#678), the server's slots (#677), the surface's pre-v5 fork shape
-  and the ratify and extraction lanes of its recorded sessions (#427)
-  (`NEEDS` in `src/drive/log.ts`, each need with the ticket that closes
-  it) -- naming what it is. A session `diet` drove outlines nothing.
+  Storybook, and so is whether the details are open. The plain page follows
+  the mode, and looks the same in every theme.
+- **What `diet` can't emit yet** has a story in Storybook (`Session/Moments`).
+  It outlines everything on screen drawn from a field `diet` does not write
+  yet -- a session's arm and system prompt size (#678), the server's slots
+  (#677), the surface's pre-v5 fork shape and the ratify and extraction lanes
+  of its recorded sessions (#427) (`NEEDS` in `src/drive/log.ts`, each need
+  with the ticket that closes it) -- naming what it is. A session `diet` drove
+  outlines nothing.
 
 ## How it is put together
 
@@ -295,7 +329,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/ui/` | The parts. `Block` is the session event; messages, tool calls and lane bars refine it. |
 | `src/ui/FileWork.tsx`, `diff.ts`, `work.ts` | The standard file tools drawn as file work (`tool_surface = "standard"`). An `edit` is a diff of its `old_string` and `new_string` -- the lines taken out and put in, with the unchanged lines its strings hold around them, signed as well as coloured -- and a `write` is the file it made. `read`, `grep` and `glob` are one line each (`sets.ts`). The log does not say whether a standard tool's call failed, so a call counts as landed only when its result begins with the tool's success sentence (`work.ts`); any other result is drawn as a failure with the tool's error under it. |
 | `src/ui/Changed.tsx`, `Gauge.tsx`, `gauge.ts` | In the header: the files this session changed, from the `edit` and `write` calls that landed (a `bash` call's changes are not guessed, and the list says so), each linking to its last call (one file is one row when the paths agree after `./`, `/./` and a closing slash are folded and, where a call's `cwd` is in the log, an absolute path under it is made relative; `cwd` is logged for `bash`, so a `write` or `edit` named by an absolute path, or by `~/`, is its own row unless the log names the directory); and the context gauge, the prompt of the last answered trunk request (`timings`, or `usage`) out of the window `session.start` names in `step_and_output_limits`, with a tick at the size a meditation's line says the context is rebuilt at. |
-| `src/stories/` | `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: one of everything, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list, open to read and gone on with. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
+| `src/ui/Plain.tsx`, `PlainBox.tsx`, `PlainApproval.tsx`, `plain.ts`, `plain.css` | The plain page. `SessionView` draws either page over one fold, one clock and one composer, so a draft stays as the details open and close. `plain.ts` holds each sentence and what it depends on, as pure functions. `plain.css` gives the theme's tokens plain values, so what both pages share is flat without a rule of its own. The question about a command is a file of its own. |
+| `src/stories/` | `Session/Plain`: the plain page in each of its states, from sessions that `day.ts` tells. Every one is held to type of 13 pixels or more, a contrast of 4.5 to 1 or more, and nothing that blurs or moves by itself, dark and light (`plainly.ts`). The other stories show the page with its details open. `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: one of everything, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list, open to read and gone on with. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
 
 Theme tokens (`src/theme/tokens.css`) are named for kinds of text and
 meanings, never for faces or hues; several resolve to the same value on
@@ -303,8 +338,8 @@ purpose. Surfaces bind to tokens that say how a thing sits -- relief (in
 the prefix, being written, evicted at a meditation, beside it), glass, light,
 texture, the live field -- and every default is neutral.
 
-A look is a **theme** and a **mode**. `tokens.css` is the dark palette and
-every default, and `themes/light.css` the light palette. A theme's file in
+With the details open, a look is a **theme** and a **mode**. `tokens.css` is
+the dark palette and every default, and `themes/light.css` the light palette. A theme's file in
 `src/theme/themes/` sets only what it treats differently, under
 `[data-theme]`, and what it treats differently by mode under
 `[data-theme][data-mode]`, so each token has one home per look and nothing

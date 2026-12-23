@@ -1,0 +1,389 @@
+import { describe, expect, it } from 'vitest';
+
+import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
+import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
+import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
+import type { LogLine } from '../drive/log.ts';
+import { fold } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
+import { Day, EDITED, flag, MADE } from '../stories/day.ts';
+import type { Call } from '../stories/day.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+
+const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
+const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
+/** The one call of a day in which the model makes CALL. */
+const called = (call: Call) => tools(new Day().asks('Go on.').step({ calls: [call] }).session())[0]!;
+/** What its line says. */
+const line = (call: Call, asks = false) => {
+  const { did, what, ended } = deedOf(called(call), asks);
+  return [did, what, ended].filter((part) => part !== undefined).join(' ');
+};
+
+it('counts time in whole seconds, and then in minutes and hours', () => {
+  expect([-5, 0, 999, 14_200, 60_000, 109_000, 3_600_000, 5_430_000].map(lasted)).toEqual(['0 s', '0 s', '0 s', '14 s', '1 min', '1 min 49 s', '1 h', '1 h 30 min']);
+});
+
+it('says of the connection what is true: that it is lost, or that there has been none yet', () => {
+  expect(linkSays('reconnecting', undefined, true)).toBe('The connection dropped. The page tries again by itself.');
+  expect(linkSays('reconnecting', 'the drive cannot be reached', true)).toBe('The connection dropped: the drive cannot be reached. The page tries again by itself.');
+  expect(linkSays('lost', 'the drive cannot be reached', true)).toBe('The connection is lost: the drive cannot be reached.');
+  // A page that has only just opened is told the same as one whose connection dropped, and has no session yet.
+  expect(linkSays('reconnecting', undefined, false)).toBe('Connecting…');
+  expect(linkSays('reconnecting', 'the drive restarted: a new session', false)).toBe('Connecting… The drive restarted: a new session.');
+  expect(linkSays('lost', 'the drive cannot be reached', false)).toBe('The page cannot connect: the drive cannot be reached.');
+});
+
+it('makes a sentence of what another part of the page writes in small letters', () => {
+  expect(asSentence('not taken: something is still running')).toBe('Not taken: something is still running.');
+  expect(asSentence('Is it?')).toBe('Is it?');
+});
+
+it('names a session after the first line that the person said in it', () => {
+  expect(titleOf(new Day().session())).toBeUndefined();
+  expect(titleOf(new Day().asks('\n  Fix the parser.\nIt fails.').ends().asks('And the lexer.').session())).toBe('Fix the parser.');
+});
+
+describe('what a call did, in one line', () => {
+  it('says what the model does while it runs, what it did, and what it could not do', () => {
+    const args = { file_path: 'a.ts', old_string: 'x', new_string: 'y' };
+    expect(line({ name: 'edit', args })).toBe('Editing a.ts');
+    expect(line({ name: 'edit', args, gave: EDITED('a.ts') })).toBe('Edited a.ts');
+    expect(line({ name: 'edit', args, gave: 'Failed to edit, 0 occurrences found for old_string in a.ts.' })).toBe('Could not edit a.ts');
+    expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' }, gave: MADE('b.ts') })).toBe('Wrote b.ts');
+    expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
+    expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
+    expect(line({ name: 'grep', args: { pattern: 'fn print', path: 'src' }, gave: 'a match' })).toBe('Searched for fn print in src');
+    // A tool that this page does not know is named.
+    expect(line({ name: 'web_search', args: { query: 'jq' }, gave: 'a page' })).toBe('Used web_search');
+  });
+
+  it('says how it ended, where it did not end well', () => {
+    const ended = (more: Record<string, unknown>) => {
+      const { ended, failed } = deedOf(called({ name: 'bash', args: { command: 'npm test' }, gave: { stdout: '', stderr: '', ...more } }));
+      return [ended, failed];
+    };
+    expect(ended({ exit: 0 })).toEqual([undefined, false]);
+    expect(ended({ exit: 101 })).toEqual(['failed, exit 101', true]);
+    expect(ended({ timeout_ms: 20_000 })).toEqual(['it was stopped after 20 s, the longest it may run', true]);
+    expect(ended({ outcome: 'command_failed' })).toEqual(['it failed in the sandbox', true]);
+    expect(ended({ outcome: 'refused', reason: 'declined' })).toEqual(['you said no', true]);
+    // One that this page has no words for is said as the log names it, and not hidden.
+    expect(ended({ outcome: 'refused', reason: 'on_the_moon' })[0]).toContain('on_the_moon');
+  });
+
+  it('says that a call ran only where the drive began it: a stop, a refusal or a cut-off answer may come first', () => {
+    const stopped = (more: Record<string, unknown>, call: Omit<Call, 'gave'> = { name: 'bash', args: { command: 'rm -rf build' } }) => line({ ...call, gave: { outcome: 'cancelled', ...more } });
+    expect(stopped({ confined: ['sandbox-exec', 'bash', '-c', 'rm -rf build'] })).toBe('Ran rm -rf build it was stopped');
+    expect(stopped({})).toBe('Did not run rm -rf build the turn was stopped');
+    expect(stopped({}, { name: 'edit', args: { file_path: 'src/cli.rs', old_string: 'x', new_string: 'y' } })).toBe('Did not edit src/cli.rs the turn was stopped');
+    // The format's own cases of it, from before the log had approvals.
+    const told = (log: string) => tools(fold(log.trim().split('\n').map((l) => JSON.parse(l) as LogLine))).map((node) => deedOf(node).did);
+    expect([told(stoppedBefore), told(stoppedAtIt), told(stoppedInAScript)]).toEqual([['Did not run'], ['Ran'], ['Ran']]);
+    for (const gave of [{ outcome: 'refused', reason: 'denylist' }, { outcome: 'refused', reason: 'max_steps' }, { outcome: 'cancelled' }])
+      for (const [name, args] of [['bash', { command: 'ls' }], ['read', { path: 'a.ts' }], ['write', { path: 'a.ts', content: 'x' }], ['grep', { pattern: 'x' }]] as const) expect(line({ name, args, gave })).toMatch(/^Did not (run|read|write|search for) /);
+  });
+
+  it('does not say whether a call ran where the log does not: a tool that this page does not know, and a session that was cut', () => {
+    expect(line({ name: 'web_search', args: { query: 'jq' }, gave: { outcome: 'cancelled' } })).toBe('Did not finish web_search the turn was stopped');
+    const { log } = new Day().asks('Clean up, and build it.').step({ calls: [{ name: 'bash', args: { command: 'rm -rf build' } }, { name: 'bash', args: { command: 'npm run build' } }] });
+    const lines = tools(fold(log, { over: true })).map((node) => Object.values(deedOf(node)).filter((said) => typeof said === 'string').join(' '));
+    expect(lines).toEqual(['Did not finish rm -rf build the session stopped first', 'Did not finish npm run build the session stopped first']);
+  });
+
+  it('asks for a yes, says what a proposal came to, and leaves out what it cannot read', () => {
+    expect(line({ name: 'bash', args: { command: 'npm install' } }, true)).toBe('Wants to run npm install');
+    const moves = called({ name: 'propose_phase_transition', args: { to: 'build' }, gave: 'proposed: plan -> build' });
+    expect(deedOf(moves)).toEqual({ did: 'Asked to move on to', what: 'build', failed: false });
+    expect(deedOf({ ...moves, ruled: { choice: 'stay', to: 'build' } })).toMatchObject({ ended: 'you said not yet' });
+    expect(deedOf({ ...moves, ruled: { choice: 'keep', to: 'build' } })).toMatchObject({ ended: 'you said yes' });
+    expect(deedOf({ ...called({ name: 'bash', args: {}, gave: { outcome: 'refused', reason: 'unparsable' } }), arguments: '{"command": ls', args: {} })).toEqual({ did: 'Did not use', what: 'bash', ended: 'what the model wrote could not be read', failed: true });
+  });
+
+  it('names the file of a call that was cut off as it was written, where the path had come', () => {
+    const cut = (args: string) => deedOf({ ...called({ name: 'write', args: {}, gave: { outcome: 'cancelled' } }), outcome: 'capped', arguments: args, args: {} });
+    expect(cut('{"path":"site/index.html","content":"<!doctype html>\\n<p>The fi')).toEqual({ did: 'Did not write', what: 'site/index.html', ended: 'the answer was cut off before it could run', failed: true });
+    expect(cut('{"path":"site/ind')).toMatchObject({ did: 'Did not use', what: 'write' });
+  });
+
+  it('says how a command in the background goes on, and which run now', () => {
+    const left = called({ name: 'bash', args: { command: 'npm run dev' }, gave: 'started' });
+    const at = (background: NonNullable<ToolNode['background']>) => ({ ...left, background });
+    expect(deedOf(at({ job: 'b1' }))).toMatchObject({ did: 'Started', ended: 'runs in the background', failed: false });
+    expect(deedOf(at({ job: 'b1', status: 'completed', exit: 0 }))).toMatchObject({ ended: 'ended in the background', failed: false });
+    expect(deedOf(at({ job: 'b1', status: 'completed', exit: 1 }))).toMatchObject({ ended: 'ended in the background, exit 1', failed: true });
+    const session = (background: NonNullable<ToolNode['background']>) => ({ eras: [{ nodes: [at(background)] }] }) as unknown as Session;
+    expect(inTheBackground(session({ job: 'b1' }))).toHaveLength(1);
+    expect(inTheBackground(session({ job: 'b1', status: 'completed', exit: 0 }))).toEqual([]);
+  });
+});
+
+describe('what goes on now', () => {
+  const now = (day: Day, ms = 0) => {
+    const session = day.session();
+    return doingOf(session, session.now + ms)?.says;
+  };
+  const wrote = (more: Record<string, unknown>) => {
+    const day = new Day().asks('Go on.');
+    const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+    day.put({ kind: 'delta', request, ...more });
+    return day;
+  };
+
+  it('is nothing while it is the person’s turn, and is counted from their message while it is the model’s', () => {
+    expect(now(new Day())).toBeUndefined();
+    expect(now(flag())).toBeUndefined();
+    const session = flag(4).session();
+    expect(doingOf(session, session.now)).toEqual({ says: 'Working', since: 4_000 });
+  });
+
+  it('is of the turn that runs, whatever an earlier one left open', () => {
+    const day = new Day().asks('Write it.').step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/slow.rs', content: 'x\n'.repeat(20) } }] });
+    expect(now(day)).toBe('Writing src/slow.rs, 21 lines');
+    day.ends('cancelled');
+    expect(now(day)).toBeUndefined();
+    day.asks('Explain it.');
+    expect(now(day)).toBe('Working');
+    const request = day.put({ kind: 'request', lane: 'trunk', turn: 2 });
+    day.put({ kind: 'delta', request, text: 'It is' });
+    expect(now(day)).toBe('Writing');
+  });
+
+  it('is heard once as the model begins and once as it ends, however often the words of the row change', () => {
+    const heard = (day: Day, asks = false) => heardOf(day.session(), asks);
+    expect(heard(new Day())).toBe('');
+    const whole = 'fn a() {}\n'.repeat(80);
+    const each = Array.from({ length: 80 }, (_, lines) => {
+      const day = new Day().asks('Write it.').step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/a.rs', content: whole.slice(0, 10 * lines) } }] });
+      return [now(day), heard(day)] as const;
+    });
+    expect(new Set(each.map(([row]) => row)).size).toBeGreaterThan(70);
+    expect(new Set(each.map(([, heard]) => heard))).toEqual(new Set(['The model works.']));
+    expect(heard(flag())).toBe('It is your turn.');
+    expect(heard(flag(4), true)).toBe('A question waits for you.');
+    const over = flag();
+    over.put({ kind: 'settlement', from: 'awaiting', to: 'ended' });
+    expect(heard(over)).toBe('This session has ended.');
+  });
+
+  it('says how far a long read is, and nothing of a short one', () => {
+    expect(now(flag(2).step({ so: { reads: 5_900, of: 16_400 } }))).toBe('Reading, 35%');
+    expect(now(flag(2).step({ so: { reads: 900, of: 1_400 } }))).toBe('Working');
+  });
+
+  it('says what the model writes: a thought, an answer, a file and how much of it', () => {
+    expect(now(wrote({ reasoning: 'They want' }))).toBe('Thinking');
+    expect(now(wrote({ text: 'Done' }))).toBe('Writing');
+    const writes = (name: string, args: Record<string, unknown>) => now(new Day().asks('Go on.').step({ so: 'writes', calls: [{ name, args }] }));
+    expect(writes('write', { path: 'a.ts', content: 'x\n'.repeat(1_200) })).toBe('Writing a.ts, 1,201 lines');
+    expect(writes('edit', { file_path: 'a.ts', old_string: 'x', new_string: 'y' })).toBe('Editing a.ts');
+    expect(writes('bash', { command: 'ls' })).toBe('Writing a command');
+    expect(writes('web_search', { query: 'jq' })).toBe('Writing the next step');
+  });
+
+  it('names a file once its path is written whole, and does not take that back, wherever the call breaks off', () => {
+    const said = (name: string, args: string) => {
+      const day = new Day().asks('Go on.');
+      const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+      day.put({ kind: 'delta', request, tool_call: { index: 0, id: 'c', name, arguments: args } });
+      return now(day);
+    };
+    const each = (name: string, args: Record<string, string>) => {
+      const whole = JSON.stringify(args);
+      const all = Array.from({ length: whole.length }, (_, to) => said(name, whole.slice(0, to + 1)));
+      return all.filter((words, i) => words !== all[i - 1]);
+    };
+    expect(each('edit', { file_path: 'src/a "b".ts', old_string: 'x, "path": "y"', new_string: 'z' })).toEqual(['Writing the next step', 'Editing src/a "b".ts']);
+    expect(each('write', { path: 'a.ts', content: 'one\n\\n is no line\ntwo' })).toEqual(['Writing the next step', 'Writing a.ts', 'Writing a.ts, 2 lines', 'Writing a.ts, 3 lines']);
+    // An escape that JSON does not have.
+    expect(said('edit', '{"file_path": "src\\main.rs", "old_string": "x')).toBe('Writing the next step');
+  });
+
+  it('says how long the wait is where the server limits how often it is asked, until that is over', () => {
+    const day = new Day().asks('Go on.');
+    const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+    day.put({ kind: 'request.retried', request, status: 429, attempt: 1, wait_ms: 8_000 });
+    expect(now(day)).toBe('The model server limits how often it is asked. The next try is in 8 s');
+    expect(now(day, 7_500)).toBe('The model server limits how often it is asked. The next try is in 1 s');
+    expect(now(day, 9_000)).toBe('Working');
+  });
+});
+
+describe('what a turn changed', () => {
+  it('stands at the end of each turn that is over, with its own files', () => {
+    const day = flag().asks('Now the README.').step({ calls: [{ name: 'edit', args: { file_path: 'README.md', old_string: 'x', new_string: 'y\nz' }, gave: EDITED('README.md') }] });
+    const paths = () => [...changedByTurn(day.session()).values()].map((changes) => changes.map(({ path }) => path));
+    expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs']]);
+    day.step({ says: 'Done.' }).ends();
+    expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs'], ['README.md']]);
+    const session = day.session();
+    expect([...changedByTurn(session).keys()].at(-1)).toBe(nodes(session).at(-1)!.id);
+  });
+
+  it('counts its lines, and does not where a call does not say them all', () => {
+    const [changes] = changedByTurn(flag().session()).values();
+    expect(linesOf(changes!)).toEqual({ added: 22, removed: 0 });
+    expect(linesOf([{ ...changes![0]!, overwritten: true }])).toBeUndefined();
+  });
+});
+
+describe('what a rebuild of the context left the model', () => {
+  const WHOLE = 'The context was rebuilt, and the model still has all of this conversation.';
+  const LESS = 'To make room, the model now works from notes on the older messages. You can still read them above.';
+  const NO_NOTES = 'To make room, the model let go of its older work. You can still read it above.';
+  const turn = (day: Day) => day.asks('Go on.').step({ says: 'Done.' }).ends();
+  const said = (day: Day) => {
+    const session = day.session();
+    return session.eras.slice(1).map((_, i) => roomMade(session, i + 1));
+  };
+
+  it('is all of a short conversation, and less than all once a turn was left out, whatever a later rebuild keeps', () => {
+    expect(said(turn(turn(new Day())).refills({ carried_entries: 1, carried_turns: 2 }))).toEqual([WHOLE]);
+    const day = turn(turn(new Day())).refills({ carried_entries: 1, carried_turns: 1 });
+    expect(said(day)).toEqual([LESS]);
+    // The second one keeps all that still stood: the turn that the first one left out is gone.
+    expect(said(turn(day).refills({ carried_entries: 1, carried_turns: 2 }))).toEqual([LESS, LESS]);
+    // A log that does not say what was kept.
+    expect(said(turn(new Day()).refills())).toEqual([NO_NOTES]);
+  });
+
+  it('speaks of notes only where there are some', () => {
+    const day = (carried_entries: number) => turn(turn(new Day())).refills({ carried_entries, carried_turns: 1 });
+    expect(said(day(3))).toEqual([LESS]);
+    expect(said(day(0))).toEqual([NO_NOTES]);
+    // A summary that the model wrote is notes too, and stands in place of working memory.
+    expect(said(turn(turn(new Day())).refills({ carry: 'native_summary', carried_entries: 0, carried_turns: 0 }))).toEqual([LESS]);
+  });
+
+  it('counts the steps of a turn that runs, and those whose outputs were cut', () => {
+    const running = () => turn(new Day()).asks('And the tests.').step({ calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' }] }).step({ calls: [{ name: 'bash', args: { command: 'npm test' }, gave: 'ok' }] });
+    const kept = (more: Record<string, number>) => said(running().refills({ at_turn: 2, carried_entries: 1, carried_turns: 1, turn_steps_kept: 2, turn_steps_compacted: 0, ...more }));
+    expect(kept({})).toEqual([WHOLE]);
+    expect(kept({ turn_steps_collapsed: 1 })).toEqual([LESS]);
+    expect(kept({ turn_steps_kept: 1, turn_steps_compacted: 1 })).toEqual([LESS]);
+    expect(kept({ carried_turns: 0 })).toEqual([LESS]);
+  });
+
+  it('says that the model moved on to another phase, and never that it has all of a session that goes on from another', () => {
+    const phase = { from: 'plan', to: 'build' };
+    expect(said(turn(new Day()).refills({ reason: 'phase', phase, carried_entries: 1, carried_turns: 1 }))).toEqual([`The model moved on to build. ${WHOLE}`]);
+    const session = turn(new Day()).refills({ carried_entries: 1, carried_turns: 1 }).session();
+    expect(roomMade({ ...session, goesOnFrom: { opened: 1, turns: 12 } }, 1)).toBe(LESS);
+  });
+});
+
+it('says which model and which effort hold from here on, and what the next message costs until one has gone', () => {
+  const model = (node: Partial<ModelNode>) => modelChanged({ to: 'small-model', ...node } as ModelNode, 'it can take 16,384 tokens');
+  expect(model({})).toEqual(['The model is small-model from here on. It can take 16,384 tokens.']);
+  expect(model({ unread: true })[1]).toContain('is read from the start by small-model');
+  expect(model({ again: true })).toEqual(['The model is still small-model. It can take 16,384 tokens.']);
+  const effort = (node: Partial<EffortNode>) => effortChanged(node as EffortNode);
+  expect(effort({ to: 'high' })).toEqual(['The effort is high from here on.']);
+  expect(effort({ unread: true })).toEqual(['The effort is the server’s default from here on.', 'For the next message, the server may read the whole conversation again.']);
+  expect(effort({ was: 'high', to: 'low', refused: { said: 'No.' } })).toEqual(['The server refused the effort high. The session goes on at low.', 'The server said: No.']);
+  // A side question that asked another model: its name is written as it is.
+  expect(effort({ was: 'high', refused: { by: 'small-model' } })).toEqual(['small-model refused the effort high. It was asked again at the server’s default.']);
+});
+
+it('says how full the context is from three quarters of where it is rebuilt', () => {
+  const at = (prompt_tokens: number) => fullness(new Day().asks('Go on.').step({ says: 'Done.', ends: { usage: { prompt_tokens, completion_tokens: 0 } } }).ends().session());
+  expect(at(90_000)).toBeUndefined();
+  expect(at(118_000)?.percent).toBe(90);
+  expect(at(118_000)?.said).toContain('131,072');
+  expect(at(200_000)?.percent).toBe(100);
+});
+
+describe('what a person must know, as a sentence', () => {
+  const isSentence = (text: string) => expect(text).toMatch(/^[A-Z][^·;]*\.$/);
+
+  it('is there for each reason that the log has', () => {
+    for (const why of ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed', 'rolled-back', 'refused'] as const) isSentence(leftOut(why));
+    for (const why of ['server', 'timeout', 'transport', 'crashed', 'context_overflow', 'refusal', 'api_cap', 'one-of-tomorrow']) isSentence(failedBecause(why));
+    for (const reason of ['max_steps', 'timeout', 'failed', 'capped', 'api_cap', 'summary_failed', 'stopped', 'one-of-tomorrow']) isSentence(endedBecause({ reason }));
+    for (const stop of ['length', 'cancelled', 'cut', 'content_filter', 'one-of-tomorrow']) isSentence(stoppedBecause({ stop } as AssistantNode)!);
+    for (const stop of ['stop', 'tool_calls']) expect(stoppedBecause({ stop } as AssistantNode)).toBeUndefined();
+    isSentence(stoppedBecause({ stop: 'tool_calls', capped: true } as AssistantNode)!);
+  });
+
+  it('is there for each way that a command of the person’s own ends, and for whether the model knows of it', () => {
+    const ran = (node: Partial<ShellNode>) => node as ShellNode;
+    expect((['stopped', 'killed', 'not-run', 'cut'] as const).map((outcome) => endedOf(ran({ outcome })))).toEqual(['you stopped it', 'a signal ended it', 'it could not run', 'the session stopped before it ended']);
+    expect(endedOf(ran({ outcome: 'timed-out', timeoutMs: 120_000 }))).toBe('it was stopped after 2 min, the longest it may run');
+    expect([0, 2].map((exit) => endedOf(ran({ outcome: 'exited', exit })))).toEqual([undefined, 'failed, exit 2']);
+    expect(toldOf(ran({ told: '7' }), false)).toBeUndefined();
+    expect(toldOf(ran({}), false)).toEqual({ says: 'The model gets this with your next message.', lost: false });
+    expect(toldOf(ran({}), true)).toMatchObject({ lost: false });
+    expect(toldOf(ran({ refused: '7' }), false)).toMatchObject({ lost: true });
+    expect(toldOf(ran({ rolledBack: '7' }), false)).toMatchObject({ lost: true });
+  });
+});
+
+describe('what stands under an answer', () => {
+  const under = (day: Day) => underAnswer(nodes(day.session()).findLast((node) => node.kind === 'assistant')!);
+  const half = (ends: Record<string, unknown>) => new Day().asks('Explain it.').step({ says: 'The first half of it', ends });
+
+  it('is nothing where the answer is whole and the model has it', () => {
+    expect(under(flag())).toBeUndefined();
+  });
+
+  it('is why it stopped, and that the model does not have it where that is so', () => {
+    const cut = 'The answer was cut off here, because it was as long as the model may write at once.';
+    expect(under(half({ finish_reason: 'length' }).ends())).toEqual({ says: cut, lost: false });
+    expect(under(half({ finish_reason: 'length', capped: true }).ends('failed'))).toEqual({ says: `${cut} The model does not have it.`, lost: true });
+    // A request that failed says why itself.
+    const day = new Day().asks('Explain it.');
+    const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+    day.put({ kind: 'delta', request, text: 'The first half of it' });
+    day.put({ kind: 'request.failed', request, reason: 'transport', message: 'the line is dead', partial: 'The first half of it' });
+    expect(under(day.ends('failed'))).toEqual({ says: 'The model does not have this answer.', lost: true });
+  });
+});
+
+describe('the next step after a turn that ended short', () => {
+  const FILE = { path: 'files/a', sha256: 'a'.repeat(64), media_type: 'image/png', bytes: 8 };
+  const next = (day: Day) => nextOf(day.session());
+
+  it('is none where nothing is wrong, and none while something runs', () => {
+    expect(next(new Day())).toBeUndefined();
+    expect(next(flag())).toBeUndefined();
+    expect(next(flag(3).fails('server', 'out of memory'))).toBeUndefined();
+  });
+
+  it('is the same message again, with its pictures, where the model has nothing of the turn', () => {
+    const failed = new Day().asks('Look at this.', { files: [FILE] }).fails('server', 'out of memory').ends('failed');
+    expect(next(failed)).toMatchObject({ label: 'Ask again', command: { kind: 'ask', text: 'Look at this.', files: [FILE.sha256] }, ask: { text: 'Look at this.' } });
+    expect(next(failed.asks('Now?').step({ says: 'Yes.' }).ends())).toBeUndefined();
+  });
+
+  it('is the same message again after a first answer that was cut off, since the model has neither, and to go on after a later one', () => {
+    const cut = (day: Day) => day.step({ says: 'The first half of it', ends: { finish_reason: 'length', capped: true } }).ends('failed');
+    expect(next(cut(new Day().asks('Explain it.')))).toMatchObject({ label: 'Ask again', command: { text: 'Explain it.' } });
+    expect(next(cut(flag(2)))).toMatchObject({ label: 'Go on' });
+  });
+
+  it('is none for a message of a tangent that the person has ended', () => {
+    const session = new Day().asks('What if it were a game?').fails('server', 'out of memory').ends('failed').session();
+    const eras = session.eras.map((era) => ({ ...era, nodes: era.nodes.map((node) => (node.kind === 'user' ? { ...node, outOfContext: 'rolled-back' as const } : node)) }));
+    expect(nextOf(session)).toMatchObject({ label: 'Ask again' });
+    expect(nextOf({ ...session, eras })).toBeUndefined();
+  });
+
+  it('is to go on, where the model has what it did', () => {
+    const goesOn = { label: 'Go on', command: { kind: 'ask', text: 'Go on.' } };
+    expect(next(flag(3).fails('server', 'out of memory').ends('failed'))).toMatchObject(goesOn);
+    expect(next(flag(3).ends('max_steps'))).toMatchObject(goesOn);
+    expect(next(new Day().asks('Go on.').step({ says: 'It was', ends: { finish_reason: 'length' } }).ends())).toMatchObject(goesOn);
+  });
+
+  it('is to make room, where the conversation is too long, until that is done', () => {
+    const tooLong = flag().asks('Go on.').fails('context_overflow', 'it is too long').ends('failed');
+    expect(next(tooLong)).toMatchObject({ label: 'Make room', command: { kind: 'meditation' } });
+    expect(next(tooLong.refills())).toMatchObject({ label: 'Ask again' });
+  });
+
+  it('is none where another request changes nothing', () => {
+    expect(next(new Day().asks('Go on.').fails('refusal', 'the model refused').ends('failed'))).toBeUndefined();
+    expect(next(new Day().asks('Go on.').fails('api_cap', 'no more requests').ends('api_cap'))).toBeUndefined();
+    expect(next(new Day().asks('Go on.').ends('stopped'))).toBeUndefined();
+  });
+});

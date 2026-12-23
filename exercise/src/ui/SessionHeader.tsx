@@ -31,6 +31,8 @@ export interface SessionHeaderProps {
   readonly onSurface?: (next: Surface) => void;
   /** How the operator changes to another of the server's models, and to another level of effort (#1182). Absent: each is only a name. */
   readonly picking?: Picking;
+  /** Back to the plain page, where there is one. */
+  readonly onPlain?: () => void;
 }
 
 /** How far behind the curtain to look: not at all, each side call as a bar, or every side call whole. */
@@ -55,7 +57,7 @@ const LEVERS: readonly { readonly lever: Exclude<keyof Levers, 'table'>; readonl
 ];
 
 /** One quiet line: what is running this session, where it is, and the switches for seeing more. */
-export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, surface, room = 'whole', onSurface, picking }: SessionHeaderProps) {
+export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, surface, room = 'whole', onSurface, picking, onPlain }: SessionHeaderProps) {
   const unavailable = CURTAIN.filter((c) => (room === 'bars' && c === 'open') || (room === 'none' && c !== 'closed'));
   const drawn = !surface.curtain || room === 'none' ? 'closed' : surface.condensed === true || room === 'bars' ? 'condensed' : 'open';
   // Under the macOS shell's overlay title bar the header is the window's drag region, clear of the traffic lights.
@@ -147,25 +149,24 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
         {stateWord(session.state, capturingOf(session))}
       </span>
       {onSurface ? (
-        <>
-          <span className="ex-header__toggle">
-            curtain
-            <Segments
-              name="curtain"
-              options={CURTAIN}
-              value={drawn}
-              onPick={(next) => onSurface({ ...surface, curtain: next !== 'closed', condensed: next === 'condensed' })}
-              unavailable={unavailable}
-              why="no room beside the trunk at this width: a side call opens under its message"
-            />
-          </span>
-          <label className="ex-header__toggle">
-            <input type="checkbox" checked={surface.gaps} onChange={(e) => onSurface({ ...surface, gaps: e.target.checked })} />
-            what diet can’t emit yet
-          </label>
-        </>
+        <span className="ex-header__toggle">
+          curtain
+          <Segments
+            name="curtain"
+            options={CURTAIN}
+            value={drawn}
+            onPick={(next) => onSurface({ ...surface, curtain: next !== 'closed', condensed: next === 'condensed' })}
+            unavailable={unavailable}
+            why="no room beside the trunk at this width: a side call opens under its message"
+          />
+        </span>
       ) : null}
       <Settings />
+      {onPlain ? (
+        <button type="button" className="ex-settings__button" data-details="" title="back to the plain page" onClick={onPlain}>
+          close details
+        </button>
+      ) : null}
     </header>
   );
 }
