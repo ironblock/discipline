@@ -3055,10 +3055,18 @@ struct State {
 impl State {
     /// Whether nothing is running or in flight by the state's own fields
     /// (#756): awaiting or ended, no call, no fork in flight or queued, no
-    /// pre-warm, and no meditation queued or under way. `GET /state`'s
-    /// `idle` adds no prompt waiting and no fork line unsettled.
+    /// pre-warm, and no meditation queued or under way. A question or a
+    /// message that waited for a turn is taken up just after its end
+    /// ([`queued_at_the_gap`]), so a session that holds one is not idle yet,
+    /// unless it has ended. `GET /state`'s `idle` adds no prompt waiting and
+    /// no fork line unsettled.
     fn idle(&self) -> bool {
-        matches!(self.settlement, Settlement::Awaiting | Settlement::Ended)
+        let at_rest = match self.settlement {
+            Settlement::Ended => true,
+            Settlement::Awaiting => self.queued_fork.is_none() && self.steers.is_empty(),
+            Settlement::Turn | Settlement::Capture => false,
+        };
+        at_rest
             && self.flight.is_none()
             && self.forking.is_none()
             && self.queued.is_empty()
@@ -5311,7 +5319,7 @@ impl<S: Streaming + 'static> Session<S> {
         }
         let because = match state.settlement {
             Settlement::Ended => Refusal::Ended,
-            _ if state.idle() && state.steers.is_empty() => return Ok(state),
+            _ if state.idle() => return Ok(state),
             _ => Refusal::InFlight,
         };
         Err(self.refused(state, command, because))
@@ -38509,6 +38517,30 @@ pub(in crate::drive) mod tests {
         assert!(!members.contains_key("queued_fork"));
         reads_whole(&session);
         tidy(&[&tree]);
+    }
+
+    /// #756: a turn's end comes before its thread takes up what waited for
+    /// it, a question or a message of the operator's. The session is not idle
+    /// between the two, or a reader that waits for idle would go on too early.
+    /// An ended session takes up neither, and is idle.
+    #[test]
+    fn a_session_that_holds_what_waited_for_a_turn_is_not_idle() {
+        let session = Session::open(Canned::new(vec![]), template());
+        let mut state = session.shared.lock();
+        assert!(state.idle());
+        let firing = operator_firing(&OperatorAsk::Text("why?".to_owned())).expect("a question");
+        state.queued_fork = Some(QueuedFork {
+            firing,
+            posted_at: 0,
+        });
+        assert!(!state.idle());
+        state.settlement = Settlement::Ended;
+        assert!(state.idle());
+        state.settlement = Settlement::Awaiting;
+        state.queued_fork = None;
+        let attached = crate::drive::attach::Attached::plain("and this");
+        state.steers.push(HeldSteer { seq: 0, attached });
+        assert!(!state.idle());
     }
 
     /// #1021: a fork at a named line is refused while a turn is in flight
