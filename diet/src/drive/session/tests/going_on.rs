@@ -3018,6 +3018,52 @@ fn a_tangent_after_a_failed_message_is_in_no_list_once_it_is_closed() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A turn is cut short in a tangent, and the next session closes the tangent.
+/// The turn left the conversation then, so neither that session nor the one
+/// after it says any more that the last turn was cut short. They do where the
+/// tangent was opened after that turn.
+#[test]
+fn a_turn_cut_short_in_a_tangent_is_not_named_once_that_is_closed() {
+    let tree = scratch("named-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("named-{name}")));
+    let answer = || deltas(&["Yes."]);
+    let names_it = |sent: &RequestShape| {
+        let notes = &sent.messages.last().expect("the message").notes;
+        let mut notes = notes.iter().filter(|note| note.contains("an earlier one"));
+        notes.next().expect("the note").contains("cut short")
+    };
+    for inside in [true, false] {
+        let first = at_work(
+            &tree,
+            &dirs[0],
+            vec![answer(), reads(&tree, 1, 2_000), refuses(503)],
+            None,
+        );
+        asked(&first, "look");
+        if inside {
+            first.open_tangent("t/1").expect("opened");
+        }
+        asked(&first, "and here?");
+        if !inside {
+            first.open_tangent("t/1").expect("opened");
+        }
+        let from = left_by(&first, &dirs[0]);
+        let next = at_work(&tree, &dirs[1], vec![answer(), answer()], Some(from));
+        assert!(names_it(&asked(&next, "an aside")));
+        next.close_tangent(&BTreeMap::new()).expect("closed");
+        reads_whole(&next);
+        let from = left_by(&next, &dirs[1]);
+        let third = at_work(&tree, &dirs[2], vec![answer()], Some(from));
+        for session in [&next, &third] {
+            assert_eq!(names_it(&asked(session, "go on")), !inside);
+            reads_whole(session);
+        }
+        assert!(!left_by(&next, &dirs[1]).beside.cut_short, "it was told");
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
 /// A session that was carried from a rebuild goes on, and so does the one
 /// that goes on from it. A picture in the conversation goes along each time.
 #[test]

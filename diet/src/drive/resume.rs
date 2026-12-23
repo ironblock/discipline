@@ -336,6 +336,13 @@ pub(super) fn left(
     });
     let (meditated_at, refilled_in) = last_refill(lines, &before);
     let (ended, left_running) = background(lines, &standing, recording);
+    // A tangent's close took the last turn before this session along, where
+    // that turn was in it.
+    let closes = |line: &log::Line| matches!(line.event, Event::TangentClose { .. });
+    let open = before.tangent.as_ref();
+    if open.is_some_and(|open| open.at_turn() < turns_before) && lines.iter().any(closes) {
+        before.cut_short = false;
+    }
     let untold = resumed_from.is_some() && !told(lines, &before, &standing);
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));

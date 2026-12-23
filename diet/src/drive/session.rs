@@ -6013,6 +6013,12 @@ impl<S: Streaming + 'static> Session<S> {
         let opened_at = tangent.at_turn();
         state.joined.retain(|turn| *turn <= opened_at);
         state.said_before.retain(|(turn, _)| *turn <= opened_at);
+        // So did the last turn before this session, where it was in there.
+        if opened_at < state.turns_before {
+            for note in &mut state.resumed_notes {
+                *note = note.replace(CUT_SHORT, "");
+            }
+        }
         // The trunk is the one measured before the tangent opened, so its next
         // request is sized from that measurement.
         state.set_sizing(sizing);
@@ -16128,6 +16134,9 @@ pub fn cwd_named(line: &str) -> Option<&str> {
         .filter(|cwd| !cwd.is_empty())
 }
 
+/// What [`resumed_note`] says of a last turn that has no answer.
+const CUT_SHORT: &str = ", whose last turn was cut short";
+
 /// What tells the model, with the operator's first words, that the session
 /// goes on from another's end: that the files may have changed since, never
 /// that they did. `cut_short` when that session's last turn stands in the
@@ -16137,7 +16146,7 @@ pub fn cwd_named(line: &str) -> Option<&str> {
 pub fn resumed_note(cut_short: bool, left_running: bool) -> String {
     let mut note = "This session goes on from an earlier one".to_owned();
     if cut_short {
-        note.push_str(", whose last turn was cut short");
+        note.push_str(CUT_SHORT);
     }
     note.push_str(". Files may have changed since then");
     if left_running {
