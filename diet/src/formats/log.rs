@@ -283,9 +283,9 @@
 //! refuse for good what another one had answered. So an end that had an answer
 //! goes at the second refusal in a row, and one that had none at the first. The
 //! key, the line, and an `ask.returned` in a carried session are refused in an
-//! older log. A server may also refuse what stands further back. After the
-//! second refusal in a row with no answer, a refill that the operator asks for
-//! carries working memory alone (#1223). Its `meditation` line says
+//! older log. A server may also refuse what stands further back. Once it has
+//! refused a second message and answered none, a refill that the operator asks
+//! for carries working memory alone (#1223). Its `meditation` line says
 //! `earlier_left_out`, and no later refill lists what was said before it. A file
 //! that comes back is named even where the earlier recording has no copy of it,
 //! so that the surface can say so. For a reader of earlier logs: a carried

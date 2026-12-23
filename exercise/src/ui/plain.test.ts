@@ -313,7 +313,7 @@ describe('what a person must know, as a sentence', () => {
 
   it('is there for the pictures that an earlier session gave back', () => {
     for (const count of [1, 2]) isSentence(picturesGiven(count));
-    for (const gone of [true, false]) isSentence(noPicture(gone));
+    for (const why of ['gone', 'elsewhere', 'unread'] as const) for (const name of [undefined, 'mock.png']) isSentence(noPicture(why, name));
   });
 
   it('is there where the server keeps refusing what came from an earlier session', () => {

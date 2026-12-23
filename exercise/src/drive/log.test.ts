@@ -424,6 +424,10 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(waits(7)).toEqual(['Use pnpm.', 'Never mind that.']);
     // One taken back, and the other joined after the call's result.
     expect(at(8).returned).toEqual([{ steer: 7, text: 'Never mind that.' }]);
+    // The page may not have the pictures that its line names, when it was loaded since it was said.
+    const files = [{ path: `files/${'f'.repeat(64)}`, sha256: 'f'.repeat(64), media_type: 'image/png', bytes: 48_213 }];
+    const pictured = log.filter((line) => line.seq <= 8).map((line) => (line.seq === 7 ? ({ ...line, files } as LogLine) : line));
+    expect(fold(pictured).returned).toEqual([{ steer: 7, text: 'Never mind that.', files }]);
     expect(waits(10)).toEqual(['Use pnpm.']);
     const joined = at(13);
     expect(joined.waiting).toEqual([]);
