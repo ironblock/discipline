@@ -2524,8 +2524,14 @@ fn a_drive_server_goes_on_with_a_session_that_was_killed_in_a_turn() {
         !lines.iter().any(|line| line["kind"] == "ask.returned"),
         "it stands in the conversation: {lines:#?}"
     );
+    // The log names a request before it is sent, so the one that the killed
+    // session waited on may not be among these.
     let sent = server.chats();
-    let resumed = messages(&sent[2]);
+    let resumed = sent
+        .iter()
+        .map(messages)
+        .find(|all| all.last().is_some_and(|m| m.to_string().contains("go on")))
+        .expect("the message that goes on");
     let roles: Vec<&str> = resumed.iter().filter_map(|m| m["role"].as_str()).collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
     assert!(
