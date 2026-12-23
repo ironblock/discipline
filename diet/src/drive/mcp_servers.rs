@@ -921,6 +921,15 @@ impl Servers {
     }
 }
 
+/// A start that is refused drops the servers that it had started. They have
+/// ended by then, as they have after a session ([`Servers::until_ended`]).
+impl Drop for Servers {
+    fn drop(&mut self) {
+        self.end();
+        self.until_ended();
+    }
+}
+
 impl Server {
     /// `named`, which did not start, and `why`.
     fn failed(named: &Named, why: String) -> Self {

@@ -3959,15 +3959,18 @@ fn a_drive_server_starts_no_session_whose_mcp_servers_leave_too_little_room() {
     let desk = Desk::new();
     let key = desk.kept.at("key");
     std::fs::write(&key, "sk-test-key\n").expect("the key");
-    let long = json!({"MORE": "one", "LONG": "60000"});
-    let block = mcp_block(
-        &desk,
-        &json!({
+    let block_with = |long: &Value| {
+        let servers = json!({
             "broken": mcp_stand_in(&["broken"], &json!({})),
-            "long": mcp_stand_in(&[], &long),
+            "long": mcp_stand_in(&[], long),
             "notes": mcp_stand_in(&[], &json!({})),
-        }),
-    );
+        });
+        mcp_block(&desk, &servers)
+    };
+    // The refusal comes once they have ended, also where one ignores the wish
+    // that it ends: the next start may need what they hold.
+    let started = desk.kept.at("started");
+    let block = block_with(&json!({"MORE": "one", "LONG": "60000", "CHILD": started}));
     let endpoint = format!("http://{}/v1", server.address);
     let small = ["--context-window", "32768"];
     let flags = ["--key-file", &key, "--mcp", &block];
@@ -3988,7 +3991,9 @@ fn a_drive_server_starts_no_session_whose_mcp_servers_leave_too_little_room() {
         why.contains("The context window is 32,768 tokens, and beside the rest of a request"),
         "{why}"
     );
+    gone(&pids(&started));
 
+    let block = block_with(&json!({"MORE": "one", "LONG": "60000"}));
     let tree = desk.tree.0.to_string_lossy().into_owned();
     let tried = |window: &str| {
         let args = ["mcp-tools", "--mcp", &block, "--worktree", &tree];
