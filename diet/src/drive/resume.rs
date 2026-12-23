@@ -61,6 +61,9 @@ pub struct Resume {
     /// The worktree's files as they stood when the conversation began, by
     /// path to digest, when the log kept them.
     pub worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The directory that the session's commands ran in, when it had tools and
+    /// its log says so.
+    pub cwd: Option<String>,
     /// The log's sha256.
     pub log_sha256: String,
     /// When its session opened.
@@ -287,6 +290,7 @@ pub(super) fn left(
         model,
         resumed_from,
         worktree_start_sha256,
+        cwd,
         ..
     }) = lines.first().map(|line| &line.event)
     else {
@@ -349,6 +353,7 @@ pub(super) fn left(
             .as_deref()
             .and_then(kept)
             .and_then(|text| serde_json::from_str(&text).ok()),
+        cwd: cwd.clone(),
         beside: Beside {
             said,
             changes: pending(lines, before.changes),

@@ -55,9 +55,25 @@ fn at_work_over(
     acts: Vec<Vec<Step>>,
     from: Option<Resume>,
 ) -> Session<Canned> {
+    at_work_as(
+        |shape, _| shape.limits.context_window = Some(window),
+        (tree, dir),
+        acts,
+        from,
+    )
+}
+
+/// [`at_work`], with what `set` sets of its requests and its tools.
+fn at_work_as(
+    set: impl FnOnce(&mut RequestShape, &mut Tools),
+    (tree, dir): (&Path, &Path),
+    acts: Vec<Vec<Step>>,
+    from: Option<Resume>,
+) -> Session<Canned> {
     let (mut shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-    shape.limits.context_window = Some(window);
+    shape.limits.context_window = Some(100_000);
     tools.recording = Some(dir.to_path_buf());
+    set(&mut shape, &mut tools);
     let mut interview = in_the_starter_library_at("plan");
     interview.meditations.interview = true;
     interview.meditations.tail_tokens = 3_000;
@@ -952,6 +968,35 @@ fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
         "{refill}"
     );
     tidy(&[&tree, &dir, &second, &third]);
+}
+
+/// A session that was started in another folder meanwhile, and asked nothing,
+/// has that folder's files on its start. They are nothing that this one's
+/// folder had, so a rebuild here does not say that they are gone.
+#[test]
+fn the_files_of_another_folder_are_not_said_to_have_changed_here() {
+    let (here, there) = (scratch("here-tree"), scratch("there-tree"));
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("here-{name}")));
+    std::fs::write(there.join("theirs.txt"), "a note\n").expect("a file");
+    let in_folder = |tree: &Path, dir: &Path, acts: Vec<Vec<Step>>, from: Option<Resume>| {
+        let cwd = tree.to_string_lossy().into_owned();
+        at_work_as(|_, tools| tools.cwd = cwd, (tree, dir), acts, from)
+    };
+    let acts = vec![vec![bash("call-1", "touch made.txt")], deltas(&["Made."])];
+    let session = in_folder(&here, &dirs[0], acts, None);
+    session.ask("make it", None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    session.pin("use pnpm").expect("pinned");
+    let from = left_by(&session, &dirs[0]);
+    let elsewhere = in_folder(&there, &dirs[1], Vec::new(), Some(from));
+    let from = left_by(&elsewhere, &dirs[1]);
+    let next = in_folder(&here, &dirs[2], vec![deltas(&[ROWS])], Some(from));
+    next.declare_meditation(None).expect("admitted");
+    wait_until(&next, "the rebuild", meditated);
+    let refill = next.trunk()[1].content.clone();
+    assert!(!refill.contains("theirs.txt"), "{refill}");
+    tidy(&[&here, &there]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
 /// The model's own note is kept in a session that goes on, though its server

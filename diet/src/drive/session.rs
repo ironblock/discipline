@@ -4458,11 +4458,16 @@ impl<S: Streaming + 'static> Session<S> {
             state.resumed_notes.extend(elsewhere.map(str::to_owned));
             state.resumed_at = state.trunk.len();
             // What changed in this worktree since the conversation began is
-            // counted from then, for this session and for the next.
+            // counted from then, for this session and for the next, where the
+            // other's log lists the files of this one.
+            let theirs = other.cwd.as_deref().map(start_cwd_note);
+            let the_same = theirs
+                .zip(here.as_deref())
+                .is_some_and(|(theirs, here)| same_cwd(&theirs, here));
             let mut counted_from = None;
             if let Some(files) = other
                 .worktree_at_start
-                .filter(|_| elsewhere.is_none() && state.worktree_at_start.is_some())
+                .filter(|_| the_same && state.worktree_at_start.is_some())
             {
                 state.kept_at_start.clear();
                 state.worktree_earlier = Some(files);
