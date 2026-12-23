@@ -10898,15 +10898,15 @@ fn user_texts(messages: &[Message]) -> Vec<&str> {
 /// Everything the operator said, each with its turn, in the order they said
 /// it: `log`'s asks, and what they said while a turn ran. A resumed turn's
 /// ask is followed by `rode`, what they said in that turn before it was
-/// carried, which `log` holds no line of ([`Session::resume`]). What the
-/// server would not take is left out (#1200): the last request of a turn alone
-/// carried it, and a refill that lists it would be refused with every message
-/// after it.
+/// carried, which `log` holds no line of ([`Session::resume`]). A turn that
+/// the server refused before it had finished a step is left out (#1200):
+/// nothing of it stands in the conversation, and a refill that lists what was
+/// said in it would be refused with every message after it.
 fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, &'a str)> {
     let mut said = Vec::new();
-    // How many of them the server had taken, and the trunk's latest request,
-    // with whether it was refused.
-    let (mut taken, mut latest, mut refused) = (0, None, false);
+    // Where the words of the running turn begin, while it has finished no
+    // step, and the trunk's latest request, with whether it was refused.
+    let (mut unheard, mut latest, mut refused) = (None, None, false);
     for logged in log {
         match &logged.event {
             Event::Asked {
@@ -10915,10 +10915,11 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
                 resumed,
                 ..
             } => {
+                unheard = Some(said.len());
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
-                    // Its ask went out before, with the steps that ride on.
-                    taken = said.len();
+                    // It had finished steps, which ride with it.
+                    unheard = None;
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
                 }
             }
@@ -10931,7 +10932,7 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
             | Event::Capped { request, .. }
                 if Some(*request) == latest =>
             {
-                taken = said.len();
+                unheard = None;
             }
             Event::Rejected { request, .. } | Event::Failed { request, .. }
                 if Some(*request) == latest =>
@@ -10939,10 +10940,10 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
                 refused = log::not_taken(&line_of(logged).event);
             }
             Event::TurnSettled { .. } => {
-                if refused {
-                    said.truncate(taken);
+                if refused && let Some(from) = unheard {
+                    said.truncate(from);
                 }
-                (taken, refused) = (said.len(), false);
+                refused = false;
             }
             _ => {}
         }
@@ -37724,7 +37725,7 @@ pub(in crate::drive) mod tests {
         for (resumed, ended, listed) in [
             (None, &refused, &[][..]),
             (None, &stopped, &["look"]),
-            (Some(went_on.clone()), &refused, &["look"]),
+            (Some(went_on.clone()), &refused, both),
             (Some(went_on), &stopped, both),
         ] {
             let events = [
@@ -37763,33 +37764,84 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// #1200: a message that the server would not take never stood in the
-    /// conversation, so a refill does not list it, or every message after the
-    /// refill would be refused with it. Of what was said in a turn, only what
-    /// its refused request alone carried is left out. One that met a busy
-    /// server is listed as before.
-    #[test]
-    fn a_message_refused_by_the_server_is_not_listed_by_a_refill() {
+    /// A server that ends each request whose last message begins with `JUDGED`
+    /// as `end` says, or leaves it open when that is `None`. It answers `take a
+    /// step` with a command, once `gate` is open, and `at length` in about
+    /// 16,000 tokens.
+    struct Judge {
+        end: Option<Step>,
+        gate: Gate,
+        sent: Mutex<Vec<RequestShape>>,
+    }
+
+    impl Streaming for Judge {
+        fn stream(
+            &self,
+            shape: &RequestShape,
+            deadline: Instant,
+            cancel: &Cancel,
+            on_delta: &mut dyn FnMut(Piece<'_>),
+        ) -> Result<StreamEnded, TransportFailure> {
+            self.sent.lock().expect("sent").push(shape.clone());
+            let last = shape.messages.last().map_or("", |last| &*last.content);
+            let reply = match last {
+                _ if last.starts_with("JUDGED") => {
+                    vec![self.end.clone().unwrap_or(Step::Hold(Gate::new()))]
+                }
+                "take a step" => vec![Step::Hold(self.gate.clone()), bash("call-1", "cat a.md")],
+                "at length" => vec![Step::Delta("word ".repeat(12_800))],
+                _ => deltas(&["All right."]),
+            };
+            Canned::new([reply]).stream(shape, deadline, cancel, on_delta)
+        }
+
+        fn describes(&self) -> String {
+            "a server that judges what it is sent (in memory)".to_owned()
+        }
+    }
+
+    /// Each way that a request can end without an answer: its name, the step
+    /// that ends it so, or none for a cancel, and whether the server refused
+    /// what the request held.
+    fn ways_to_end() -> Vec<(&'static str, Option<Step>, bool)> {
         const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
-        let refuse = |status, body: &str| vec![Step::Reject(status, body.to_owned())];
-        for (status, body, listed) in [
-            (400, "a filter blocked the content", 0),
-            (400, TYPED, 0),
-            (403, "the input was flagged", 0),
-            (413, "the body is too large", 0),
-            (422, "the input is not processable", 0),
-            (503, "busy", 1),
-        ] {
-            let tree = scratch("refused-ask");
+        let says = |status, body: &str| Some(Step::Reject(status, body.to_owned()));
+        let dropped = Some(Step::Fail(TransportFailure::Connect("reset".to_owned())));
+        vec![
+            ("a length refused in the stream", says(200, TYPED), true),
+            ("400", says(400, "no"), true),
+            ("401", says(401, "no"), false),
+            ("403", says(403, "no"), true),
+            ("404", says(404, "no"), false),
+            ("413", says(413, "no"), true),
+            ("422", says(422, "no"), true),
+            ("429", says(429, "no"), false),
+            ("500", says(500, "no"), false),
+            ("503", says(503, "no"), false),
+            ("a dropped connection", dropped, false),
+            ("a cancel", None, false),
+        ]
+    }
+
+    /// What two refills later the model is not told once of what the operator
+    /// said, for each way that a request can end: a message alone in its turn
+    /// ends so, and one that was sent while a turn worked, after a step of it.
+    /// The refills keep a tail of `tail` tokens, over a `window`. Only a
+    /// message that the server refused alone in its turn is to be left out.
+    fn told_wrong(tail: u64, window: Option<u64>) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let tree = scratch(&format!("judged-{tail}-{window:?}"));
+        std::fs::write(tree.join("a.md"), "a note\n").expect("a note");
+        for (why, end, refused) in ways_to_end() {
             let gate = Gate::new();
-            let acts = Canned::new([
-                deltas(&["One."]),
-                refuse(status, body),
-                vec![Step::Hold(gate.clone()), bash("call-1", "cat notes.md")],
-                refuse(status, body),
-                deltas(&["Four."]),
-                deltas(&["Five."]),
-            ]);
+            let judge = Judge {
+                end: end.clone(),
+                gate: gate.clone(),
+                sent: Mutex::default(),
+            };
+            let mut shape = looping();
+            shape.limits.context_window = window;
+            shape.limits.max_output_tokens = 8_192;
             let tools = tools(
                 Confinement::Unconfined,
                 &tree,
@@ -37797,37 +37849,111 @@ pub(in crate::drive) mod tests {
                 None,
                 Decider::Decline,
             );
-            let interview = Some(interviewing(&[]));
-            let session = Session::open_with(acts, looping(), None, Some(tools), None, interview);
+            let mut interview = interviewing(&[]);
+            interview.meditations.tail_tokens = tail;
+            let session =
+                Session::open_with(judge, shape, None, Some(tools), None, Some(interview));
             session.pin("use pnpm").expect("pinned");
-            for (turn, text) in [(1, "the first"), (2, "refused alone")] {
-                session.ask(text, None).expect("accepted");
-                wait_until(&session, "the turn", |log| turns_settled(log) == turn);
-            }
-            session.ask("in a turn", None).expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
-            let _ = held(&session, "refused in a turn");
-            gate.open();
-            wait_until(&session, "turn three", |log| turns_settled(log) == 3);
-            session.declare_meditation(None).expect("declared");
-            wait_until(&session, "the refill", meditated);
-            for (turn, text) in [(4, "after it"), (5, "and again")] {
-                session.ask(text, None).expect("accepted");
-                wait_until(&session, "the turn", |log| turns_settled(log) == turn);
-            }
-            for sent in &session.shared.transport.sent()[4..] {
-                let holds = |text: &str| {
-                    let holds = |message: &&Message| message.content.contains(text);
-                    sent.messages.iter().filter(holds).count()
+            let over = |turn: u32| {
+                wait_until(&session, "the turn", |log| {
+                    turns_settled(log) == turn as usize && settled(log)
+                });
+            };
+            // A request that is left open is cancelled: the one after what
+            // was said in the turn, when something `joined` it.
+            let judged = |turn: u32, joined: bool| {
+                if end.is_none() {
+                    wait_until(&session, "the request", |log| {
+                        let said = |logged: &Logged| matches!(logged.event, Event::Steered { .. });
+                        let last = log.last().map(|logged| &logged.event);
+                        matches!(last, Some(Event::Requested { .. }))
+                            && log.iter().any(said) == joined
+                    });
+                    session.cancel(turn, None).expect("it is cancelled");
+                }
+                over(turn);
+            };
+            let refill = || {
+                let made = |log: &[Logged]| {
+                    let made = |logged: &&Logged| matches!(logged.event, Event::Meditated { .. });
+                    log.iter().filter(made).count()
                 };
-                assert_eq!((holds("the first"), holds("in a turn")), (1, 1), "{body}");
-                assert_eq!(holds("refused alone"), listed, "{status} {body}");
-                assert_eq!(holds("refused in a turn"), listed, "{status} {body}");
+                let before = made(&session.events_from(0));
+                session.declare_meditation(None).expect("declared");
+                wait_until(&session, "the refill", |log| {
+                    made(log) > before && meditated(log)
+                });
+            };
+            session.ask("the first", None).expect("accepted");
+            over(1);
+            session.ask("JUDGED alone", None).expect("accepted");
+            judged(2, false);
+            session.ask("take a step", None).expect("accepted");
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            let _ = held(&session, "JUDGED in a turn");
+            gate.open();
+            judged(3, true);
+            session.ask("go on", None).expect("accepted");
+            over(4);
+            refill();
+            // What no tail keeps that turn behind.
+            let past_the_tail = if tail > 0 { "at length" } else { "again" };
+            for (turn, text) in [(5, past_the_tail), (6, "and then")] {
+                session.ask(text, None).expect("accepted");
+                over(turn);
             }
+            refill();
+            session.ask("the last", None).expect("accepted");
+            over(7);
+            let sent = session.shared.transport.sent.lock().expect("sent");
+            let messages = &sent.last().expect("a request").messages;
+            for (text, listed) in [
+                ("the first", 1),
+                ("JUDGED alone", usize::from(!refused)),
+                ("take a step", 1),
+                ("JUDGED in a turn", 1),
+                ("go on", 1),
+                ("and then", 1),
+            ] {
+                let times = |message: &Message| message.content.matches(text).count();
+                let told: usize = messages.iter().map(times).sum();
+                if told != listed {
+                    wrong.push(format!("{why}: {text:?}, {told} times"));
+                }
+            }
+            drop(sent);
             reads_whole(&session);
             heads_rebuild(&session.events_from(0));
-            tidy(&[&tree]);
         }
+        tidy(&[&tree]);
+        wrong
+    }
+
+    /// #1200: a refill lists everything the operator said, but a message that
+    /// the server refused in a turn that had finished no step. Nothing of that
+    /// turn stands in the conversation, and every message after the refill
+    /// would be refused with it. What was said in a turn that had finished a
+    /// step stands there, and the server may take it with the next message, so
+    /// it is listed once a refill drops the turn. A server that is busy, wants
+    /// a key or is gone has refused nothing.
+    #[test]
+    fn a_refill_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(0, None), Vec::<String>::new());
+    }
+
+    /// The same where a refill keeps the newest turns whole, as with the
+    /// built-in regimen: the first of the two keeps them all, and the second
+    /// drops the turn that something was said in.
+    #[test]
+    fn a_refill_with_a_tail_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(15_000, None), Vec::<String>::new());
+    }
+
+    /// The same where the window is so small that serve takes each failure for
+    /// an overflow, rebuilds the context and sends the request again.
+    #[test]
+    fn a_refill_on_a_small_window_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(0, Some(32_768)), Vec::<String>::new());
     }
 
     /// N3: the asks on the trunk after a refill are counted by the asks
