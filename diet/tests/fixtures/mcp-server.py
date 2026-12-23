@@ -13,6 +13,8 @@ input has ended. `MORE` names one more tool, whose description has `LONG` charac
 given in the place of an answer, with the call's id for each `ID`, and `orphan` ends this server and leaves a child that
 holds its output open. `CHILD` names a file for its process id and that of a child, and both then ignore the wish that
 they end. It repeats `NOTES_KEY`, a key, wherever it says something.
+
+Nothing here outlives two minutes, also where a test that ends it fails.
 """
 
 import json
@@ -23,6 +25,7 @@ import sys
 import time
 
 KEY = os.environ.get("NOTES_KEY", "")
+LIMIT = 120
 NOTHING = {"type": "object", "properties": {}}
 TOOLS = [
     {
@@ -87,7 +90,7 @@ def called(name, arguments, call):
     if name == "tell":
         return {"result": {"content": text(given())}}
     if name == "hang":
-        time.sleep(600)
+        time.sleep(LIMIT)
     if name == "leave":
         print("The notes are locked, and the key was " + given(), file=sys.stderr, flush=True)
         os._exit(3)
@@ -134,7 +137,7 @@ def main():
         print("It cannot start with " + given(), file=sys.stderr, flush=True)
         sys.exit(3)
     if "CHILD" in os.environ:
-        stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
+        stubborn = f"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep({LIMIT})"
         child = subprocess.Popen([sys.executable, "-c", stubborn])
         with open(os.environ["CHILD"], "w") as file:
             file.write(f"{os.getpid()} {child.pid}")
@@ -151,7 +154,7 @@ def main():
     heard('{"method": "the end"}\n')
     if "CHILD" in os.environ:
         # It does not end with its input either.
-        signal.pause()
+        time.sleep(LIMIT)
 
 
 if __name__ == "__main__":
