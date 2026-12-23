@@ -112,8 +112,10 @@ impl Setup {
     /// `serve`'s arguments for this setup: the model server's key from KEY when
     /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
     /// the log and the record in SESSION. RESUME is the log of the session that
-    /// this one goes on from, when it goes on from one. It names no regimen and no
-    /// head: `diet-drive` has its own of both.
+    /// this one goes on from, when it goes on from one. Such a session is given
+    /// only what belongs to it: a setting that is meant for a new session would
+    /// beat what the earlier one had. It names no regimen and no head:
+    /// `diet-drive` has its own of both.
     pub fn serve_args(
         &self,
         key: Option<&Path>,
@@ -388,25 +390,49 @@ mod tests {
         }
     }
 
-    /// Going on with a session is a start like any other, with a log of its own,
-    /// and one flag more that names the log to go on from.
+    /// All that a session is given that goes on from another. What the settings hold
+    /// for a new session alone is not among it: a flag would beat what the earlier
+    /// session had.
     #[test]
-    fn going_on_starts_serve_with_resume() {
-        let (origin, session) = ("tauri://localhost", Path::new("/data/sessions/two"));
-        let start = setup().serve_args(None, origin, session, None);
+    fn a_session_that_goes_on_is_given_only_what_belongs_to_it() {
         let earlier = Path::new("/data/sessions/one/session.log");
-        let going_on = setup().serve_args(None, origin, session, Some(earlier));
-        let (same, more) = going_on.split_at(start.len());
-        assert_eq!(same, start);
-        assert_eq!(more, ["--resume", "/data/sessions/one/session.log"]);
+        let going_on = |setup: &Setup| {
+            let session = Path::new("/data/sessions/two");
+            setup.serve_args(None, "tauri://localhost", session, Some(earlier))
+        };
+        assert_eq!(
+            going_on(&setup()),
+            [
+                "serve",
+                "--endpoint",
+                "http://localhost:8000/v1",
+                "--model",
+                "my-model",
+                "--worktree",
+                "/projects/my app",
+                "--context-window",
+                "131072",
+                "--auth-stdin",
+                "--allow-origin",
+                "tauri://localhost",
+                "--port",
+                "0",
+                "--log",
+                "/data/sessions/two/session.log",
+                "--record",
+                "/data/sessions/two/session.record.jsonl",
+                "--resume",
+                "/data/sessions/one/session.log",
+            ]
+        );
         // Nobody typed a context window: none is named, so `serve` takes at least
         // the one that the conversation had.
         let untyped = Setup {
             context_window: None,
             ..setup()
         };
-        let going_on = untyped.serve_args(None, origin, session, Some(earlier));
-        assert!(!going_on.iter().any(|arg| arg == "--context-window"));
+        let window = |arg: &String| arg == "--context-window";
+        assert!(!going_on(&untyped).iter().any(window));
     }
 
     /// A gateway's headers: written into settings.json by hand, given to `serve`
