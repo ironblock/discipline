@@ -2034,7 +2034,8 @@ pub enum Event {
         /// whose server reports no `timings` (v2, ruled on #157).
         usage: Option<Usage>,
         /// Whether the answer stopped at its output cap (v2, #30 D3/N10);
-        /// absent when the writer did not say.
+        /// absent when the writer did not say. The server's count of its
+        /// tokens may say so where `finish_reason` does not (#1205).
         capped: Option<bool>,
         /// The signature a hosted model signed `reasoning` with (v7, #555):
         /// sent back with it, verbatim.

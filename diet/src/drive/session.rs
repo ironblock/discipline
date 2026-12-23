@@ -593,7 +593,8 @@ pub enum Event {
         hosted: Hosted,
     },
     /// The call hit its output cap (a `finish_reason` in the client's
-    /// [`crate::client::CAPPED_FINISH_REASONS`], `length` among them): what it
+    /// [`crate::client::CAPPED_FINISH_REASONS`], `length` among them, or as
+    /// many tokens as the request allowed): what it
     /// streamed is not an answer, so neither its ask nor `text` is on the
     /// trunk, and the turn settles `failed`. Where it made a tool call, it is a
     /// step whose calls did not run, and the turn goes on, up to
@@ -8248,9 +8249,19 @@ fn level_refused<S>(
     shared.changed.notify_all();
 }
 
-/// Whether `finish_reason` is a cap's.
-fn capped(finish_reason: Option<&str>) -> bool {
+/// Whether an answer was ended by its output cap: the server gives that as its
+/// `finish_reason`, or its own count of the answer, beside it in `hosted`, is
+/// as many tokens as `allowed` by the request (#1205).
+///
+/// vLLM before 0.31 says `tool_calls` of every answer that made a call
+/// (`vllm/entrypoints/openai/chat_completion/serving.py:759` at `v0.30.0`),
+/// and 0.22 closes the JSON of a call that was cut off, so it looks whole.
+fn capped(finish_reason: Option<&str>, hosted: &Hosted, allowed: u32) -> bool {
     finish_reason.is_some_and(|reason| CAPPED_FINISH_REASONS.contains(&reason))
+        || hosted
+            .usage
+            .as_ref()
+            .is_some_and(|usage| usage.completion_tokens == u64::from(allowed))
 }
 
 /// One step's request: stream it into the log, then settle the turn, or run
@@ -8336,6 +8347,7 @@ fn step<S: Streaming + 'static>(
     // `llm-chat.ts` only for a finished turn with no native call). The log
     // keeps the answer as the model wrote it; the trunk carries what is left
     // of it, with the recovered calls.
+    let allowed = shape.limits.max_output_tokens;
     let mut said_text = None;
     let mut recovered: BTreeMap<u64, String> = BTreeMap::new();
     if let Ok(StreamEnded::Finished {
@@ -8343,7 +8355,7 @@ fn step<S: Streaming + 'static>(
         ..
     }) = &result
         && calls.is_empty()
-        && !capped(Some(reason.as_str()))
+        && !capped(Some(reason.as_str()), &hosted, allowed)
         && shared
             .tools
             .as_ref()
@@ -8361,7 +8373,7 @@ fn step<S: Streaming + 'static>(
     }
     let calls = calls.into_calls(request, &shape.messages);
     if let Ok(StreamEnded::Finished { finish_reason, .. }) = &result {
-        *cut_off = if capped(finish_reason.as_deref()) {
+        *cut_off = if capped(finish_reason.as_deref(), &hosted, allowed) {
             *cut_off + 1
         } else {
             0
@@ -8389,10 +8401,12 @@ fn step<S: Streaming + 'static>(
             timings,
         }) if calls.is_empty() || (*cut_off > 0 && !goes_on) => {
             // Each call that a cut answer had begun leaves its line (#431).
-            let cut = calls
-                .iter()
-                .map(|call| cut_off_line(shared, (turn, request), call))
-                .collect();
+            let cut = (*cut_off > 0).then(|| {
+                calls
+                    .iter()
+                    .map(|call| cut_off_line(shared, (turn, request), call))
+                    .collect()
+            });
             if settle_finished(
                 &mut state,
                 (std::mem::take(exchange), cut),
@@ -14208,7 +14222,8 @@ fn audit_ended(state: &mut State, fired: &AuditFired, streamed: Aside) -> AuditE
             timings,
         }) => {
             let text = partial.clone();
-            let cut = capped(finish_reason.as_deref());
+            let allowed = fired.shape.limits.max_output_tokens;
+            let cut = capped(finish_reason.as_deref(), &hosted, allowed);
             state.push(Event::Answered {
                 request,
                 text: partial,
@@ -16127,25 +16142,22 @@ fn trunk_tokens_of(timings: &Timings) -> Option<u64> {
     )
 }
 
-/// A call that finished. One its output cap ended is not an answer: off the
-/// trunk, settled `failed` (#290, ruled 5969297103), as a failed or
-/// cancelled call is (D13), with a line for each tool call that it had begun,
-/// `cut`: none of them ran (#431). On the floor a loop on a literal `</think>`
+/// A call that finished. One its output cap ended, `cut`, is not an answer: off
+/// the trunk, settled `failed` (#290, ruled 5969297103), as a failed or
+/// cancelled call is (D13), with a line for each tool call that it had begun:
+/// none of them ran (#431). On the floor a loop on a literal `</think>`
 /// followed truncated reasoning re-sent as history; whether that was the
 /// cause, the template, or both is unmeasured (#94). Any other is the
 /// turn's answer, and the session moves to `capture`: whether it settled
 /// `final`, and so whether its gap is the caller's to run.
 fn settle_finished(
     state: &mut State,
-    (exchange, cut): (Vec<Message>, Vec<ToolLine>),
+    (exchange, cut): (Vec<Message>, Option<Vec<ToolLine>>),
     (request, turn): (u64, u32),
     (partial, reasoning): (String, String),
     (finish_reason, timings, hosted): (Option<String>, Option<Timings>, Hosted),
 ) -> bool {
-    if finish_reason
-        .as_deref()
-        .is_some_and(|reason| CAPPED_FINISH_REASONS.contains(&reason))
-    {
+    if let Some(cut) = cut {
         state.push(Event::Capped {
             request,
             text: partial,
@@ -18116,7 +18128,8 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
             timings,
         }) => {
             let text = partial.clone();
-            let cut = capped(finish_reason.as_deref());
+            let allowed = forked.shape.limits.max_output_tokens;
+            let cut = capped(finish_reason.as_deref(), &hosted, allowed);
             state.push(if cut {
                 Event::Capped {
                     request,
@@ -28474,6 +28487,61 @@ pub(in crate::drive) mod tests {
             settled(log) && !fork_outcomes(log).is_empty()
         });
         session
+    }
+
+    /// A fork's answer with as many tokens as its request allowed was cut off,
+    /// whatever reason the server gives (#1205): an interview's writes nothing,
+    /// and an audit's removes nothing. One that is a token shorter is whole.
+    #[test]
+    fn a_forks_answer_that_ends_at_the_limit_writes_nothing() {
+        use crate::client::stream::HttpStream;
+        use crate::client::stub::{Act, Stub};
+        use crate::client::transport::Endpoint;
+        use log::ForkOutcome::{Truncated, Value};
+
+        let says = |text: &str, tokens: u32| {
+            let answer = serde_json::json!({"choices": [
+                {"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});
+            let counts = serde_json::json!({"choices": [],
+                "usage": {"prompt_tokens": 9, "completion_tokens": tokens}});
+            Act::Raw(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                     data: {answer}\n\ndata: {counts}\n\ndata: [DONE]\n\n"
+                )
+                .into_bytes(),
+            )
+        };
+        let allowed = template().limits.max_output_tokens;
+        for (interview, audit, outcomes, live) in [
+            (allowed - 1, allowed - 1, &[Value, Value][..], 2),
+            (allowed - 1, allowed, &[Value, Truncated], 3),
+            (allowed, allowed - 1, &[Truncated], 0),
+        ] {
+            let stub = Stub::serving(vec![
+                says(SCOPED, 5),
+                says(DECIDED, interview),
+                says("1. REMOVE — gone\n2. KEEP\n3. KEEP\n", audit),
+            ])
+            .expect("loopback");
+            let transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"));
+            let mut asked = interviewing(&[log::Warrant::Scoping]);
+            asked.meditations.audit = true;
+            let session = Session::open_with(transport, template(), None, None, None, Some(asked));
+            session
+                .ask_marked("what are we building?", None, true)
+                .expect("accepted");
+            let mut log = wait_until(&session, "the fork to settle", |log| {
+                settled(log) && !fork_outcomes(log).is_empty()
+            });
+            if outcomes.len() == 2 {
+                session.declare_meditation(None).expect("admitted");
+                log = wait_until(&session, "the meditation", meditated);
+            }
+            assert_eq!(fork_outcomes(&log), outcomes);
+            assert_eq!(live_entries(&session).len(), live, "{outcomes:?}");
+            reads_whole(&session);
+        }
     }
 
     /// The audit's question and its request's output cap.

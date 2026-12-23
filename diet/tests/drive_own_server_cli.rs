@@ -2817,12 +2817,20 @@ fn made_in(messages: &[Value]) -> Vec<Value> {
 /// refuses a request with a call whose arguments do not parse, as llama.cpp
 /// does (`common/chat.cpp`, `func_args_not_string`).
 fn giving(answers: Vec<(Vec<Value>, &'static str)>) -> StandIn {
+    let uncounted = |(pieces, stopped)| (pieces, stopped, None);
+    counting(answers.into_iter().map(uncounted).collect())
+}
+
+/// [`giving`], and each answer is followed by the server's count of it, given
+/// here as how many tokens it is short of all that its request allowed.
+fn counting(answers: Vec<(Vec<Value>, &'static str, Option<u64>)>) -> StandIn {
     let left = Mutex::new(answers.into_iter());
     StandIn::answering(move |asked| {
         if !asked.head.starts_with("POST ") {
             return like_vllm(asked);
         }
-        let unread = made_in(&messages(&asked.json())).iter().find_map(|call| {
+        let request = asked.json();
+        let unread = made_in(&messages(&request)).iter().find_map(|call| {
             let arguments = call["function"]["arguments"].as_str()?;
             serde_json::from_str::<Value>(arguments).err()
         });
@@ -2832,10 +2840,16 @@ fn giving(answers: Vec<(Vec<Value>, &'static str)>) -> StandIn {
             return answer_json(500, &json!({"error": error}));
         }
         let next = left.lock().expect("the answers").next();
-        let (pieces, stopped) = next.unwrap_or((vec![json!({"content": "ok"})], "stop"));
+        let (pieces, stopped, short) =
+            next.unwrap_or((vec![json!({"content": "ok"})], "stop", None));
         let choice = |delta: &Value, stopped: Option<&str>| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": stopped}]});
         let mut events: Vec<Value> = pieces.iter().map(|piece| choice(piece, None)).collect();
         events.push(choice(&json!({}), Some(stopped)));
+        if let Some(short) = short {
+            let tokens = request["max_tokens"].as_u64().expect("its cap") - short;
+            events.push(json!({"choices": [], "usage": {"prompt_tokens": 1200,
+                "completion_tokens": tokens, "total_tokens": 1200 + tokens}}));
+        }
         streamed(&events)
     })
 }
@@ -2957,6 +2971,96 @@ fn a_drive_server_goes_on_after_an_answer_that_was_cut_off() {
     session.ask("go on", &second);
     let next = messages(server.chats().last().expect("a request"));
     assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// vLLM before 0.31 says `tool_calls` of an answer that its limit cut off in a
+/// call, and 0.22 closes the JSON of that call as well, so half a file looks
+/// like a whole one. The server's own count shows the cut: the answer has as
+/// many tokens as the request allowed. Then nothing is written, and the turn
+/// goes on as after a `length`. An answer that is one token shorter is whole.
+#[test]
+fn a_drive_server_sees_the_cut_that_an_older_vllm_does_not_name() {
+    if !sandboxed() {
+        return;
+    }
+    let half = r#"{"path":"made/long.html","content":"<!doctype html>\n<p>tw"#;
+    let closed = json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"}"}}]});
+    let first = r#"{"path":"made/long.html","content":"<!doctype html>\n"}"#;
+    let server = counting(vec![
+        (
+            vec![a_call(0, Some("call-1"), "write", half), closed],
+            "tool_calls",
+            Some(0),
+        ),
+        (
+            vec![a_call(0, Some("call-2"), "write", first)],
+            "tool_calls",
+            Some(1),
+        ),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ((log, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+    let lines = session.ask("write the page", &log);
+    assert_eq!(session.end(), Some(0));
+    let became = |outcome: &str| ("write".to_owned(), outcome.to_owned());
+    assert_eq!(calls(&lines), [became("cancelled"), became("ran")]);
+    let written = std::fs::read_to_string(desk.tree.0.join("made/long.html"));
+    assert_eq!(written.expect("the page"), "<!doctype html>\n");
+    let answers = |key: &str| -> Vec<Value> {
+        let answers = lines.iter().filter(|line| line["kind"] == "response");
+        answers.map(|line| line[key].clone()).collect()
+    };
+    assert_eq!(answers("capped"), [json!(true), Value::Null, Value::Null]);
+    let says = ["tool_calls", "tool_calls", "stop"];
+    assert_eq!(answers("finish_reason"), says, "as the server says it");
+    let sent = messages(server.chats().last().expect("a request"));
+    let told = sent.iter().find(|m| m["role"] == "tool").expect("a result");
+    assert_eq!(told["content"], DID_NOT_RUN);
+    can_be_gone_on_from(&desk, (&log, &record));
+
+    let session = Served::start(&desk, &endpoint, &["--resume", &log, "--log", &second]);
+    session.ask("go on", &second);
+    let next = messages(server.chats().last().expect("a request"));
+    assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// An answer with no call in it that has as many tokens as its request allowed
+/// was ended by the limit too, though the server says `stop`. It ends the turn
+/// as one does where the server says `length`, and no later request holds it.
+#[test]
+fn a_drive_servers_answer_with_no_call_that_ends_at_the_limit_is_cut_off() {
+    if !sandboxed() {
+        return;
+    }
+    let says = |text: &str| vec![json!({"content": text})];
+    let server = counting(vec![
+        (says("The page has"), "stop", Some(0)),
+        (says("It has two parts."), "stop", Some(1)),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+    for (ask, capped, settled) in [
+        ("what is in it?", json!(true), "failed"),
+        ("in short?", Value::Null, "final"),
+    ] {
+        let lines = session.ask(ask, &log);
+        let last = |kind: &str| {
+            let line = lines.iter().rfind(|line| line["kind"] == kind);
+            line.unwrap_or_else(|| panic!("no {kind}: {lines:#?}"))
+        };
+        assert_eq!(last("response")["capped"], capped);
+        assert_eq!(last("response")["finish_reason"], "stop");
+        assert_eq!(last("turn.settled")["reason"], settled);
+    }
+    session.ask("thanks", &log);
+    assert_eq!(session.end(), Some(0));
+    let sent = Value::from(messages(server.chats().last().expect("a request"))).to_string();
+    assert!(sent.contains("It has two parts.") && !sent.contains("The page has"));
+    can_be_gone_on_from(&desk, (&log, &record));
 }
 
 /// Three answers in a row that the output limit ended in their calls end the
