@@ -244,21 +244,29 @@
   box-shadow: inset 0 0 0 1px var(--rule);
 }
 
-/* What the model said: on the page itself. */
+/* What the model said: on the page itself. Under it is room for the button that copies it, from its first word on, so that
+   nothing moves once it is whole. What stands before a call has no such button, and its calls come close under it. */
 .ex-answer {
   position: relative;
-  margin: 0.9rem 0 0.35rem;
+  margin: 0.9rem 0 1.4rem;
 }
 
+.ex-answer[data-calls] {
+  margin-bottom: 0.35rem;
+}
+
+/* While it is not seen, nobody can press it. */
 .ex-answer__copy {
   position: absolute;
   top: 100%;
   left: 0;
   opacity: 0;
+  pointer-events: none;
 }
 
 .ex-answer:is(:hover, :focus-within) > .ex-answer__copy {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .ex-session[data-plain] .ex-answer__copy > .ex-action {

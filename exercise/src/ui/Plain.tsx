@@ -210,9 +210,10 @@ function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
   const target = useTarget();
   const live = node.progress === 'prefill' || node.progress === 'streaming';
   const under = live ? undefined : underAnswer(node);
+  const calls = node.stop === 'tool_calls';
   if (node.reasoning === '' && node.text === '' && !node.failure && under === undefined) return null;
   return (
-    <div className="ex-answer" role="group" aria-label="the model" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined}>
+    <div className="ex-answer" role="group" aria-label="the model" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined} data-calls={calls ? '' : undefined}>
       {node.reasoning !== '' ? <Thought text={node.reasoning} live={live && node.text === ''} /> : null}
       {node.text !== '' ? <Prose text={node.text} kind="answer" caret={live} /> : null}
       {under !== undefined ? (
@@ -227,7 +228,7 @@ function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
         </div>
       ) : null}
       {/* What closes a turn is what a person takes with them; what stands before a call seldom is. */}
-      {!live && node.text !== '' && node.stop !== 'tool_calls' ? (
+      {!live && node.text !== '' && !calls ? (
         <span className="ex-answer__copy">
           <Copy text={node.text} label="Copy" />
         </span>

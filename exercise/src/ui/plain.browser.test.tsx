@@ -611,6 +611,42 @@ test('a picture stays in its message in a narrow window', async () => {
   expect(right('.ex-picture')).toBeLessThanOrEqual(right('.ex-said__bubble'));
 });
 
+test('the button that copies an answer lies on nothing that comes under it, and nobody can press it while it is not seen', async () => {
+  const answered = (more: Partial<Parameters<Day['step']>[0]> = {}) => new Day().asks('Is it there?').step({ says: 'Yes, it is.', ...more });
+  const cut = { finish_reason: 'length', capped: true };
+  const own = answered().ends();
+  own.put({ kind: 'shell', command: 'ls -la', cwd: '~/projects/tally', isolation: 'none', network: 'host' });
+  const model = answered().ends();
+  model.put({ kind: 'model.changed', from: 'my-model', to: 'a-larger-model' });
+  const under: readonly (readonly [string, Day])[] = [
+    ['.ex-came', flag()],
+    ['.ex-next', answered({ ends: cut }).ends('failed')],
+    ['.ex-did', answered({ ends: cut, calls: [{ name: 'write', args: { path: 'src/long.rs', content: 'x' }, gave: { outcome: 'cancelled' } }] })],
+    ['[aria-label="you ran"]', own],
+    ['.ex-wrong', answered().ends('timeout')],
+    ['.ex-between', model],
+    ['.ex-said', answered().ends().asks('Then use it.')],
+    ['.ex-said[data-waiting]', answered().adds('And use it.')],
+  ];
+  for (const [part, day] of under) {
+    await session(day.log);
+    const copy = [...document.querySelectorAll('.ex-answer__copy button')].at(-1)!;
+    const next = [...document.querySelectorAll(part)].find((el) => copy.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)!;
+    const { left, width, top, height, bottom } = copy.getBoundingClientRect();
+    expect(bottom, part).toBeLessThanOrEqual(next.getBoundingClientRect().top);
+    const pressed = () => document.elementFromPoint(left + width / 2, top + height / 2);
+    expect(pressed(), part).not.toBe(copy);
+    await userEvent.hover(copy.closest('.ex-answer')!);
+    expect(pressed(), part).toBe(copy);
+    await userEvent.hover(field());
+  }
+  // What stands before a call has no such button, and its calls come close under it.
+  await session(flag().log);
+  const before = document.querySelector('.ex-answer')!;
+  expect(before.querySelector('.ex-answer__copy')).toBeNull();
+  expect(document.querySelector('.ex-did')!.getBoundingClientRect().top - before.getBoundingClientRect().bottom).toBeLessThan(10);
+});
+
 test('the list of changed files lies over the box, and its last line can be read and pressed however long it or the draft is', async () => {
   const day = new Day().asks('Rename it everywhere.');
   for (let i = 0; i < 60; i += 1) day.step({ calls: [{ name: 'write', args: { path: `src/${'a-long-folder-name/'.repeat(6)}file-${i}.ts`, content: 'x\n' }, gave: MADE(`file-${i}.ts`) }] });
