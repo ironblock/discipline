@@ -133,6 +133,26 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(marks(logOf('a-turn-whose-connection-failed.jsonl'))).toEqual([['user', 'failed'], ['assistant', 'failed']]);
   });
 
+  it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
+    // diet's own turn two, whose request the server refused as too long: the context was rebuilt, and the same step went again.
+    const log = logOf('a-question-asked-after-the-new-model-refused-the-length.jsonl');
+    const again = log.findLast((line) => line.kind === 'request' && line.lane === 'trunk')!;
+    const refused = (request: number, seq: number) => ({ kind: 'request.failed', reason: 'context_overflow', status: 400, message: 'too long', request, seq, t: again.t });
+    const marks = (reason: string, ...lines: object[]) => {
+      const turn = [...log.slice(0, again.seq + 1), ...lines, { kind: 'turn.settled', reason, seq: again.seq + lines.length + 1, t: again.t, turn: 2 }] as LogLine[];
+      return fold(turn).eras.flatMap((era) => era.nodes).flatMap((n) => (n.kind === 'user' && n.turn === 2 ? [n.outOfContext] : []));
+    };
+    expect(marks('failed', refused(again.seq, again.seq + 1))).toEqual(['failed']);
+    expect(marks('cancelled', { kind: 'cancelled', partial: '', request: again.seq, seq: again.seq + 1, t: again.t })).toEqual(['cancelled']);
+    // Once an answer came and a later request followed it, the turn keeps that step, and its ask.
+    const step = [
+      { kind: 'response', text: '', to_request: again.seq, seq: again.seq + 1, t: again.t },
+      { ...again, seq: again.seq + 2 },
+      refused(again.seq + 2, again.seq + 3),
+    ];
+    expect(marks('failed', ...step)).toEqual([undefined]);
+  });
+
   it('folds a reasoning delta as reasoning, not answer', () => {
     const log = logOf('a-reasoning-delta.jsonl');
     const answer = fold(log).eras[0]?.nodes.find((n) => n.kind === 'assistant');
