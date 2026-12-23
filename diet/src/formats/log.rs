@@ -1946,7 +1946,10 @@ pub enum Event {
         lane: Lane,
         /// The sha256 of the head of the request as sent: the bytes its
         /// body starts with, as the client hashes them (v2, ruled on #157,
-        /// so a live record's request names the prefix it sent).
+        /// so a live record's request names the prefix it sent). A log from
+        /// before #1205 hashed a call's arguments as the model wrote them,
+        /// also where they are no JSON object
+        /// ([`crate::client::head::Head::logged_as`]).
         head_sha256: Option<String>,
         /// The `seq` of the fork it is the call of, on the `interview` lane
         /// (v5, #374).
@@ -2108,7 +2111,8 @@ pub enum Event {
         /// The function's name.
         name: String,
         /// The arguments text assembled from the streamed fragments, byte for
-        /// byte, never parsed.
+        /// byte, never parsed. Where it is no JSON object, later requests
+        /// carry what can be read of it ([`crate::client::arguments`]).
         arguments: String,
         /// What became of it.
         outcome: ToolOutcome,

@@ -2579,7 +2579,7 @@ impl<'a> Walk<'a> {
         let verified = earlier_tools(&tools)
             .into_iter()
             .map(head)
-            .find(|rebuilt| rebuilt.digest() == logged);
+            .find_map(|rebuilt| rebuilt.logged_as(logged));
         // A head whose attachment could not be read back is never verified,
         // whatever the digest of what the rebuild could reach.
         let verified = verified.filter(|_| unrebuilt.is_none());
@@ -2754,7 +2754,7 @@ impl<'a> Walk<'a> {
                     tools,
                 })
             })
-            .find(|rebuilt| rebuilt.digest() == logged)
+            .find_map(|rebuilt| rebuilt.logged_as(logged))
     }
 
     /// A turn's ask and its notes as the session sent them (#609): the

@@ -1,0 +1,260 @@
+//! A call's arguments as they go back to a server: always a JSON object.
+//!
+//! The output cap may end an answer in the middle of a call, and a model may
+//! write arguments that are no JSON at all. The log and the conversation keep
+//! them as they came. A server may have to parse them before its template can
+//! write the conversation out, and then it refuses every later request that
+//! holds them: llama.cpp answers `500`, "Failed to parse tool call arguments
+//! as JSON" (`common/chat.cpp`, `func_args_not_string`, at `4b48a53b`).
+//!
+//! Pi and Qwen Code send as much as they can read of such arguments, and an
+//! empty object where that is nothing
+//! (`pi:packages/ai/src/utils/json-parse.ts:104`,
+//! `qc:core/openaiContentGenerator/streamingToolCallParser.ts:372`). `OpenCode`
+//! 2 sends the empty object for each
+//! (`oc:packages/core/src/session/message-updater.ts:372`). This does as the
+//! first two: the model finds in the conversation what it wrote.
+//!
+//! What is read here is only what goes back. Whether a call runs is decided on
+//! what the model wrote.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::str::Chars;
+
+/// `written`, where it is a JSON object: byte for byte, so that no
+/// conversation that a server could read changes. Else as much of it as can be
+/// read as one, closed where it breaks off, or `{}`.
+#[must_use]
+pub fn as_an_object(written: &str) -> Cow<'_, str> {
+    if is_an_object(written) {
+        return Cow::Borrowed(written);
+    }
+    Cow::Owned(readable(written).unwrap_or_else(|| "{}".to_owned()))
+}
+
+/// Whether `text` is a JSON object, and nothing but one.
+#[must_use]
+pub fn is_an_object(text: &str) -> bool {
+    matches!(serde_json::from_str(text), Ok(serde_json::Value::Object(_)))
+}
+
+/// The object that can be read from the start of `written`, if there is one.
+fn readable(written: &str) -> Option<String> {
+    let mut read = String::new();
+    // What closes each bracket that is open, and how much of `read` ended in
+    // something whole: a bracket, or what stood before a comma.
+    let mut open = Vec::new();
+    let mut whole = 0;
+    let mut rest = written.chars();
+    while let Some(next) = rest.next() {
+        match next {
+            '"' => string(&mut rest, &mut read),
+            '{' | '[' => {
+                open.push(if next == '{' { '}' } else { ']' });
+                read.push(next);
+                whole = read.len();
+            }
+            '}' | ']' => {
+                open.pop();
+                read.push(next);
+                whole = read.len();
+                // What follows the object is no part of it.
+                if open.is_empty() {
+                    break;
+                }
+            }
+            ',' => {
+                whole = read.len();
+                read.push(next);
+            }
+            _ => read.push(next),
+        }
+    }
+    // As far as it goes, or without what breaks off: a key with no value, or
+    // half a word.
+    [read.as_str(), &read[..whole]]
+        .into_iter()
+        .find_map(|text| {
+            let closed: String = text.chars().chain(open.iter().rev().copied()).collect();
+            is_an_object(&closed).then_some(closed)
+        })
+}
+
+/// A string from behind its opening quote, as JSON takes it: closed where it
+/// breaks off, a control character escaped, and a backslash that begins no
+/// escape doubled, as Pi mends them.
+fn string(rest: &mut Chars<'_>, read: &mut String) {
+    read.push('"');
+    while let Some(next) = rest.next() {
+        match next {
+            '"' => break,
+            '\\' => {
+                let after = rest.as_str();
+                match after.chars().next() {
+                    Some(escaped) if begins_an_escape(after) => {
+                        read.extend(['\\', escaped]);
+                        rest.next();
+                    }
+                    None => {}
+                    // It breaks off in an escape.
+                    Some('u') if after.len() < "uXXXX".len() => *rest = "".chars(),
+                    Some(_) => read.push_str("\\\\"),
+                }
+            }
+            next if next < ' ' => {
+                let _ = write!(read, "\\u{:04x}", u32::from(next));
+            }
+            next => read.push(next),
+        }
+    }
+    read.push('"');
+}
+
+/// Whether `after`, which stands behind a backslash, begins as one of JSON's
+/// escapes does.
+fn begins_an_escape(after: &str) -> bool {
+    match after.chars().next() {
+        Some('u') => after
+            .get(1..5)
+            .is_some_and(|code| code.chars().all(|digit| digit.is_ascii_hexdigit())),
+        next => next.is_some_and(|next| "\"\\/bfnrt".contains(next)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shape::{Limits, Message, RequestShape, Role, SamplerCard, ToolCall};
+    use super::super::{anthropic, compatible, wire};
+    use super::*;
+
+    /// Each kind of server is sent the object, in the head and in the last
+    /// message alike.
+    #[test]
+    fn every_request_carries_the_arguments_as_an_object() {
+        let mut said = Message::new(Role::Assistant, "");
+        said.tool_calls = vec![ToolCall {
+            id: "call-1".to_owned(),
+            name: "write".to_owned(),
+            arguments: r#"{"path":"a.txt","content":"half"#.to_owned(),
+        }];
+        let limit = std::time::Duration::from_secs(1);
+        let shape = RequestShape {
+            model: "a-model".to_owned(),
+            cache_prefix: None,
+            messages: vec![said.clone(), said],
+            sampler: SamplerCard::empty(),
+            limits: Limits {
+                attempt: limit,
+                call: limit,
+                max_output_tokens: 64,
+                retries: 0,
+                context_window: None,
+                idle: None,
+            },
+            grammar: None,
+            template_kwargs: std::collections::BTreeMap::new(),
+            tools: Vec::new(),
+        };
+        let read = serde_json::json!({"path": "a.txt", "content": "half"});
+        let of = |body: &str| -> serde_json::Value { serde_json::from_str(body).expect("JSON") };
+        for body in [
+            wire::streaming_body(&shape),
+            wire::compatible_body(&shape, compatible::Takes::default()),
+        ] {
+            for message in of(&body)["messages"].as_array().expect("messages") {
+                let sent = &message["tool_calls"][0]["function"]["arguments"];
+                assert_eq!(of(sent.as_str().expect("a text")), read, "{body}");
+            }
+        }
+        let body = anthropic::body(&shape, &anthropic::Options::default()).expect("a body");
+        for block in of(&body)["messages"][0]["content"]
+            .as_array()
+            .expect("blocks")
+        {
+            assert_eq!(block["input"], read, "{body}");
+        }
+    }
+
+    /// What a server can read already goes back byte for byte, its spaces
+    /// and the order of its keys among them.
+    #[test]
+    fn an_object_goes_back_as_it_was_written() {
+        for written in [
+            "{}",
+            r#"{"path":"a.txt","content":"one\ntwo"}"#,
+            " { \"b\" : 1.50, \"a\" : [ null, { } ] }\n",
+        ] {
+            assert!(matches!(as_an_object(written), Cow::Borrowed(same) if same == written));
+        }
+    }
+
+    /// Of what is no object, as much goes back as can be read.
+    #[test]
+    fn of_any_other_text_goes_back_what_can_be_read_of_it() {
+        for (written, sent) in [
+            // The answer was cut off: in a string, in an escape, in a key,
+            // behind a key, in a word, in a list.
+            (
+                r#"{"path":"a","content":"one\ntw"#,
+                r#"{"path":"a","content":"one\ntw"}"#,
+            ),
+            (r#"{"content":"one\"#, r#"{"content":"one"}"#),
+            (r#"{"content":"one\u00"#, r#"{"content":"one"}"#),
+            (r#"{"path":"a","cont"#, r#"{"path":"a"}"#),
+            (r#"{"path":"a","content":"#, r#"{"path":"a"}"#),
+            (r#"{"path":"a","all":tru"#, r#"{"path":"a"}"#),
+            (
+                r#"{"edits":[{"old":"a","new":"b"},{"old":"c"#,
+                r#"{"edits":[{"old":"a","new":"b"},{"old":"c"}]}"#,
+            ),
+            (r#"{"edits":[{"old":"a"},"#, r#"{"edits":[{"old":"a"}]}"#),
+            ("{", "{}"),
+            ("", "{}"),
+            // A line break and a tab in a string, and a backslash that is one.
+            (
+                "{\"command\":\"ls\n\t-l\"}",
+                r#"{"command":"ls\u000a\u0009-l"}"#,
+            ),
+            (
+                r#"{"command":"grep '\d' \u12"}"#,
+                r#"{"command":"grep '\\d' \\u12"}"#,
+            ),
+            // Something follows the object.
+            (
+                r#"{"command":"ls"}{"command":"pwd"}"#,
+                r#"{"command":"ls"}"#,
+            ),
+            (r#"{"command":"ls"}</tool_call>"#, r#"{"command":"ls"}"#),
+            // There is no object to read.
+            ("ls -l", "{}"),
+            ("{'command': 'ls'}", "{}"),
+            (r#""{\"command\":\"ls\"}""#, "{}"),
+            ("[1, 2]", "{}"),
+            ("null", "{}"),
+        ] {
+            assert_eq!(as_an_object(written), sent, "{written}");
+        }
+    }
+
+    /// Wherever an answer is cut off, an object goes back, and its text is the
+    /// start of what the model was writing.
+    #[test]
+    fn wherever_a_call_breaks_off_the_start_of_it_goes_back() {
+        let content = "<p class=\"a\">\u{e9}\t\\ caf\u{1f600}</p>\n{\"b\": [1, 2]}";
+        let text = serde_json::Value::from(content);
+        let whole =
+            format!(r#"{{"path":"a/b.html","content":{text}}}"#).replace('\u{e9}', "\\u00e9");
+        let begun = whole.find("<p").expect("the content");
+        for (cut, _) in whole.char_indices() {
+            let sent = as_an_object(&whole[..cut]);
+            // All of it but half an escape, once the content has begun.
+            assert!(cut <= begun || sent.len() + 6 > cut, "{sent}");
+            let read: serde_json::Value = serde_json::from_str(&sent).expect("JSON");
+            for (key, full) in [("path", "a/b.html"), ("content", content)] {
+                let read = read[key].as_str().unwrap_or_default();
+                assert!(full.starts_with(read), "{sent}");
+            }
+        }
+    }
+}

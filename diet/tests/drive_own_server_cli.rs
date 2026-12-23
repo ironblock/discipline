@@ -2428,13 +2428,30 @@ fn a_call(index: u64, id: Option<&str>, name: &str, arguments: &str) -> Value {
     json!({"tool_calls": [call]})
 }
 
+/// The calls that the model made in `messages`, as they went back.
+fn made_in(messages: &[Value]) -> Vec<Value> {
+    let calls = messages.iter().filter_map(|m| m["tool_calls"].as_array());
+    calls.flatten().cloned().collect()
+}
+
 /// A server like vLLM that gives `answers` in turn, each the pieces that it
-/// streams and why it stopped, and then says `ok` to whatever it is asked.
+/// streams and why it stopped, and then says `ok` to whatever it is asked. It
+/// refuses a request with a call whose arguments do not parse, as llama.cpp
+/// does (`common/chat.cpp`, `func_args_not_string`).
 fn giving(answers: Vec<(Vec<Value>, &'static str)>) -> StandIn {
     let left = Mutex::new(answers.into_iter());
     StandIn::answering(move |asked| {
         if !asked.head.starts_with("POST ") {
             return like_vllm(asked);
+        }
+        let unread = made_in(&messages(&asked.json())).iter().find_map(|call| {
+            let arguments = call["function"]["arguments"].as_str()?;
+            serde_json::from_str::<Value>(arguments).err()
+        });
+        if let Some(why) = unread {
+            let message = format!("Failed to parse tool call arguments as JSON: {why}");
+            let error = json!({"code": 500, "message": message, "type": "server_error"});
+            return answer_json(500, &json!({"error": error}));
         }
         let next = left.lock().expect("the answers").next();
         let (pieces, stopped) = next.unwrap_or((vec![json!({"content": "ok"})], "stop"));
@@ -2461,6 +2478,9 @@ fn can_be_gone_on_from(desk: &Desk, (log, record): (&str, &str)) {
         let (said, code) = ran(DIET, &[check, file]);
         assert_eq!(code, Some(0), "{check}: {said}");
     }
+    let sidecar = std::fs::read_to_string(format!("{record}.unspellable.json"));
+    let sidecar = sidecar.unwrap_or_default();
+    assert!(!sidecar.contains("could not be rebuilt"), "{sidecar}");
     let folder = Path::new(log).parent().expect("a folder");
     let listed = printed(desk, &["sessions", &folder.to_string_lossy()]);
     assert_eq!(listed[0]["resumes"], true, "{listed:#?}");
@@ -2571,6 +2591,63 @@ fn a_drive_servers_answer_that_is_cut_off_before_a_calls_name_leaves_a_record_th
     assert!(sidecar.contains("a tool call with no name"), "{sidecar}");
 }
 
+/// A model may write arguments that are no JSON. The call does not run, and
+/// the model is told why. What goes back for it parses all the same: as much
+/// as can be read of it, or an empty object. A server that has to parse it
+/// would refuse every later request of the session otherwise. The log keeps
+/// what the model wrote, and another session goes on from there.
+#[test]
+fn a_drive_server_is_sent_back_what_can_be_read_of_arguments_that_are_no_json() {
+    if !sandboxed() {
+        return;
+    }
+    let wrote = [
+        (
+            "{\"command\":\"echo one\n\"}",
+            json!({"command": "echo one\n"}),
+        ),
+        (r#"{"command":"echo two"#, json!({"command": "echo two"})),
+        ("echo three", json!({})),
+        ("", json!({})),
+    ];
+    let server = giving(
+        wrote
+            .iter()
+            .map(|(written, _)| (vec![a_call(0, None, "bash", written)], "tool_calls"))
+            .collect(),
+    );
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ((first, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &first, "--record", &record]);
+    let lines = session.ask("count", &first);
+    assert_eq!(session.end(), Some(0));
+    let settled = lines.iter().rfind(|line| line["kind"] == "turn.settled");
+    assert_eq!(settled.expect("the turn")["reason"], "final", "{lines:#?}");
+    let logged: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "tool_call")
+        .collect();
+    let sent = messages(server.chats().last().expect("a request"));
+    let back = made_in(&sent);
+    assert_eq!((logged.len(), back.len()), (wrote.len(), wrote.len()));
+    for ((written, read), (line, call)) in wrote.iter().zip(logged.iter().zip(&back)) {
+        assert_eq!(line["outcome"], "refused", "{line}");
+        assert_eq!(line["arguments"], *written);
+        let arguments = call["function"]["arguments"].as_str().expect("a text");
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments).ok(),
+            Some(read.clone())
+        );
+    }
+    can_be_gone_on_from(&desk, (&first, &record));
+
+    let session = Served::start(&desk, &endpoint, &["--resume", &first, "--log", &second]);
+    session.ask("go on", &second);
+    let next = messages(server.chats().last().expect("a request"));
+    assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
 /// A server that sends no id with its calls, or the same one again (#431):
 /// the drive gives each such call an id of its own, so each leaves one line,
 /// the log reads, and another session goes on from it. The next request
@@ -2629,12 +2706,7 @@ fn a_drive_servers_calls_with_no_id_or_the_same_one_again_each_get_their_own() {
     assert_eq!(streamed, [None, Some(""), again, again, again]);
 
     let sent = messages(server.chats().last().expect("a request"));
-    let made: Vec<Value> = sent
-        .iter()
-        .filter_map(|message| message["tool_calls"].as_array())
-        .flatten()
-        .cloned()
-        .collect();
+    let made = made_in(&sent);
     let answered: Vec<Value> = sent
         .iter()
         .filter(|message| message["role"] == "tool")

@@ -593,6 +593,44 @@ fn a_message_whose_first_answer_was_cut_off_inside_a_call_comes_back() {
     tidy(&[&tree, &dir]);
 }
 
+/// A log from before #1205 has digests of requests that held a call's
+/// arguments as the model wrote them, also where they are no JSON. It is gone
+/// on from all the same, and each of its heads rebuilds.
+#[test]
+fn a_log_of_arguments_that_went_back_as_they_were_written_goes_on() {
+    use crate::client::{head::Head, wire};
+    let (tree, dir) = (scratch("as-written-tree"), scratch("as-written-recording"));
+    let no_json = "{\"command\":\"echo one\n\"}";
+    let acts = vec![
+        vec![Step::call(0, "call-1", "bash", no_json)],
+        deltas(&["done"]),
+    ];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("count", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    let now = text_of(&log);
+    let mut earlier = now.clone();
+    for sent in session.shared.transport.sent() {
+        let head = wire::head_with_arguments_as_written(
+            (&sent.model, &sent.tools),
+            &sent.template_kwargs,
+            &sent.messages[..sent.messages.len() - 1],
+        );
+        let digest = crate::digest::sha256_hex(head.as_bytes());
+        earlier = earlier.replace(Head::of(&sent).digest(), &digest);
+    }
+    assert_ne!(earlier, now, "the second request held the call");
+    for text in [now, earlier] {
+        let lines = log::parse(&text).expect("the log reads");
+        let projected = crate::drive::projection::project_in(&lines, &regime(), None, Some(&dir));
+        let named = format!("{:?}", projected.expect("it projects").unspellable);
+        assert!(!named.contains("could not be rebuilt"), "{named}");
+        let read = read_as(&text, &dir).expect("it goes on");
+        assert_eq!(read.standing.messages, session.trunk()[1..]);
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A turn that the log stopped in the middle of, after a step had finished:
 /// its ask and what it ran go on, a call that was running answered as one
 /// whose result was not recorded. The ask does not come back, and the note
