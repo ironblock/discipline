@@ -111,7 +111,8 @@ try {
     const example = EXAMPLES.includes(name);
     await page.goto(`${origin}${BASE}replay/?session=${name}&speed=100000`);
     const loaded = await Promise.race([
-      page.waitForSelector('.ex-trunk .ex-block', { timeout: 30_000 }).then(() => true),
+      // A block of the plain page, or of the one that shows the details.
+      page.waitForSelector('.ex-trunk [data-id]', { timeout: 30_000 }).then(() => true),
       page.waitForSelector('#root[data-failed]', { timeout: 30_000 }).then(() => false),
     ]).catch(() => false);
     if (!loaded) {

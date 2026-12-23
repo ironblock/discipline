@@ -8,6 +8,7 @@ import type { Model } from '../drive/shell.ts';
 import type { Ack, Command } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
 import { EffortLevel } from './Effort.tsx';
 import { EffortChange, ModelChange } from './Message.tsx';
 import { ModelName } from './Models.tsx';
@@ -169,10 +170,12 @@ test('while a turn runs the list says when it can be done and takes nothing, and
   const picking = { list: async () => MANY, change: async (model: string): Promise<Ack> => (sent.push(model), { ok: true }) };
   await act(async () =>
     root!.render(
-      <>
-        <ModelName session={{ model: 'vendor-0/model-0', state: 'turn', opened: 1 }} picking={picking} />
-        <Composer state="turn" phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command.kind), { ok: true })} />
-      </>,
+      detailed(
+        <>
+          <ModelName session={{ model: 'vendor-0/model-0', state: 'turn', opened: 1 }} picking={picking} />
+          <Composer state="turn" phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command.kind), { ok: true })} />
+        </>,
+      ),
     ),
   );
   await userEvent.click(name());

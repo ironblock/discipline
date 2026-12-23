@@ -9,7 +9,7 @@ import type { Choice, Found } from './completion.ts';
 
 /** The commands that are built in, and what each does. The page's own menu has no part in them: a new session and the settings are the app's. */
 const BUILT_IN = {
-  refill: 'rebuilds the context from working memory and the newest turns, as the refill button does',
+  refill: 'makes room: the model goes on from notes on the older messages',
   pin: 'and a fact, for the model to keep',
 } as const;
 

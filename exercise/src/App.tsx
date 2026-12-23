@@ -111,6 +111,7 @@ export function App({
       {...(onReadEarlier ? { onReadEarlier } : {})}
       surface={surface}
       onSurface={setSurface}
+      playing={recording !== undefined}
       follow
       {...(transport.file ? { files: transport.file } : {})}
       {...(picking ? { picking } : {})}
@@ -125,8 +126,11 @@ export function App({
         ...((transport as DriveTransport).paths ? { paths: (transport as DriveTransport).paths } : {}),
         ...((transport as DriveTransport).slashCommands ? { slashCommands: (transport as DriveTransport).slashCommands } : {}),
         hint: drive
-          ? // A drive the page was pointed at -- `?drive=<url>`, or a meta -- is named, so the operator sees where it talks (#733).
-            `driving: diet's session${base !== '' ? ` at ${base}` : ''}, over HTTP`
+          ? // A drive that a person pointed the page at -- `?drive=<url>`, or a meta -- is named, so that they see where it
+            // talks (#733). The desktop app, whose page reads the earlier session too, points it at a drive of its own.
+            base !== '' && !onReadEarlier
+            ? `driving: diet's session at ${base}, over HTTP`
+            : undefined
           : recording
           ? `replaying: ${recording.title}`
           : session.state === 'awaiting'

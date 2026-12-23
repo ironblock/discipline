@@ -15,6 +15,7 @@ import { fold } from '../session/fold.ts';
 import type { Returned } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
 import { FilesContext } from './Files.tsx';
 import { ForkAction, GestureContext, KeepAction } from './Gestures.tsx';
 import { Memory } from './Memory.tsx';
@@ -38,7 +39,7 @@ async function mount(node: (act: (command: Command) => Promise<{ ok: true }>) =>
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(node(async (command) => (sent.push(command), { ok: true }))));
+  await act(async () => root!.render(detailed(node(async (command) => (sent.push(command), { ok: true })))));
   return sent;
 }
 
@@ -171,7 +172,7 @@ async function steering(returned: readonly { readonly steer: number; readonly te
   document.body.append(host);
   root = createRoot(host);
   const show = (state: 'turn' | 'awaiting', back: readonly { readonly steer: number; readonly text: string }[]) =>
-    act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={post} tangents returned={back} />));
+    act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={post} tangents returned={back} />)));
   await show('turn', returned);
   return { sent, show, box: page.getByRole('textbox', { name: 'your ask' }) };
 }
@@ -274,9 +275,11 @@ async function goingOn() {
   const show = (key: string, returned: readonly Returned[]) =>
     act(async () =>
       root!.render(
-        <FilesContext.Provider value={async () => ({ kind: 'bytes', bytes })}>
-          <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
-        </FilesContext.Provider>,
+        detailed(
+          <FilesContext.Provider value={async () => ({ kind: 'bytes', bytes })}>
+            <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
+          </FilesContext.Provider>,
+        ),
       ),
     );
   return { sent, show, digest, file, box: page.getByRole('textbox', { name: 'your ask' }) };

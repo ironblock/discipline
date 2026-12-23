@@ -22,6 +22,12 @@ export function usePrefs(): Prefs {
   return useContext(PrefsContext).prefs;
 }
 
+/** Whether a session's page is the plain one, and how to open its details or close them. */
+export function usePlain(): { readonly plain: boolean; readonly onDetails?: (open: boolean) => void } {
+  const { prefs, onPrefs } = useContext(PrefsContext);
+  return { plain: prefs.details === 'off', ...(onPrefs ? { onDetails: (open: boolean) => onPrefs({ ...prefs, details: open ? 'on' : 'off' }) } : {}) };
+}
+
 /**
  * The page root, drawn as the person prefers: its theme and mode, and
  * whether things move (`data-motion`), each following the system where

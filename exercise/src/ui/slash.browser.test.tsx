@@ -8,6 +8,7 @@ import type { Ack, Command, SlashCommand, SlashCommands } from '../drive/transpo
 import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
 
 /** The slash commands of the ask box under the browser's own keys and focus. */
 
@@ -34,7 +35,7 @@ async function mount(commands: readonly SlashCommand[] = OWN, state: SessionStat
   document.body.append(host);
   root = createRoot(host);
   const files = async () => ((reads.count += 1), answer ? answer() : { commands, left_out });
-  await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} />));
+  await act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} />)));
   await userEvent.click(page.getByLabelText('your ask'));
   return { sent, reads };
 }
@@ -50,7 +51,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory and the newest turns, as the refill button does', '/pin and a fact, for the model to keep']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill makes room: the model goes on from notes on the older messages', '/pin and a fact, for the model to keep']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);

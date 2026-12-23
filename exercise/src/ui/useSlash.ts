@@ -9,6 +9,12 @@ import { within } from './within.ts';
 /** How long a message waits to learn whether it is a command: one that a reload kept in the box, whose files are not read yet. */
 const READS_WITHIN_MS = 1_000;
 
+/** What Enter does with a text that names a command, or that a command put in the box. */
+export interface Meant {
+  readonly does: 'sends' | 'refills' | 'pins' | 'puts';
+  readonly name: string;
+}
+
 /**
  * What the slash commands of the box do (`slash.ts`). READ answers a person's own, read from their files each time; PUT
  * puts a text in the box; REFILL does what the refill button does; PIN pins the words after its name; REFUSE says why
@@ -67,14 +73,14 @@ export function useSlash({ read, put, refill, pin, refuse }: {
     },
     /** Whether TEXT, the whole of the box, is a command's text that was put there less than MS ago: nobody has read it yet. */
     justPut: (text: string, ms: number): boolean => text === given.current.text && performance.now() - given.current.at < ms,
-    /** What the state line says of TEXT, when it names a command, or is one's text and not yet sent. */
-    says: (text: string): string | undefined => {
+    /** What Enter does with TEXT, when it names a command, or is one's text and not yet sent. */
+    onEnter: (text: string): Meant | undefined => {
       if (!read || text === '') return undefined;
-      if (text === given.current.text) return `the text of /${given.current.name} · enter sends it`;
+      if (text === given.current.text) return { does: 'sends', name: given.current.name };
       const named = text.startsWith('/') ? commandIn(text, held.current?.commands ?? []) : undefined;
       if (!named) return undefined;
-      if (named.command === 'refill') return 'enter refills';
-      return named.command === 'pin' ? 'enter pins it for the model to keep' : `enter puts the text of /${named.command.name} in the box`;
+      if (named.command === 'refill') return { does: 'refills', name: 'refill' };
+      return named.command === 'pin' ? { does: 'pins', name: 'pin' } : { does: 'puts', name: named.command.name };
     },
   };
 }

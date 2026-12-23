@@ -1,0 +1,747 @@
+import { useRef, useState } from 'react';
+
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
+
+import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl?raw';
+import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
+import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
+import cutOff from '../../../diet/formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl?raw';
+import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
+import held from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-the-operator-then-refilled-anyway.jsonl?raw';
+import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
+import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
+import tooLong from '../../../diet/formats/log/fixtures/valid/a-context-overflow.jsonl?raw';
+import timedOut from '../../../diet/formats/log/fixtures/valid/a-v7-call-its-timeout-ended.jsonl?raw';
+import type { LogLine } from '../drive/log.ts';
+import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
+import { PHASE_PROPOSED, PHASE_PROPOSED_WITH_MEMORY } from '../drive/served/phase-proposal.ts';
+import { TANGENT_OPEN } from '../drive/served/tangent.ts';
+import { respelled } from '../drive/spelling.ts';
+import type { Command, Prompt } from '../drive/transport.ts';
+import { fold } from '../session/fold.ts';
+import type { Session } from '../session/fold.ts';
+import type { Picking } from '../ui/Models.tsx';
+import { SessionView } from '../ui/SessionView.tsx';
+import type { SessionViewProps } from '../ui/SessionView.tsx';
+import { Titlebar } from '../ui/titlebar.ts';
+import { Day, flag } from './day.ts';
+import { plainly } from './plainly.ts';
+
+/** What the page asked the drive for, in order. */
+const sent: Command[] = [];
+
+const PICKING: Picking = {
+  list: async () => [
+    { id: 'my-model', context: 131_072 },
+    { id: 'a-larger-model', context: 262_144 },
+  ],
+  change: async () => ({ ok: true }),
+  effort: async () => ({ ok: true }),
+};
+
+type PageArgs = Omit<SessionViewProps, 'session' | 'surface' | 'composer'> & { readonly session: () => Session };
+
+/**
+ * The plain page: what a session's page is until its details are opened. One story for each of its states, since nothing
+ * that a person must know or answer may stand only behind the details. Each keeps to what the page promises to the eye
+ * (`plainly.ts`).
+ */
+const meta = {
+  title: 'Session/Plain',
+  parameters: { layout: 'fullscreen' },
+  globals: { details: 'off' },
+  args: { session: () => flag().session() },
+  render: ({ session, ...props }) => (
+    <SessionView
+      session={session()}
+      surface={{ curtain: true, gaps: false }}
+      picking={PICKING}
+      composer={{
+        phases: [],
+        tangents: true,
+        dispatch: async (command) => (sent.push(command), { ok: true }),
+        upload: async () => ({ ok: false, refused: 'not-a-png' }),
+        paths: async () => ({ paths: ['src/', 'src/cli.rs', 'src/report.rs'] }),
+        slashCommands: async () => ({ commands: [{ name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged.', from: 'person' }], left_out: [] }),
+      }}
+      {...props}
+    />
+  ),
+} satisfies Meta<PageArgs>;
+
+export default meta;
+type Story = StoryObj<PageArgs>;
+
+const linesOf = (log: string) => log.trimEnd().split('\n').map((line) => respelled(JSON.parse(line) as LogLine));
+/** The session of a log of diet's own, up to its line UPTO. */
+const told = (log: string, upto?: number) => () => fold(linesOf(log).slice(0, upto));
+
+/** What a part of the page says, by a piece of its words. */
+const line = (root: HTMLElement, words: string) => {
+  const found = [...root.querySelectorAll<HTMLElement>('.ex-line')].find((el) => el.textContent?.includes(words));
+  if (!found) throw new Error(`no line says "${words}"`);
+  return found;
+};
+const status = (root: HTMLElement) => root.querySelector('.ex-status')?.textContent;
+
+/** A session's first moment. */
+export const Nothing: Story = {
+  name: 'nothing yet: the cursor stands in the box',
+  args: { session: () => new Day().session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('What should we work on?');
+    await expect(document.activeElement).toBe(within(canvasElement).getByRole('textbox', { name: 'your ask' }));
+    await expect(canvasElement.querySelector('.ex-top')?.textContent).toBe('New sessiontallyDetails');
+    await expect(canvasElement.textContent).toContain('In the box, @ names a file, / lists commands, and ! runs a command in the project folder.');
+    await plainly(canvasElement);
+  },
+};
+
+/** The model is at work: a command runs, for how long, and the way to stop it. */
+export const AtWork: Story = {
+  name: 'at work: a command runs, and the turn can be stopped',
+  args: { session: () => flag(3).step({ says: 'Now the tests.', calls: [{ name: 'bash', args: { command: 'cargo test --quiet' } }] }).session() },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(line(canvasElement, 'cargo test').textContent).toBe('Runningcargo test --quiet');
+    await expect(status(canvasElement)).toMatch(/^Working\d+ s$/);
+    await expect(page.queryByRole('button', { name: 'Send' })).toBeNull();
+    sent.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Stop' }));
+    await expect(sent).toEqual([{ kind: 'cancel' }]);
+    // One line for each thing that it did, in the words of a person.
+    await expect([...canvasElement.querySelectorAll('.ex-did > .ex-line')].map((el) => el.textContent)).toEqual([
+      'Looked for**/*.rs in src',
+      'Searched forfn print in src',
+      'Readsrc/report.rs · lines 40–88',
+      'Editedsrc/cli.rs+3 3 lines added, 0 lines taken out',
+      'Editedsrc/report.rs+3 3 lines added, 0 lines taken out',
+      'Wrotesrc/json.rs+15 15 lines added, 0 lines taken out',
+      'Runningcargo test --quiet',
+    ]);
+    await plainly(canvasElement);
+  },
+};
+
+/** A long read is a wait: how far it is stands where the eye is. */
+export const Reading: Story = {
+  name: 'at work: the model reads, and how far it is',
+  args: { session: () => flag(2).step({ so: { reads: 5_900, of: 16_400 } }).session() },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Reading, 35%\d+ s$/);
+    await plainly(canvasElement);
+  },
+};
+
+export const Thinking: Story = {
+  name: 'at work: the model thinks, in one line that opens',
+  args: {
+    session: () => {
+      const day = flag(2);
+      const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+      day.put({ kind: 'delta', request, reasoning: 'The format is decided in one place, Report::print.\n\nThe table stays the default, so an early return for JSON is enough. The struct has all that is needed already, and so I do not touch it.' });
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Thinking/);
+    const thought = within(canvasElement).getAllByTitle('Show what the model thought').at(-1)!;
+    await expect(thought.getBoundingClientRect().height).toBeLessThan(30);
+    await expect(thought.nextElementSibling).toBeNull();
+    await userEvent.click(thought);
+    await expect(thought.getAttribute('aria-expanded')).toBe('true');
+    await expect(thought.nextElementSibling?.textContent).toContain('and so I do not touch it.');
+    await plainly(canvasElement);
+  },
+};
+
+export const Writing: Story = {
+  name: 'at work: an answer comes in',
+  args: {
+    session: () => {
+      const day = flag(5);
+      const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+      day.put({ kind: 'delta', request, text: 'Done. `tally --json` prints one object for each file, and a last one' });
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Writing/);
+    await expect(canvasElement.querySelector('.ex-caret')).not.toBeNull();
+    await plainly(canvasElement);
+  },
+};
+
+/** A long file takes the model minutes to write: which it is, and how much of it there is. Its line comes when it is done. */
+export const WritingAFile: Story = {
+  name: 'at work: the model writes a long file',
+  args: { session: () => flag(2).step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/json.rs', content: 'use std::io;\n'.repeat(120) } }] }).session() },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Writing src\/json\.rs, 1\d\d lines/);
+    await expect(canvasElement.querySelectorAll('.ex-did')).toHaveLength(3);
+    await plainly(canvasElement);
+  },
+};
+
+/** After a long turn: what was done, a line each, and which files it changed, with what went in and out of each. */
+export const AtRest: Story = {
+  name: 'at rest after a long turn: what it did, and the files that it changed',
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toBe('');
+    // The failed run of the tests shows its last lines, and the one that passed shows nothing.
+    const failed = line(canvasElement, 'failed, exit 101');
+    await expect(failed.nextElementSibling?.textContent).toContain('test result: FAILED. 8 passed; 1 failed');
+    await expect(failed.nextElementSibling?.textContent?.split('\n')).toHaveLength(3);
+    const changed = line(canvasElement, 'Changed 3 files');
+    await expect(changed.textContent).toContain('+22');
+    await userEvent.click(changed);
+    await userEvent.click(line(canvasElement, 'src/cli.rs+3'));
+    const diff = within(canvasElement).getAllByRole('group', { name: 'changes to src/cli.rs' }).at(-1)!;
+    await expect(diff.textContent).toContain('pub json: bool,');
+    await plainly(canvasElement);
+  },
+};
+
+/** The same list, from the row on top: under its button, and closed by Esc, which stops no turn. */
+export const FilesChanged: Story = {
+  name: 'the files that the session changed, from the row on top',
+  args: { session: () => flag(4).session() },
+  play: async ({ canvasElement }) => {
+    const button = within(canvasElement).getByRole('button', { name: '3 files changed' });
+    await userEvent.click(button);
+    const panel = canvasElement.querySelector<HTMLElement>('.ex-top__panel')!;
+    const [at, under] = [button.getBoundingClientRect(), panel.getBoundingClientRect()];
+    await expect(Math.abs(under.right - at.right)).toBeLessThan(2);
+    await expect(under.top - at.bottom).toBeLessThan(12);
+    await plainly(canvasElement);
+    await userEvent.keyboard('{Escape}');
+    await expect(canvasElement.querySelector('.ex-top__panel')).toBeNull();
+    await expect(document.activeElement).toBe(button);
+    await expect(canvasElement.textContent).not.toContain('Press Esc again to stop.');
+  },
+};
+
+const NPM: Prompt = { request: 4, id: 'call-1', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+const asking = (prompt: Prompt): Pick<Story, 'args'> => ({
+  args: {
+    session: () => {
+      const day = new Day().asks('Install the dependencies.').step({ says: 'I install them first.', calls: [{ name: 'bash', args: { command: prompt.command } }] });
+      return fold(day.log);
+    },
+    approving: { waiting: { ...prompt, request: 3 }, decide: async (_call, scope) => (answered.push(scope), { ok: true }) },
+  },
+});
+const answered: string[] = [];
+
+/** A command waits for a yes: that is the one thing that the page asks, and it says so. */
+export const Asks: Story = {
+  ...asking(NPM),
+  name: 'a command waits for your yes',
+  play: async ({ canvasElement }) => {
+    const question = within(canvasElement).getByRole('alertdialog', { name: 'a command waits for you' });
+    await expect([...question.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Run it once', 'Always in this session', 'Always in this project', 'Do not run it']);
+    await expect(question.textContent).toContain('It runs in ~/projects/tally.');
+    await expect(status(canvasElement)).toBe('Waiting for you');
+    await expect(line(canvasElement, 'npm install').textContent).toBe('Wants to runnpm install');
+    // The model waits too: what is said now reaches it after the answer.
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' }).getAttribute('placeholder')).toBe('The model gets what you say here after your answer');
+    await plainly(canvasElement);
+    answered.length = 0;
+    await userEvent.click(within(question).getByRole('button', { name: 'Always in this project' }));
+    await expect(answered).toEqual(['workspace']);
+  },
+};
+
+/** A yes that holds for longer says what it covers; and where the gate cannot say that, it is not offered. */
+export const AsksOnce: Story = {
+  ...asking({ ...NPM, command: 'npm install && $(cat next.sh)', reason: 'dynamic', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }, { verdict: 'prompt', why: 'dynamic' }] }),
+  name: 'a command that can be allowed only once',
+  play: async ({ canvasElement }) => {
+    const question = within(canvasElement).getByRole('alertdialog');
+    await expect([...question.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Run it once', 'Do not run it']);
+    await expect(question.textContent).toContain('so a yes holds for this once');
+    await plainly(canvasElement);
+  },
+};
+
+export const AsksForMore: Story = {
+  ...asking({ ...NPM, command: 'npm install && npm run build -- --watch', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }, { shape: 'npm run build', verdict: 'prompt', why: 'not_approved' }] }),
+  name: 'a yes that holds for longer says what it covers',
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('alertdialog').textContent).toContain('A yes for longer covers npm install, npm run build.');
+    await plainly(canvasElement);
+  },
+};
+
+/** A command says what went wrong in its error stream more often than not. Its last lines stand under it unopened. */
+export const FailedCommand: Story = {
+  name: 'a command that failed, and what it wrote to the error stream',
+  args: { session: () => new Day().asks('Publish it.').step({ calls: [{ name: 'bash', args: { command: 'npm publish' }, gave: { exit: 1, stdout: 'packing\nuploading\n', stderr: 'npm error code E403\nnpm error You cannot publish over the published version 0.3.1.\n', shown: '' } }] }).step({ says: 'That version is taken.' }).ends().session() },
+  play: async ({ canvasElement }) => {
+    const call = line(canvasElement, 'failed, exit 1');
+    await expect(call.nextElementSibling?.textContent).toBe('uploading\nnpm error code E403\nnpm error You cannot publish over the published version 0.3.1.');
+    await userEvent.click(call);
+    await expect(call.nextElementSibling?.querySelector('.ex-output')?.textContent).toContain('packing\nuploading\n\nnpm error code E403');
+    await plainly(canvasElement);
+  },
+};
+
+export const NearItsLimit: Story = {
+  name: 'a command that is close to the longest it may run',
+  args: {
+    session: () => {
+      const day = flag(3).step({ calls: [{ name: 'bash', args: { command: 'npm run dev' } }] });
+      const request = day.log.findLast((said) => said.kind === 'request')!.seq;
+      const call = day.log.findLast((said) => said.kind === 'delta')! as Extract<LogLine, { kind: 'delta' }>;
+      day.put({ kind: 'timeout.near', request, call: call.tool_call!.id, timeout_ms: 120_000 }, 100_000);
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('It is close to 2 min, the longest it may run.');
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Let it run on in the background' }));
+    await expect(sent).toEqual([{ kind: 'background' }]);
+    await plainly(canvasElement);
+  },
+};
+
+/** Two commands were left running. One ended by itself since, and each line says how. */
+export const InTheBackground: Story = {
+  name: 'commands in the background: one runs still, one ended',
+  args: { session: told(backgroundCalls, 14) },
+  play: async ({ canvasElement }) => {
+    await expect(line(canvasElement, 'npm run dev').textContent).toBe('Startednpm run devended in the background');
+    await expect(line(canvasElement, 'sleep 600').textContent).toBe('Startedsleep 600runs in the background');
+    const link = canvasElement.querySelector<HTMLAnchorElement>('.ex-status a')!;
+    await expect(link.textContent).toBe('A command runs in the background');
+    await expect(document.getElementById(link.hash.slice(1))?.textContent).toContain('sleep 600');
+    await plainly(canvasElement);
+  },
+};
+
+/** The model wrote until its limit, in the middle of a call: the call did not run, and the page says what can be done. */
+export const CutOff: Story = {
+  name: 'an answer cut off at its limit, inside a call',
+  args: { session: told(cutOff, linesOf(cutOff).findIndex((said) => said.kind === 'turn.settled') + 2) },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('the answer was cut off before it could run');
+    await expect(canvasElement.textContent).toContain('it was as long as the model may write at once');
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Go on' }));
+    await expect(sent).toEqual([{ kind: 'ask', text: 'Go on.' }]);
+    await plainly(canvasElement);
+  },
+};
+
+export const TimedOut: Story = {
+  name: 'a command that ran for too long',
+  args: { session: told(timedOut) },
+  play: async ({ canvasElement }) => {
+    await expect(line(canvasElement, 'pnpm exec').textContent).toBe('Ranpnpm exec playwright install chromiumit was stopped after 20 s, the longest it may run');
+    await plainly(canvasElement);
+  },
+};
+
+/** A person's own commands show what they printed, how each ended, and whether the model gets it. */
+export const YourCommands: Story = {
+  name: 'your own commands',
+  args: { session: told(ownCommands, -1) },
+  play: async ({ canvasElement }) => {
+    const ran = [...canvasElement.querySelectorAll<HTMLElement>('.ex-did[aria-label="you ran"]')];
+    await expect(ran[0]?.textContent).toBe('You rangit status --short M src/main.rs');
+    await expect(ran.map((el) => el.querySelector('[data-bad]')?.textContent)).toEqual([undefined, 'it was stopped after 2 min, the longest it may run', 'failed, exit 1', 'failed, exit 1', 'you stopped it', 'a signal ended it', 'it could not run']);
+    // The model has what was said to it. What came after waits for the next message.
+    await expect(ran[0]?.querySelector('.ex-mark')).toBeNull();
+    await expect(ran.at(-1)?.textContent).toContain('The model gets this with your next message.');
+    await plainly(canvasElement);
+  },
+};
+
+/** What the server refused is marked, whatever it was: a message, a command of the person's own, and what a call gave. */
+export const Refused: Story = {
+  name: 'what the server refused: a message, your command, and an output',
+  args: { session: told(refusedCommand, 35) },
+  play: async ({ canvasElement }) => {
+    const marks = [...canvasElement.querySelectorAll('.ex-mark[data-lost]')].map((el) => el.textContent);
+    await expect(marks).toContain('The model does not know of this, because the server refused the message that told it. Say in your own words what it needs to know.');
+    await expect(marks).toContain('The model does not have what this gave, because the server refused it.');
+    await expect(marks).toContain('The model does not have this message, because the server refused it.Put it back in the box');
+    // It goes back as it was said, for the person to change.
+    const back = [...canvasElement.querySelectorAll<HTMLElement>('.ex-said')].find((el) => el.textContent?.includes('My notes say more.'))!;
+    await userEvent.click(within(back).getByRole('button', { name: 'Put it back in the box' }));
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('My notes say more.');
+    await plainly(canvasElement);
+  },
+};
+
+const LONG = Array.from({ length: 1_860 }, (_, i) => `line ${i + 1} of the report`).join('\n');
+
+export const LongOutput: Story = {
+  name: 'a long output: its first lines, and all of it on asking',
+  args: { session: () => new Day().asks('Where is the output format decided?').step({ calls: [{ name: 'bash', args: { command: 'cat src/report.rs' }, gave: LONG }] }).step({ says: 'In `Report::print`.' }).ends().session() },
+  play: async ({ canvasElement }) => {
+    const call = line(canvasElement, 'cat src/report.rs');
+    await userEvent.click(call);
+    const output = () => call.nextElementSibling!.querySelector('.ex-output')!.textContent!.split('\n');
+    await expect(output()).toHaveLength(12);
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Show all 1,860 lines' }));
+    await expect(output()).toHaveLength(1_860);
+    await plainly(canvasElement);
+  },
+};
+
+const files: NonNullable<SessionViewProps['files']> = async () => ({ kind: 'bytes', bytes: SCENE_PNG });
+
+/** A picture that the person sent, and one that the model looked at. Each has its place before it is there. */
+export const Picture: Story = {
+  name: 'pictures: one that you sent, and one that the model looked at',
+  args: {
+    session: () => new Day().asks('Make the scene look like this.', { files: [SCENE_REF] }).step({ calls: [{ name: 'read', args: { path: 'shots/scene.png' }, gave: { shown: 'an image', files: [SCENE_REF] } }] }).step({ says: 'The light comes from the wrong side.' }).ends().session(),
+    files,
+  },
+  play: async ({ canvasElement }) => {
+    const places = () => [...canvasElement.querySelectorAll<HTMLElement>('.ex-picture')].map((el) => el.getBoundingClientRect().height);
+    await expect(places()).toEqual([192, 192]);
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-picture > img')).toHaveLength(2));
+    await expect(places()).toEqual([192, 192]);
+    await plainly(canvasElement);
+  },
+};
+
+/** The server did not answer. The person's message goes again with one press. */
+export const Failed: Story = {
+  name: 'an error: the request failed, and can be asked again',
+  args: { session: () => flag().asks('Now release it.').fails('server', 'The model server failed (HTTP 500). Look at what it printed, and start it again. The server said: out of memory').ends('failed').session() },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('alert').textContent).toMatch(/^The request failed\.The model server failed \(HTTP 500\)/);
+    // Said once: the end of the turn adds nothing to it.
+    await expect(canvasElement.textContent).not.toContain('The turn failed.');
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Ask again' }));
+    await expect(sent).toEqual([{ kind: 'ask', text: 'Now release it.' }]);
+    // Or it goes back in the box first. Its own mark says that the model does not have it, and offers no second way.
+    await expect(canvasElement.querySelector('.ex-said .ex-mark')?.textContent).toBe('The model does not have this message, because the turn ended before it was answered.');
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Change it first' }));
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('Now release it.');
+    await plainly(canvasElement);
+  },
+};
+
+/** The conversation is longer than the server takes: first there is room to make, and then it is asked again. */
+export const TooLong: Story = {
+  name: 'an error: the conversation is too long, and room can be made',
+  args: { session: told(tooLong) },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('The conversation is longer than the model can take.');
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Make room' }));
+    await expect(sent).toEqual([{ kind: 'meditation' }]);
+    await plainly(canvasElement);
+  },
+};
+
+export const StepLimit: Story = {
+  name: 'a turn that took all the steps that it may',
+  args: { session: () => flag(4).ends('max_steps').session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.textContent).toContain('The model stopped, because the turn had taken all the steps that it may.');
+    await expect(within(canvasElement).getByRole('button', { name: 'Go on' })).toBeVisible();
+    await plainly(canvasElement);
+  },
+};
+
+export const HeldBack: Story = {
+  name: 'the server limits how often it is asked: how long the wait is',
+  args: {
+    session: () => {
+      const day = flag(3);
+      const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+      day.put({ kind: 'request.retried', request, status: 429, attempt: 1, wait_ms: 8_000 });
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toBe('The model server limits how often it is asked. The next try is in 8 s');
+    await plainly(canvasElement);
+  },
+};
+
+export const SaidMeanwhile: Story = {
+  name: 'a message sent while the model works, and the way to take it back',
+  args: { session: () => flag(4).adds('Use two spaces in the JSON.', true).adds('And add a test for an empty file.').session() },
+  play: async ({ canvasElement }) => {
+    const waits = canvasElement.querySelector<HTMLElement>('.ex-said[data-waiting]')!;
+    await expect(waits.textContent).toContain('The model gets this after the step that it is on.');
+    // The one that it has read stands at its place, as any other.
+    await expect(canvasElement.querySelectorAll('.ex-said')).toHaveLength(3);
+    sent.length = 0;
+    await userEvent.click(within(waits).getByRole('button', { name: /^Take back/ }));
+    await expect(sent.map(({ kind }) => kind)).toEqual(['take-back']);
+    await plainly(canvasElement);
+  },
+};
+
+/** A session that takes what is said to it while its command runs, and gives it back when it is stopped. */
+function Stopped() {
+  const day = useRef<Day>(undefined);
+  day.current ??= flag(3).step({ says: 'Now the tests.', calls: [{ name: 'bash', args: { command: 'cargo test --quiet' } }] });
+  const [, draw] = useState(0);
+  const dispatch = async (command: Command) => {
+    const { log } = day.current!;
+    if (command.kind === 'steer') day.current!.adds(command.text);
+    const said = log.findLast((told) => told.kind === 'steer')!.seq;
+    if (command.kind === 'cancel') {
+      day.current!.put({ kind: 'steer.returned', steer: said });
+      day.current!.ends('cancelled');
+    }
+    draw(log.length);
+    return { ok: true as const, answer: { steer: said } };
+  };
+  return <SessionView session={day.current.session()} surface={{ curtain: true, gaps: false }} composer={{ phases: [], tangents: true, dispatch }} />;
+}
+
+/** What the model had not read when the turn was stopped is in the box again, and the box says why. */
+export const CameBack: Story = {
+  name: 'a message that came back, because the turn was stopped',
+  render: () => <Stopped />,
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const box = page.getByRole('textbox', { name: 'your ask' });
+    await userEvent.type(box, 'And add a test for an empty file.{Enter}');
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-said[data-waiting]')?.textContent).toContain('And add a test for an empty file.'));
+    await expect(box).toHaveValue('');
+    await userEvent.click(page.getByRole('button', { name: 'Stop' }));
+    await waitFor(async () => expect(box).toHaveValue('And add a test for an empty file.'));
+    await expect(canvasElement.querySelector('.ex-said[data-waiting]')).toBeNull();
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This came back, because the model had not read it.');
+    await plainly(canvasElement);
+  },
+};
+
+/** Another model was taken: from where on, how much it can take, and what the next message costs. */
+export const ChangedModel: Story = {
+  name: 'another model was taken, and what that costs',
+  args: { session: told(changedModel, linesOf(changedModel).findIndex((said) => said.kind === 'model.changed') + 1) },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-changed-to > p')].map((says) => says.textContent)).toEqual([
+      'The model is small-model from here on. It can take 16,384 tokens.',
+      'The next message is read from the start by small-model, because the server has nothing of the conversation ready for it.',
+    ]);
+    await plainly(canvasElement);
+  },
+};
+
+export const ChangedEffort: Story = {
+  name: 'a level of effort that the server refused',
+  args: { session: told(changedEffort) },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-changed-to')].map((mark) => mark.textContent)).toEqual([
+      'The effort is high from here on.',
+      'The server refused the effort high. The session goes on at low.The server said: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.',
+      'The effort is the server’s default from here on.',
+      'The effort is medium from here on.For the next message, the server may read the whole conversation again.',
+    ]);
+    await plainly(canvasElement);
+  },
+};
+
+/** The context was rebuilt: what the model still has, in one sentence, and all of it to read as before. */
+export const RoomMade: Story = {
+  name: 'the context was rebuilt, in one sentence',
+  args: { session: () => flag().asks('Is the README right?').step({ says: 'It does not name the flag yet.' }).ends().refills({ carried_entries: 6, carried_turns: 1 }).asks('Now add the flag to the README.').step({ says: 'I add it under Options.' }).ends().session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-between')?.textContent).toBe('To make room, the model now works from notes on the older messages. You can still read them above.');
+    // What was said before it is as easy to read as what came after.
+    const before = canvasElement.querySelector('.ex-answer .ex-prose')!;
+    await expect(getComputedStyle(before.closest('.ex-trunk__node')!).opacity).toBe('1');
+    await expect(canvasElement.textContent).not.toMatch(/hash|warm|carried|aaaaaaaa/);
+    await plainly(canvasElement);
+  },
+};
+
+/** A short conversation rides along whole, and the page does not say that something is missing. */
+export const RoomNotNeeded: Story = {
+  name: 'the context was rebuilt, and the model has all of a short conversation',
+  args: { session: () => flag().refills({ carried_entries: 2, carried_turns: 1 }).asks('Now add the flag to the README.').step({ says: 'I add it under Options.' }).ends().session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-between')?.textContent).toBe('The context was rebuilt, and the model still has all of this conversation.');
+    await plainly(canvasElement);
+  },
+};
+
+export const GoesOnFrom: Story = {
+  name: 'a session that goes on from an earlier one, and the way to read that',
+  args: { session: told(goesOn, 5), onReadEarlier: async () => undefined },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-goes-on')?.textContent).toContain('This session goes on from an earlier one');
+    await expect(within(canvasElement).getByRole('button', { name: 'Read the earlier session' })).toBeVisible();
+    // What the earlier one did not get to is in the box again.
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('Now make it look like this.\n\nAnd use pnpm.');
+    await plainly(canvasElement);
+  },
+};
+
+export const NearlyFull: Story = {
+  name: 'the context is nearly full, and says so',
+  args: { session: () => flag().asks('Go on.').step({ says: 'Done.', ends: { usage: { prompt_tokens: 118_000, completion_tokens: 20 } } }).ends().session() },
+  play: async ({ canvasElement }) => {
+    const gauge = within(canvasElement).getByRole('meter', { name: 'context' });
+    await expect(gauge.textContent).toMatch(/^Context 90% full/);
+    gauge.focus();
+    await expect(getComputedStyle(gauge.querySelector('.ex-gauge__why')!).visibility).toBe('visible');
+    await plainly(canvasElement);
+  },
+};
+
+/** The model and the level of effort stand in the box, and each opens its list over it. */
+export const ModelAndEffort: Story = {
+  name: 'the model and the level of effort, in the box',
+  play: async ({ canvasElement }) => {
+    const box = canvasElement.querySelector<HTMLElement>('.ex-box__field')!;
+    await userEvent.click(await within(box).findByRole('button', { name: 'my-model: change the model' }));
+    const list = canvasElement.querySelector<HTMLElement>('.ex-models')!;
+    await expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.getBoundingClientRect().top);
+    await expect(list.textContent).toContain('a-larger-model');
+    await plainly(canvasElement);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(box).getByRole('button', { name: /^effort/ }));
+    await expect(canvasElement.querySelector('.ex-models')?.textContent).toContain('medium');
+  },
+};
+
+/** The model asks to move on. A yes moves the session on and says so to the model, which waits for a message. */
+export const MoveOn: Story = {
+  name: 'the model asks to move on to another phase',
+  args: { session: () => fold(PHASE_PROPOSED_WITH_MEMORY) },
+  play: async ({ canvasElement }) => {
+    const question = within(canvasElement).getByRole('alertdialog', { name: 'the model asks to move on' });
+    await expect(question.textContent).toBe('Move on to build?the spec is settledYes, go onNot yet');
+    await expect(line(canvasElement, 'Asked to move on').textContent).toBe('Asked to move on tobuild');
+    await plainly(canvasElement);
+    sent.length = 0;
+    await userEvent.click(within(question).getByRole('button', { name: 'Not yet' }));
+    await userEvent.click(within(question).getByRole('button', { name: 'Yes, go on' }));
+    await waitFor(async () =>
+      expect(sent).toEqual([
+        { kind: 'ratify-phase', call: 'p1', choice: 'stay' },
+        { kind: 'ratify-phase', call: 'p1', choice: 'meditation' },
+        { kind: 'steer', text: 'Go on.' },
+      ]),
+    );
+  },
+};
+
+/** With no notes to rebuild the context from, a yes keeps the conversation as it is. */
+export const MoveOnAsItIs: Story = {
+  name: 'the model asks to move on, with no notes yet',
+  args: { session: () => fold(PHASE_PROPOSED) },
+  play: async ({ canvasElement }) => {
+    await plainly(canvasElement);
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Yes, go on' }));
+    await waitFor(async () => expect(sent).toEqual([{ kind: 'ratify-phase', call: 'p1', choice: 'keep' }, { kind: 'steer', text: 'Go on.' }]));
+  },
+};
+
+export const Tangent: Story = {
+  name: 'a tangent is open, and the way to end it',
+  args: { session: () => fold(TANGENT_OPEN) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(canvasElement.querySelector('.ex-tangent')?.textContent).toContain('A tangent is open.');
+    await plainly(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'End it…' }));
+    const question = page.getByRole('alertdialog', { name: 'end tangent t/1' });
+    await expect(question.textContent).toContain('decision: no login');
+    await userEvent.click(within(within(question).getByRole('radiogroup', { name: 'what becomes of decision: a voxel arena' })).getByRole('radio', { name: 'drop' }));
+    await plainly(canvasElement);
+    sent.length = 0;
+    await userEvent.click(within(question).getByRole('button', { name: 'End it' }));
+    await expect(sent).toEqual([{ kind: 'close-tangent', dispositions: { e1: 'keep', e2: 'drop' } }]);
+  },
+};
+
+export const RoomHeld: Story = {
+  name: 'a rebuild of the context that waits for you',
+  args: { session: told(held, linesOf(held).findIndex((said) => said.kind === 'meditation.held') + 1) },
+  play: async ({ canvasElement }) => {
+    const question = within(canvasElement).getByRole('alertdialog', { name: 'a rebuild of the context waits for you' });
+    await expect(question.textContent).toContain('a tracker for one team');
+    await plainly(canvasElement);
+    sent.length = 0;
+    await userEvent.click(within(question).getByRole('button', { name: 'Make room anyway' }));
+    await expect(sent).toEqual([{ kind: 'refill-anyway' }]);
+    // The drive takes no message before that.
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' }).getAttribute('placeholder')).toBe('Answer the question first');
+  },
+};
+
+/** In the desktop app the row on top is the window's edge: it moves the window, and stands clear of the three buttons. */
+export const TitleBar: Story = {
+  name: 'the desktop app’s window: the row on top moves it',
+  decorators: [
+    (Shown) => (
+      <Titlebar.Provider value={78}>
+        <Shown />
+      </Titlebar.Provider>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const row = canvasElement.querySelector<HTMLElement>('.ex-top')!;
+    const title = canvasElement.querySelector<HTMLElement>('.ex-top__title')!;
+    await expect(title.getBoundingClientRect().left).toBeGreaterThan(78);
+    // Tauri moves the window by the element that is pressed, and by no other: the row, and each part of it that is no button.
+    for (const part of [row, ...row.children]) await expect(part.hasAttribute('data-tauri-drag-region'), part.className).toBe(part.querySelector('button') === null || part === row ? part.tagName !== 'BUTTON' : false);
+    await plainly(canvasElement);
+  },
+};
+
+export const Dropped: Story = {
+  name: 'the connection dropped, and the page tries again',
+  args: { link: 'reconnecting' },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toBe('The connection dropped. The page tries again by itself. What you typed is kept.');
+    await plainly(canvasElement);
+  },
+};
+
+const again: string[] = [];
+export const Lost: Story = {
+  name: 'the connection is lost, and the way to connect again',
+  args: { link: 'lost', linkWhy: 'the program has stopped', onReconnect: () => void again.push('again') },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toContain('The connection is lost: the program has stopped.');
+    again.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Connect again' }));
+    await expect(again).toEqual(['again']);
+    await plainly(canvasElement);
+  },
+};
+
+export const Ended: Story = {
+  name: 'the session has ended',
+  args: {
+    session: () => {
+      const day = flag();
+      day.put({ kind: 'settlement', from: 'awaiting', to: 'ended' });
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-box')?.textContent).toBe('This session has ended.');
+    await expect(canvasElement.querySelector('textarea')).toBeNull();
+    await plainly(canvasElement);
+  },
+};
+
+export const Recording: Story = {
+  name: 'a recording plays, and has no box',
+  args: { playing: true },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-session__composer')?.textContent).toBe('This is a recording. It plays by itself.');
+    await expect(canvasElement.querySelector('textarea')).toBeNull();
+    await plainly(canvasElement);
+  },
+};
