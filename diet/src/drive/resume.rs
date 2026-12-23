@@ -52,6 +52,8 @@ pub struct Resume {
     pub phase: Option<String>,
     /// The model that it asked last: its operator may have changed it (#1182).
     pub model: String,
+    /// The context window it ran in.
+    pub window: Window,
     /// Each fork's change that waited to be told with the next ask, where a
     /// session tells them so: its op, the entry and the entry's text.
     pub undelivered: Vec<(log::PatchOp, String, String)>,
@@ -74,6 +76,16 @@ pub struct Resume {
     pub turns: u32,
     /// How many tangents had been opened.
     pub tangents: u64,
+}
+
+/// The context window of a session, in tokens, as its log says it; none where
+/// the log says none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Window {
+    /// The one that its operator named for it, whatever the server took of it.
+    pub named: Option<u64>,
+    /// The one that the conversation was last asked in.
+    pub last: Option<u64>,
 }
 
 /// Something the operator said that a conversation does not hold.
@@ -291,6 +303,7 @@ pub(super) fn left(
         resumed_from,
         worktree_start_sha256,
         cwd,
+        levers,
         ..
     }) = lines.first().map(|line| &line.event)
     else {
@@ -347,6 +360,7 @@ pub(super) fn left(
         returned: words.returned(recording),
         phase: super::carry::carried_phase(lines, u64::MAX),
         model: asked_last(lines).unwrap_or(model).to_owned(),
+        window: window(levers.as_ref(), lines),
         undelivered,
         recorded: recorded(lines),
         worktree_at_start: worktree_start_sha256
@@ -670,6 +684,27 @@ fn asked_last(lines: &[log::Line]) -> Option<&str> {
         Event::ModelChanged { to, .. } => Some(to.as_str()),
         _ => None,
     })
+}
+
+/// The context window of a session whose start has `levers`: what they say
+/// was declared and in force ([`super::served::in_force`]), and what the last
+/// change of model says since.
+fn window(levers: Option<&BTreeMap<String, String>>, lines: &[log::Line]) -> Window {
+    let lever = |name: &str| {
+        levers
+            .and_then(|levers| levers.get(name))
+            .map_or("", String::as_str)
+    };
+    let first = |said: &str| said.split(':').next()?.parse().ok();
+    let started = lever("step_and_output_limits").split_once(":clamped:");
+    let changed = lines.iter().rev().find_map(|line| match line.event {
+        Event::ModelChanged { window, .. } => Some(window),
+        _ => None,
+    });
+    Window {
+        named: first(lever(super::served::CONTEXT_WINDOW)),
+        last: changed.or_else(|| first(started?.1)),
+    }
 }
 
 /// What the last trunk request came to, as the server measured it, with the

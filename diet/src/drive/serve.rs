@@ -3948,7 +3948,7 @@ mod tests {
         .expect("loopback");
         let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
         let transport = crate::client::stream::HttpStream::new(endpoint);
-        let own = super::super::own_server::Own::new(transport, None);
+        let own = super::super::own_server::Own::new(transport, None, None);
         let config = Config {
             own_server: Some(own),
             ..quick()
