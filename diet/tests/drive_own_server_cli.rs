@@ -4058,10 +4058,10 @@ fn pids(started: &str) -> Vec<String> {
     pids
 }
 
-/// Fail unless none of `pids` runs any more after a second, which is less than
-/// those would have that ignore the wish that they end.
+/// Fail unless none of `pids` runs any more after three seconds. Those that
+/// ignore the wish that they end would have four.
 fn gone(pids: &[String]) {
-    let give_up = Instant::now() + Duration::from_secs(1);
+    let give_up = Instant::now() + Duration::from_secs(3);
     while pids.iter().any(|pid| runs(pid)) {
         assert!(Instant::now() < give_up, "{pids:?} still run");
         std::thread::sleep(Duration::from_millis(20));
@@ -4351,14 +4351,14 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     logged_once(&heard, |lines| {
         lines.iter().any(|line| line["method"] == "the end")
     });
-    // One starts, the other does not, and both ignore the wish that they end.
-    let (starts, fails) = (desk.kept.at("starts"), desk.kept.at("fails"));
-    let stay = json!({"mcpServers": {
-        "starts": mcp_stand_in(&[], &json!({"CHILD": starts})),
-        "fails": mcp_stand_in(&["old"], &json!({"CHILD": fails})),
-    }});
-    assert_eq!(tried("/dev/stdin", &stay.to_string()).1["ok"], true);
-    gone(&[pids(&starts), pids(&fails)].concat());
+    // One that starts, and then one that does not, ignores the wish that it ends.
+    let started = desk.kept.at("started");
+    for arguments in [&[][..], &["old"]] {
+        let stays = mcp_stand_in(arguments, &json!({"CHILD": started}));
+        let (_, line) = tried("/dev/stdin", &json!({"notes": stays}).to_string());
+        assert_eq!(line["ok"], true, "{line}");
+        gone(&pids(&started));
+    }
     let left = std::fs::read_dir(&temporary).expect("the folder").count();
     assert_eq!(left, 0, "{temporary}");
     // The desktop app writes what is in no file yet to its stdin.

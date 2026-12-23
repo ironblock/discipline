@@ -312,10 +312,9 @@ fn keys_in(name: &str, value: &str, keys: &mut Vec<String>) {
     // It may have parts with names of their own: `Authorization: Bearer KEY`,
     // `host=db;password=KEY`.
     let divides = |c: char| c.is_whitespace() || "\"';,".contains(c);
-    let parts: Vec<&str> = value.split(divides).filter(|one| !one.is_empty()).collect();
     // What names the next part, and whether a scheme stands between them.
-    let (mut of, mut scheme) = (if parts.len() == 2 { name } else { "" }, false);
-    for part in parts {
+    let (mut of, mut scheme) = ("", false);
+    for part in value.split(divides).filter(|one| !one.is_empty()) {
         if part.contains("://") {
             keys_in_an_address(part, keys);
             (of, scheme) = ("", false);
@@ -1726,6 +1725,7 @@ mod tests {
             ["postgres://", user, ":", password, "@db.test/notes"].concat()
         };
         let headers = json!({"Authorization": "Bearer sk-a-tenth", "Version": "2022-06-28"});
+        let more = json!({"X-Auth-Token": "sk-a-seventeenth"});
         let servers = block(&json!({"notes": {
             "command": "notes",
             "args": ["-y", "--api-key", "sk-a-first", "--token=sk-a-second", "-e",
@@ -1734,7 +1734,7 @@ mod tests {
                 "Authorization: Bearer sk-a-sixth", "--header", "X-Auth-Token:sk-a-seventh",
                 "--header", "Authorization:Bearer sk-a-thirteenth",
                 "--header", "Authorization: ApiKey sk-a-fourteenth",
-                "--header=Authorization: Splunk sk-a-fifteenth"],
+                "--header=Authorization: Splunk sk-a-fifteenth", format!("--headers={more}")],
             "env": {"NOTES_KEY": "sk-\"an\"-eighth", "GITHUB_PAT": "sk-a-ninth",
                 "OPENAPI_MCP_HEADERS": headers.to_string(), "DB_PWD": "sk-an-eleventh",
                 "AUTHORIZATION": "ApiKey sk-a-sixteenth",
@@ -1761,6 +1761,7 @@ mod tests {
             "a-fourteenth",
             "a-fifteenth",
             "a-sixteenth",
+            "a-seventeenth",
         ] {
             let key = format!("sk-{number}");
             assert_eq!(keys.hidden(&key), "[hidden]", "{key}");
