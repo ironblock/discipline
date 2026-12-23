@@ -105,7 +105,7 @@ The first of these that is set:
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
 
-New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first.
+New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first. Go on needs a model server from Settings, and says so.
 
 ## The credential
 

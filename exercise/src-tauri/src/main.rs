@@ -800,8 +800,10 @@ async fn go_on(app: AppHandle, page: Page, id: Option<String>) -> Result<bool, S
             None => now.old()?.clone(),
         }
     };
-    let mut setup = kept(&app)
-        .ok_or("The app has no model server yet. Open Settings… from the menu to choose one.")?;
+    let mut setup = kept(&app).ok_or_else(|| {
+        let settings = settings(&app).ok().flatten();
+        no_server(setting(settings.as_ref()).ok().flatten().as_ref())
+    })?;
     old.goes_on_in()?.clone_into(&mut setup.folder);
     spawn_blocking(move || {
         if !may_end(&app) {
@@ -812,6 +814,23 @@ async fn go_on(app: AppHandle, page: Page, id: Option<String>) -> Result<bool, S
     })
     .await
     .map_err(|why| why.to_string())?
+}
+
+/// Why the app has no model server for a session to go on with, when what it starts
+/// is DRIVE.
+fn no_server(drive: Option<&Drive>) -> String {
+    match drive {
+        Some(Drive::Profile(profile)) => format!(
+            "The app is set to start the profile {profile}, and a session of a profile cannot be \
+             gone on with from here. Choose a model server in Settings… first."
+        ),
+        Some(Drive::Remote(url)) => format!(
+            "The app is set to show the session at {url}, which it did not start, so no session \
+             can go on there. Choose a model server in Settings… first."
+        ),
+        _ => "The app has no model server yet. Open Settings… from the menu to choose one."
+            .to_owned(),
+    }
 }
 
 /// The session that the one on this page goes on from, opened to read. The page
@@ -2004,7 +2023,7 @@ mod tests {
     use super::{
         Auth, Drive, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page, Setup,
         Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive, locked,
-        old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
+        no_server, old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
         shell_page, show, status_of, stopped, turn_of,
     };
 
@@ -2568,6 +2587,23 @@ mod tests {
         assert_eq!(now.kept(), Some(&there));
         now.fail(start, "it stopped", true);
         assert_eq!(now.kept(), Some(&there));
+    }
+
+    /// With a profile or a `drive` in settings.json there is a server, and still
+    /// none that an old session can go on with.
+    #[test]
+    fn why_a_session_cannot_go_on_is_true_of_what_the_app_starts() {
+        let profile = no_server(Some(&Drive::Profile("floor".to_owned())));
+        assert!(profile.contains("the profile floor"), "{profile}");
+        assert!(profile.contains("cannot be gone on with from here"));
+        let url = "http://127.0.0.1:7801/";
+        let remote = no_server(Some(&Drive::Remote(url.to_owned())));
+        assert!(remote.contains(url), "{remote}");
+        for why in [profile, remote] {
+            assert!(!why.contains("no model server yet"), "{why}");
+            assert!(why.ends_with("Choose a model server in Settings… first."));
+        }
+        assert!(no_server(None).contains("no model server yet"));
     }
 
     #[test]
