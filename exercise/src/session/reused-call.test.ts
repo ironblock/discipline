@@ -29,6 +29,18 @@ describe('a call id reused across turns (#733)', () => {
   it('rules only the latest call with that id before the ruling', () => {
     expect(tools.map((t) => (t.kind === 'tool' ? (t.ruled?.choice ?? null) : null))).toEqual([null, 'stay']);
   });
+
+  it('gives the line of a call to the one of its own answer, though one before it never ran', () => {
+    const answer = (n: number, at: number, end: object): object[] => [
+      { seq: at, kind: 'ask', turn: n, text: `ask ${n}` },
+      { seq: at + 1, kind: 'request', lane: 'trunk', turn: n },
+      { seq: at + 2, kind: 'delta', request: at + 1, tool_call: { index: 0, id: 'call_0', name: 'bash', arguments: '{"command":"ls"}' } },
+      { seq: at + 3, ...end },
+    ];
+    const lines = [LOG[0]!, ...answer(1, 1, { kind: 'cancelled', request: 2, partial: '' }), ...answer(2, 5, { kind: 'response', to_request: 6, text: '' }), { seq: 9, kind: 'tool_call', request: 6, turn: 2, id: 'call_0', name: 'bash', arguments: '{"command":"ls"}', outcome: 'ran', stdout: '' }];
+    const calls = fold(lines.map((line) => ({ t: 0, ...line })) as LogLine[]).eras.flatMap((era) => era.nodes).filter((node) => node.kind === 'tool');
+    expect(calls.map((node) => node.kind === 'tool' && node.outcome)).toEqual([undefined, 'ran']);
+  });
 });
 
 describe('a proposal whose call came with no id (#431)', () => {
