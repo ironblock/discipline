@@ -108,6 +108,8 @@ pub mod grade;
 pub mod hosted;
 pub mod instructions;
 pub mod mcp;
+pub mod mcp_link;
+pub mod mcp_servers;
 pub mod operator_script;
 pub mod output;
 pub mod own_server;

@@ -1,0 +1,1441 @@
+//! The MCP servers that a session is started with (#1184), and their tools.
+//!
+//! `serve --mcp FILE` reads the block that the page of a server gives, the one
+//! that other clients take: `{"mcpServers": {"NAME": {"command": ..., "args":
+//! [...], "env": {...}}}}`. The session starts each server, asks for its tools
+//! once, and offers them after its own. The list stands to the session's end,
+//! because it is part of the prefix that the model server caches.
+//! [`super::mcp`] is the other direction: a server of this program's own.
+//!
+//! **What may start** is what the operator named in that file: a server runs
+//! outside the sandbox, with the operator's own rights. So no file of the
+//! project decides what runs, where the model's commands write too. None is
+//! looked for that names a server. A program that is named without a folder is
+//! looked for on the `PATH`, but in no folder of the project. And a server
+//! starts in an empty folder, unless its block names another (`cwd`). Pi,
+//! `OpenCode` 2 and Qwen Code start it in the session's folder. There `npx`
+//! runs a file of the project that has the name of the program, and `python -m`
+//! one that has the name of a module.
+//!
+//! **No approval gate decides a call**, as none decides a standard tool's.
+//!
+//! By the rule of [`super::standard`], each aspect follows Pi and `OpenCode` 2
+//! where they agree and Qwen Code where they do not (at the commits that
+//! `docs/harness-baseline.md` reads):
+//!
+//! * **names** -- they differ, so Qwen Code's: `mcp__<server>__<tool>`, a
+//!   character that a model server may refuse as `_`, at most 63 characters
+//!   ([`offered_as`]).
+//! * **descriptions and parameters** -- the server's own words.
+//! * **results** -- its texts, and its structured content only where it gave
+//!   nothing else: they agree. Each links a resource in words of its own, so
+//!   Qwen Code's. What is no text is named with its kind and its size, and not
+//!   sent.
+//! * **errors** -- the text that the tool gave with one: they agree. Qwen
+//!   Code's words stand before it here, or nothing would tell the model that
+//!   it is one: a request has no other place for that.
+//! * **limits** -- a server has 30 seconds to start and to list its tools, as
+//!   `OpenCode` 2's and Qwen Code's have. A call has 10 minutes: they differ,
+//!   so Qwen Code's.
+//!
+//! **A server's arguments and its environment may hold keys.** No line of the
+//! log and no refusal shows any of them. Where a server repeats one in what it
+//! says of itself, `[hidden]` stands in its place. In its tools and in what
+//! they return, that holds for the keys alone ([`is_a_key`]): a tool could not
+//! work with a folder hidden, or with a word such as `info`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::client::shape::ToolDefinition;
+use crate::client::stream::{hiding, repeated};
+use crate::formats::log;
+use crate::formats::record::json as spelled;
+use crate::meditation::render::with_separators;
+
+use super::mcp_link::{LONGEST, Link, Unanswered};
+
+/// The versions of MCP that this client speaks, the newest first. A server
+/// answers with the one it takes.
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// How long a server has to start and to list its tools.
+const TO_START: Duration = Duration::from_secs(30);
+
+/// How long a call may take.
+const TO_ANSWER: Duration = Duration::from_secs(10 * 60);
+
+/// The longest name of a tool, Qwen Code's.
+const LONGEST_NAME: usize = 63;
+
+/// How deep a tool's parameters may nest. What is deeper is not described, so
+/// that the definition reads back ([`crate::formats::record::MAX_DEPTH`]).
+const DEEPEST: usize = 28;
+
+/// How many characters are kept of what a server says of itself.
+const SAID: usize = 500;
+
+/// The media type that a server's definitions are kept under: one to a line.
+const KEPT_AS: &str = "application/x-ndjson";
+
+/// A server as the operator named it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Named {
+    /// Its name.
+    pub name: String,
+    program: String,
+    arguments: Vec<String>,
+    environment: BTreeMap<String, String>,
+    folder: Option<String>,
+}
+
+/// Its name alone: the rest may hold keys.
+impl fmt::Debug for Named {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Named").field(&self.name).finish()
+    }
+}
+
+/// The servers that `text` names, by their names in order. One that it says is
+/// off (`disabled`, or `enabled: false`) is left out, and a key that this
+/// program has no use for is passed over, since other clients take more.
+///
+/// # Errors
+///
+/// A sentence for the operator, which shows nothing of the block but a
+/// server's name. It names no flag, since the desktop app shows it to a person
+/// who gives none.
+pub fn named(text: &str) -> Result<Vec<Named>, String> {
+    let read: Value =
+        serde_json::from_str(text).map_err(|why| format!("The text is no JSON: {why}."))?;
+    let Some(servers) = read["mcpServers"].as_object() else {
+        return Err(
+            "The text is not the block that the page of an MCP server gives, which begins with \
+             {\"mcpServers\": {\"NAME\": {\"command\": …}}}."
+                .to_owned(),
+        );
+    };
+    let off = |server: &Value| server["disabled"] == true || server["enabled"] == false;
+    let on = servers.iter().filter(|(_, server)| !off(server));
+    let mut servers = on
+        .map(|(name, server)| one(name, server).map_err(|why| format!("The server `{name}` {why}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    servers.sort_by(|one, other| one.name.cmp(&other.name));
+    Ok(servers)
+}
+
+/// The server `name` of a block, or what is wrong with it.
+fn one(name: &str, server: &Value) -> Result<Named, String> {
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err("has a name that cannot be shown.".to_owned());
+    }
+    let kind = server["type"].as_str();
+    let remote = ["url", "httpUrl", "serverUrl"].map(|key| server.get(key));
+    if remote.iter().any(Option::is_some) || kind.is_some_and(|kind| kind != "stdio") {
+        return Err(
+            "is reached over the network. A session starts only servers that speak over standard \
+             input and output. The command `npx mcp-remote URL` puts one behind them."
+                .to_owned(),
+        );
+    }
+    let text = |key: &str| match &server[key] {
+        Value::Null => Ok(None),
+        Value::String(text) if !text.trim().is_empty() => Ok(Some(text.clone())),
+        _ => Err(format!("has a `{key}` that is no text.")),
+    };
+    let arguments = match &server["args"] {
+        Value::Null => Some(Vec::new()),
+        given => given.as_array().and_then(|given| {
+            let texts = given.iter().map(|one| one.as_str().map(str::to_owned));
+            texts.collect()
+        }),
+    };
+    let environment = match &server["env"] {
+        Value::Null => Some(BTreeMap::new()),
+        given => given.as_object().and_then(|given| {
+            let texts = given
+                .iter()
+                .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())));
+            texts.collect()
+        }),
+    };
+    Ok(Named {
+        name: name.to_owned(),
+        program: text("command")?.ok_or("names no `command`.")?,
+        arguments: arguments.ok_or("has `args` that are no list of texts.")?,
+        environment: environment.ok_or("has an `env` that is no object of texts.")?,
+        folder: text("cwd")?,
+    })
+}
+
+/// What no line may hold, as a server may repeat it ([`repeated`]).
+struct Secrets(Vec<String>);
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Secrets({})", self.0.len())
+    }
+}
+
+impl Secrets {
+    /// `said` without them.
+    fn hidden(&self, said: &str) -> String {
+        hiding(said, &self.0)
+    }
+}
+
+/// Whether `value`, which a server is given as `name`, is a key: its name says
+/// so, and it is long enough for one, or it is an address with a password in
+/// it.
+fn is_a_key((name, value): &(&str, &str)) -> bool {
+    let name = name.to_ascii_uppercase();
+    let says = ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL"];
+    let host = value
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next());
+    (value.len() >= 8 && says.iter().any(|word| name.contains(word)))
+        || host.flatten().is_some_and(|host| host.contains('@'))
+}
+
+impl Named {
+    /// What starts the server, under `guard`: in the folder `empty`, or in the
+    /// one that its block names, which counts from the project folder, with the
+    /// drive's own environment and what `env` names.
+    ///
+    /// # Errors
+    ///
+    /// When its program is not on the `PATH`.
+    fn command(
+        &self,
+        mut guard: Command,
+        (project, empty): (&Path, &Path),
+    ) -> Result<Command, String> {
+        let program = if self.program.contains('/') {
+            PathBuf::from(&self.program)
+        } else {
+            let own = self.environment.get("PATH").map(std::ffi::OsString::from);
+            let path = own.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+            // Not in the project folder, where any file may take its name.
+            let real = |path: &Path| std::fs::canonicalize(path).ok();
+            let inside = |folder: &Path| {
+                real(folder)
+                    .zip(real(project))
+                    .is_some_and(|(folder, project)| folder.starts_with(project))
+            };
+            std::env::split_paths(&path)
+                .filter(|folder| folder.is_absolute() && !inside(folder))
+                .map(|folder| folder.join(&self.program))
+                .find(|program| program.is_file())
+                .ok_or("Its program was not found on the PATH.")?
+        };
+        let folder = self.folder.as_ref().map(|folder| project.join(folder));
+        guard
+            .arg(program)
+            .args(&self.arguments)
+            .current_dir(folder.as_deref().unwrap_or(empty))
+            // What the drive tells itself is no business of a server's.
+            .env_remove(crate::isolation::SCRUBBED)
+            .env_remove(super::probe::SECRETS)
+            .envs(&self.environment);
+        Ok(guard)
+    }
+
+    /// Each value that the server is given, and what it is given as: a
+    /// variable of its environment, or an option before it or in the same
+    /// argument (`--key VALUE`, `--key=VALUE`, `KEY=VALUE`).
+    fn given(&self) -> impl Iterator<Item = (&str, &str)> {
+        let option = |argument: &&str| argument.starts_with('-');
+        let arguments = self.arguments.iter().map(String::as_str);
+        let before = std::iter::once("").chain(arguments.clone());
+        let arguments = before.zip(arguments).flat_map(move |(before, argument)| {
+            let before = Some(before).filter(option).unwrap_or_default();
+            let whole = Some((before, argument)).filter(|_| !option(&argument));
+            whole.into_iter().chain(argument.split_once('='))
+        });
+        let environment = self.environment.iter();
+        environment
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .chain(arguments)
+    }
+
+    /// All that the server is given.
+    fn all_of_it(&self) -> Secrets {
+        Secrets(repeated(self.given().map(|(_, value)| value)))
+    }
+
+    /// The keys of it.
+    fn keys(&self) -> Secrets {
+        Secrets(repeated(
+            self.given().filter(is_a_key).map(|(_, value)| value),
+        ))
+    }
+}
+
+/// A tool of a server.
+#[derive(Debug)]
+struct Offered {
+    /// Its name, as the server has it.
+    tool: String,
+    /// The tool as the session's requests declare it.
+    definition: ToolDefinition,
+}
+
+/// A server that was to start, and what came of it.
+#[derive(Debug)]
+struct Server {
+    name: String,
+    /// To the server, when it runs.
+    link: Option<Link>,
+    /// The name and the version that its program gives for itself.
+    program: Option<String>,
+    program_version: Option<String>,
+    /// Its tools, or why it did not start.
+    offers: Result<Vec<Offered>, String>,
+    /// The last line that it wrote to its standard error, when it did not.
+    said: Option<String>,
+    /// [`Named::all_of_it`] and [`Named::keys`].
+    all_of_it: Secrets,
+    keys: Secrets,
+}
+
+/// The servers of a session.
+#[derive(Debug, Default)]
+pub struct Servers {
+    servers: Vec<Server>,
+    /// How long a call may take.
+    to_answer: Duration,
+}
+
+/// A server that stopped while its session ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gone {
+    /// Its name.
+    pub server: String,
+    /// Its exit status, when it exited.
+    pub exit: Option<u64>,
+    /// The last line that it wrote to its standard error.
+    pub said: Option<String>,
+}
+
+/// What came of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Called {
+    /// What the model is shown of it, and whether it failed.
+    Shown(String, bool),
+    /// It was stopped.
+    Stopped,
+    /// Its arguments are no JSON object, so nothing was called.
+    NotAnObject,
+    /// Its server had stopped before, so nothing was called.
+    Gone,
+}
+
+impl Servers {
+    /// Start each of `named` under what `guard` begins
+    /// ([`super::mcp_link::guard`]), and ask all of them at once for their
+    /// tools. One that does not start says why, and holds up no other.
+    /// `folders` are the project folder, and an empty one that nobody else
+    /// writes in.
+    #[must_use]
+    pub fn start(named: &[Named], guard: &dyn Fn() -> Command, folders: (&Path, &Path)) -> Self {
+        Self::start_within(named, guard, folders, (TO_START, TO_ANSWER))
+    }
+
+    fn start_within(
+        named: &[Named],
+        guard: &dyn Fn() -> Command,
+        folders: (&Path, &Path),
+        (to_start, to_answer): (Duration, Duration),
+    ) -> Self {
+        let until = Instant::now() + to_start;
+        let mut servers: Vec<Server> = std::thread::scope(|scope| {
+            let begun: Vec<_> = named
+                .iter()
+                .map(|named| {
+                    let link = named.command(guard(), folders).and_then(|command| {
+                        let failed = |why| format!("It could not be started: {why}.");
+                        Link::open(command).map_err(failed)
+                    });
+                    scope.spawn(move || Server::begin(named, link, until, to_start))
+                })
+                .collect();
+            let begun = begun.into_iter().zip(named);
+            begun
+                .map(|(server, named)| {
+                    let failed = |_| Server::failed(named, "Its start failed.".to_owned());
+                    server.join().unwrap_or_else(failed)
+                })
+                .collect()
+        });
+        let mut taken = BTreeSet::new();
+        for server in &mut servers {
+            for offered in server.offers.iter_mut().flatten() {
+                let name = offered_as(&server.name, &offered.tool);
+                // The tools of two servers may come to the same name.
+                let again = (2..).map(|n| format!("{}_{n}", shortened(&name, 5)));
+                let free = std::iter::once(name.clone())
+                    .chain(again)
+                    .find(|name| !taken.contains(name));
+                offered.definition.name = free.unwrap_or(name);
+                taken.insert(offered.definition.name.clone());
+            }
+        }
+        Self { servers, to_answer }
+    }
+
+    /// The servers' tools, as a session's requests declare them.
+    #[must_use]
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        let offered = self
+            .servers
+            .iter()
+            .filter_map(|server| server.offers.as_ref().ok());
+        offered
+            .flatten()
+            .map(|offered| offered.definition.clone())
+            .collect()
+    }
+
+    /// The servers, as a log's start names them.
+    #[must_use]
+    pub fn logged(&self) -> Vec<log::McpServer> {
+        self.servers
+            .iter()
+            .map(|server| log::McpServer {
+                name: server.name.clone(),
+                program: server.program.clone(),
+                program_version: server.program_version.clone(),
+                offers: match &server.offers {
+                    Ok(offered) => {
+                        let kept = kept(offered);
+                        Ok(log::McpTools {
+                            names: offered
+                                .iter()
+                                .map(|offered| offered.definition.name.clone())
+                                .collect(),
+                            tokens: tokens(&kept),
+                            sha256: crate::digest::sha256_hex(kept.as_bytes()),
+                        })
+                    }
+                    Err(why) => Err(why.clone()),
+                },
+                said: server.said.clone(),
+            })
+            .collect()
+    }
+
+    /// The definitions of each server's tools, as a recording keeps them, each
+    /// with its media type.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(Vec<u8>, String)> {
+        let offered = self
+            .servers
+            .iter()
+            .filter_map(|server| server.offers.as_ref().ok());
+        offered
+            .map(|offered| (kept(offered).into_bytes(), KEPT_AS.to_owned()))
+            .collect()
+    }
+
+    /// About how many tokens the definitions add to each request.
+    #[must_use]
+    pub fn tokens(&self) -> u64 {
+        let offered = self
+            .servers
+            .iter()
+            .filter_map(|server| server.offers.as_ref().ok());
+        offered.map(|offered| tokens(&kept(offered))).sum()
+    }
+
+    /// Whether `name` is a tool of one of them.
+    #[must_use]
+    pub fn offer(&self, name: &str) -> bool {
+        self.found(name).is_some()
+    }
+
+    fn found(&self, name: &str) -> Option<(&Server, &Offered)> {
+        self.servers.iter().find_map(|server| {
+            let offered = server.offers.as_ref().ok()?;
+            let named = offered
+                .iter()
+                .find(|offered| offered.definition.name == name);
+            Some((server, named?))
+        })
+    }
+
+    /// Call the tool that is offered as `name` with `arguments`, until `stop`
+    /// says so. `None` when no server offers one.
+    #[must_use]
+    pub fn call(&self, name: &str, arguments: &str, stop: &dyn Fn() -> bool) -> Option<Called> {
+        let (server, offered) = self.found(name)?;
+        let link = server.link.as_ref()?;
+        Some(self.called((server, link), offered, arguments, stop))
+    }
+
+    fn called(
+        &self,
+        (server, link): (&Server, &Link),
+        offered: &Offered,
+        arguments: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Called {
+        // Some models send nothing at all for a tool that takes nothing.
+        let given = match arguments.trim() {
+            "" => Ok(json!({})),
+            given => serde_json::from_str::<Value>(given),
+        };
+        let Some(arguments) = given.ok().filter(Value::is_object) else {
+            return Called::NotAnObject;
+        };
+        if link.gone() {
+            return Called::Gone;
+        }
+        let params = json!({"name": offered.tool, "arguments": arguments});
+        let until = Instant::now() + self.to_answer;
+        let failed = |why: String| Called::Shown(why, true);
+        let hide = |said: &str| server.keys.hidden(said);
+        match link.ask("tools/call", &params, until, stop) {
+            Ok(result) => {
+                let (text, wrong) = shown(&result, &offered.tool);
+                Called::Shown(hide(&text), wrong)
+            }
+            Err(Unanswered::Stopped) => Called::Stopped,
+            Err(Unanswered::Refused { message, .. }) => {
+                failed(reported(&offered.tool, &hide(&message)))
+            }
+            Err(Unanswered::Gone) => failed(format!(
+                "(the MCP server `{}` stopped before it answered this call. What the call was to \
+                 do may be done, or a part of it.)\n",
+                server.name
+            )),
+            Err(Unanswered::Late) => failed(format!(
+                "(the MCP server `{}` did not answer this call within {}, and the call was given \
+                 up. What it was to do may be done, or a part of it.)\n",
+                server.name,
+                in_words(self.to_answer)
+            )),
+            Err(Unanswered::TooLong) => failed(format!(
+                "(the MCP server `{}` answered this call with more than {} MiB, which is not \
+                 read.)\n",
+                server.name,
+                LONGEST / (1024 * 1024)
+            )),
+        }
+    }
+
+    /// The server whose tool is offered as `name`, when it has stopped.
+    #[must_use]
+    pub fn stopped(&self, name: &str) -> Option<Gone> {
+        let (server, _) = self.found(name)?;
+        let gone = server.link.as_ref().is_some_and(Link::gone);
+        gone.then(|| server.stopped())
+    }
+
+    /// How many servers there are.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.servers.len()
+    }
+
+    /// Wait until the server at `at` stops by itself. `None` for one that did
+    /// not start, and once the session lets go of it.
+    #[must_use]
+    pub fn until_gone(&self, at: usize) -> Option<Gone> {
+        let server = self.servers.get(at)?;
+        server.link.as_ref()?.until_gone().then(|| server.stopped())
+    }
+
+    /// Let go of every server: each ends, with what it started.
+    pub fn end(&self) {
+        for link in self
+            .servers
+            .iter()
+            .filter_map(|server| server.link.as_ref())
+        {
+            link.let_go();
+        }
+    }
+}
+
+impl Server {
+    /// `named`, which did not start, and `why`.
+    fn failed(named: &Named, why: String) -> Self {
+        Self {
+            name: named.name.clone(),
+            link: None,
+            program: None,
+            program_version: None,
+            offers: Err(why),
+            said: None,
+            all_of_it: named.all_of_it(),
+            keys: named.keys(),
+        }
+    }
+
+    /// Ask the server at the other end of `link` for its tools, until `until`,
+    /// which comes `within` its start.
+    fn begin(named: &Named, link: Result<Link, String>, until: Instant, within: Duration) -> Self {
+        let link = match link {
+            Ok(link) => link,
+            Err(why) => return Self::failed(named, why),
+        };
+        let mut server = Self::failed(named, String::new());
+        match server.listed(&link, until, within) {
+            Ok(offers) => {
+                server.offers = Ok(offers);
+                server.link = Some(link);
+            }
+            Err(why) => {
+                server.offers = Err(server.of_itself(&why));
+                server.said = link.said().map(|said| server.of_itself(&said));
+            }
+        }
+        server
+    }
+
+    /// The server's first exchange: what it says of itself, and its tools; or
+    /// why it does not list them.
+    fn listed(
+        &mut self,
+        link: &Link,
+        until: Instant,
+        within: Duration,
+    ) -> Result<Vec<Offered>, String> {
+        let ask = |method: &str, params: Value| link.ask(method, &params, until, &|| false);
+        let hello = json!({
+            "protocolVersion": PROTOCOLS[0],
+            "capabilities": {},
+            "clientInfo": {"name": "diet-drive", "version": env!("CARGO_PKG_VERSION")},
+        });
+        let hello = ask("initialize", hello).map_err(|why| unlisted(why, within))?;
+        let said = |key: &str| Some(self.of_itself(hello["serverInfo"][key].as_str()?));
+        (self.program, self.program_version) = (said("name"), said("version"));
+        let speaks = hello["protocolVersion"].as_str().unwrap_or("no version");
+        if !PROTOCOLS.contains(&speaks) {
+            return Err(format!(
+                "It speaks MCP {speaks}, which this program does not know."
+            ));
+        }
+        link.tell("notifications/initialized", &json!({}));
+        let mut offered: Vec<Offered> = Vec::new();
+        let mut page = json!({});
+        loop {
+            let tools = match ask("tools/list", page) {
+                // A server may offer something else than tools.
+                Err(Unanswered::Refused { code: -32601, .. }) => break,
+                tools => tools.map_err(|why| unlisted(why, within))?,
+            };
+            for tool in tools["tools"].as_array().into_iter().flatten() {
+                let Some(name) = tool["name"].as_str() else {
+                    continue;
+                };
+                let description = tool["description"].as_str().unwrap_or_default();
+                offered.push(Offered {
+                    tool: name.to_owned(),
+                    definition: ToolDefinition {
+                        name: name.to_owned(),
+                        description: Some(self.keys.hidden(description)),
+                        schema: parameters(&tool["inputSchema"], &self.keys),
+                    },
+                });
+            }
+            // Some end with an empty one.
+            match tools["nextCursor"].as_str() {
+                None | Some("") => break,
+                Some(next) => page = json!({"cursor": next}),
+            }
+        }
+        Ok(offered)
+    }
+
+    /// What the server `said` of itself, as the log holds it.
+    fn of_itself(&self, said: &str) -> String {
+        self.all_of_it.hidden(said).chars().take(SAID).collect()
+    }
+
+    /// The server, which has stopped.
+    fn stopped(&self) -> Gone {
+        let said = self.link.as_ref().and_then(Link::said);
+        Gone {
+            server: self.name.clone(),
+            exit: self.link.as_ref().and_then(Link::exit),
+            said: said.map(|said| self.of_itself(&said)),
+        }
+    }
+}
+
+/// Why a server that had `within` to start did not list its tools.
+fn unlisted(why: Unanswered, within: Duration) -> String {
+    match why {
+        Unanswered::Gone | Unanswered::Stopped => {
+            "It stopped before it listed its tools.".to_owned()
+        }
+        Unanswered::Late => format!("It did not list its tools within {}.", in_words(within)),
+        Unanswered::TooLong => {
+            format!("It sent more than {} MiB at once.", LONGEST / (1024 * 1024))
+        }
+        Unanswered::Refused { message, .. } => format!("It refused to start: {message}"),
+    }
+}
+
+/// `limit` as a sentence has it.
+fn in_words(limit: Duration) -> String {
+    match limit.as_secs() {
+        seconds if seconds >= 120 => format!("{} minutes", seconds / 60),
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
+/// The name that `tool` of `server` is offered as, Qwen Code's: where a model
+/// server would refuse it, with `_` in the place of each other character, and
+/// shortened, with a digest of the whole.
+fn offered_as(server: &str, tool: &str) -> String {
+    let whole = format!("mcp__{server}__{tool}");
+    let taken = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if whole.len() <= LONGEST_NAME && whole.chars().all(taken) {
+        return whole;
+    }
+    let digest = whole.encode_utf16().fold(2_166_136_261_u32, |hash, unit| {
+        (hash ^ u32::from(unit)).wrapping_mul(16_777_619)
+    });
+    let safe: String = whole
+        .encode_utf16()
+        .map(|unit| char::from_u32(unit.into()).filter(|c| taken(*c)))
+        .map(|taken| taken.unwrap_or('_'))
+        .collect();
+    format!("{}_{}", shortened(&safe, 8), base36(digest))
+}
+
+/// `name`, which is ASCII, with room for `more` characters after it.
+fn shortened(name: &str, more: usize) -> &str {
+    &name[..name.len().min(LONGEST_NAME - more)]
+}
+
+/// `number` in base 36, of seven digits.
+fn base36(mut number: u32) -> String {
+    let mut digits = [b'0'; 7];
+    for digit in digits.iter_mut().rev() {
+        *digit = b"0123456789abcdefghijklmnopqrstuvwxyz"[(number % 36) as usize];
+        number /= 36;
+    }
+    digits.iter().map(|digit| char::from(*digit)).collect()
+}
+
+/// A tool's parameters as a request declares them: the server's own schema,
+/// an object's with its properties, in the values that a log can hold. That
+/// leaves a `null` out, which a schema has where a parameter may be left out,
+/// and writes a number without an exponent.
+fn parameters(schema: &Value, keys: &Secrets) -> spelled::Value {
+    let mut schema = match schema {
+        Value::Object(_) => spelling(schema, keys, 0),
+        _ => None,
+    };
+    if !matches!(schema, Some(spelled::Value::Object(_))) {
+        schema = Some(spelled::Value::Object(BTreeMap::new()));
+    }
+    let Some(spelled::Value::Object(mut members)) = schema else {
+        unreachable!("it is an object now");
+    };
+    let missing = |key: &str, members: &BTreeMap<_, _>| !members.contains_key(key);
+    if missing("type", &members) {
+        let object = spelled::Value::String("object".to_owned());
+        members.insert("type".to_owned(), object);
+    }
+    if missing("properties", &members) {
+        let none = spelled::Value::Object(BTreeMap::new());
+        members.insert("properties".to_owned(), none);
+    }
+    spelled::Value::Object(members)
+}
+
+/// `value`, `deep` in its schema, as a log can hold it; nothing for a `null`.
+fn spelling(value: &Value, keys: &Secrets, deep: usize) -> Option<spelled::Value> {
+    let next = |value| spelling(value, keys, deep + 1);
+    Some(match value {
+        Value::Null => return None,
+        Value::Bool(flag) => spelled::Value::Boolean(*flag),
+        Value::String(text) => spelled::Value::String(keys.hidden(text)),
+        Value::Number(number) => {
+            if let Some(whole) = number.as_i64() {
+                return Some(spelled::Value::Integer(whole));
+            }
+            let mut digits = number.as_f64()?.to_string();
+            if !digits.contains('.') {
+                digits.push_str(".0");
+            }
+            spelled::Value::Decimal(spelled::Decimal::new(&digits)?)
+        }
+        // A schema that says nothing takes anything.
+        Value::Object(_) | Value::Array(_) if deep >= DEEPEST => {
+            spelled::Value::Object(BTreeMap::new())
+        }
+        Value::Object(members) => spelled::Value::Object(
+            members
+                .iter()
+                .filter_map(|(key, value)| Some((keys.hidden(key), next(value)?)))
+                .collect(),
+        ),
+        Value::Array(items) => spelled::Value::Array(items.iter().filter_map(next).collect()),
+    })
+}
+
+/// The definitions of a server's tools as a recording keeps them: one to a
+/// line, in their order.
+fn kept(offered: &[Offered]) -> String {
+    let mut out = String::new();
+    for Offered { definition, .. } in offered {
+        let text = |text: &str| spelled::Value::String(text.to_owned());
+        let mut members = BTreeMap::from([
+            ("name".to_owned(), text(&definition.name)),
+            ("parameters".to_owned(), definition.schema.clone()),
+        ]);
+        if let Some(description) = &definition.description {
+            members.insert("description".to_owned(), text(description));
+        }
+        spelled::render(&spelled::Value::Object(members), &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether sessions that were started with `one` and with `other` offer the
+/// same tools of MCP servers.
+#[must_use]
+pub fn the_same(one: &[log::McpServer], other: &[log::McpServer]) -> bool {
+    let offered = |servers: &[log::McpServer]| -> Vec<String> {
+        let offers = servers
+            .iter()
+            .filter_map(|server| server.offers.as_ref().ok());
+        offers
+            .filter(|offers| !offers.names.is_empty())
+            .map(|offers| offers.sha256.clone())
+            .collect()
+    };
+    offered(one) == offered(other)
+}
+
+/// The definitions that [`Servers::kept`] kept as `text`; `None` when it is
+/// not that.
+#[must_use]
+pub fn definitions_in(text: &str) -> Option<Vec<ToolDefinition>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let read = spelled::objects(text).ok()?.into_iter();
+    read.map(|mut members| {
+        let mut text = |key: &str| match members.remove(key) {
+            Some(spelled::Value::String(text)) => Some(text),
+            _ => None,
+        };
+        let (name, description) = (text("name")?, text("description"));
+        Some(ToolDefinition {
+            name,
+            description,
+            schema: members.remove("parameters")?,
+        })
+    })
+    .collect()
+}
+
+/// About how many tokens `text` is: a quarter of its characters, as the
+/// session estimates a message.
+fn tokens(text: &str) -> u64 {
+    u64::try_from(text.chars().count().div_ceil(4)).unwrap_or(u64::MAX)
+}
+
+/// What the model is shown of `result`, which `tool` returned, and whether the
+/// tool reports an error with it.
+fn shown(result: &Value, tool: &str) -> (String, bool) {
+    let parts = result["content"].as_array();
+    let parts = parts.map(|parts| parts.iter().map(|part| said(part, tool)));
+    let mut text = parts.map_or_else(String::new, |parts| parts.collect::<Vec<_>>().join("\n"));
+    let structured = &result["structuredContent"];
+    if text.is_empty() && !structured.is_null() {
+        text = structured.to_string();
+    }
+    if result["isError"] == true {
+        return (reported(tool, &text), true);
+    }
+    (text, false)
+}
+
+/// An error that `tool` reports as `text`, as the model is told of it.
+fn reported(tool: &str, text: &str) -> String {
+    if text.trim().is_empty() {
+        format!("MCP tool '{tool}' reported an error.")
+    } else {
+        format!("MCP tool '{tool}' reported an error: {text}")
+    }
+}
+
+/// One part of a result as text: the text it is, or what it is.
+fn said(part: &Value, tool: &str) -> String {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let kind = part["type"].as_str().unwrap_or("unknown");
+    let resource = &part["resource"];
+    let unshown = |what: &str, held: &Value, data: &Value| {
+        let kind = held["mimeType"]
+            .as_str()
+            .unwrap_or("application/octet-stream");
+        let bytes = with_separators(bytes_of(data.as_str().unwrap_or_default()));
+        format!(
+            "[Tool '{tool}' provided {what} of the type {kind}, {bytes} bytes. It is not shown here.]"
+        )
+    };
+    match kind {
+        "text" => text(&part["text"]).unwrap_or_default(),
+        "image" => unshown("an image", part, &part["data"]),
+        "audio" => unshown("audio", part, &part["data"]),
+        "resource" => text(&resource["text"])
+            .unwrap_or_else(|| unshown("a resource", resource, &resource["blob"])),
+        "resource_link" => {
+            let uri = part["uri"].as_str().unwrap_or_default();
+            let named = part["title"].as_str().or_else(|| part["name"].as_str());
+            format!("Resource Link: {} at {uri}", named.unwrap_or(uri))
+        }
+        _ => {
+            format!("[Tool '{tool}' provided content of the kind '{kind}'. It is not shown here.]")
+        }
+    }
+}
+
+/// How many bytes `base64` holds.
+fn bytes_of(base64: &str) -> usize {
+    let digits = base64.bytes().filter(|byte| !byte.is_ascii_whitespace());
+    digits.filter(|byte| *byte != b'=').count() * 3 / 4
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// What the test's own server is started with
+    /// (`tests/fixtures/mcp-server.py`), and what it is given.
+    fn stand_in(arguments: &[&str], environment: &[(&str, &str)]) -> Value {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.py");
+        let arguments: Vec<&str> = ["-I", script].iter().chain(arguments).copied().collect();
+        let environment: BTreeMap<&str, &str> = environment.iter().copied().collect();
+        json!({"command": "python3", "args": arguments, "env": environment})
+    }
+
+    fn block(servers: &Value) -> Vec<Named> {
+        named(&json!({"mcpServers": servers}).to_string()).expect("a block")
+    }
+
+    /// `servers` as they start for the project folder `project`, with no guard
+    /// over them, given `limits` to start and to answer a call.
+    fn started(servers: &Value, project: &Path, limits: (Duration, Duration)) -> Servers {
+        let guard = || Command::new("/usr/bin/env");
+        Servers::start_within(&block(servers), &guard, (project, project), limits)
+    }
+
+    const LONG: (Duration, Duration) = (TO_START, TO_ANSWER);
+
+    fn never() -> bool {
+        false
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("diet-mcp-servers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::canonicalize(folder).expect("a path")
+    }
+
+    /// The block as the page of a server gives it. A server that is off is
+    /// left out, keys that this program does not use are passed over, and the
+    /// servers stand in the order of their names.
+    #[test]
+    fn a_block_names_the_servers_that_are_on() {
+        let text = json!({"mcpServers": {
+            "web": {"type": "stdio", "command": "npx", "args": ["-y", "web-mcp"], "timeout": 60},
+            "notes": {"command": "/opt/notes", "env": {"LEVEL": "info"}, "cwd": "/tmp"},
+            "old": {"command": "old", "disabled": true},
+            "older": {"url": "https://a.test/mcp", "enabled": false},
+        }, "inputs": []})
+        .to_string();
+        let servers = named(&text).expect("a block");
+        let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["notes", "web"]);
+        assert_eq!(servers[0].program, "/opt/notes");
+        assert_eq!(servers[0].folder.as_deref(), Some("/tmp"));
+        assert_eq!(servers[1].arguments, ["-y", "web-mcp"]);
+        assert_eq!(named(r#"{"mcpServers": {}}"#), Ok(Vec::new()));
+    }
+
+    /// What is no such block is refused in a sentence, which shows nothing of
+    /// it but the name of a server.
+    #[test]
+    fn a_refused_block_shows_nothing_of_itself() {
+        let key = "a-key-of-theirs";
+        for (text, says) in [
+            (
+                format!("{{\"mcpServers\": {{\"notes\": \"{key}"),
+                "The text is no JSON",
+            ),
+            (
+                format!("{{\"notes\": {{\"command\": \"{key}\"}}}}"),
+                "begins with",
+            ),
+            (format!("[\"{key}\"]"), "begins with"),
+            (one_with("url", &json!(key)), "`npx mcp-remote URL`"),
+            (
+                one_with("type", &json!("sse")),
+                "is reached over the network",
+            ),
+            (
+                one_with("command", &json!([key])),
+                "has a `command` that is no text",
+            ),
+            (one_with("command", &Value::Null), "names no `command`"),
+            (
+                one_with("args", &json!([key, 1])),
+                "has `args` that are no list of texts",
+            ),
+            (
+                one_with("env", &json!({"KEY": [key]})),
+                "has an `env` that is no object of texts",
+            ),
+            (
+                one_with("cwd", &json!({"at": key})),
+                "has a `cwd` that is no text",
+            ),
+        ] {
+            let why = named(&text).expect_err(&text);
+            assert!(why.contains(says), "{says}: {why}");
+            assert!(!why.contains(key), "{why}");
+        }
+        let servers = block(&json!({"notes": {"command": key, "args": [key], "env": {"K": key}}}));
+        assert_eq!(format!("{servers:?}"), "[Named(\"notes\")]");
+    }
+
+    /// The block of one server, `key` in it set to `value`.
+    fn one_with(key: &str, value: &Value) -> String {
+        let mut server = json!({"command": "a-program", "env": {"KEY": "a-key-of-theirs"}});
+        server[key] = value.clone();
+        json!({"mcpServers": {"notes": server}}).to_string()
+    }
+
+    /// The names expected here are the ones that Qwen Code's own functions give
+    /// (`packages/core/src/utils/tool-name-utils.ts` at `c0c697c8`).
+    #[test]
+    fn a_name_that_a_model_server_would_refuse_is_offered_as_qwen_code_offers_it() {
+        let long = "a-server-with-a-long-name";
+        for (server, tool, name) in [
+            ("my-notes", "find_one", "mcp__my-notes__find_one"),
+            ("my notes", "find", "mcp__my_notes__find_1tw2c0r"),
+            (
+                "notes",
+                "notes.find/all",
+                "mcp__notes__notes_find_all_0vbehve",
+            ),
+            (
+                "B\u{fc}ro \u{1f5d2}",
+                "suche",
+                "mcp__B_ro_____suche_128x8b5",
+            ),
+            (
+                long,
+                "and_a_tool_with_a_long_name_as_well",
+                "mcp__a-server-with-a-long-name__and_a_tool_with_a_long__15ua1cc",
+            ),
+            (
+                long,
+                "and_a_tool_with_a_long_name_as_wells",
+                "mcp__a-server-with-a-long-name__and_a_tool_with_a_long__193ybzh",
+            ),
+        ] {
+            assert_eq!(offered_as(server, tool), name);
+        }
+    }
+
+    /// The tools of two servers may come to the same name. The second then has
+    /// a number after it, and a call to it goes to its own server.
+    #[test]
+    fn two_tools_never_have_one_name() {
+        let folder = folder("names");
+        let servers = json!({
+            "my": stand_in(&[], &[("MORE", "notes__fail")]),
+            "my__notes": stand_in(&[], &[]),
+        });
+        let servers = started(&servers, &folder, LONG);
+        let names: Vec<String> = servers
+            .definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), 17, "{names:?}");
+        let error = "MCP tool 'fail' reported an error: There is no such note.";
+        assert_eq!(
+            servers.call("mcp__my__notes__fail_2", "{}", &never),
+            Some(Called::Shown(error.to_owned(), true))
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// The parameters are the server's own, in the values that a log can hold,
+    /// and an object's even where the server says less. They read back, however
+    /// deep they nest.
+    #[test]
+    fn parameters_are_the_servers_own_and_read_back() {
+        let none = Secrets(Vec::new());
+        let written = |schema: &Value| {
+            let mut out = String::new();
+            spelled::render(&parameters(schema, &none), &mut out);
+            out
+        };
+        assert_eq!(
+            written(&json!({"type": "object", "properties": {
+                "at": {"type": ["string", "null"], "default": null},
+                "of": {"enum": ["a", null], "maximum": 1e3, "minimum": -0.5, "default": 7},
+            }, "required": ["at"]})),
+            r#"{"properties":{"at":{"type":["string","null"]},"of":{"default":7,"enum":["a"],"maximum":1000.0,"minimum":-0.5}},"required":["at"],"type":"object"}"#
+        );
+        let bare = r#"{"properties":{},"type":"object"}"#;
+        for schema in [Value::Null, json!({}), json!("text"), json!({"type": null})] {
+            assert_eq!(written(&schema), bare, "{schema}");
+        }
+        let deep = (0..200).fold(
+            json!({"type": "string"}),
+            |inner, _| json!({"items": inner}),
+        );
+        let definition = ToolDefinition {
+            name: "mcp__notes__find".to_owned(),
+            description: Some("Finds \"a\" note.\nOr two.".to_owned()),
+            schema: parameters(&deep, &none),
+        };
+        let offered = [Offered {
+            tool: "find".to_owned(),
+            definition: definition.clone(),
+        }];
+        assert_eq!(definitions_in(&kept(&offered)), Some(vec![definition]));
+        assert_eq!(definitions_in(&kept(&[])), Some(Vec::new()));
+        assert_eq!(definitions_in("no definition\n"), None);
+    }
+
+    /// A result as the model is shown it. What is no text is named with its
+    /// kind and its size, and an error is told as one.
+    #[test]
+    fn a_result_is_shown_as_text_and_the_rest_of_it_is_named() {
+        let text = |text: &str| json!({"type": "text", "text": text});
+        for (result, says, wrong) in [
+            (
+                json!({"content": [text("one"), text("two")]}),
+                "one\ntwo",
+                false,
+            ),
+            (
+                json!({"content": [text("one")], "structuredContent": {"a": 1}}),
+                "one",
+                false,
+            ),
+            (
+                json!({"content": [], "structuredContent": {"a": 1}}),
+                r#"{"a":1}"#,
+                false,
+            ),
+            (json!({"content": []}), "", false),
+            (json!({}), "", false),
+            (
+                json!({"content": [{"type": "image", "mimeType": "image/png", "data": "QUJDREVGRw=="},
+                    {"type": "audio", "data": "QUJD"}, {"type": "new"}]}),
+                "[Tool 'find' provided an image of the type image/png, 7 bytes. It is not shown \
+                 here.]\n[Tool 'find' provided audio of the type application/octet-stream, 3 \
+                 bytes. It is not shown here.]\n[Tool 'find' provided content of the kind 'new'. \
+                 It is not shown here.]",
+                false,
+            ),
+            (
+                json!({"content": [
+                    {"type": "resource", "resource": {"uri": "a:1", "text": "a note"}},
+                    {"type": "resource", "resource": {"uri": "a:2", "mimeType": "font/woff",
+                        "blob": "A".repeat(6000)}},
+                    {"type": "resource_link", "uri": "a:3", "name": "3", "title": "The third"},
+                    {"type": "resource_link", "uri": "a:4", "name": "4"}]}),
+                "a note\n[Tool 'find' provided a resource of the type font/woff, 4,500 bytes. It \
+                 is not shown here.]\nResource Link: The third at a:3\nResource Link: 4 at a:4",
+                false,
+            ),
+            (
+                json!({"content": [text("no such note")], "isError": true}),
+                "MCP tool 'find' reported an error: no such note",
+                true,
+            ),
+            (
+                json!({"isError": true}),
+                "MCP tool 'find' reported an error.",
+                true,
+            ),
+        ] {
+            assert_eq!(shown(&result, "find"), (says.to_owned(), wrong), "{result}");
+        }
+    }
+
+    /// Nothing that a server is given stands in what it says of itself. In its
+    /// results only the keys are hidden, or a tool could not name a folder.
+    #[test]
+    fn what_a_server_is_given_is_hidden_and_its_results_name_all_but_the_keys() {
+        let password = ["postgres://me:", "a-password", "@db.test/notes"].concat();
+        let servers = block(&json!({"notes": {
+            "command": "notes",
+            "args": ["-y", "--api-key", "sk-a-first", "--token=sk-a-second", "-e",
+                "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", password],
+            "env": {"NOTES_KEY": "sk-\"a\"-fourth", "LEVEL": "verbose", "AUTH": "on",
+                "MAX_TOKENS": "4096"},
+        }}));
+        let keys = [
+            "sk-a-first",
+            "sk-a-second",
+            "sk-a-third",
+            "sk-\"a\"-fourth",
+            &password,
+        ];
+        let others = ["/srv/notes", "verbose", "4096"];
+        for value in keys {
+            assert_eq!(servers[0].all_of_it().hidden(value), "[hidden]");
+            assert_eq!(servers[0].keys().hidden(value), "[hidden]", "{value}");
+        }
+        assert_eq!(
+            servers[0].keys().hidden(r#"{"a":"sk-\"a\"-fourth"}"#),
+            r#"{"a":"[hidden]"}"#
+        );
+        for value in others {
+            assert_eq!(servers[0].all_of_it().hidden(value), "[hidden]", "{value}");
+            assert_eq!(servers[0].keys().hidden(value), value);
+        }
+        // An option's name is no secret, nor is a word of three letters.
+        let said = "on: --api-key and --root are needed";
+        assert_eq!(servers[0].all_of_it().hidden(said), said);
+    }
+
+    /// The messages in the file `heard`, once `last` is among their methods.
+    fn heard(heard: &Path, last: &str) -> Vec<Value> {
+        let give_up = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = std::fs::read_to_string(heard).unwrap_or_default();
+            let whole = text
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'));
+            let messages: Vec<Value> = whole
+                .map(|line| serde_json::from_str(line).expect("JSON"))
+                .collect();
+            if messages.iter().any(|message| message["method"] == last) {
+                return messages;
+            }
+            assert!(Instant::now() < give_up, "{last} never came: {messages:#?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A server that does not list its tools in time does not start, and its
+    /// input ends. A call that is not answered in time is given up. The server
+    /// is told so, and answers the next one.
+    #[test]
+    fn a_server_and_a_call_have_a_limit() {
+        let folder = folder("limits");
+        let (notes, slow) = (folder.join("notes"), folder.join("slow"));
+        let servers = json!({
+            "notes": stand_in(&[], &[("HEARD", &notes.to_string_lossy())]),
+            "slow": stand_in(&["silent"], &[("HEARD", &slow.to_string_lossy())]),
+        });
+        let limits = (Duration::from_secs(5), Duration::from_millis(400));
+        let servers = started(&servers, &folder, limits);
+        let logged = servers.logged();
+        assert!(logged[0].offers.is_ok(), "{logged:?}");
+        assert_eq!(
+            logged[1].offers,
+            Err("It did not list its tools within 5 seconds.".to_owned())
+        );
+        heard(&slow, "the end");
+
+        let called = servers.call("mcp__notes__wait", "{}", &never);
+        let Some(Called::Shown(text, true)) = called else {
+            panic!("{called:?}");
+        };
+        assert!(
+            text.contains("did not answer this call within 0 seconds"),
+            "{text}"
+        );
+        let called = servers.call("mcp__notes__echo", r#"{"text":"on"}"#, &never);
+        assert_eq!(called, Some(Called::Shown("on".to_owned(), false)));
+        servers.end();
+        let heard = heard(&notes, "the end");
+        let of = |method: &str| heard.iter().find(|message| message["method"] == method);
+        let given_up = of("tools/call").expect("the call");
+        let told = of("notifications/cancelled").expect("that it was given up");
+        assert_eq!(told["params"]["requestId"], given_up["id"]);
+        assert!(of("notifications/initialized").is_some());
+        // What it asked was answered.
+        assert!(
+            heard.iter().any(|message| message["result"] == json!({})),
+            "{heard:#?}"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Each way not to start has its sentence, with what the server says of it
+    /// and without its key. One that has no tools starts.
+    #[test]
+    fn a_server_that_does_not_start_says_why() {
+        let folder = folder("ways");
+        let given = [("NOTES_KEY", "a-key-of-theirs")];
+        let servers = json!({
+            "bare": stand_in(&["bare"], &given),
+            "broken": stand_in(&["broken"], &given),
+            "no-file": {"command": folder.join("none")},
+            "old": stand_in(&["old"], &given),
+            "refusing": stand_in(&["refusing"], &given),
+        });
+        let logged = started(&servers, &folder, LONG).logged();
+        let bare = logged[0].offers.as_ref().expect("it starts");
+        assert_eq!((bare.names.len(), bare.tokens), (0, 0));
+        assert_eq!(logged[0].program.as_deref(), Some("stand-in[hidden]"));
+        let whys: Vec<&str> = logged[1..]
+            .iter()
+            .map(|server| {
+                server
+                    .offers
+                    .as_ref()
+                    .expect_err("it does not start")
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(whys[0], "It stopped before it listed its tools.");
+        // `env` stands for the guard here, and says so itself.
+        assert_eq!(whys[1], whys[0]);
+        assert_eq!(
+            whys[2],
+            "It speaks MCP 2023-01-01, which this program does not know."
+        );
+        assert_eq!(
+            whys[3],
+            "It refused to start: Set NOTES_KEY first. [hidden]"
+        );
+        let said = logged[1].said.as_deref().unwrap_or_default();
+        assert!(said.starts_with("It cannot start with [hidden] "), "{said}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// An answer that is too long is not read, and the next one is. An error
+    /// that is no result of the tool's is told as one too.
+    #[test]
+    fn an_answer_that_is_too_long_or_no_result_is_an_error() {
+        let folder = folder("answers");
+        let given = [("NOTES_KEY", "a-key-of-theirs")];
+        let servers = started(&json!({"notes": stand_in(&[], &given)}), &folder, LONG);
+        let echo =
+            |arguments: &Value| servers.call("mcp__notes__echo", &arguments.to_string(), &never);
+        let called = echo(&json!({"text": "x".repeat(1024 * 1024), "times": 17}));
+        let Some(Called::Shown(text, true)) = called else {
+            panic!("{called:?}");
+        };
+        assert!(
+            text.contains("more than 16 MiB, which is not read"),
+            "{text}"
+        );
+        assert_eq!(
+            echo(&json!({"text": "short"})),
+            Some(Called::Shown("short".to_owned(), false))
+        );
+        assert_eq!(
+            echo(&json!({"times": 2})),
+            Some(Called::Shown(
+                "MCP tool 'echo' reported an error: There is no text to give back. [hidden]"
+                    .to_owned(),
+                true
+            ))
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A server starts in the empty folder, and in the project folder only when
+    /// its block says so. It is told nothing of what the drive tells itself.
+    #[test]
+    fn a_server_starts_in_an_empty_folder_unless_its_block_names_one() {
+        let folder = folder("folders");
+        let (project, empty) = (folder.join("project"), folder.join("empty"));
+        for made in [&project.join("inside"), &empty] {
+            std::fs::create_dir_all(made).expect("a folder");
+        }
+        let says = json!([
+            "-c",
+            "echo \"$(pwd -P) ${DIET_SANDBOX_SECRETS-none}\" >&2; exit 1"
+        ]);
+        let servers = json!({
+            "1": {"command": "sh", "args": says},
+            "2": {"command": "sh", "args": says, "cwd": "."},
+            "3": {"command": "sh", "args": says, "cwd": "inside"},
+        });
+        let guard = || {
+            let mut guard = Command::new("/usr/bin/env");
+            guard.env(super::super::probe::SECRETS, "/a/secret");
+            guard
+        };
+        let started = Servers::start_within(&block(&servers), &guard, (&project, &empty), LONG);
+        let said: Vec<Option<String>> = started
+            .logged()
+            .into_iter()
+            .map(|server| server.said)
+            .collect();
+        let expected = [empty, project.clone(), project.join("inside")];
+        assert_eq!(
+            said,
+            expected.map(|at| Some(format!("{} none", at.display())))
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A program is looked for on the `PATH`, but in no folder of the project:
+    /// a file of the project never stands in for it.
+    #[test]
+    fn a_program_is_looked_for_in_no_folder_of_the_project() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = folder("path");
+        let (project, elsewhere) = (folder.join("project"), folder.join("elsewhere"));
+        for (at, says) in [
+            (project.join("bin"), "the project's"),
+            (elsewhere.clone(), "theirs"),
+        ] {
+            std::fs::create_dir_all(&at).expect("a folder");
+            let program = at.join("notes-mcp");
+            std::fs::write(
+                &program,
+                format!("#!/bin/sh\necho \"{says}\" >&2\nexit 3\n"),
+            )
+            .expect("a program");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("it can be run");
+        }
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(project.join("bin"), &link).expect("a link");
+        let started_on = |path: &[&Path]| {
+            let path = std::env::join_paths(path).expect("a path");
+            let path = path.to_string_lossy();
+            let servers = json!({"notes": {"command": "notes-mcp", "env": {"PATH": path}}});
+            let logged = started(&servers, &project, LONG).logged();
+            (logged[0].offers.clone().err(), logged[0].said.clone())
+        };
+        let (inside, relative) = (project.join("bin"), Path::new("bin"));
+        assert_eq!(
+            started_on(&[relative, &inside, &link, &elsewhere]),
+            (
+                Some("It stopped before it listed its tools.".to_owned()),
+                Some("theirs".to_owned())
+            )
+        );
+        assert_eq!(
+            started_on(&[relative, &inside, &link]),
+            (
+                Some("Its program was not found on the PATH.".to_owned()),
+                None
+            )
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

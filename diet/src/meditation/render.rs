@@ -600,7 +600,7 @@ pub fn collapsed(message: &Message) -> Message {
 }
 
 /// `n` with a comma before each group of three digits: `8,527`.
-fn with_separators(n: usize) -> String {
+pub(crate) fn with_separators(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {
