@@ -1288,20 +1288,25 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
-    // How a 429 or 529 is tried again (#555), as the start row names it.
-    let mut retries = None;
     if unregistered {
-        let declared = regimen_file.as_deref().map(own_server::retries).transpose();
-        let reached = to_own_server(transport).and_then(|own| Ok((own, declared?.flatten())));
-        transport = match reached {
-            Ok((own, None)) => own,
-            Ok((own, Some(policy))) => {
-                retries = Some(policy);
-                own.with_retries(policy)
-            }
+        transport = match to_own_server(transport) {
+            Ok(own) => own,
             Err(why) => return fail(EXIT_INPUT, &why),
         }
         .beginning_at(shape.effort());
+    }
+    // How a 429 or 529 is tried again (#555), as the start row names it: by
+    // what the regimen declares, on any server but a hosted API, whose
+    // regimen declares more and is read below.
+    let mut retries = None;
+    if hosted.is_none() {
+        match regimen_file.as_deref().map(own_server::retries).transpose() {
+            Ok(declared) => retries = declared.flatten(),
+            Err(why) => return fail(EXIT_INPUT, &why),
+        }
+        if let Some(policy) = retries {
+            transport = transport.with_retries(policy);
+        }
     }
     for (flag, file) in [
         ("--key-file", key_file.as_deref()),
@@ -1555,7 +1560,7 @@ fn serve(args: &[String]) -> ExitCode {
                 read_at_start.as_ref().map(|read| read.levers.clone()),
                 // #757: the build serving it, as the build script read it.
                 diet::build::build(),
-                (api_unchecked.is_some() || unregistered).then(|| {
+                (api_unchecked.is_some() || unregistered || retries.is_some()).then(|| {
                     diet::drive::session::HostedStart {
                         unchecked: api_unchecked.flatten(),
                         max_api_requests,

@@ -18,7 +18,27 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 
 `hosted.jsonl` (#555) rehearses a hosted API on `canned-scenario-hosted`, the scenario substrate whose `server_kind` is `api`: its replies are served as Anthropic's Messages API streams them, at `/v1/messages`. Turn 1 thinks, signs the thinking, calls `bash` and writes the cache; its second request reads it. Turn 2 is answered `529` with a `retry-after` of 1 s: the session logs `request.retried`, waits, sends the retry and is answered. Turn 3 is answered `429` asking for 120 s, more than the regimen's `api_retry_after_max_seconds`, so it is not retried: `request.failed`, and the turn settles `failed`. A canned hosted run sends a rehearsal key, written beside the run's credential, and withholds `ANTHROPIC_API_KEY` from serve, so no rehearsal can carry an operator's key.
 
-`kitchen-sink.jsonl` (#798) is one session showing every lever that writes a line to the log, each with an `expect`; its log is the page's `kitchen-sink` example. It runs on `canned-scenario-windowed`, the scenario substrate with a declared 37615-token window, so its budget meditation fires at a turn's end and its window meditation inside a later turn. Its replies are routed by `when` and provisioned one per request, so a request nobody wrote a reply for fails the run rather than taking another's. Its audits ask in chunks of eight notes, two in flight at once (`meditation_audit_concurrency = 2`, #854), each fork carrying its `chunk`. It runs the refutation interview (`refutation_interview`, #878): its failed commands ask `REFUTE_Q` in their turns' gaps, turn 6's ask asked about on arrival, before the turn reads it (#904), in the same turn whose `cat missing.txt` fails and takes the gap's fork, so both triggers show without competing (its operator cooldown of 112 reaches turn 6 and no later ask), and the timed-out build's `refute_beliefs` call quotes a claim never written down, which the next refill renders as it was held. A stopped background job's `background.ended` is placed by the reaper when it sees the job end, concurrent with the step that stopped it, so a regeneration may move it (#896); the example's migration says so. Its background build runs 5 s, longer than its turn, and the step after its ask waits for it to end (`wait` with `where`). Its end then comes in the gap after that turn in every run, and the next ask's notice always reports it: a 1 s build raced the turn, and two runs side by side showed the model different notices. Its published example is stitched in one place, and says so in its migration: each gate's `latency_ms`, wall time the check never compares, is carried from the example a rewrite replaces, matched by lane and place, so a rewrite changes only what the session changed (`exercise/src/drive/kitchen-sink.ts`). Each `bash`, `edit` and `write` result ends with what the call changed (`call_changes = "on"`, #1149): the PNG's `bash` names `shot.png` new and not shown, the edit names `notes.md` by its lines, and the background build says its changes were not counted. `edit` refuses a file whose text the context does not show (`edit_requires_shown = "on"`, #1150): the edit after the model's own write of `notes.md` runs, and turn 6's edit of it, its reads compacted away by then, is refused, in the same step as the failing `cat`, so the refutation's trigger is still that call. A refused edit, like any failed edit, is routed to the `change` ask: turn 6's `change` fork stands where the `finding` fork on `cat missing.txt` stood, and the refusal's words ride into the next refill, shifting the tails after it.
+`kitchen-sink.jsonl` (#798) is one of everything: one session in which each thing that the harness does today happens, most of them once. A person has the model write `hours.py`, a small script that adds up the hours in `hours.csv` for each person. Each thing has an `expect`, and the log is the page's `kitchen-sink` example. The regimen begins with what the desktop app runs with ([`own-server.toml`](../drive/own-server.toml)), and adds what that regimen leaves off.
+- **The log's format has 56 kinds of line, and 49 of them are in it.** These seven are not:
+  - `model.changed` and `effort.changed`: a session changes its model, or how much the model thinks, only on a server that nobody registered, and every canned substrate is registered.
+  - `ask.returned`: only a session that goes on from an earlier one writes it.
+  - `meditation.skipped`: only a session that never rebuilds its context writes it.
+  - `fork.skipped`: it needs more than three questions that wait while the model works, or the older record tools, which name a field.
+  - `shell` and `shell.ended`: a person runs a command of their own. A scenario has no step for it.
+- **These are not in it either:**
+  - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.
+  - A question before a command, and a limit on the steps of a turn. The app has neither.
+  - The older questions, after an error and after every ten steps (`trouble` and `open` in `interview_warrant`). The one after a long output (`evidence`) is asked once, because no other question runs beside the working model. The model answers it with `NONE`.
+  - Answers through the record tools (`capture_modality = "tools"`), because a session answers in one way.
+  - Two things that a person can do while the model works: move a running command to the background, and take back a message that the model has not read yet. A scenario has no step for them.
+  - A rebuild after a number of turns or at a share of the window, and a native summary (`native-summary.jsonl`).
+  - What only an experiment turns on, such as `refill_session`, `sealed` and `call_changes`.
+- **Its replies are routed by `when`,** one for each request. A request that nobody wrote a reply for fails the run, and takes no other's.
+- **The prompt sizes are the script's own** (`prompt_tokens` and `cache_read_tokens`). They fill the window in the middle of turn 5, so that the context is rebuilt under the turn. In turn 10 they leave the model less room beside a question, and then too little, so that it waits.
+- **A few replies are held back** (`delay_ms`), so that something else happens before they come. The question beside the model in turn 10 takes 6 s, so that the model has to wait for it. The model's first reply takes 5 s in turn 21, in which the person speaks and asks, and up to 20 s in turn 23, which the person stops.
+- **Turn 7's message is asked about as it arrives** (`refutation_operator_cooldown_steps = 117`). The count begins at 99, so no other message is.
+- **The report in the background takes 4 s,** longer than its turn, and the step after it waits for its end. So the next message always brings the same notice. Where the line of the stopped job's end stands can move, because it comes from another thread (#896).
+- **`sketch.png` is no picture.** It is twelve bytes that begin like one. The model says that it does not open, and so does the page.
 
 A run on the canned substrate shows its model the same bytes on any machine. Its recording and worktree are shown as `/scenario/recording` and `/scenario/worktree` wherever their paths would appear: in tool results, background notices, a capped output's "saved to" and the meditation's "saved at". The whole of a capped output is rewritten before it is kept, so the copies under `files/` and their digests are path-free too. Background job ids are taken from their count, and the model is shown pid 0. Commands still run in the real directories, and a job is stopped by its real pid. The log's metadata (`tool_call.cwd`) stays real, and `session.start` declares `shown_roots` and `scenario_fixed`. Only a canned substrate takes `--shown-root`, so a re-fire on an endpoint is shown where it really ran. One limit: a spilled output, one too large to hold, is copied as it streams, so its kept whole keeps real paths.
 
@@ -121,15 +141,17 @@ What the deny list does:
 - Each reply is used once.
 - A request no reply is left for is refused `500` and fails the run, naming its last message.
 - `calls` are the tool calls the reply makes; `arguments` is the JSON text the model would write.
+- A substrate that is not hosted streams a reply a few words at a time, as a server does, and counts one token written for each four characters.
 - A `$job` anywhere in a reply is the last background job id (`bg_` and eight hex digits) the request carries: what `task_stop` names, which no script can know ahead of the run.
 - A `$entry:<call>/<field>` anywhere in a reply is the last record entry id for that call and field the request carries, read from the request's decoded text: `r`, the seq diet built it at, then `/<call>/<field>`, as `resolve_entry` names it. A line logged earlier moves the seq, so a reply names the entry by its call and field instead. With none in the request, it stays as written.
 - A `$operator-entry` anywhere in a reply is the last operator entry id the request carries, `user-` and the seq serve coined it at, for the same reason. The trunk sees working memory, and so those ids, only in a refill's render: a reply that names one follows a meditation. With none in the request, it stays as written.
 - A placeholder doubled is that text itself, written once: `$$job` is `$job`, `$$entry:call-1/note` is `$entry:call-1/note`. A `$$` before no placeholder (a shell's `$$`, ast-grep's `$$$A`) stays as written. This is the format's one escape rule, also used by `pick` and `where`.
 - `prompt_tokens` (optional) is the prompt the reply's usage reports, in tokens; absent, the canned server's 600. A trunk that large is what a budget meditation measures.
-- On a hosted substrate (`server_kind = "api"`, #555) a reply may also say what only that wire carries; any other substrate refuses the run:
-  - `thinking` (optional): the thinking before the answer, sent as a thinking block with a constructed signature;
-  - `cache_read_tokens`, `cache_write_tokens` (optional): of `prompt_tokens`, what the usage reports read from the cache and written to it at the 5-minute lifetime;
-  - `status` (optional, 400 to 599): an error in place of an answer, Anthropic's error type for it (`rate_limit_error` for 429, `overloaded_error` for 529, else `api_error`); `retry_after` (optional, only with `status`) is its `retry-after` header in seconds. A reply with a `status` needs no `text`.
+- `cache_read_tokens` (optional) is how much of `prompt_tokens` came from the cache.
+- `thinking` (optional) is what the model thinks before it answers. A hosted substrate (`server_kind = "api"`, #555) sends it as a thinking block with a constructed signature, and any other as `reasoning_content`.
+- `prefilled` (optional) is a list of counts: how much of the prompt the server had read at each frame that says so before the answer. llama.cpp sends such frames, and the session logs each as `progress`. A hosted substrate sends none, and refuses the run.
+- `status` (optional, 400 to 599) is an error in place of an answer. Its type is `rate_limit_error` for 429, `overloaded_error` for 529 and else `api_error`, and `text` is its message, which it may leave out. `retry_after` (optional, only with `status`) is its `retry-after` header in seconds. An error goes out at once and answers nothing, so beside `status` a reply takes only these two and `when`.
+- `cache_write_tokens` (optional) is how much of `prompt_tokens` was written to the cache at the 5-minute lifetime (#555). Only a hosted substrate's wire carries it, and any other refuses the run.
 - `delay_ms` (optional) holds the reply back that long, its events trickled after the delay (#782). The stub answers each request on its own thread, so a held reply orders a trunk's answer after a fork beside it.
 - A re-fire on an endpoint ignores every reply.
 
@@ -137,7 +159,10 @@ What the deny list does:
 
 | step | keys | |
 |---|---|---|
-| `ask` | `text`, `scoping`?, `refused`?, `attach`?, `task`? | posted; with `refused`, it must be refused with that tag; each `attach` path, a PNG in the worktree, is uploaded through `POST /files` and attached by its digest; `task` names the task it asks on its `ask` line |
+| `ask` | `text`, `scoping`?, `refused`?, `attach`?, `task`?, `wait`?, `idle`? | posted; with `refused`, it must be refused with that tag; each `attach` path, a PNG in the worktree, is uploaded through `POST /files` and attached by its digest; `task` names the task it asks on its `ask` line; `wait` and `idle` are below |
+| `steer` | `text` | says it while a turn runs |
+| `stop` | | stops the running turn |
+| `pin` | `text`, `as`? | pins the text as a fact of the operator's; the entry is bound to `as` |
 | `grade` | `task`, `check`, `wrong`, `attempts`?, `last`?, `right`?, `before`?, `timeout_s`? | grades the turn the `ask` right before it settled; see "Grading a task" below |
 | `flag` | `pick`, `note`, `as`? | flags the entry `pick` names and binds it to the name `as` |
 | `edit` | `pick`, `text`, `as`? | edits it; the operator's new entry is bound |
@@ -149,7 +174,7 @@ What the deny list does:
 | `move-phase` | `to`, `meditate`? | moves the phase on the operator's word alone |
 | `open-tangent` | `id` | opens a tangent |
 | `close-tangent` | `each` | closes the open tangent, ruling `keep`, `drop` or `park` on every live entry born under it |
-| `fork` | `at`, `ask` or `text` | forks at the line `at` names, with a pinned ask by name or the operator's own words, and waits for it to settle |
+| `fork` | `at`?, `ask` or `text` | forks at the line `at` names, with a pinned ask by name or the operator's own words, and waits for it to settle; with no `at`, at the end of the conversation, which is the next request while a turn runs |
 | `keep` | `from`, `span`, `tag`?, `as`? | keeps `span` of the line `from` names, exactly as logged; the entry is bound to `as` |
 | `wrap` | `call`, `from`, `span` | wraps the result of the call with id `call` with `span` of the line `from` names: the result itself, or an answer |
 | `suggestion` | `answer` | `accept` or `reject` the first shadow offered and not yet answered; an accept fires its fork, which the runner waits on |
@@ -159,10 +184,13 @@ What the deny list does:
 | `end` | | |
 
 - After each admitted ask, meditation or refill, the runner waits until `GET /state` is `idle`.
-- `patience` (optional) on a step it waits after -- an ask to be admitted, a `fork`, a `suggestion` that accepts, `declare-meditation`, `refill-anyway`, `rule-phase`, `start-phase`, `propose-phase` or `move-phase` -- is how long, in whole seconds above 0, that wait may take before the drive fails; absent, 900. A live re-fire whose turns run long names one, and always a number: a hung run still ends. Any other step refuses it.
+- `"wait": false` on an ask has the runner go on at once, so that the steps after it are what the operator does while the turn runs: a `wait` for a line of the turn, then a `steer`, a `fork` with no `at` or a `stop`. A `fork` and a `stop` wait until the session is idle again. A reply's `delay_ms` holds the turn at a request for that long.
+- `idle` (optional) on an ask is the idle gap that it ends, as the page measures one: an object with the milliseconds of its parts, `notice`, `read`, `compose`, `away` and `blocked`. A part that it leaves out was 0.
+- `note` (optional) is the operator's note on a gesture (#1037). `edit`, `keep`, `fork`, `wrap`, `retire`, `suggestion`, `correction`, `rule-phase`, `start-phase`, `propose-phase` and `move-phase` take one. A flag's `note` is the flag itself.
+- `patience` (optional) on a step it waits after -- an ask to be admitted, a `stop`, a `fork`, a `suggestion` that accepts, `declare-meditation`, `refill-anyway`, `rule-phase`, `start-phase`, `propose-phase` or `move-phase` -- is how long, in whole seconds above 0, that wait may take before the drive fails; absent, 900. A live re-fire whose turns run long names one, and always a number: a hung run still ends. Any other step refuses it.
 - `pick` names a live entry, read from `GET /memory`: a number is its place in id order, and text is the first entry whose content holds it. `"$name"` is the entry a step earlier in the run bound to `name` with `as`, its id never written down. Text that itself starts with `$` is written with it doubled: `"$$HOME is unset"` picks the entry holding `$HOME is unset`. This is the same escape as in replies and `where`.
 - `at` and `from` name a logged line by what it is, read back from `GET /line/<seq>`, never by its seq: `{"call": <id>}` is the last result of the call with that id, and `{"answer": <text>}` the last answer, the trunk's or a fork's, whose text holds it.
-- A gesture serve refuses fails its step, naming serve's refusal.
+- A gesture serve refuses fails its step, naming serve's refusal. So does a question that serve takes while a turn runs and refuses when its turn comes.
 - `place` (optional, an object) on any step is for a reader. The runner never reads it. An operator script writes it (below).
 
 ## Answering through a tool (#971)
@@ -240,7 +268,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
 diet-drive script --log RUN/session.log --regimen R.toml --out DIR [--name NAME] [--canned SCENARIO] [--recording DIR]
 ```
 
-This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, forks, wraps, suggestion and correction answers, retires), and the end.
+This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), and the end.
 
 Beside it the command writes:
 - the head, `head.md`;
@@ -267,10 +295,10 @@ Beside it the command writes:
 - **A ruling names no call.** A ruling on the model's proposal derives as `rule-phase` with no `call`: the replay rules its own pending proposal, since a served model never reproduces the run's call ids, and the operator lines compare the ruling without the id. A keep, fork or wrap at a call still finds its line by the call's id, which only a substrate that reproduces the run (the canned one) gives back.
 - **A refused ask is written with no text.** Its log line keeps none, and its refusal turns on the session's state.
 - **For a replay on the canned substrate**, `--canned SCENARIO` copies that scenario's `reply` lines and its `seed` (under `seed/`).
-  - The round trip is tested this way, on the kitchen sink and on the gestures scenario. Each log becomes a script, which replays with that scenario's replies, and its operator lines are the original's apart from `seq` and `t` (`diet/tests/drive_scenario_cli.rs`).
+  - The round trip is tested this way, on the gestures scenario and on what the kitchen sink's operator does between turns. Each log becomes a script, which replays with that scenario's replies, and its operator lines are the original's apart from `seq` and `t` (`diet/tests/drive_scenario_cli.rs`).
   - A live re-fire takes no replies.
-- **A move the format cannot express is refused, naming its line, and never dropped:**
-  - a stop;
+- **A move with no step here is refused, naming its line, and never dropped:**
+  - a stop, and a message sent while a turn ran (`steer`): a scenario has both, but each step written here runs between turns;
   - a call the operator moved to the background;
   - approvals answered with different scopes;
   - a tangent closed with more than one ruling;
@@ -278,8 +306,6 @@ Beside it the command writes:
   - a refused command that is not an ask;
   - a flag, edit or retire whose entry's text does not pick it alone;
   - a keep from an ask;
-  - a pin;
-  - a message sent while a turn ran (`steer`);
   - a change of model (`model.changed`);
   - a change of effort (`effort.changed`), when the operator made it;
   - a wrap that keeps nothing;

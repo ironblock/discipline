@@ -19,15 +19,16 @@ interface Args {
 const KITCHEN_SINK = AUTHORED['kitchen-sink'];
 const log = placed(KITCHEN_SINK);
 const forks = log.filter((line) => line.kind === 'fork');
-/** A fork cut at a tool call (#782), the moment its request is sent: it runs in the spare slot. */
-const cut = forks.find((line) => (line as { cut?: number }).cut !== undefined);
+/** The fork cut at a long tool output (#782), the moment its request is sent: it runs in the spare slot. */
+const cut = forks.find((line) => (line as { why?: string }).why === 'evidence');
 const cutSent = log.find((line) => line.kind === 'request' && (line as { fork?: number }).fork === cut?.seq);
 
 /**
- * The kitchen sink: every lever in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned
+ * The kitchen sink: one of everything in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned
  * scenario substrate (#798) -- every line `diet`'s own, the model's replies the scenario's. Where `Session/Recorded` is
- * what a model actually did, this is what the drive does with every lever on. RETIMED: its times are placed on assumed
- * rates (`src/drive/retime.ts`), not measured -- the example's `timing` says so.
+ * what a model actually did, this shows each thing that the drive does. `diet/scenarios/README.md` says what is not in
+ * it. RETIMED: its times are placed on assumed rates (`src/drive/retime.ts`), not measured -- the example's `timing`
+ * says so.
  */
 const meta = {
   title: 'Session/Kitchen sink',
@@ -93,16 +94,19 @@ export const Condensed: Story = {
   },
 };
 
-/** A meditation's audit in two chunks at once (#854, #862): each numbered, each overlapping the other, both answers reconciled. */
+/** A meditation's audit in chunks (#854, #862): each numbered, two at once where they overlap, every answer reconciled. */
 export const AuditChunks: Story = {
   name: '5 · an audit in concurrent chunks',
   play: async ({ canvasElement }) => {
     const chunk = (fork: { readonly seq: number }) => canvasElement.querySelector(`[data-branch="${fork.seq}"] .ex-branch__chunk`)?.textContent;
     await waitFor(async () => expect(chunk(CHUNKED_AUDITS[0]![0]!)).toBe('chunk 1 of 2 · overlapped'));
-    await expect(CHUNKED_AUDITS.map((chunks) => chunks.map(chunk))).toEqual(CHUNKED_AUDITS.map(() => ['chunk 1 of 2 · overlapped', 'chunk 2 of 2 · overlapped']));
+    await expect(CHUNKED_AUDITS.map((chunks) => chunks.map(chunk))).toEqual([
+      ['chunk 1 of 2 · overlapped', 'chunk 2 of 2 · overlapped'],
+      ['chunk 1 of 4', 'chunk 2 of 4', 'chunk 3 of 4', 'chunk 4 of 4'],
+    ]);
     await expect(WHOLE_AUDITS.map(chunk)).toEqual([undefined]);
     const answers = [...canvasElement.querySelectorAll('.ex-meditation__reconcile [data-part="answer"] pre')].map((pre) => pre.textContent ?? '');
-    await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(3);
+    await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(1);
   },
 };
 
@@ -180,8 +184,9 @@ export const AuditMemorySaysEachEntry: Story = {
     const opacity = (e: HTMLElement) => Number(getComputedStyle(e.querySelector('.ex-memory__text')!).opacity);
     for (const e of resolved) await expect(opacity(e)).toBeLessThan(1);
     for (const e of live) await expect(opacity(e)).toBe(1);
-    // An entry you kept says so by its authority, "kept by you", in place of the source word `operator`.
-    const said = (e: HTMLElement) => e.querySelector('.ex-memory__source')?.textContent ?? (e.querySelector('.ex-memory__authority')?.textContent === 'kept by you' ? 'kept by you' : '');
+    // An entry you kept or pinned says so by its authority, "kept by you" or "pinned by you", in place of the source word `operator`.
+    const yours = (word: string) => (word === 'kept by you' || word === 'pinned by you' ? word : '');
+    const said = (e: HTMLElement) => e.querySelector('.ex-memory__source')?.textContent ?? yours(e.querySelector('.ex-memory__authority')?.textContent ?? '');
     const unsourced = entries.filter((e) => said(e) === '').map((e) => e.id);
     await expect(unsourced).toEqual([]);
   },
