@@ -40,6 +40,52 @@ describe('the kitchen sink on the compose clock (#798)', () => {
   });
 });
 
+/** A person who types while the model works, stops it, and comes back after a measured gap to a server at its limit. */
+const WORKED = [
+  { seq: 0, t: 0, kind: 'session.start', version: 53, opened: 1, model: 'm', head: [{ role: 'system', content: 's' }] },
+  { seq: 1, t: 1, kind: 'ask', turn: 1, text: 'Run it' },
+  { seq: 2, t: 2, kind: 'request', lane: 'trunk', turn: 1 },
+  { seq: 3, t: 3, kind: 'steer', turn: 1, text: 'And the big file, too.' },
+  { seq: 4, t: 4, kind: 'stop.asked', turn: 1 },
+  { seq: 5, t: 5, kind: 'cancelled', request: 2, partial: '' },
+  { seq: 6, t: 6, kind: 'turn.settled', turn: 1, reason: 'cancelled' },
+  { seq: 7, t: 7, kind: 'idle.gap', opened_by: 6, notice: 100, read: 5000, compose: 3000, away: 0, blocked: 0, ended_by: 'ask' },
+  { seq: 8, t: 8, kind: 'ask', turn: 2, text: 'Only the last line, please.' },
+  { seq: 9, t: 9, kind: 'request', lane: 'trunk', turn: 2 },
+  { seq: 10, t: 10, kind: 'request.retried', request: 9, status: 429, attempt: 1, retry_after: 2, wait_ms: 2000 },
+  { seq: 11, t: 11, kind: 'delta', request: 9, text: 'It says so.' },
+] as unknown as LogLine[];
+
+describe('what a person does while the model works, and a wait', () => {
+  const placed = retime(WORKED);
+  const t = (seq: number) => placed.find((line) => line.seq === seq)!.t;
+
+  it('gives a message and a stop the time that they take', () => {
+    expect(t(3) - t(2)).toBeGreaterThanOrEqual(1800);
+    expect(t(4) - t(3)).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('takes a measured idle gap as it was, and adds no other time to the ask that ends it', () => {
+    expect(t(7) - t(6)).toBe(8100);
+    expect(t(8) - t(7)).toBeLessThan(100);
+  });
+
+  it('places a queued question once, and its fork says the same time', () => {
+    const asked = [
+      ...WORKED.slice(0, 3),
+      { seq: 3, t: 41, kind: 'fork.queued', question: 'why?' },
+      { seq: 4, t: 77, kind: 'fork', lane: 'interview', of_turn: 1, at: 2, why: 'operator', question: 'why?', queued_at: 41 },
+    ] as unknown as LogLine[];
+    const [posted, fork] = retime(asked).slice(3) as unknown as readonly { readonly t: number; readonly queued_at?: number }[];
+    expect(fork!.queued_at).toBe(posted!.t);
+    expect(posted!.t).not.toBe(41);
+  });
+
+  it('waits for the server as long as the line says', () => {
+    expect(t(11) - t(10)).toBeGreaterThanOrEqual(2000);
+  });
+});
+
 /** Two runs of one scenario: the same lines, each tool's wall-clock run its own (#891). */
 const RUN = (wall: (seq: number) => number) =>
   [

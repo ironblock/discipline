@@ -516,8 +516,8 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 }
 
 /// A run's log with what may differ between two runs of one scenario
-/// taken out -- when each line was written (`t`, `opened`, and a warrant
-/// gate's `latency_ms`), its place (`seq`: a background job's end lands
+/// taken out -- when each line was written (`t`, `opened`, `queued_at`, and a
+/// warrant gate's `latency_ms`), its place (`seq`: a background job's end lands
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
@@ -552,7 +552,15 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         .into_iter()
         .map(|mut event| {
             let object = event.as_object_mut().expect("an object");
-            for key in ["t", "seq", "opened", "cwd", "latency_ms", "wait_ms"] {
+            for key in [
+                "t",
+                "seq",
+                "opened",
+                "queued_at",
+                "cwd",
+                "latency_ms",
+                "wait_ms",
+            ] {
                 object.remove(key);
             }
             for key in REFERENCES {
