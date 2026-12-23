@@ -2905,6 +2905,9 @@ struct State {
     /// A turn that fails after a step keeps it on the trunk, as `max_steps`
     /// does, rather than losing the commands it ran.
     ran: Vec<Message>,
+    /// The turns that joined the conversation. Any other that is over left
+    /// nothing in it.
+    joined: BTreeSet<u32>,
     /// The recording directory, when the session keeps one: where a meditation's
     /// `reference` saves an output's whole (#553).
     recording: Option<std::path::PathBuf>,
@@ -3113,6 +3116,7 @@ impl State {
             window_by: None,
             step_tokens: None,
             ran: Vec::new(),
+            joined: BTreeSet::new(),
             opened_at: Instant::now(),
             gap_open: None,
             carried: None,
@@ -3550,7 +3554,7 @@ impl State {
         self.said_before
             .iter()
             .map(|(turn, text)| (*turn, text.as_str()))
-            .chain(said_by_the_operator(&self.log, &self.rode))
+            .chain(said_by_the_operator(&self.log, &self.rode, &self.joined))
             .collect()
     }
 
@@ -3735,36 +3739,104 @@ impl State {
     /// A turn that settled `failed` or `timeout` after at least one step
     /// keeps those steps on the trunk -- the ask, each call and its results
     /// -- as a `max_steps` settle does (#29): the commands it ran are not
-    /// lost. A turn that failed on its first request keeps nothing. What the
-    /// last request alone held goes when the server would not take it
-    /// ([`super::refused::withhold`]).
+    /// lost. A turn that failed on its first request keeps nothing. When the
+    /// server would not take the last request, what may be why goes
+    /// ([`super::refused`]).
     fn keep_ran_steps(&mut self) {
         let ran = std::mem::take(&mut self.ran);
         if steps_in(&ran) > 0 {
-            self.trunk.extend(ran);
+            self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
-            if self.not_taken(self.turns) && self.stepped(self.turns) {
-                super::refused::withhold(&mut self.trunk);
-            }
+        }
+        if self.not_taken(self.turns) {
+            self.withhold();
         }
     }
 
-    /// Whether turn `turn` took a step in this session: a resumed one has
-    /// steps that an earlier session asked for.
-    fn stepped(&self, turn: u32) -> bool {
-        let mut asked = BTreeSet::new();
-        self.log.iter().any(|logged| match &logged.event {
-            Event::Requested {
-                turn: of,
-                lane: Lane::Trunk,
-                ..
-            } if *of == turn => {
-                asked.insert(logged.seq);
-                false
+    /// The turn that is over joins the conversation, with `exchange`: its ask,
+    /// and what of it stays.
+    fn joins(&mut self, exchange: Vec<Message>) {
+        self.joined.insert(self.turns);
+        self.trunk.extend(exchange);
+    }
+
+    /// Take out of the conversation what no answered request has held
+    /// ([`super::refused::withhold`]), and out of the one that a tangent's
+    /// close goes back to, where they end alike. No command is told of again
+    /// whose output went with it.
+    fn withhold(&mut self) {
+        if !self.end_is_unheard() {
+            return;
+        }
+        let calls = super::refused::last_calls(&self.trunk);
+        if let Some((_, fork_point, _)) = self.tangent.as_mut()
+            && super::refused::last_calls(fork_point) == calls
+        {
+            super::refused::withhold(fork_point);
+        }
+        let said = super::refused::withhold(&mut self.trunk);
+        self.shells.refused(self.turns, &said);
+    }
+
+    /// Whether no answered request has held the end of the conversation: its
+    /// last calls' results ([`super::refused::unheard`]), or, where a refill has
+    /// dropped those, what the operator said since.
+    fn end_is_unheard(&self) -> bool {
+        let trunk = |request: u64| {
+            let request = usize::try_from(request).ok();
+            let sent = request.and_then(|request| self.log.get(request));
+            sent.is_some_and(|logged| {
+                matches!(
+                    logged.event,
+                    Event::Requested {
+                        lane: Lane::Trunk,
+                        ..
+                    }
+                )
+            })
+        };
+        // The last event that `found` reads a line's number off, with its own.
+        let last = |found: &dyn Fn(&Event) -> Option<u64>| {
+            let mut newest = self.log.iter().rev();
+            newest.find_map(|logged| Some((found(&logged.event)?, logged.seq)))
+        };
+        let answer = last(&|event| match event {
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+                if trunk(*request) =>
+            {
+                Some(*request)
             }
-            Event::Called { request, .. } => asked.contains(request),
-            _ => false,
-        })
+            Event::Cancelled { request, partial } if !partial.is_empty() && trunk(*request) => {
+                Some(*request)
+            }
+            _ => None,
+        });
+        let calls = super::refused::last_calls(&self.trunk);
+        if calls.is_empty() {
+            let joined = last(&|event| match event {
+                Event::Steered { steer, .. } => Some(*steer),
+                _ => None,
+            });
+            let said = joined.map(|(_, at)| at) > answer.map(|(_, at)| at);
+            return said && self.trunk.last().is_some_and(|message| message.steered);
+        }
+        let asked = last(&|event| match event {
+            Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => Some(line.request),
+            _ => None,
+        });
+        let resumed = self.log.iter().any(|logged| {
+            matches!(
+                logged.event,
+                Event::Asked {
+                    resumed: Some(_),
+                    ..
+                }
+            )
+        });
+        let request = |found: Option<(u64, u64)>| found.map(|(request, _)| request);
+        super::refused::unheard(request(asked), request(answer), resumed)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -7038,7 +7110,7 @@ impl<S: Streaming + 'static> Session<S> {
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
         let tail_tokens = tail_between_turns(&self.shared.template, interview);
-        let kept = crate::meditation::render::tail(turns, tail_tokens);
+        let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard());
         let mut after = kept.to_vec();
         let said = state.said();
         if state.settlement == Settlement::Turn {
@@ -8596,7 +8668,7 @@ fn step<S: Streaming + 'static>(
                     kept.append(exchange);
                 }
                 kept.push(Message::new(Role::Assistant, partial.clone()));
-                state.trunk.extend(kept);
+                state.joins(kept);
                 if let Some(measured) = state.step_tokens.take() {
                     state.trunk_tokens = Some(measured);
                 }
@@ -8857,7 +8929,7 @@ fn run_calls<S: Streaming + 'static>(
         let mut ran = std::mem::take(exchange);
         ran.push(said);
         ran.extend(results);
-        state.trunk.extend(ran);
+        state.joins(ran);
         state.trunk_tokens = state.step_tokens.take();
         state.ran.clear();
         // The proposal, with the evidence of the trunk it ends the turn on.
@@ -8898,7 +8970,7 @@ fn run_calls<S: Streaming + 'static>(
         let measured = state.step_tokens.take();
         if reason == SettleReason::MaxSteps {
             let ran = std::mem::take(exchange);
-            state.trunk.extend(ran);
+            state.joins(ran);
             state.trunk_tokens = measured;
             state.ran.clear();
         } else if reason == SettleReason::Failed {
@@ -8911,7 +8983,7 @@ fn run_calls<S: Streaming + 'static>(
             let mut ran = std::mem::take(exchange);
             ran.push(said);
             ran.extend(results);
-            state.trunk.extend(ran);
+            state.joins(ran);
             state.trunk_tokens = measured;
             state.ran.clear();
         }
@@ -11282,7 +11354,7 @@ fn refilled(
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
     // rides on and names their calls, then the results.
-    let kept = crate::meditation::render::tail(turns, tail_tokens).to_vec();
+    let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard()).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let after = [&kept, riding].concat();
     // The render, under the regimen's budget when it declares one (#565).
@@ -11596,18 +11668,25 @@ fn user_texts(messages: &[Message]) -> Vec<&str> {
         .collect()
 }
 
-/// Everything the operator said, each with its turn, in the order they said
-/// it: `log`'s asks, and what they said while a turn ran. A resumed turn's
-/// ask is followed by `rode`, what they said in that turn before it was
-/// carried, which `log` holds no line of ([`Session::resume`]). What only a
-/// turn's last request held is left out when the server refused that request
-/// (#1200): it stands in no conversation ([`super::refused`]), and a refill
-/// that lists it would be refused with every message after it.
-fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, &'a str)> {
+/// Everything the operator said in the conversation, each with its turn, in
+/// the order they said it: `log`'s asks, and what they said while a turn ran. A
+/// resumed turn's ask is followed by `rode`, what they said in that turn before
+/// it was carried, which `log` holds no line of ([`Session::resume`]).
+///
+/// It is what the model had (#1200): a turn that is over is in `joined`, or
+/// left nothing, and nothing of it is listed. So is what the server refused
+/// ([`super::refused`]). A refill that listed either could have every message
+/// after it refused.
+fn said_by_the_operator<'a>(
+    log: &'a [Logged],
+    rode: &'a [String],
+    joined: &BTreeSet<u32>,
+) -> Vec<(u32, &'a str)> {
     let mut said = Vec::new();
-    // Where what no answered request has held begins, and the trunk's latest
-    // request, with whether it was refused.
-    let (mut unheard, mut latest, mut refused) = (0, None, false);
+    // Where the running turn's words begin, and what no answered request has
+    // held; and the trunk's latest request, with whether it was refused.
+    let (mut began, mut unheard) = (0, 0);
+    let (mut latest, mut refused) = (None, false);
     for logged in log {
         match &logged.event {
             Event::Asked {
@@ -11616,11 +11695,12 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
                 resumed,
                 ..
             } => {
+                began = said.len();
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
                     // All of it went out before, with the steps that ride on.
-                    unheard = said.len();
+                    (began, unheard) = (said.len(), said.len());
                 }
             }
             Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
@@ -11634,16 +11714,25 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
             {
                 unheard = said.len();
             }
+            Event::Cancelled { request, partial }
+                if Some(*request) == latest && !partial.is_empty() =>
+            {
+                unheard = said.len();
+            }
             Event::Rejected { request, .. } | Event::Failed { request, .. }
                 if Some(*request) == latest =>
             {
                 refused = log::not_taken(&line_of(logged).event);
             }
-            Event::TurnSettled { .. } => {
+            Event::TurnSettled { turn, .. } => {
+                if !joined.contains(turn) {
+                    said.truncate(began);
+                }
                 if refused {
                     said.truncate(unheard);
                 }
-                (unheard, refused) = (said.len(), false);
+                (began, unheard) = (said.len(), unheard.min(said.len()));
+                refused = false;
             }
             _ => {}
         }
@@ -12461,7 +12550,7 @@ fn stopped_at_the_boundary<S: Streaming + 'static>(
     turn: u32,
 ) {
     state.flight = None;
-    state.trunk.extend(std::mem::take(exchange));
+    state.joins(std::mem::take(exchange));
     state.trunk_tokens = state.step_tokens.take();
     state.ran.clear();
     state.push(Event::TurnSettled {
@@ -14689,7 +14778,7 @@ fn window_split(
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if crate::meditation::render::tail(turns, budgets.0).len() == turns.len()
+    if super::refused::tail(turns, budgets.0, state.end_is_unheard()).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -16318,7 +16407,7 @@ fn settle_finished(
         return false;
     }
     state.ran.clear();
-    state.trunk.extend(exchange);
+    state.joins(exchange);
     // The reasoning goes back with the answer, byte for byte and
     // untrimmed: measured on e7051ef (#117, Q10), dropping it
     // diverges the next prompt at this turn, and a stray newline
@@ -25136,6 +25225,14 @@ pub(in crate::drive) mod tests {
                 }
             }
         }
+        // What no answered request has held of what they said comes back to
+        // them, and leaves the conversation.
+        let unheard = if state.end_is_unheard() {
+            super::super::refused::unsaid(&mut trunk)
+        } else {
+            Vec::new()
+        };
+        assert_eq!(left.standing.unheard, unheard);
         assert_eq!(left.standing.messages, trunk[own_head.min(trunk.len())..]);
         // A carried session does not say that its trunk begins with a refill.
         if !matches!(
@@ -25162,12 +25259,12 @@ pub(in crate::drive) mod tests {
         assert_eq!(left.turns, state.turns - u32::from(gone.is_some()), "turns");
         assert_eq!(left.phase, state.phase, "the phase");
         assert_eq!(left.model, session.shared.template.model, "the model");
-        let said: Vec<(u32, String)> = state
+        let mut said: Vec<(u32, String)> = state
             .said()
             .into_iter()
-            .filter(|(turn, _)| gone != Some(*turn))
             .map(|(turn, text)| (turn, text.to_owned()))
             .collect();
+        said.truncate(said.len() - unheard.len());
         assert_eq!(left.beside.said, said, "what the operator said");
         assert_eq!(left.beside.changes, state.operator_pending, "their changes");
         // What no message of it has told of where the session before stopped.
@@ -36071,7 +36168,10 @@ pub(in crate::drive) mod tests {
 
     /// The operator's `command`, run to its end: its line's seq, and how it
     /// ended.
-    fn shelled(session: &Session<Canned>, command: &str) -> (u64, super::super::shell::Ended) {
+    fn shelled<S: Streaming + 'static>(
+        session: &Session<S>,
+        command: &str,
+    ) -> (u64, super::super::shell::Ended) {
         let seq = session.shell(command).expect("it runs");
         let log = wait_until(session, "the command's end", |log| {
             shell_end(log, seq).is_some()
@@ -39882,11 +39982,11 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
-    /// #1200: what a turn's refused request alone held is not listed. What was
-    /// said in a turn that was stopped is, and so is what was said in a resumed
-    /// turn before it was carried: it went out with the steps that ride on.
+    /// #1200: a turn that left nothing in the conversation lists nothing,
+    /// whatever ended it. What was said in a resumed turn before it was carried
+    /// is listed all the same: it went out with the steps that ride on.
     #[test]
-    fn of_what_was_said_only_what_was_refused_by_the_server_is_left_out() {
+    fn nothing_is_listed_of_a_turn_that_left_nothing_or_was_refused_by_the_server() {
         let went_on = log::Resumed {
             meditation_seq: 9,
             turn_steps_kept: 1,
@@ -39900,16 +40000,17 @@ pub(in crate::drive) mod tests {
             partial: String::new(),
             overflow: None,
         };
-        let stopped = Event::Cancelled {
+        let stopped = |partial: &str| Event::Cancelled {
             request: 2,
-            partial: String::new(),
+            partial: partial.to_owned(),
         };
         let both: &[&str] = &["look", "use pnpm"];
-        for (resumed, ended, listed) in [
-            (None, &refused, &[][..]),
-            (None, &stopped, &["look"]),
-            (Some(went_on.clone()), &refused, both),
-            (Some(went_on), &stopped, both),
+        for (resumed, ended, joins, listed) in [
+            (None, refused.clone(), false, &[][..]),
+            (None, stopped(""), false, &[]),
+            (None, stopped("It is"), true, &["look"]),
+            (Some(went_on.clone()), refused, false, both),
+            (Some(went_on), stopped(""), false, both),
         ] {
             let events = [
                 Event::Asked {
@@ -39941,7 +40042,8 @@ pub(in crate::drive) mod tests {
                 .map(|(event, seq)| Logged { seq, t: 0, event })
                 .collect();
             let rode = ["use pnpm".to_owned()];
-            let said = said_by_the_operator(&log, &rode);
+            let joined = joins.then_some(1).into_iter().collect();
+            let said = said_by_the_operator(&log, &rode, &joined);
             let said: Vec<&str> = said.iter().map(|(_, text)| *text).collect();
             assert_eq!(said, listed, "{ended:?}");
         }
@@ -40101,7 +40203,7 @@ pub(in crate::drive) mod tests {
             let messages = &sent.last().expect("a request").messages;
             for (text, listed) in [
                 ("the first", 1),
-                ("JUDGED alone", usize::from(!refused)),
+                ("JUDGED alone", 0),
                 ("take a step", 1),
                 ("JUDGED in a turn", usize::from(!refused)),
                 ("go on", 1),
@@ -40131,10 +40233,11 @@ pub(in crate::drive) mod tests {
         wrong
     }
 
-    /// #1200: a refill lists everything the operator said, but what the server
-    /// refused. That stands in no conversation, and every message after the
-    /// refill would be refused with it. A server that is busy, wants a key or
-    /// is gone has refused nothing.
+    /// #1200: a refill lists what the operator said that stood in the
+    /// conversation. A turn that ends on its first request leaves nothing
+    /// there, whatever ended it, and the page says so. Listed, it could be
+    /// what the server refuses with every message after the refill: a message
+    /// that met a busy server may be sent again and refused.
     #[test]
     fn a_refill_lists_all_but_a_message_refused_by_the_server() {
         assert_eq!(told_wrong(0, None), Vec::<String>::new());
@@ -40153,6 +40256,242 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_refill_on_a_small_window_lists_all_but_a_message_refused_by_the_server() {
         assert_eq!(told_wrong(0, Some(32_768)), Vec::<String>::new());
+    }
+
+    /// A server that refuses each request which holds `FLAGGED` anywhere, but
+    /// for the first after a step, which goes as `first` says. It answers `take
+    /// a step` with a command, once `gate` is open, and any other in words.
+    struct Filter {
+        first: Mutex<Option<Vec<Step>>>,
+        gate: Gate,
+        sent: Mutex<Vec<RequestShape>>,
+    }
+
+    impl Filter {
+        /// Whether `message` holds what the server refuses.
+        fn refuses(message: &Message) -> bool {
+            let texts = message.notes.iter().chain([&message.content]);
+            texts.into_iter().any(|text| text.contains("FLAGGED"))
+        }
+    }
+
+    impl Streaming for Filter {
+        fn stream(
+            &self,
+            shape: &RequestShape,
+            deadline: Instant,
+            cancel: &Cancel,
+            on_delta: &mut dyn FnMut(Piece<'_>),
+        ) -> Result<StreamEnded, TransportFailure> {
+            self.sent.lock().expect("sent").push(shape.clone());
+            let last = shape.messages.last().expect("a message");
+            let mut first = self.first.lock().expect("the first");
+            let after_a_step = last.role == Role::Tool || last.steered;
+            let reply = if let Some(first) = first.take_if(|_| after_a_step) {
+                first
+            } else if shape.messages.iter().any(Self::refuses) {
+                vec![Step::Reject(400, "a filter blocked the content".to_owned())]
+            } else if last.content == "take a step" {
+                vec![Step::Hold(self.gate.clone()), bash("call-1", "cat a.md")]
+            } else {
+                deltas(&["All right."])
+            };
+            drop(first);
+            Canned::new([reply]).stream(shape, deadline, cancel, on_delta)
+        }
+
+        fn describes(&self) -> String {
+            "a server with a filter (in memory)".to_owned()
+        }
+    }
+
+    /// A session before a [`Filter`] whose `take a step` is over: its command
+    /// printed `output`, the operator did `meanwhile`, and the request after
+    /// it ended as `first` says, or was cancelled when that is `None`.
+    fn after_a_step(
+        tree: &Path,
+        (first, output): (Option<Step>, &str),
+        meanwhile: impl FnOnce(&Session<Filter>),
+    ) -> Session<Filter> {
+        std::fs::write(tree.join("a.md"), output).expect("a note");
+        let cancelled = first.is_none();
+        let gate = Gate::new();
+        let filter = Filter {
+            first: Mutex::new(Some(vec![first.unwrap_or(Step::Hold(Gate::new()))])),
+            gate: gate.clone(),
+            sent: Mutex::default(),
+        };
+        let tools = tools(
+            Confinement::Unconfined,
+            tree,
+            &["cat"],
+            None,
+            Decider::Decline,
+        );
+        let interview = Some(interviewing(&[]));
+        let session = Session::open_with(filter, looping(), None, Some(tools), None, interview);
+        session.pin("use pnpm").expect("pinned");
+        session.ask("take a step", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        meanwhile(&session);
+        gate.open();
+        if cancelled {
+            wait_until(&session, "the request after it", |log| {
+                let last = log.last().map(|logged| &logged.event);
+                let step = |logged: &Logged| matches!(logged.event, Event::ToolCalled(_));
+                matches!(last, Some(Event::Requested { .. })) && log.iter().any(step)
+            });
+            session.cancel(1, None).expect("it is cancelled");
+        }
+        wait_until(&session, "the turn", settled);
+        session
+    }
+
+    /// Ask `session` each of `texts`, and say of each whether the server
+    /// answered it.
+    fn answers(session: &Session<Filter>, texts: &[&str]) -> Vec<bool> {
+        let ask = |text: &&str| {
+            let before = turns_settled(&session.events_from(0));
+            session.ask(text, None).expect("accepted");
+            let log = wait_until(session, "the turn", |log| {
+                turns_settled(log) > before && settled(log)
+            });
+            settled_as(&log) == Some(SettleReason::Final)
+        };
+        texts.iter().map(ask).collect()
+    }
+
+    /// Whether the last request that `session` sent holds `text`.
+    fn holds_last(session: &Session<Filter>, text: &str) -> bool {
+        let sent = session.shared.transport.sent.lock().expect("sent");
+        let messages = &sent.last().expect("a request").messages;
+        messages.iter().any(|message| {
+            message.content.contains(text) || message.notes.iter().any(|note| note.contains(text))
+        })
+    }
+
+    /// #1200: what came after a step, and that no answered request has held,
+    /// may be what the server refuses in a later turn. Whatever ended the
+    /// request that first held it, one message is refused for it, and it goes:
+    /// the step's output, what was said with it, and what that told of a
+    /// command. The next message is answered, and so is one after a refill. A
+    /// tangent's close does not bring it back.
+    #[test]
+    fn what_no_answer_followed_goes_with_the_next_message_refused_by_the_server() {
+        let busy = || Some(Step::Reject(503, "busy".to_owned()));
+        let dropped = Some(Step::Fail(TransportFailure::Connect("reset".to_owned())));
+        let late = Some(Step::Fail(TransportFailure::Timeout {
+            after: Duration::from_secs(5),
+        }));
+        for (why, first) in [
+            ("busy", busy()),
+            ("a dropped connection", dropped),
+            ("too late", late),
+            ("a cancel", None),
+        ] {
+            for (output, words, command) in [
+                ("FLAGGED output", "and this?", "echo clean"),
+                ("a note", "FLAGGED words", "echo clean"),
+                ("a note", "and this?", "echo FLAGGED too"),
+            ] {
+                let tree = scratch("after-a-step");
+                let session = after_a_step(&tree, (first.clone(), output), |session| {
+                    let _ = shelled(session, command);
+                    let _ = held(session, words);
+                });
+                let told = format!("{why}: {output}, {words}, {command}");
+                let tangent = why == "busy";
+                if tangent {
+                    session.open_tangent("t/1").expect("opened");
+                }
+                assert_eq!(
+                    answers(&session, &["go on", "go on"]),
+                    [false, true],
+                    "{told}"
+                );
+                if tangent {
+                    session.close_tangent(&BTreeMap::new()).expect("closed");
+                    assert_eq!(answers(&session, &["back"]), [true], "{told}");
+                }
+                assert!(
+                    holds_last(&session, crate::drive::refused::LEFT_OUT),
+                    "{told}"
+                );
+                assert!(!holds_last(&session, words), "{told}");
+                assert!(!holds_last(&session, "The user ran"), "{told}");
+                session.declare_meditation(None).expect("declared");
+                wait_until(&session, "the refill", meditated);
+                assert_eq!(answers(&session, &["and now?"]), [true], "{told}");
+                assert!(holds_last(&session, "take a step"), "{told}");
+                assert!(!holds_last(&session, words), "{told}");
+                reads_whole(&session);
+                heads_rebuild(&session.events_from(0));
+                tidy(&[&tree]);
+            }
+        }
+    }
+
+    /// #1200: a refill may drop a turn that no answer followed. What was said
+    /// at its end rides after the refill as it was, and not in its list, so the
+    /// server can refuse it still. What the server answers is listed by the next
+    /// refill.
+    #[test]
+    fn what_was_said_rides_through_a_refill_until_it_is_answered_or_refused_by_the_server() {
+        for (words, taken) in [("and this?", true), ("FLAGGED words", false)] {
+            let tree = scratch("through-a-refill");
+            let busy = Some(Step::Reject(503, "busy".to_owned()));
+            let session = after_a_step(&tree, (busy, "a note"), |session| {
+                let _ = held(session, words);
+            });
+            let refill = |nth: usize| {
+                session.declare_meditation(None).expect("declared");
+                wait_until(&session, "the refill", |log| {
+                    let made = |logged: &&Logged| matches!(logged.event, Event::Meditated { .. });
+                    log.iter().filter(made).count() == nth && meditated(log)
+                });
+            };
+            let own = |session: &Session<Filter>| {
+                let sent = session.shared.transport.sent.lock().expect("sent");
+                let messages = &sent.last().expect("a request").messages;
+                messages
+                    .iter()
+                    .filter(|message| message.content == words)
+                    .count()
+            };
+            refill(1);
+            assert_eq!(answers(&session, &["go on"]), [taken], "{words}");
+            assert_eq!(own(&session), 1, "a message of its own");
+            assert_eq!(answers(&session, &["and now?"]), [true], "{words}");
+            assert_eq!(own(&session), usize::from(taken));
+            refill(2);
+            assert_eq!(answers(&session, &["the last"]), [true], "{words}");
+            assert_eq!((own(&session), holds_last(&session, words)), (0, taken));
+            reads_whole(&session);
+            heads_rebuild(&session.events_from(0));
+            tidy(&[&tree]);
+        }
+    }
+
+    /// #1200: once a request that held it was answered, it stays, whatever the
+    /// server refuses later. A clean step whose request met a busy server is
+    /// sent with the next message, and the one after that is refused for its
+    /// own words.
+    #[test]
+    fn what_an_answered_request_held_stays_when_a_message_is_refused_by_the_server() {
+        let tree = scratch("after-an-answer");
+        let busy = Some(Step::Reject(503, "busy".to_owned()));
+        let session = after_a_step(&tree, (busy, "a clean note"), |session| {
+            let _ = held(session, "and this?");
+        });
+        let asked = ["go on", "FLAGGED message", "and now?"];
+        assert_eq!(answers(&session, &asked), [true, false, true]);
+        for text in ["a clean note", "and this?", "go on"] {
+            assert!(holds_last(&session, text), "{text}");
+        }
+        assert!(!holds_last(&session, "FLAGGED"));
+        reads_whole(&session);
+        heads_rebuild(&session.events_from(0));
+        tidy(&[&tree]);
     }
 
     /// N3: the asks on the trunk after a refill are counted by the asks
@@ -40181,7 +40520,8 @@ pub(in crate::drive) mod tests {
             asked(3, "continue"),
         ];
         let carried = |on_trunk: &[&str]| {
-            compacted_asks(said_by_the_operator(&log, &[]), on_trunk).unwrap_or_default()
+            compacted_asks(said_by_the_operator(&log, &[], &BTreeSet::new()), on_trunk)
+                .unwrap_or_default()
         };
         // The tail keeps turn three's ask and a notice: turn two is carried.
         let section = carried(&["continue", "a background job ended"]);
@@ -40214,7 +40554,11 @@ pub(in crate::drive) mod tests {
         });
         let rode = ["use pnpm".to_owned()];
         let carried = |on_trunk: &[&str]| {
-            compacted_asks(said_by_the_operator(&log, &rode), on_trunk).unwrap_or_default()
+            compacted_asks(
+                said_by_the_operator(&log, &rode, &BTreeSet::new()),
+                on_trunk,
+            )
+            .unwrap_or_default()
         };
         assert!(
             carried(&[]).ends_with(

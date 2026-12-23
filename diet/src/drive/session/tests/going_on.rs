@@ -721,19 +721,21 @@ fn a_command_that_was_not_told_of_is_told_by_the_session_that_goes_on() {
     }
 }
 
-/// The log of a session that stops right after the server refused a turn's
-/// second request, before the turn was over; or `after` that, once the session
-/// had gone on. `meanwhile` is what the operator did as the first step ran.
-fn refused_after_a_step(
+/// The log of a session whose turn's second request ended with `status`,
+/// `meanwhile` what the operator did as the first step ran. It stops right
+/// after that, before the turn was over; or `after` that, once the session had
+/// gone on.
+fn failed_after_a_step(
     (tree, dir): (&Path, &Path),
+    status: u16,
     meanwhile: impl FnOnce(&Session<Canned>),
     after: &[&str],
 ) -> String {
     let gate = Gate::new();
     let mut step = reads(tree, 1, 2_000);
     step.insert(0, Step::Hold(gate.clone()));
-    let refusal = vec![Step::Reject(403, "the input was flagged".to_owned())];
-    let mut acts = vec![step, refusal];
+    let failure = vec![Step::Reject(status, "not this, or not now".to_owned())];
+    let mut acts = vec![step, failure];
     acts.extend(after.iter().map(|_| deltas(&["All right."])));
     let session = at_work(tree, dir, acts, None);
     session.ask("look", None).expect("accepted");
@@ -742,11 +744,11 @@ fn refused_after_a_step(
     gate.open();
     let log = wait_until(&session, "the turn", settled);
     if after.is_empty() {
-        let refused = log
+        let failed = log
             .iter()
             .position(|logged| matches!(logged.event, Event::Rejected { .. }))
-            .expect("the refusal");
-        return text_of(&log[..=refused]);
+            .expect("the failure");
+        return text_of(&log[..=failed]);
     }
     for (text, turn) in after.iter().zip(2..) {
         session.ask(text, None).expect("accepted");
@@ -755,6 +757,14 @@ fn refused_after_a_step(
         });
     }
     text_of(&session.events_from(0))
+}
+
+/// The words of what `read` lists of what the operator said, and of what comes
+/// back to them.
+fn said_and_returned(read: &Resume) -> (Vec<&str>, Vec<&str>) {
+    let said = read.beside.said.iter().map(|(_, text)| &**text);
+    let returned = read.returned.iter().map(|back| &*back.text);
+    (said.collect(), returned.collect())
 }
 
 /// What the server refused in a turn does not go on: the conversation holds
@@ -770,7 +780,7 @@ fn what_was_refused_by_the_server_does_not_go_on() {
             let _ = shelled(session, "echo flagged");
             let _ = held(session, "see that?");
         };
-        let text = refused_after_a_step((&tree, &dir), meanwhile, after);
+        let text = failed_after_a_step((&tree, &dir), 403, meanwhile, after);
         let read = read_as(&text, &dir).expect("it reads");
         let cut_short = after.is_empty();
         assert_eq!(
@@ -785,37 +795,97 @@ fn what_was_refused_by_the_server_does_not_go_on() {
                 .iter()
                 .all(|message| message.content != "see that?")
         );
-        let said: Vec<&str> = read.beside.said.iter().map(|(_, text)| &**text).collect();
-        assert_eq!(said, [&["look"], after].concat());
         assert_eq!(read.beside.notices, Vec::<String>::new());
-        let returned: Vec<&str> = read.returned.iter().map(|back| &*back.text).collect();
         let expected: &[&str] = if cut_short { &["see that?"] } else { &[] };
-        assert_eq!(returned, expected);
+        let (said, returned) = said_and_returned(&read);
+        assert_eq!((said, &*returned), ([&["look"], after].concat(), expected));
     }
     tidy(&[&tree, &dir]);
 }
 
-/// A session from before log v56 kept what the server had refused in a turn.
-/// Its log goes on as that session held it, and a rebuild that drops the turn
-/// lists what was said in it.
+/// A session from before log v56 kept what the server had refused in a turn,
+/// and sent it with the next message. Where that was answered, the log goes on
+/// with it. Where the log ends, the server would refuse it again: it is left
+/// out, and what was said comes back.
 #[test]
-fn an_older_log_goes_on_with_what_was_refused_by_the_server() {
+fn an_older_log_keeps_what_was_refused_by_the_server_where_an_answer_followed() {
     let (tree, dir) = (scratch("kept-tree"), scratch("kept-recording"));
+    // This build keeps so what met a busy server. With another status, and an
+    // older version, its log is that of such a session.
+    let older = |after: &[&str], version: u32| {
+        let meanwhile = |session: &Session<Canned>| {
+            let _ = held(session, "see that?");
+        };
+        let text = failed_after_a_step((&tree, &dir), 503, meanwhile, after);
+        let refused = text.replacen("\"status\":503", "\"status\":403", 1);
+        let declared = format!("\"version\":{version}");
+        let older = refused.replacen("\"version\":56", &declared, 1);
+        assert!(refused != text && older.contains(&declared));
+        read_as(&older, &dir)
+    };
+    let kept = |read: &Resume| {
+        let result = result_in(&read.standing.messages, "call-1").expect("a result");
+        result.contains("marker_of_log_1")
+    };
+    let read = older(&["go on"], 55).expect("it reads");
+    assert!(kept(&read));
+    let both = (vec!["look", "see that?", "go on"], Vec::new());
+    assert_eq!(said_and_returned(&read), both);
+    // Of a session that left it out, the next request says otherwise.
+    older(&["go on"], 56).expect_err("it held what it had left out");
+
+    let read = older(&[], 55).expect("it reads");
+    assert!(!kept(&read));
+    assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+    tidy(&[&tree, &dir]);
+}
+
+/// Where a log stops before an answer to a turn's last request, the server may
+/// refuse what only that request held. The step's output goes on: it gives way
+/// to a line with the first message that is refused, and the next message is
+/// answered. What was said with it comes back to the operator, and what it told
+/// of a command is told again (#1200).
+#[test]
+fn what_no_answer_followed_may_be_refused_by_the_server_once_its_log_goes_on() {
+    let (tree, dir) = (scratch("unheard-tree"), scratch("unheard-recording"));
+    let second = scratch("unheard-second");
     let meanwhile = |session: &Session<Canned>| {
+        let _ = shelled(session, "echo printed by hand");
         let _ = held(session, "see that?");
     };
-    let text = refused_after_a_step((&tree, &dir), meanwhile, &[]);
-    let older = text.replacen("\"version\":56", "\"version\":55", 1);
-    assert_ne!(older, text, "the log names its version");
-    let read = read_as(&older, &dir).expect("it reads");
-    let messages = read.standing.messages;
-    let result = result_in(&messages, "call-1").expect("a result");
-    assert!(result.contains("marker_of_log_1"), "{result}");
-    assert_eq!(messages.last().expect("what was said").content, "see that?");
-    let said: Vec<&str> = read.beside.said.iter().map(|(_, text)| &**text).collect();
-    assert_eq!(said, ["look", "see that?"]);
-    assert_eq!(read.returned, []);
-    tidy(&[&tree, &dir]);
+    for (after_a_kill, status) in [(true, 503), (false, 503)] {
+        let mut text = failed_after_a_step((&tree, &dir), status, meanwhile, &[]);
+        if after_a_kill {
+            // Killed while that request was out.
+            text.truncate(text.trim_end().rfind('\n').expect("a line") + 1);
+        }
+        let read = read_as(&text, &dir).expect("it reads");
+        assert_eq!((read.standing.gone, read.standing.cut_short), (None, true));
+        let output = result_in(&read.standing.messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{output}");
+        assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+        let [note] = &read.beside.notices[..] else {
+            panic!("one note: {:?}", read.beside.notices);
+        };
+        assert!(note.contains("printed by hand"), "{note}");
+
+        let refusal = vec![Step::Reject(400, "a filter blocked the content".to_owned())];
+        let acts = vec![refusal, deltas(&["All right."])];
+        let next = at_work(&tree, &second, acts, Some(read));
+        for turn in 1..=2 {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+        }
+        let sent = next.shared.transport.sent();
+        let outputs = [0, 1].map(|nth: usize| result_in(&sent[nth].messages, "call-1"));
+        let left_out = crate::drive::refused::LEFT_OUT.to_owned();
+        assert_eq!(outputs, [Some(output), Some(left_out)]);
+        reads_whole(&next);
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
 }
 
 /// A message that the server refused is nothing that the person said in the

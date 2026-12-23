@@ -279,11 +279,11 @@
 //! message, in a `notice` that names the command as its `shell`. The commands
 //! `shell` and `stop-shell` arrive, and the refusal `no-commands`. Each is
 //! refused in an older log. For a reader of earlier logs, the migration is
-//! nothing: no session ran one. And a turn that took steps and ends on a
-//! request that the server would not take ([`not_taken`]) leaves out of the
-//! conversation what that request alone held (#1200): the messages that joined
-//! the turn since its last step, and that step's results, each of which gives
-//! way to a line. A turn of an older log kept them all.
+//! nothing: no session ran one. And a turn that ends on a request that the
+//! server would not take ([`not_taken`]) takes out of the conversation what
+//! came since the last answer (#1200): the results of that answer's calls,
+//! each of which gives way to a line, and the messages that joined their turn
+//! since. A turn of an older log left them there.
 //!
 //! v55 goes on from another session's end (`serve --resume`). The start's
 //! `resumed_from` names that session's log by its digest and by when it

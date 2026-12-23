@@ -43,6 +43,9 @@ pub struct Ended {
     pub files: Vec<RecordedFile>,
 }
 
+/// How each note begins that tells the model of a command.
+const RAN: &str = "The user ran this command in the project folder:";
+
 /// What the model is told of `command` once it has `ended`.
 #[must_use]
 pub fn note(command: &str, ended: &Ended) -> String {
@@ -56,10 +59,7 @@ pub fn note(command: &str, ended: &Ended) -> String {
         ),
         (ShellOutcome::NotRun, ..) => "It could not be run.".to_owned(),
     };
-    let mut note = format!(
-        "The user ran this command in the project folder:\n{}\n{how}",
-        fenced("sh", command)
-    );
+    let mut note = format!("{RAN}\n{}\n{how}", fenced("sh", command));
     let _ = if ended.shown.trim().is_empty() {
         write!(note, " It printed nothing.")
     } else if ended.outcome == ShellOutcome::NotRun {
@@ -68,6 +68,12 @@ pub fn note(command: &str, ended: &Ended) -> String {
         write!(note, " Its output:\n{}", fenced("", &ended.shown))
     };
     note
+}
+
+/// Whether `text` is a note that [`note`] wrote.
+#[must_use]
+pub fn is_note(text: &str) -> bool {
+    text.starts_with(RAN)
 }
 
 /// `text` in a fence of backticks that nothing in it can end, whatever a
@@ -169,6 +175,16 @@ impl Shells {
             due.push((shell.seq, note.clone()));
         }
         due
+    }
+
+    /// The server refused what turn `turn` sent it, and `said` left the
+    /// conversation for it: a command that it told of is not told of again.
+    pub fn refused(&mut self, turn: u32, said: &[Message]) {
+        for shell in &mut self.0 {
+            if shell.note.as_ref().is_some_and(|note| holds(said, note)) {
+                shell.told = Some(turn);
+            }
+        }
     }
 
     /// The conversation's `trunk` is about to be replaced, by a refill or a

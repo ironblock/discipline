@@ -1,18 +1,17 @@
-//! What a turn leaves out of the conversation when the server would not take
-//! its last request ([`log::not_taken`](crate::formats::log::not_taken),
-//! #1200).
+//! What leaves the conversation when the server would not take a turn's last
+//! request ([`log::not_taken`](crate::formats::log::not_taken), #1200).
 //!
-//! A turn that fails after a step stays in the conversation: its ask, each
-//! step that it finished, and what the operator said in it. A server that
-//! refused the last request refuses every later one that holds the same, so
-//! what that request alone held goes ([`withhold`]). The session leaves it out
-//! as it keeps the turn, and the log's rebuild as it reads the turn back. The
-//! page marks it, since the operator said part of it.
+//! The server took all that a request held which it answered. So what it
+//! refuses came since the last answer: the results of that answer's calls, what
+//! the operator said while they ran, and the refused turn's own message. A turn
+//! that ends on its first request leaves nothing in the conversation, whatever
+//! ended it. The rest stands at the conversation's end: in the turn that was
+//! refused, or in one before it whose next request met a busy server, a cancel
+//! or the end of its session. The server may have refused any of it, so all of
+//! it goes ([`withhold`]), or it could refuse every later request.
 //!
-//! A turn whose first request was refused leaves nothing, as any that failed
-//! on its first request. What the first request of a resumed turn held had
-//! gone out before, in the session that it was carried from, so nothing of
-//! that is left out.
+//! The session takes it out as the turn ends, and the log's rebuild as it reads
+//! that end. The page marks it, since the operator said part of it.
 
 use crate::client::shape::{Message, Role};
 
@@ -21,19 +20,68 @@ use crate::client::shape::{Message, Role};
 pub const LEFT_OUT: &str = "This output is left out: the model server refused the request that \
      held it. What the call did still stands.";
 
-/// Take out of `trunk`, which a turn that was refused has just joined, what
-/// its last request alone held: the messages that the operator sent since its
-/// last step, with the notes they carried, and the results of that step, each
-/// of which gives way to [`LEFT_OUT`].
-pub fn withhold(trunk: &mut Vec<Message>) {
-    while trunk.last().is_some_and(|message| message.steered) {
-        trunk.pop();
+/// The ids of the calls whose results end `trunk`, with what the operator said
+/// since: none where an answer ends it, or a refill has dropped them.
+#[must_use]
+pub fn last_calls(trunk: &[Message]) -> Vec<&str> {
+    let answer = trunk
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::Assistant);
+    let calls = answer.map_or(&[][..], |answer| &answer.tool_calls);
+    calls.iter().map(|call| call.id.as_str()).collect()
+}
+
+/// Whether no answered request has held the end of a conversation. `asked` is
+/// the request that its last calls came in answer to, where the log holds it,
+/// `taken` the last one that the server answered, and `resumed` whether a turn
+/// was resumed: all of that turn went out in the session before.
+#[must_use]
+pub fn unheard(asked: Option<u64>, taken: Option<u64>, resumed: bool) -> bool {
+    match asked {
+        Some(_) => asked == taken,
+        None => taken.is_none() && !resumed,
     }
+}
+
+/// What the operator said since its last calls, at the end of `trunk`.
+fn joined(trunk: &[Message]) -> &[Message] {
+    let joined = trunk.iter().rev().take_while(|message| message.steered);
+    &trunk[trunk.len() - joined.count()..]
+}
+
+/// Take what the operator said since its last calls off the end of `trunk`.
+pub fn unsaid(trunk: &mut Vec<Message>) -> Vec<Message> {
+    let joined = joined(trunk).len();
+    trunk.split_off(trunk.len() - joined)
+}
+
+/// The tail of `turns` that a refill keeps within `budget`
+/// ([`tail`](crate::meditation::render::tail)). Where it keeps no turn and no
+/// answered request has held their end (`unheard`), it keeps what the operator
+/// said there. In the refill's own message nothing could take it out again.
+#[must_use]
+pub fn tail(turns: &[Message], budget: u64, unheard: bool) -> &[Message] {
+    let kept = crate::meditation::render::tail(turns, budget);
+    if kept.is_empty() && unheard {
+        joined(turns)
+    } else {
+        kept
+    }
+}
+
+/// Take out of `trunk` what its end holds and no answered request has: what the
+/// operator said since its last calls, with the notes it carried, and the
+/// results of those calls, each of which gives way to [`LEFT_OUT`]. What they
+/// said is given back.
+pub fn withhold(trunk: &mut Vec<Message>) -> Vec<Message> {
+    let said = unsaid(trunk);
     let results = trunk.iter_mut().rev();
     for result in results.take_while(|message| message.role == Role::Tool) {
         LEFT_OUT.clone_into(&mut result.content);
         result.images.clear();
     }
+    said
 }
 
 #[cfg(test)]
@@ -67,8 +115,9 @@ mod tests {
         let mut trunk = taken.to_vec();
         trunk.extend([picture("call-2"), Message::tool_result("call-3", "a note")]);
         trunk.extend([steered("see that?"), steered("and that?")]);
-        withhold(&mut trunk);
+        let said = withhold(&mut trunk);
         let left_out = ["call-2", "call-3"].map(|id| Message::tool_result(id, LEFT_OUT));
         assert_eq!(trunk, [&taken[..], &left_out[..]].concat());
+        assert_eq!(said, [steered("see that?"), steered("and that?")]);
     }
 }
