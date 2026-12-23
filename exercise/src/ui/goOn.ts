@@ -4,7 +4,7 @@ import { sentenceOf } from '../drive/shell.ts';
 import type { Shell } from '../drive/shell.ts';
 
 /** What Go on does, after its name. */
-export const GO_ON = 'starts a new session from where the old one stopped, with the server and the model in Settings.';
+export const GO_ON = 'starts a new session from where the old one stopped, with the server and the model in Settings. It ends the session that is running.';
 
 /**
  * Go on with an old session: whether that start is under way, and what asks the shell for it, one at a time. Once a
