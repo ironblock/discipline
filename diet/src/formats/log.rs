@@ -4833,6 +4833,18 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 turns = *turn;
                 forks.asks.insert(*turn, line.seq);
             }
+            // What the operator does before the first message is in no turn.
+            Event::Flag { turn: 0, .. }
+            | Event::TangentOpen { at_turn: 0, .. }
+            | Event::TangentClose { at_turn: 0, .. }
+                if turns > 0 =>
+            {
+                let kind = kind_of(line).unwrap_or_default();
+                return Err(at(
+                    index,
+                    format!("a `{kind}` that counts no turn, where the latest is {turns}"),
+                ));
+            }
             Event::Request {
                 turn, lane, fork, ..
             } => {
