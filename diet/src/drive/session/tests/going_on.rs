@@ -726,27 +726,39 @@ fn refuses(status: u16) -> Vec<Step> {
     vec![Step::Reject(status, "not this, or not now".to_owned())]
 }
 
+/// A session whose first turn took a step, `meanwhile` what the operator did as
+/// it ran. The requests after it go as `then` says, and the turn is over.
+fn stepped(
+    (tree, dir): (&Path, &Path),
+    then: Vec<Vec<Step>>,
+    meanwhile: impl FnOnce(&Session<Canned>),
+) -> Session<Canned> {
+    let gate = Gate::new();
+    let mut step = reads(tree, 1, 2_000);
+    step.insert(0, Step::Hold(gate.clone()));
+    let session = at_work(tree, dir, [vec![step], then].concat(), None);
+    session.ask("look", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    meanwhile(&session);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+    session
+}
+
 /// The log of a session whose turn's second request went as `failure` says,
 /// `meanwhile` what the operator did as the first step ran. It stops right
 /// after a refusal, before the turn was over; or `after` that, once the session
 /// had gone on.
 fn failed_after_a_step(
-    (tree, dir): (&Path, &Path),
+    at: (&Path, &Path),
     failure: Vec<Step>,
     meanwhile: impl FnOnce(&Session<Canned>),
     after: &[&str],
 ) -> String {
-    let gate = Gate::new();
-    let mut step = reads(tree, 1, 2_000);
-    step.insert(0, Step::Hold(gate.clone()));
-    let mut acts = vec![step, failure];
-    acts.extend(after.iter().map(|_| deltas(&["All right."])));
-    let session = at_work(tree, dir, acts, None);
-    session.ask("look", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
-    meanwhile(&session);
-    gate.open();
-    let log = wait_until(&session, "the turn", settled);
+    let mut then = vec![failure];
+    then.extend(after.iter().map(|_| deltas(&["All right."])));
+    let session = stepped(at, then, meanwhile);
+    let log = session.events_from(0);
     if after.is_empty() {
         let refused = |logged: &Logged| matches!(logged.event, Event::Rejected { .. });
         let end = log.iter().position(refused).map_or(log.len(), |at| at + 1);
@@ -936,6 +948,49 @@ fn what_the_server_took_goes_on_when_the_next_message_is_refused_by_the_server()
         projects(&next.events_from(0), &second);
     }
     tidy(&[&tree, &dir, &second]);
+}
+
+/// An answer that a cancel cut short is one too (#1200): what its request held
+/// is still what they said, though the server refused the message after it. That
+/// one alone comes back.
+#[test]
+fn what_a_cut_short_answer_followed_goes_on_after_a_message_refused_by_the_server() {
+    let (tree, dir) = (scratch("words-tree"), scratch("words-recording"));
+    let begun = vec![Step::Delta("Well".to_owned()), Step::Hold(Gate::new())];
+    let then = vec![refuses(503), begun, refuses(400)];
+    let session = stepped((&tree, &dir), then, |session| {
+        let _ = held(session, "see that?");
+    });
+    session.ask("go on", None).expect("accepted");
+    wait_until(
+        &session,
+        "its first words",
+        |log| matches!(log.last(), Some(last) if matches!(last.event, Event::Delta { .. })),
+    );
+    session.cancel(2, None).expect("it is cancelled");
+    wait_until(&session, "the turn", settled);
+    session.ask("and that?", None).expect("accepted");
+    let log = wait_until(&session, "the refusal", |log| turns_settled(log) == 3);
+    let read = read_as(&text_of(&log), &dir).expect("it reads");
+    let both = (vec!["look", "see that?", "go on"], vec!["and that?"]);
+    assert_eq!(said_and_returned(&read), both);
+    tidy(&[&tree, &dir]);
+}
+
+/// Where a tangent is open, what comes back leaves the conversation that its
+/// close goes back to as well (#1200).
+#[test]
+fn what_may_be_refused_by_the_server_leaves_an_open_tangents_beginning_too() {
+    let (tree, dir) = (scratch("fork-tree"), scratch("fork-recording"));
+    let session = stepped((&tree, &dir), vec![refuses(503)], |session| {
+        let _ = held(session, "see that?");
+    });
+    session.open_tangent("t/1").expect("opened");
+    let read = read_as(&text_of(&session.events_from(0)), &dir).expect("it reads");
+    assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+    let standing = &read.standing;
+    assert_eq!(standing.tangent, Some(standing.messages.len()));
+    tidy(&[&tree, &dir]);
 }
 
 /// A message that the server refused is nothing that the person said in the

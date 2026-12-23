@@ -40445,7 +40445,8 @@ pub(in crate::drive) mod tests {
 
     /// A server that refuses each request which holds `FLAGGED` anywhere, but
     /// for the first after a step, which goes as `first` says. It answers `take
-    /// a step` with a command, once `gate` is open, and any other in words.
+    /// a step` with a command, once `gate` is open, begins an answer to `begin`
+    /// and never ends it, and answers any other in words.
     struct Filter {
         first: Mutex<Option<Vec<Step>>>,
         gate: Gate,
@@ -40478,6 +40479,8 @@ pub(in crate::drive) mod tests {
                 vec![Step::Reject(400, "a filter blocked the content".to_owned())]
             } else if last.content == "take a step" {
                 vec![Step::Hold(self.gate.clone()), bash("call-1", "cat a.md")]
+            } else if last.content == "begin" {
+                vec![Step::Delta("Well".to_owned()), Step::Hold(Gate::new())]
             } else {
                 deltas(&["All right."])
             };
@@ -40687,6 +40690,47 @@ pub(in crate::drive) mod tests {
                 assert!(holds_last(&session, text), "{why}: {text}");
             }
             assert!(!holds_last(&session, "FLAGGED"), "{why}");
+            reads_whole(&session);
+            heads_rebuild(&session.events_from(0));
+            tidy(&[&tree]);
+        }
+    }
+
+    /// #1200: an answer that a cancel cut short is an answer too. What its
+    /// request held stays when a later message is refused: in the conversation,
+    /// also in the one that a tangent's close goes back to, and in what a refill
+    /// lists.
+    #[test]
+    fn what_a_cut_short_answer_followed_stays_when_a_message_is_refused_by_the_server() {
+        for in_a_tangent in [false, true] {
+            let tree = scratch("after-a-few-words");
+            let busy = Some(Step::Reject(503, "busy".to_owned()));
+            let session = after_a_step(&tree, (busy, "a clean note"), |session| {
+                let _ = held(session, "and this?");
+            });
+            if in_a_tangent {
+                session.open_tangent("t/1").expect("opened");
+            }
+            session.ask("begin", None).expect("accepted");
+            wait_until(
+                &session,
+                "its first words",
+                |log| matches!(log.last(), Some(last) if matches!(last.event, Event::Delta { .. })),
+            );
+            session.cancel(2, None).expect("it is cancelled");
+            wait_until(&session, "the turn", settled);
+            if in_a_tangent {
+                session.close_tangent(&BTreeMap::new()).expect("closed");
+            }
+            let asked = ["FLAGGED message", "and now?"];
+            assert_eq!(answers(&session, &asked), [false, true], "{in_a_tangent}");
+            assert!(holds_last(&session, "a clean note"), "{in_a_tangent}");
+            assert!(holds_last(&session, "and this?"), "{in_a_tangent}");
+            session.declare_meditation(None).expect("declared");
+            wait_until(&session, "the refill", meditated);
+            assert_eq!(answers(&session, &["the last"]), [true]);
+            assert!(!holds_last(&session, "a clean note"), "{in_a_tangent}");
+            assert!(holds_last(&session, "and this?"), "{in_a_tangent}");
             reads_whole(&session);
             heads_rebuild(&session.events_from(0));
             tidy(&[&tree]);

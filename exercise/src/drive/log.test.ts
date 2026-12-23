@@ -332,15 +332,42 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
       expect(marksOf(then({ ...refused[0], status: 503 }, settled('failed')))).toEqual(kept);
     });
 
+    /** Turn five, whose one request is refused. */
+    const later = [
+      { kind: 'ask', text: 'And this?', seq: 42, t: 510, turn: 5 },
+      { kind: 'request', lane: 'trunk', seq: 43, t: 520, turn: 5 },
+      { kind: 'request.failed', reason: 'server', status: 400, message: 'no', request: 43, seq: 44, t: 530 },
+      { ...settled('failed'), seq: 45, turn: 5 },
+    ];
+
     it('stays once a request that held it was answered, also in part, whatever is refused later', () => {
-      const later = [
-        { kind: 'ask', text: 'And this?', seq: 42, t: 510, turn: 5 },
-        { kind: 'request', lane: 'trunk', seq: 43, t: 520, turn: 5 },
-        { kind: 'request.failed', reason: 'server', status: 400, message: 'no', request: 43, seq: 44, t: 530 },
-        { ...settled('failed'), seq: 45, turn: 5 },
-      ];
       expect(marksOf(then({ kind: 'response', text: 'Yes.', to_request: 37, seq: 40, t: 490 }, settled('final'), ...later))).toEqual(kept);
       expect(marksOf(then({ kind: 'cancelled', partial: 'Yes', request: 37, seq: 40, t: 490 }, settled('cancelled'), ...later))).toEqual(kept);
+    });
+
+    it('is no output of a step that the turn ended in, for a failure or past its limit: the conversation never held it', () => {
+      const ran = log.find((line) => line.kind === 'tool_call')!;
+      const answered = [
+        { kind: 'response', text: '', finish_reason: 'tool_calls', to_request: 37, seq: 39, t: 490 },
+        { ...ran, id: 'call-2', request: 37, turn: 4, seq: 40, t: 495 },
+      ];
+      for (const reason of ['failed', 'max_steps']) {
+        const calls = then(...answered, settled(reason), ...later).flatMap((n) => (n.kind === 'tool' ? [n.leftOut] : []));
+        expect([reason, calls]).toEqual([reason, [undefined, undefined]]);
+      }
+    });
+
+    it('is nothing of a turn that ended before it sent a request, after one that was refused', () => {
+      const [ran, ended, note] = [25, 26, 30].map((seq) => log.find((line) => line.seq === seq)!);
+      const lines = [
+        ...log.filter((line) => line.seq <= 35),
+        { ...ran, seq: 36 },
+        { ...ended, shell: 36, seq: 37 },
+        { ...note, shell: 36, seq: 38, turn: 4 },
+        { ...settled('cancelled'), seq: 39 },
+      ];
+      const refused = fold(lines as LogLine[]).eras[0]!.nodes.flatMap((n) => (n.kind === 'shell' ? [n.refused !== undefined] : []));
+      expect(refused).toEqual([true, false, true, false]);
     });
 
     it('is told by each way that a request can end, as diet tells it', () => {
