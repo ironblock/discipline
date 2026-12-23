@@ -13,6 +13,8 @@ import type { Rule } from './scenario-log.ts';
 const LONGEST_WAIT_MS = 10_000;
 /** What a temporary folder of the run is called. */
 const TEMPORARY = '/tmp/session';
+/** In place of a digest that would say something of a text which is not here. */
+const NO_DIGEST = '0'.repeat(64);
 const DAY_MS = 86_400_000;
 
 /** The smaller copy that is published in place of a picture. */
@@ -47,6 +49,15 @@ export function recordingOf(log: readonly LogLine[], { title, folders, copies, w
   const noon = noonOf(start.opened);
   const scrubbed = scrub(log, { ...Object.fromEntries(temporary), ...folders }, [saysNoon(start.opened - DAY_MS, start.opened + log.at(-1)!.t, noon)]);
   const waits: number[] = [];
+  /** The outputs that the log names as files, by digest, and whether the text of each stands in its call. */
+  const outputs = new Map<string, boolean>();
+  const named = (file: Named, line: Line, was: Line): Named => {
+    const copy = copies.get(file.sha256);
+    if (copy) return { ...file, ...copy, path: `files/${copy.sha256}` };
+    const here = line['stdout_bytes'] === file.bytes && line['stdout'] === was['stdout'];
+    outputs.set(file.sha256, here);
+    return here ? file : { ...file, sha256: NO_DIGEST, path: `files/${NO_DIGEST}` };
+  };
   let cut = 0;
   const lines = (scrubbed as unknown as readonly Line[]).map((line, i, all): Line => {
     const waited = i === 0 ? 0 : line.t - all[i - 1]!.t;
@@ -59,11 +70,11 @@ export function recordingOf(log: readonly LogLine[], { title, folders, copies, w
       t: line.t - cut,
       ...(line.kind === 'session.start' ? { opened: noon } : {}),
       ...(Array.isArray(line['confined']) ? { confined: withoutFolders(line['confined'] as readonly string[]) } : {}),
-      ...('files' in line ? { files: filesOf(line).map((file) => copied(file, copies)) } : {}),
+      ...('files' in line ? { files: filesOf(line).map((file) => named(file, line, log[i] as unknown as Line)) } : {}),
     };
   }) as unknown as readonly LogLine[];
   const pictures = imagesOf(lines);
-  const outputs = new Set((lines as unknown as readonly Line[]).flatMap(filesOf).map((file) => file.sha256).filter((sha256) => !pictures.includes(sha256)));
+  const here = [...outputs.values()].filter((stands) => stands).length;
   const longest = LONGEST_WAIT_MS / 1000;
   const names = [...new Set([...Object.values(folders), ...temporary.map(([, name]) => name)])];
   return {
@@ -77,8 +88,18 @@ export function recordingOf(log: readonly LogLine[], { title, folders, copies, w
       `Scrubbed: the folders of the run (now ${names.join(' and ')}), and the ids of its programs, its browser and its background jobs (now counted from 1).`,
       'The command line of the sandbox around a shell call is cut to the command of the call. What was cut names folders of the machine.',
       'Where the log gives the size or the digest of a text, it is that of the text before these changes.',
-      ...(pictures.length > 0 ? [`Its pictures (${pictures.length}) are smaller copies, at most ${width} pixels wide. The log gives the size and the digest of each copy.`] : []),
-      ...(outputs.size > 0 ? [`The log also names outputs that were saved whole as files (${outputs.size}). They are not published.`] : []),
+      ...(pictures.length > 0
+        ? [`Its pictures (${pictures.length}) are smaller copies, at most ${width} pixels wide. The log gives the size and the digest of each copy. The page shows a picture once a person has declared it clean.`]
+        : []),
+      ...(outputs.size > 0
+        ? [
+            [
+              `The log also names outputs that were saved whole as files (${outputs.size}). The files are not published.`,
+              ...(here > 0 ? [here === 1 ? 'The text of one stands in its call.' : `The texts of ${here} stand in their calls.`] : []),
+              ...(here < outputs.size ? ['The digest of an output whose text is not here is given as zeros.'] : []),
+            ].join(' '),
+          ]
+        : []),
       ...declarationsKept(before, pictures),
     ],
     carried: {},
@@ -107,12 +128,6 @@ function saysNoon(from: number, to: number, noon: number): Rule {
 function withoutFolders(confined: readonly string[]): readonly string[] {
   const command = confined.indexOf('--');
   return command < 2 ? confined : [confined[0]!, `(${command - 1} words are cut here)`, ...confined.slice(command)];
-}
-
-/** FILE as the recording names it: by its copy, where it is a picture. */
-function copied(file: Named, copies: ReadonlyMap<string, Copy>): Named {
-  const copy = copies.get(file.sha256);
-  return copy ? { ...file, ...copy, path: `files/${copy.sha256}` } : file;
 }
 
 /** A recording as its file holds it: what it says of itself, then the log with one line of the file for each of its own. */

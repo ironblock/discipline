@@ -12,7 +12,7 @@
  * shows the answer mid-stream.
  *
  * A session of this harness needs no migration: its recording is the log that `diet-drive serve` wrote, with its deltas
- * and its times (`real-session.ts`, `scripts/record-session.mjs`).
+ * and its times (`real-session.ts`, `scripts/record-session.mjs`). It is read in `replay-only.ts`.
  */
 
 import type { FileSource } from './files.ts';

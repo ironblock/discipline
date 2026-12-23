@@ -2,11 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { fold } from '../session/fold.ts';
 import type { LogLine } from './log.ts';
+import { imagesOf } from './scenario-log.ts';
 import { type Recording, type ScriptedRecording, ReplayTransport, load, placed, recordedAt, scripted, served } from './recorded.ts';
 import { RECORDINGS } from './recordings.ts';
+import { REPLAY_ONLY } from './replay-only.ts';
 import { SPECIMEN } from './specimen.ts';
 
 const recording = RECORDINGS['first-drive'];
+
+/** Every recording that is committed: the ones that the app carries, and the one that only the replay page plays. */
+const EVERY = { ...RECORDINGS, ...REPLAY_ONLY };
 
 /** The rulings, restated here on purpose: the vocabulary's own types are open sets and accept anything. */
 const RULED_OUTCOMES = ['value', 'decline', 'mimicry', 'unparseable', 'thinking_exhausted', 'rejected', 'timeout', 'truncated', 'output_too_large'];
@@ -19,7 +24,7 @@ describe('the first drive, recorded and migrated', () => {
   });
 
   it('speaks the ruled vocabulary (#117, 2026-09-26): the one outcome enum, diet\'s ops, authority for how an entry was known', () => {
-    for (const log of [...Object.values(RECORDINGS).map((rec) => rec.events), SPECIMEN.flatMap((beat) => beat.events)]) {
+    for (const log of [...Object.values(EVERY).map((rec) => ('log' in rec ? rec.log : rec.events)), SPECIMEN.flatMap((beat) => beat.events)]) {
       const events = log as readonly Record<string, unknown>[];
       const outcomes = new Set(events.filter((e) => e['kind'] === 'fork.settled').map((e) => e['outcome']));
       expect([...outcomes].filter((o) => !RULED_OUTCOMES.includes(o as string))).toEqual([]);
@@ -35,9 +40,10 @@ describe('the first drive, recorded and migrated', () => {
       /(\/Users\/|\/home\/)[A-Za-z0-9._-]+/,
       /(^|[^A-Za-z0-9])DIE-?[0-9]+/i,
       /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
-      /\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/,
+      // A caret before it makes it the version of a package, such as "^10.0.1".
+      /(?<!\^)\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/,
     ];
-    for (const [name, rec] of Object.entries(RECORDINGS)) {
+    for (const [name, rec] of Object.entries(EVERY)) {
       const text = JSON.stringify(rec);
       // Report the match, not the 600 KB it was found in.
       for (const leak of leaks) expect(leak.exec(text)?.[0], name).toBeUndefined();
@@ -113,6 +119,48 @@ describe('the other recordings: where the first drive never went', () => {
   });
 });
 
+describe('a real session of this harness, played from its own log', () => {
+  const { log } = REPLAY_ONLY['quake-fps'];
+  const session = fold(log);
+
+  it('has what a visitor comes for: five asks, the question before the rebuild with its rows, the steps that were kept, and the pictures the model took', () => {
+    expect(session.state).toBe('ended');
+    expect(session.eras).toHaveLength(2);
+    expect(log.filter((line) => line.kind === 'ask')).toHaveLength(5);
+    const questions = [...session.branches.values()].flat();
+    expect(questions.map((branch) => [branch.lane, branch.outcome])).toEqual([['interview', 'value']]);
+    expect(session.memory.map((entry) => entry.id)).toEqual(['row-00000001', 'row-00000002', 'row-00000003', 'row-00000004', 'row-00000005', 'plan-00000001']);
+    expect(session.eras.find((era) => era.meditation)?.meditation?.steps).toEqual({ kept: 12, collapsed: 6 });
+    expect(imagesOf(log)).toHaveLength(5);
+  });
+
+  it('streams exactly what its replies and its calls say, so nothing private is left in the pieces of a stream', () => {
+    const streams = new Map<string, string>();
+    const said: Record<string, string> = {};
+    const add = (key: string, text: string) => streams.set(key, (streams.get(key) ?? '') + text);
+    const calls = new Map<number, number>();
+    for (const line of log) {
+      if (line.kind === 'delta') {
+        const { request, text, reasoning, tool_call: call } = line as unknown as { request: number; text?: string; reasoning?: string; tool_call?: { index: number; arguments: string } };
+        if (text !== undefined) add(`${request} text`, text);
+        if (reasoning !== undefined) add(`${request} reasoning`, reasoning);
+        if (call) add(`${request} call ${call.index}`, call.arguments);
+      } else if (line.kind === 'response') {
+        const { to_request: request, text, reasoning } = line as unknown as { to_request: number; text?: string; reasoning?: string };
+        if (text) said[`${request} text`] = text;
+        if (reasoning) said[`${request} reasoning`] = reasoning;
+      } else if (line.kind === 'tool_call') {
+        const { request, arguments: given } = line as unknown as { request: number; arguments: string };
+        said[`${request} call ${calls.get(request) ?? 0}`] = given;
+        calls.set(request, (calls.get(request) ?? 0) + 1);
+      }
+    }
+    expect(Object.keys(said).length).toBeGreaterThan(100);
+    // The keys whose texts differ, not the texts: they are half a megabyte.
+    expect([...new Set([...streams.keys(), ...Object.keys(said)])].filter((key) => streams.get(key) !== said[key])).toEqual([]);
+  });
+});
+
 /**
  * A recording's `carried` against what a fold of its events leaves unknown
  * (#173): as objects, so kinds and counts are compared, not the order a
@@ -139,10 +187,10 @@ describe('a recording\'s carried field', () => {
 });
 
 describe('replaying a recording', () => {
-  it.each(Object.keys(RECORDINGS) as (keyof typeof RECORDINGS)[])('%s replays whole, in order, and folds to exactly what its carried field declares unknown', (name) => {
+  it.each(Object.keys(EVERY) as (keyof typeof EVERY)[])('%s replays whole, in order, and folds to exactly what its carried field declares unknown', (name) => {
     vi.useFakeTimers();
     try {
-      const recording = RECORDINGS[name];
+      const recording = EVERY[name];
       const log = placed(recording);
       const transport = new ReplayTransport(recording, { speed: 1 });
       const seen: LogLine[] = [];

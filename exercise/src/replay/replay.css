@@ -16,6 +16,10 @@
   margin-inline: auto;
   padding-inline: 1rem;
 }
+/* The title begins where the words under it begin. */
+.ex-replay__source h1 {
+  padding-inline: 0;
+}
 .ex-replay__source details li {
   color: var(--ink-faint);
 }

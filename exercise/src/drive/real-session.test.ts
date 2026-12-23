@@ -12,7 +12,7 @@ const HOME = ['', 'Users', 'a-person', 'runs', '7', 'home'].join('/');
 const KEPT = ['', 'Users', 'a-person', 'runs', '7', 'hidden'].join('/');
 const TEMPORARY = ['', 'private', 'var', 'folders', '85', 'abc0000gn', 'T', 'diet-session-77-1768469419'].join('/');
 const OPENED = Date.UTC(2026, 0, 15, 9, 30, 20);
-const [picture, copy, output] = ['a', 'b', 'c'].map((hex) => hex.repeat(64)) as [string, string, string];
+const [picture, copy, output, whole, none] = ['a', 'b', 'c', 'd', '0'].map((hex) => hex.repeat(64)) as [string, string, string, string, string];
 const file = (sha256: string, media_type: string, bytes: number) => ({ path: `files/${sha256}`, sha256, media_type, bytes });
 
 const LINES = [
@@ -34,6 +34,7 @@ const LINES = [
     files: [file(picture, 'image/png', 3_000_000), file(output, 'text/plain', 900)],
   },
   { seq: 7, t: 125_800, kind: 'turn.settled', turn: 1, reason: 'final' },
+  { seq: 8, t: 125_900, kind: 'tool_call', request: 2, turn: 1, name: 'bash', stdout: 'a long output', stdout_bytes: 13, files: [file(whole, 'text/plain', 13)] },
 ] as unknown as LogLine[];
 
 const made = (before?: readonly string[]) =>
@@ -66,7 +67,7 @@ describe('a recording made from the log of a real session', () => {
 
   it('keeps the times, and cuts a stretch of more than ten seconds without a line to ten', () => {
     // 10 seconds before the first delta stay. The call's 100 seconds and the 15 after it are cut.
-    expect(log.map(({ t }) => t)).toEqual([400, 500, 600, 10_600, 10_700, 10_800, 20_800, 30_800]);
+    expect(log.map(({ t }) => t)).toEqual([400, 500, 600, 10_600, 10_700, 10_800, 20_800, 30_800, 30_900]);
     expect(timing).toBe('measured');
     expect(migration.join(' ')).toContain('The number of such stretches is 2, and together they were 115 seconds long.');
   });
@@ -75,10 +76,20 @@ describe('a recording made from the log of a real session', () => {
     expect(line(6)['confined']).toEqual(['/usr/bin/sandbox-exec', '(4 words are cut here)', '--', 'bash', '-c', 'ls /work/notes']);
   });
 
-  it('names a picture by its smaller copy, and an output that is not published as it was', () => {
-    expect(line(6)['files']).toEqual([file(copy, 'image/webp', 20_000), file(output, 'text/plain', 900)]);
+  it('names a picture by its smaller copy, and gives the digest of an output only where its text is there to read', () => {
+    // A digest of a text that nobody sees would let a reader try what it is, such as an address in it.
+    expect(line(6)['files']).toEqual([file(copy, 'image/webp', 20_000), file(none, 'text/plain', 900)]);
+    expect(line(8)['files']).toEqual([file(whole, 'text/plain', 13)]);
     expect(migration.filter((said) => said.startsWith('Its pictures (1) are smaller copies, at most 1200 pixels wide.'))).toHaveLength(1);
-    expect(migration.filter((said) => said.startsWith('The log also names outputs that were saved whole as files (1).'))).toHaveLength(1);
+    expect(migration).toContain(
+      'The log also names outputs that were saved whole as files (2). The files are not published. The text of one stands in its call. The digest of an output whose text is not here is given as zeros.',
+    );
+  });
+
+  it('says nothing of an output whose text the scrub has changed: its digest is that of the private text', () => {
+    const scrubbed = LINES.map((was) => (was.seq === 8 ? { ...was, stdout: `in ${HOME}`, stdout_bytes: 13 } : was)) as LogLine[];
+    const { log: after } = recordingOf(scrubbed, { title: 't', folders: { [HOME]: '/work', [KEPT]: '/tmp/session' }, copies: new Map(), width: 1200 });
+    expect((after[8] as unknown as Record<string, unknown>)['files']).toEqual([file(none, 'text/plain', 13)]);
   });
 
   it('says in one line what was scrubbed, and keeps what a person declared about a picture that it still names', () => {
