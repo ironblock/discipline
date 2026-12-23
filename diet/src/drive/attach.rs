@@ -719,6 +719,13 @@ static PARTIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// recording holds.
 #[must_use]
 pub fn recorded(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
+    recorded_as_is(recording, sha256).filter(|bytes| bytes.starts_with(SIGNATURE))
+}
+
+/// The same, whatever its bytes are: for a caller who knows that from the line
+/// that names it.
+#[must_use]
+pub fn recorded_as_is(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
     let named = sha256.len() == 64
         && sha256
             .bytes()
@@ -731,7 +738,7 @@ pub fn recorded(recording: &Path, sha256: &str) -> Option<Vec<u8>> {
         .and_then(|opened| opened.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .ok()?;
     let whole = u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= MAX_BYTES;
-    (whole && bytes.starts_with(SIGNATURE) && sha256_hex(&bytes) == sha256).then_some(bytes)
+    (whole && sha256_hex(&bytes) == sha256).then_some(bytes)
 }
 
 /// `bytes` kept at `file`'s path under `recording`: written when absent

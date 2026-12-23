@@ -6329,6 +6329,14 @@ fn an_undo_restores_the_files_and_the_trunk_of_the_turn_before() {
             ];
             let first = serde_json::json!([named(1, 0, "a", None)]);
             assert_eq!(changed, [first, serde_json::json!(second)]);
+            // A page reads the changed lines by their digest, and nothing else that
+            // the session keeps.
+            let lines = (log.iter()).find_map(|line| line["lines_sha256"].as_str());
+            let lines = sat.gets(&format!("/files/{}", lines.expect("the first turn's")));
+            assert_eq!(
+                lines,
+                serde_json::json!({"a": "@@ -1 +1,2 @@\n one\n+two\n"})
+            );
             let mut now = files_in(&tree);
             assert_eq!(
                 now.insert("c".to_owned(), "one\n".to_owned()).as_deref(),

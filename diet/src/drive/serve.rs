@@ -83,7 +83,8 @@
 //!   `"files": [<sha256>, ...]` attaches them, before the PNGs its words
 //!   name; a digest never uploaded refuses the ask `400`. `GET
 //!   /files/<sha256>` answers the bytes as `image/png` -- an upload's, or
-//!   the recording's copy of a PNG attached by path -- or `404`.
+//!   the recording's copy of a PNG attached by path -- or `404`. The changed
+//!   lines that a `files.changed` line names (#1180) it answers as JSON.
 //!
 //! # Who may drive it
 //!
@@ -1067,7 +1068,8 @@ impl<S: Streaming + 'static> Serving<S> {
     }
 
     /// `GET /files/<sha256>`: an upload's bytes as `image/png`, else the
-    /// recording's copy of that digest (a PNG attached by path), or `404`.
+    /// recording's copy of that digest (a PNG attached by path), else the changed
+    /// lines of a turn's files, or `404`.
     fn file(&self, stream: &mut TcpStream, request: &Request) {
         let digest = request.path.strip_prefix("/files/").unwrap_or_default();
         let held = self
@@ -1078,16 +1080,20 @@ impl<S: Streaming + 'static> Serving<S> {
             .map(|upload| Arc::clone(&upload.bytes));
         // A PNG attached by path was never posted here; with a recording,
         // its copy is.
+        let recording = self.config.attaching.recording.as_deref();
         let held = held.or_else(|| {
-            self.config
-                .attaching
-                .recording
-                .as_deref()
+            recording
                 .and_then(|recording| attach::recorded(recording, digest))
                 .map(Arc::new)
         });
-        match held {
-            Some(bytes) => respond_bytes(stream, attach::MEDIA_TYPE, &bytes),
+        if let Some(bytes) = held {
+            return respond_bytes(stream, attach::MEDIA_TYPE, &bytes);
+        }
+        let lines = recording
+            .filter(|_| self.session.names_changed_lines(digest))
+            .and_then(|recording| attach::recorded_as_is(recording, digest));
+        match lines {
+            Some(bytes) => respond_bytes(stream, "application/json", &bytes),
             None => respond(stream, 404, &empty()),
         }
     }
@@ -6318,6 +6324,11 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
         assert!(head.contains("Content-Type: image/png\r\n"), "{head}");
         assert_eq!(tail, bytes.as_slice());
+        // A text that the recording keeps is served only where a line names it as
+        // the changed lines of a turn (#1180).
+        let text = attach::kept_whole(&recording, b"{}", "application/json").expect("kept");
+        let refused = get_file(&server, &text.sha256);
+        assert!(refused.starts_with(b"HTTP/1.1 404 "), "{refused:?}");
 
         let reply = post(
             &server,

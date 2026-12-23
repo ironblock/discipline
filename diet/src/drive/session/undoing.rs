@@ -757,6 +757,18 @@ impl<S: Streaming + 'static> Session<S> {
         }
     }
 
+    /// Whether a line of this session's names `sha256` as the changed lines of a
+    /// turn's files, which its recording has.
+    #[must_use]
+    pub fn names_changed_lines(&self, sha256: &str) -> bool {
+        let state = self.shared.lock();
+        let names = |logged: &Logged| match &logged.event {
+            Event::FilesChanged { lines_sha256, .. } => lines_sha256.as_deref() == Some(sha256),
+            _ => false,
+        };
+        state.log.iter().chain(&state.taken_back).any(names)
+    }
+
     /// Delete the copies that no undo has used, as the session ends.
     pub(super) fn close_copies(&self) {
         let copies = self.shared.lock().files.take().map(|files| files.copies);
