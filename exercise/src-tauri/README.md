@@ -51,12 +51,13 @@ The app is signed ad hoc, and it is not notarized. A copy that you made on the s
 
 ## The first launch, and after
 
-With no settings the app opens on a setup page. The page asks for five things:
+With no settings the app opens on a setup page. The page asks for six things:
 
 - **The project folder.** You pick it in the system's own folder panel.
 - **The address of the model server**, for example `http://localhost:8000/v1`.
 - **The API key.** Leave it empty for a server that asks for none.
 - **The model.** You choose it from the list that the server gives, or you type its name.
+- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
 
 **Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
@@ -99,7 +100,7 @@ The first of these that is set:
 - `EXERCISE_PROFILE`: a `serve` profile in the per-user config (`diet-drive serve --profile`), run as the sidecar with that origin admitted.
 - `settings.json` (**Where things are kept**, above). It names exactly one of these:
   - `{"drive": "<url>"}` or `{"profile": "<name>"}`, which you write by hand, and optionally `"auth_file"` or `"auth": "keychain"`.
-  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` when you typed one, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
+  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` and `effort` when you named one, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
 

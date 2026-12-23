@@ -14,6 +14,8 @@ export interface Fields {
   readonly contextWindow: string;
   /** The person typed what is in that field. Else the page filled it in from what the server at `endpoint` said. */
   readonly typed: boolean;
+  /** The level of effort that the model is asked for; '' leaves it to the server. */
+  readonly effort: string;
   /** What the server at `endpoint` has been asked. */
   readonly asked: Asked;
 }
@@ -25,7 +27,7 @@ export type Asked =
   | { readonly state: 'listed'; readonly models: readonly Offered[] }
   | { readonly state: 'failed'; readonly why: string; readonly kind: string };
 
-export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', typed: false, asked: { state: 'not-asked' } };
+export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', typed: false, effort: '', asked: { state: 'not-asked' } };
 
 export type Happening =
   | { readonly kind: 'opened'; readonly kept: Kept }
@@ -35,14 +37,15 @@ export type Happening =
   | { readonly kind: 'remove-key' }
   | { readonly kind: 'model'; readonly model: string }
   | { readonly kind: 'context-window'; readonly contextWindow: string }
+  | { readonly kind: 'effort'; readonly effort: string }
   | { readonly kind: 'asking'; readonly ask: symbol }
   | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models };
 
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
   switch (happening.kind) {
     case 'opened': {
-      const { folder, endpoint, model, contextWindow, keyFor } = happening.kept;
-      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), typed: contextWindow !== null, keyFor };
+      const { folder, endpoint, model, contextWindow, effort, keyFor } = happening.kept;
+      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), typed: contextWindow !== null, effort: effort ?? '', keyFor };
     }
     case 'folder':
       return { ...now, folder: happening.folder };
@@ -57,6 +60,8 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
       return modelled(now, happening.model);
     case 'context-window':
       return { ...now, contextWindow: happening.contextWindow, typed: true };
+    case 'effort':
+      return { ...now, effort: happening.effort };
     case 'asking':
       return { ...now, asked: { state: 'asking', ask: happening.ask } };
     case 'answered': {
@@ -121,8 +126,8 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
  * word, so it is not passed as one: the session takes its own.
  */
 export function entered(fields: Fields): Entered {
-  const { endpoint, model, contextWindow } = fields;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '' };
+  const { endpoint, model, contextWindow, effort } = fields;
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

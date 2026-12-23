@@ -7,7 +7,7 @@ import { ShellPages } from '../ui/ShellPages.tsx';
 import { contrast } from './contrast.ts';
 
 /** The first launch: nothing is kept, and there is no session to go back to. */
-const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, keyFor: null, back: false, instead: null };
+const NOTHING: Kept = { folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, back: false, instead: null };
 
 /** Settings…, opened over a session. */
 const FILLED: Kept = {
@@ -15,6 +15,7 @@ const FILLED: Kept = {
   endpoint: 'http://localhost:8000/v1',
   model: 'my-model',
   contextWindow: 131_072,
+  effort: 'low',
   keyFor: 'http://localhost:8000',
   back: true,
   instead: null,
@@ -107,7 +108,7 @@ export const Chosen: Story = {
     await expect(page.getByText('The server says that this model holds 131,072.')).toBeVisible();
     await userEvent.click(page.getByRole('button', { name: 'Start session' }));
     // Nobody typed the number, so the session takes it by itself and says who gave it.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '' });
     // The window goes on to the session from here, so the page starts one alone.
     await expect(await page.findByRole('button', { name: 'Starting…' })).toBeDisabled();
   },
@@ -128,7 +129,7 @@ export const OffersMore: Story = {
     await userEvent.clear(window);
     await userEvent.type(window, '262144');
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144', effort: 'low' });
   },
 };
 
@@ -146,6 +147,35 @@ export const SaysNoWindow: Story = {
     await userEvent.type(window, '32768');
     // Nothing is assumed of it now.
     await expect(page.getByText('The server does not say how much this model can hold.')).toBeVisible();
+  },
+};
+
+/** The level of effort: the server's own default until the person chooses one, the usual ones, and a field for another, since no server lists its levels. */
+export const Effort: Story = {
+  name: 'how much the model is asked to think',
+  args: { shell: holding(131_072, 131_072) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    const effort = await page.findByLabelText('Effort');
+    await expect(effort).toHaveValue('low');
+    await expect([...effort.querySelectorAll('option')].map((level) => level.textContent)).toEqual(['The server’s default', 'low', 'medium', 'high', 'Another level…']);
+    await userEvent.selectOptions(effort, 'The server’s default');
+    await expect(page.queryByLabelText('Another level of effort')).toBeNull();
+    await userEvent.selectOptions(effort, 'Another level…');
+    await userEvent.type(page.getByLabelText('Another level of effort'), 'xhigh');
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '', effort: 'xhigh' });
+  },
+};
+
+/** A level that is kept and is none of the usual ones stands in its field. */
+export const EffortKept: Story = {
+  name: 'a kept level that is not a usual one',
+  args: { shell: shellWith({ ...FILLED, effort: 'xhigh' }) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByLabelText('Another level of effort')).toHaveValue('xhigh');
+    await expect(page.getByRole('option', { name: 'Another level…', selected: true })).toBeTruthy();
   },
 };
 
@@ -191,7 +221,7 @@ export const StartedUnasked: Story = {
     await expect(args.shell.start).not.toHaveBeenCalled();
     // Not every server lists its models, so the person may go on.
     await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: 'wrong', model: 'my-model', contextWindow: '', effort: '' });
     await expect(args.shell.listModels).toHaveBeenCalledOnce();
   },
 };
@@ -227,7 +257,7 @@ export const Filled: Story = {
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
     // The window that is kept is one that the person typed.
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' });
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low' });
   },
 };
 
