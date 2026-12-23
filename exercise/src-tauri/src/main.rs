@@ -168,6 +168,8 @@ struct Now {
     setup: Option<Setup>,
     /// The kept session that it goes on from, when it goes on from one.
     going_on: Option<Old>,
+    /// The start has come to a session.
+    started: bool,
     /// The session's own folder, where its log and its record are.
     folder: Option<PathBuf>,
     /// The page that the start has come to: what Cancel goes back to. None
@@ -279,6 +281,7 @@ impl Now {
         self.start += 1;
         self.setup = setup;
         self.going_on = going_on;
+        self.started = false;
         self.folder = None;
         self.page = shell_page("starting", &[]).ok();
         self.over.clear();
@@ -286,6 +289,24 @@ impl Now {
         self.failed = false;
         self.again = false;
         self.start
+    }
+
+    /// What the app keeps of the last start, when that was from a setup. That of a
+    /// session which goes on names the old one's project folder, and counts once the
+    /// session runs: a start that is refused leaves the person's settings as they were.
+    fn kept(&self) -> Option<&Setup> {
+        let counts = self.started || self.going_on.is_none();
+        self.setup.as_ref().filter(|_| counts)
+    }
+
+    /// START has come to a session. What is to be written into settings.json, when it
+    /// goes on from an old one: a start from the setup page has written its own.
+    fn has_started(&mut self, start: u64) -> Option<Setup> {
+        if self.start != start {
+            return None;
+        }
+        self.started = true;
+        self.setup.clone().filter(|_| self.going_on.is_some())
     }
 
     /// START has come to PAGE: the page to show for it. None when another start
@@ -762,8 +783,9 @@ async fn start_session(
 
 /// Start a session that goes on from a kept one: the one that the list names ID,
 /// or, with none, the old session that the window shows. It works in that one's
-/// own project folder, with the server and the model that the settings hold. False
-/// when a turn is running and the person would rather not lose it.
+/// own project folder, with the server and the model that the settings hold. They
+/// hold that folder too once the session runs. False when a turn is running and the
+/// person would rather not lose it.
 ///
 /// # Errors
 ///
@@ -785,7 +807,6 @@ async fn go_on(app: AppHandle, page: Page, id: Option<String>) -> Result<bool, S
         if !may_end(&app) {
             return Ok(false);
         }
-        keep(&app, &setup, None)?;
         begin(&app, Some(setup), Some(old));
         Ok(true)
     })
@@ -925,7 +946,7 @@ fn try_again(app: AppHandle) {
 /// What the setup page is filled in with: what the session was started from, or
 /// what settings.json holds when the session was started from something else.
 fn kept(app: &AppHandle) -> Option<Setup> {
-    let own = now(app).setup.clone();
+    let own = now(app).kept().cloned();
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
@@ -1136,8 +1157,7 @@ fn chosen(app: &AppHandle, item: &str) {
 /// End this session and start another: in the same project folder, or, when
 /// ELSEWHERE, in one that the person picks, which is kept in the first's place.
 fn another_session(app: &AppHandle, elsewhere: bool) {
-    let setup = now(app).setup.clone();
-    let Some(mut setup) = setup else { return };
+    let Some(mut setup) = kept(app) else { return };
     if elsewhere {
         let Some(folder) = pick_folder(app, Some(&setup.folder)) else {
             return;
@@ -1314,6 +1334,13 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
         if let Err(why) = &came_to {
             eprintln!("exercise: {why}");
             drop_empty_folder(&app, mine);
+        } else {
+            let goes_on_in = now(&app).has_started(mine);
+            if let Some(setup) = goes_on_in
+                && let Err(why) = keep(&app, &setup, None)
+            {
+                eprintln!("exercise: {why}");
+            }
         }
         refresh_menu(&app);
         show(&app, move |now| match came_to {
@@ -2509,6 +2536,40 @@ mod tests {
 
     /// A start that failed is made again as it was: one that went on from an old
     /// session goes on from it.
+    /// A session that goes on works in the old one's project folder. The settings
+    /// take that folder once the session runs. A start that is refused leaves them
+    /// as they were, for the setup page, for New Session and for the next launch.
+    #[test]
+    fn a_session_that_goes_on_moves_the_settings_once_it_runs() {
+        let mut now = Now::default();
+        let mine = now.begin(Some(setup()), None);
+        assert_eq!(now.kept(), Some(&setup()));
+        assert_eq!(
+            now.has_started(mine),
+            None,
+            "the setup page has written them"
+        );
+
+        let there = Setup {
+            folder: "/projects/another".to_owned(),
+            ..setup()
+        };
+        let one = || Some(sessions::of_a_test("one"));
+        let refused = now.begin(Some(there.clone()), one());
+        assert_eq!(now.kept(), None, "what settings.json holds still counts");
+        now.fail(refused, "refused", false);
+        assert_eq!(now.kept(), None);
+        assert!(now.again && now.setup.as_ref() == Some(&there));
+
+        let start = now.begin(Some(there.clone()), one());
+        assert_eq!(now.has_started(refused), None, "an earlier start");
+        assert_eq!(now.kept(), None);
+        assert_eq!(now.has_started(start), Some(there.clone()));
+        assert_eq!(now.kept(), Some(&there));
+        now.fail(start, "it stopped", true);
+        assert_eq!(now.kept(), Some(&there));
+    }
+
     #[test]
     fn a_start_that_went_on_from_a_session_goes_on_from_it_again() {
         let mut now = Now::default();
