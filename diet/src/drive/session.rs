@@ -18606,8 +18606,9 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
 /// `decline` when it wrote nothing new -- `NONE`, or a plan that stands as
 /// it is; `unparseable` when it holds no row, drop, `NONE` or plan. Each
 /// part of it that wrote nothing is recorded as written: text `untagged`,
-/// as a drop that names no row shown is; `NONE` `declined`; a row or a plan
-/// working memory would not take, `refused`.
+/// as a drop that names no row shown is; `NONE` `declined`; a row that repeats
+/// the ask's own example `no-value` (#20); a row or a plan working memory
+/// would not take, `refused`.
 fn rows_folded(
     state: &mut State,
     text: &str,
@@ -18639,6 +18640,7 @@ fn rows_folded(
             let why = match why {
                 Unwritten::Text | Unwritten::NoSuchRow => "untagged",
                 Unwritten::None => "declined",
+                Unwritten::Example => "no-value",
                 Unwritten::Refused => "refused",
             };
             region(why, text)
@@ -42248,6 +42250,7 @@ pub(in crate::drive) mod tests {
         const SECOND: &str = "Rows since those lines:\n\n\
                               drop 1 (the loader is gone)\ndrop 4\n\n\
                               found = the cache is keyed by path\nsee = none\n\n\
+                              found = what you found or decided, in one sentence\n\n\
                               PLAN\n1. key the cache by path\n";
         let tree = scratch("interview-twice");
         let session = rebuilding(
@@ -42346,6 +42349,10 @@ pub(in crate::drive) mod tests {
             [
                 ("untagged".to_owned(), "Rows since those lines:".to_owned()),
                 ("untagged".to_owned(), "drop 4".to_owned()),
+                (
+                    "no-value".to_owned(),
+                    "found = what you found or decided, in one sentence".to_owned()
+                ),
             ]
         );
         let render = &rebuilds(&log)[1].2;
