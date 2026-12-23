@@ -67,8 +67,9 @@
   background: color-mix(in oklab, currentColor 30%, transparent);
 }
 
-/* What a change of model costs (#1182), under its rule. */
-.ex-model-change__cost {
+/* What a change of model costs (#1182), under its rule. And what left the conversation with a turn (#1214), under its. */
+.ex-model-change__cost,
+.ex-turnend__earlier {
   margin: 0.35rem 0 0;
   color: var(--ink-muted);
   font: var(--size-chrome) / 1.4 var(--font-chrome);

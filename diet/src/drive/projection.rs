@@ -627,26 +627,50 @@ pub fn project_in(
     })
 }
 
-/// The turns that are over in `lines` and left nothing in the conversation:
-/// what was told in one of them was told to nobody. None, where the lines do
-/// not walk.
+/// How the conversation stands where `lines` end, for a session that is
+/// carried from the meditation made there; and the turns that leave nothing in
+/// it: what was told in one of them was told to nobody. A turn that still ran
+/// is one of them, unless it `rides` on (#1151). The conversation's messages
+/// are left out, since that meditation kept them as `trunk`, which takes on
+/// the operator's wraps that no request had carried yet. No head is checked,
+/// since a session may be carried from a log that does not rebuild. `None`,
+/// where the lines do not walk.
 #[must_use]
-pub fn left_nothing(lines: &[log::Line], recording: Option<&std::path::Path>) -> BTreeSet<u32> {
-    let mut over = BTreeSet::new();
-    let Ok(mut walk) = walk_of(lines, (String::new(), None), recording) else {
-        return over;
-    };
+pub fn before_a_carry(
+    lines: &[log::Line],
+    recording: Option<&std::path::Path>,
+    trunk: &mut Vec<Message>,
+    rides: bool,
+) -> Option<(Standing, BTreeSet<u32>)> {
+    let (mut nothing, mut running) = (BTreeSet::new(), None);
+    let mut walk = walk_of(lines, (String::new(), None), recording).ok()?;
     walk.heads_from = u64::MAX;
     for line in lines.iter().skip(1) {
-        if walk.line(line).is_err() {
-            return BTreeSet::new();
-        }
-        if let Line::TurnSettled { turn, .. } = line.event {
-            over.insert(turn);
+        walk.line(line).ok()?;
+        match line.event {
+            Line::Ask { turn, .. } => running = Some(turn),
+            Line::TurnSettled { turn, .. } => {
+                nothing.insert(turn);
+                running = None;
+            }
+            _ => {}
         }
     }
-    over.retain(|turn| !walk.kept.contains(turn));
-    over
+    let gone = running.filter(|_| !rides);
+    nothing.extend(gone);
+    nothing.retain(|turn| !walk.kept.contains(turn));
+    let (unheard, answered) = walk.unsaid();
+    std::mem::swap(&mut walk.trunk, trunk);
+    walk.waiting_wraps(lines);
+    std::mem::swap(&mut walk.trunk, trunk);
+    let standing = Standing {
+        gone,
+        joined: walk.kept,
+        unheard,
+        answered,
+        ..Standing::default()
+    };
+    Some((standing, nothing))
 }
 
 /// The walk over `lines`, set up from their `session.start`, before it has
@@ -706,6 +730,9 @@ fn walk_of<'a>(
     // it: kept beside the log by the digest its start names -- the rerooted
     // text's, else the variant's, else the kept trunk's.
     if let (Some(from), Some(dir)) = (carried_from, recording) {
+        let answered = |sha256: &String| super::resume::answered(dir, sha256);
+        let answered = from.beside_sha256.as_ref().and_then(answered);
+        walk.taken = answered.unwrap_or_default().then_some(0);
         let digests = from
             .rerooted
             .as_ref()
@@ -717,6 +744,11 @@ fn walk_of<'a>(
             .into_iter()
             .find_map(|sha256| kept_messages(dir, &sha256))
         {
+            // Before log v58 its next refill took that one for a turn.
+            walk.refilled = walk.version >= log::BESIDE_A_CARRY
+                && trunk
+                    .get(walk.head.len())
+                    .is_some_and(crate::meditation::render::is_refill);
             walk.trunk = trunk;
         }
     }
@@ -730,8 +762,11 @@ fn walk_of<'a>(
                     let messages = usize::try_from(*messages).unwrap_or(usize::MAX);
                     trunk[..messages.min(trunk.len())].to_vec()
                 });
-                // What was said at its end went out before: the rest came back.
-                walk.taken = trunk.last().filter(|last| last.steered).map(|_| 0);
+                // Before log v58 nothing says whether its end was answered. What
+                // was said there was, since the rest came back.
+                let said = || trunk.last().is_some_and(|last| last.steered);
+                let answered = super::resume::answered(dir, &from.beside_sha256);
+                walk.taken = answered.unwrap_or_else(said).then_some(0);
                 walk.trunk = trunk;
             }
             None => {
@@ -751,7 +786,7 @@ fn walk_of<'a>(
 
 /// A session's conversation as it stood where its log stops ([`standing`]):
 /// what its next request would have sent, before the ask it was sent for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Standing {
     /// The messages after the session's head.
     pub messages: Vec<Message>,
@@ -770,6 +805,9 @@ pub struct Standing {
     /// answered request has held it. It stands there while its session runs, and
     /// no longer: it comes back to them.
     pub unheard: Vec<Message>,
+    /// Whether an answered request has held the end of the conversation
+    /// ([`super::refused`]).
+    pub answered: bool,
     /// Whether the last turn stands there with no answer: it was cancelled or
     /// it failed, or the log stops in the middle of it once a call of it had
     /// run. Then its ask, and every step whose answer the log holds, stand
@@ -853,17 +891,10 @@ pub fn standing(
     let (gone, cut_short) = walk.last_turn(lines);
     // What the server refused last would be refused again, whatever its log's
     // version made of it.
-    if let Some(turn) = walk.asks.keys().next_back().copied() {
-        walk.leave_out(turn);
-    }
-    let unheard = walk.unheard();
-    let calls = super::refused::last_calls(&walk.trunk);
-    if let Some(before) = walk.tangent_trunk.as_mut()
-        && super::refused::last_calls(before) == calls
-    {
-        super::refused::unsaid(before, unheard);
-    }
-    let unheard = super::refused::unsaid(&mut walk.trunk, unheard);
+    let last = walk.asks.keys().next_back().copied();
+    let mut unheard = last.map_or_else(Vec::new, |turn| walk.leave_out(turn));
+    let (said, answered) = walk.unsaid();
+    unheard.extend(said);
     if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
         return Err(why);
     }
@@ -889,6 +920,7 @@ pub fn standing(
         gone,
         joined: walk.kept,
         unheard,
+        answered,
         cut_short,
     })
 }
@@ -960,6 +992,9 @@ pub struct Ride {
     /// compacted and kept ones; for a log whose compactions did not persist,
     /// this refill's alone, which counted the whole turn.
     pub steps: u64,
+    /// Whether the server answered the request that carried it, so that it had
+    /// taken it all ([`super::refused`]).
+    pub answered: bool,
 }
 
 /// What rode after the trunk the meditation at `seq` refilled, when it cut
@@ -1113,8 +1148,13 @@ pub fn riding(
             files,
             prompt: None,
             steps,
+            answered: false,
         }));
     };
+    let answered = walk.outcome.get(&request).is_some_and(|outcome| {
+        matches!(outcome, Line::Response { .. })
+            || matches!(outcome, Line::Cancelled { partial, .. } if !partial.is_empty())
+    });
     let prompt = walk
         .outcome
         .get(&request)
@@ -1132,6 +1172,7 @@ pub fn riding(
             files,
             prompt,
             steps,
+            answered,
         }));
     }
     let contradicted = |request: u64| {
@@ -1171,6 +1212,7 @@ pub fn riding(
         files,
         prompt,
         steps,
+        answered,
     }))
 }
 
@@ -1263,8 +1305,8 @@ struct Walk<'a> {
     not_taken: BTreeSet<u32>,
     /// The calls that came in answer to each request, by its `seq`.
     asked_for: BTreeSet<(u64, String)>,
-    /// The last trunk request that the server answered. Where the session
-    /// before had sent it all, it is the line that says so
+    /// The last trunk request that the server answered; or 0, the start's own
+    /// line, where the session before had an answer to it all
     /// ([`super::refused`]).
     taken: Option<u64>,
     /// The turn of each `steered` line since that answer. A refused turn's end
@@ -1325,6 +1367,8 @@ struct Walk<'a> {
     /// carried from (v50, #1151), by turn, as many as no refill has
     /// compacted yet: this log holds none of them.
     ridden: BTreeMap<u32, u64>,
+    /// The turns that steps of the session before rode into (#1209).
+    rode: BTreeSet<u32>,
     /// Each turn's steps a window meditation compacted out of its requests
     /// (#813, #884): the session's exchange keeps them, and they rejoin the
     /// trunk with the turn when it settles. An empty list is of a turn that is
@@ -1649,6 +1693,7 @@ impl<'a> Walk<'a> {
             joined_the_ask: BTreeMap::new(),
             joined: None,
             ridden: BTreeMap::new(),
+            rode: BTreeSet::new(),
             compacted: BTreeMap::new(),
             trunk_unrebuilt: None,
             refilled: false,
@@ -1788,10 +1833,6 @@ impl<'a> Walk<'a> {
         }
         // What the server has answered, and what its answers asked for.
         match &line.event {
-            // All of a resumed turn went out in the session before.
-            Line::Ask {
-                resumed: Some(_), ..
-            } => self.taken = Some(line.seq),
             Line::Response {
                 to_request: request,
                 ..
@@ -1827,6 +1868,10 @@ impl<'a> Walk<'a> {
                 // re-review): kept beside the log, its first steps; else
                 // only counted, as this log does not hold them.
                 if let Some(resumed) = resumed {
+                    // Before log v58 the session did not count them as its own.
+                    if self.version >= log::BESIDE_A_CARRY && resumed.turn_steps_kept > 0 {
+                        self.rode.insert(*turn);
+                    }
                     match self
                         .recording
                         .as_deref()
@@ -1976,6 +2021,7 @@ impl<'a> Walk<'a> {
             // and what the session it goes on from gave back.
             | Line::SteerReturned { .. }
             | Line::AskReturned { .. }
+            | Line::EarlierLeftOut { .. }
             // A command of theirs, which no call of the model's made.
             | Line::Shell { .. }
             | Line::ShellEnded { .. }
@@ -2260,28 +2306,28 @@ impl<'a> Walk<'a> {
     /// replaced it before the next trunk request.
     fn wrapped_line(&mut self, line: &log::Line) {
         if let Line::Wrapped { call, text, .. } = &line.event {
+            // Before log v58 a tangent's close brought the result back.
+            let older = self.version < log::BESIDE_A_CARRY;
+            let fork_point = self.tangent_trunk.take_if(|_| older);
             self.wrap(*call, text);
+            self.tangent_trunk = fork_point.or_else(|| self.tangent_trunk.take());
         }
     }
 
-    /// The operator's wraps that no request had carried yet where the log
-    /// stops, each as the next request would have carried it: the words of
-    /// the entry it names in the result's place, or the cleared stub.
+    /// The operator's wraps where the log stops, each as the next request
+    /// carries it: the words of the entry it names in the result's place, or
+    /// the cleared stub. No request had carried some of them yet. Another may
+    /// stand in the way it was before its wrap, since a tangent's close brought
+    /// it back in a log from before v58. One whose call left the conversation
+    /// holds for no later call that has its id.
     fn waiting_wraps(&mut self, lines: &[log::Line]) {
-        let applied: BTreeSet<u64> = lines
-            .iter()
-            .filter_map(|line| match &line.event {
-                Line::Wrapped { call, .. } => Some(*call),
-                _ => None,
-            })
-            .collect();
         let mut written: BTreeMap<&str, &str> = BTreeMap::new();
         for line in lines {
             match &line.event {
                 Line::Patch { entry, .. } => {
                     written.insert(&entry.id, &entry.text);
                 }
-                Line::WrapAccepted { call, entry, .. } if !applied.contains(call) => {
+                Line::WrapAccepted { call, entry, .. } if !self.came_again(*call) => {
                     let text = match entry {
                         Some(entry) => written.get(entry.as_str()).copied(),
                         None => Some(crate::dogma::compaction::QWEN_CODE_CLEARED),
@@ -2293,6 +2339,14 @@ impl<'a> Walk<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a later call has the id of the one logged at `call`, as the
+    /// session tells (`came_again`).
+    fn came_again(&self, call: u64) -> bool {
+        let mut since = self.call_lines.range(call..).map(|(_, (id, _))| id);
+        let id = since.next();
+        since.any(|later| Some(later) == id)
     }
 
     /// The result of the call logged at `call`, replaced by `text`.
@@ -2407,9 +2461,11 @@ impl<'a> Walk<'a> {
             .trunk
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
-        // Before log v56 it kept whole turns alone.
+        // Before log v56 it kept whole turns alone. From v58 on it does not
+        // count an answer in the session before.
+        let before = |taken: &u64| *taken == 0 && self.version >= log::BESIDE_A_CARRY;
         let unheard = if self.version >= 56 {
-            self.unheard()
+            self.unheard_since(self.taken.filter(|taken| !before(taken)))
         } else {
             0
         };
@@ -3127,13 +3183,16 @@ impl<'a> Walk<'a> {
     }
 
     /// Whether turn `turn` went on from a step that ran: a request of its
-    /// before the last one was answered, and the answer was whole.
+    /// before the last one was answered, and the answer was whole. Or steps of
+    /// the session before rode into it.
     fn went_on(&self, turn: u32) -> bool {
         let requests = self.turn_of.iter().filter(|(_, of)| **of == turn);
-        requests.rev().skip(1).any(|(request, _)| {
-            let answer = self.outcome.get(request);
-            matches!(answer, Some(Line::Response { .. })) && !self.capped.contains(request)
-        })
+        let mut requests = requests.rev().skip(1);
+        self.rode.contains(&turn)
+            || requests.any(|(request, _)| {
+                let answer = self.outcome.get(request);
+                matches!(answer, Some(Line::Response { .. })) && !self.capped.contains(request)
+            })
     }
 
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
@@ -3179,33 +3238,66 @@ impl<'a> Walk<'a> {
 
     /// Turn `turn` is over, or its log stops. Where the server would not take
     /// its last request, what may be why leaves the conversation, as the
-    /// session takes it out ([`super::refused`]).
-    fn leave_out(&mut self, turn: u32) {
-        if !self.not_taken.contains(&turn) {
-            return;
+    /// session takes it out ([`super::refused`]). What is given back is what the
+    /// operator had said of that in a session before.
+    fn leave_out(&mut self, turn: u32) -> Vec<Message> {
+        if !self.not_taken.remove(&turn) {
+            return Vec::new();
         }
         let unheard = self.unheard();
-        self.said_since.clear();
+        let since = std::mem::take(&mut self.said_since).into_iter();
+        let here = since.filter(|turn| self.kept.contains(turn)).count();
         let calls = super::refused::last_calls(&self.trunk);
         if let Some(before) = self.tangent_trunk.as_mut()
             && super::refused::last_calls(before) == calls
         {
             super::refused::withhold(before, unheard);
         }
-        super::refused::withhold(&mut self.trunk, unheard);
+        let mut said = super::refused::withhold(&mut self.trunk, unheard);
+        said.truncate(said.len().saturating_sub(here));
+        // What had an answer in the session before stays at the first refusal
+        // alone, from log v58 on.
+        if self.version >= log::BESIDE_A_CARRY && self.taken == Some(0) {
+            self.taken = None;
+        }
+        said
+    }
+
+    /// What the operator said at the end of the conversation that no answered
+    /// request has held, which this takes out of there, and out of the one that
+    /// a tangent's close goes back to, where they end alike. And whether one has
+    /// held the rest.
+    fn unsaid(&mut self) -> (Vec<Message>, bool) {
+        let unheard = self.unheard();
+        let calls = super::refused::last_calls(&self.trunk);
+        if let Some(before) = self.tangent_trunk.as_mut()
+            && super::refused::last_calls(before) == calls
+        {
+            super::refused::unsaid(before, unheard);
+        }
+        let said = super::refused::unsaid(&mut self.trunk, unheard);
+        let rest = unheard - said.len();
+        (said, rest == 0)
     }
 
     /// How many messages at the end of the conversation no answered request has
     /// held ([`super::refused::unheard`]).
     fn unheard(&self) -> usize {
+        self.unheard_since(self.taken)
+    }
+
+    /// The same, where `taken` is the last request that was answered.
+    fn unheard_since(&self, taken: Option<u64>) -> usize {
         let calls = super::refused::last_calls(&self.trunk);
-        let made = self.taken.is_none_or(|taken| {
+        let made = taken.is_none_or(|taken| {
             let mut calls = calls.iter();
             calls.any(|call| self.asked_for.contains(&(taken, (*call).to_owned())))
         });
         let joined = self.said_since.iter();
         let said = joined.filter(|turn| self.kept.contains(turn)).count();
-        super::refused::unheard(&self.trunk, made && !calls.is_empty(), said)
+        // Before log v58 what was said behind a refill alone was not counted.
+        let made = made && (self.version >= log::BESIDE_A_CARRY || !calls.is_empty());
+        super::refused::unheard(&self.trunk, made, said)
     }
 
     /// A fork's settling: the record's fork row carries no outcome, so a

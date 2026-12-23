@@ -17,6 +17,13 @@
 //! off (#1205). Where that was the server's last one, only what the operator said
 //! after it came since ([`unheard`]).
 //!
+//! A session may go on from another one's end, or from its refill. What another
+//! server had answered there stays at the first refusal. This one may refuse it
+//! for good, so it goes at the second in a row (#1214): no text may block a
+//! session. What the operator had said there comes back to them. A refill that
+//! this session makes before its server has answered keeps that out of its own
+//! message as well.
+//!
 //! The session takes it out as the turn ends, and the log's rebuild as it reads
 //! that end. The page marks it, since the operator said part of it.
 
@@ -40,16 +47,16 @@ pub fn last_calls(trunk: &[Message]) -> Vec<&str> {
 }
 
 /// How many messages at the end of `trunk` no answered request has held. Where
-/// the server's last answer `made` its last calls, those are the results of the
-/// calls and what the operator said since. Where that answer does not stand
-/// there, they are the last of what the operator said: as much as they `said`
-/// since that answer.
+/// the server's last answer `made` its last calls, or it has answered nothing,
+/// those are the results of the calls and what the operator said since. Where
+/// that answer does not stand there, they are the last of what the operator
+/// said: as much as they `said` since that answer.
 #[must_use]
 pub fn unheard(trunk: &[Message], made: bool, said: usize) -> usize {
     if made {
         let since = trunk.iter().rev();
         since
-            .take_while(|message| message.role != Role::Assistant)
+            .take_while(|message| message.role == Role::Tool || message.steered)
             .count()
     } else {
         joined(trunk, said).len()

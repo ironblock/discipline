@@ -1240,7 +1240,7 @@ pub enum Event {
         /// #948), as its log's `session.start` names it: the first log's
         /// digest, the meditation's `seq`, and the trunk's and object's
         /// digests. Absent, the session started from its head.
-        carried_from: Option<log::CarriedFrom>,
+        carried_from: Option<Box<log::CarriedFrom>>,
         /// Where a session that goes on from another's end started (v9), as
         /// its log's `session.start` says it.
         resumed_from: Option<Box<ResumedFrom>>,
@@ -4291,7 +4291,7 @@ fn take_rehearsing_as(
 fn take_carried_from(
     members: &mut BTreeMap<String, Value>,
     of: &'static str,
-) -> Result<Option<log::CarriedFrom>, ParseError> {
+) -> Result<Option<Box<log::CarriedFrom>>, ParseError> {
     let version = match members.get("version") {
         Some(Value::Integer(version)) => *version,
         _ => 1,
@@ -4340,7 +4340,7 @@ fn take_carried_from(
         }
         .into());
     }
-    Ok(Some(log::CarriedFrom {
+    Ok(Some(Box::new(log::CarriedFrom {
         log_sha256,
         meditation_seq,
         trunk_sha256,
@@ -4350,7 +4350,8 @@ fn take_carried_from(
         worktree: None,
         variant_sha256: None,
         rerooted: None,
-    }))
+        beside_sha256: None,
+    })))
 }
 
 /// A start's `resumed_from` (v9): the other session's `log_sha256`, and the

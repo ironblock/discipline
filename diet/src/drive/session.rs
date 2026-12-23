@@ -459,7 +459,7 @@ pub enum Event {
         answer_tools_sha256: Option<Vec<String>>,
         /// Where a carried session started (#948): `serve --carry`'s log,
         /// meditation and digests.
-        carried_from: Option<log::CarriedFrom>,
+        carried_from: Option<Box<log::CarriedFrom>>,
         /// The carried files under the run's sealed paths (#948).
         carried_source: Option<Vec<String>>,
         /// The directory the session's commands run in, as the model is told
@@ -1198,6 +1198,18 @@ pub enum Event {
     ForkQueued {
         /// The question the fork will ask.
         question: String,
+    },
+    /// What came from the session before is left out of the conversation from
+    /// here on (#1214): `outputs` results of its last calls gave way to a line,
+    /// and what the operator had `said` comes back to them. Written as an
+    /// `earlier.left_out` line.
+    EarlierLeftOut {
+        /// The turn that ends with it.
+        turn: u32,
+        /// How many results.
+        outputs: u64,
+        /// What they had said, in the order they said it.
+        said: Vec<String>,
     },
     /// Something the operator said in the session this one goes on from,
     /// which the conversation does not hold: the surface puts it back in the
@@ -2847,15 +2859,19 @@ struct State {
     /// What this session was started with that another log or none holds,
     /// each with its media type, until a recording keeps it: the carried
     /// trunk (#1151's re-review), or the conversation, working memory and
-    /// what stood beside them of a session that goes on from another's end.
-    /// A reader of this log rebuilds its heads from them.
+    /// what stood beside them, of a session that goes on from another's end or
+    /// is carried. A reader of this log rebuilds its heads from them.
     kept_at_start: Vec<(Vec<u8>, String)>,
     /// How many turns the conversation had before this session went on with
     /// it: its own are counted on from there.
     turns_before: u32,
-    /// What the operator said in those turns, which this log holds no line
-    /// of.
+    /// What the operator said in those turns, or before a carry, which this
+    /// log holds no line of.
     said_before: Vec<(u32, String)>,
+    /// Whether an answered request had held the end of the conversation that
+    /// this session started with ([`super::refused`]), or of the turn that it
+    /// resumes; none where it started with nothing. It holds for one refusal.
+    answered_before: Option<bool>,
     /// What tells the model that the session goes on from another's end, due
     /// with the operator's words until the conversation holds it
     /// ([`State::resumed_notes_due`]).
@@ -3197,6 +3213,7 @@ impl State {
             kept_at_start: Vec::new(),
             turns_before: 0,
             said_before: Vec::new(),
+            answered_before: None,
             resumed_notes: Vec::new(),
             resumed_at: 0,
             changed_refills: 0,
@@ -3562,6 +3579,32 @@ impl State {
         Some(sha256)
     }
 
+    /// Count what changed in the worktree from `files`, the ones that it held
+    /// when the conversation began, in a session before this one: for this
+    /// session's refills, and for a session that goes on from it. The sha256 of
+    /// that list, kept beside the log, for the start to name.
+    fn count_changes_from(&mut self, files: Option<BTreeMap<String, String>>) -> Option<String> {
+        self.worktree_at_start.as_ref()?;
+        self.worktree_earlier = Some(files?);
+        self.kept_at_start.clear();
+        self.keep_worktree_start()
+    }
+
+    /// Give the operator back what they said in another session that this one
+    /// does not hold: a line for each, its files kept beside the log.
+    fn gives_back(&mut self, returned: Vec<super::resume::Returned>) {
+        for super::resume::Returned { text, files } in returned {
+            let files = files
+                .into_iter()
+                .map(|(file, bytes)| {
+                    self.kept_at_start.push((bytes, file.media_type.clone()));
+                    file
+                })
+                .collect();
+            self.push(Event::AskReturned { text, files });
+        }
+    }
+
     /// The notes that say this session goes on from another's end, but for
     /// those that its own part of the conversation holds: its messages since
     /// `resumed_at`, or what of the running turn stays ([`Self::stays`]). So one
@@ -3783,10 +3826,29 @@ impl State {
         if !ran.is_empty() {
             self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
+        } else if self.resumed().is_some() && !self.joined.contains(&self.turns) {
+            // The turn leaves nothing. The page has its ask, and not what the
+            // operator had said in it before it went on here.
+            let said = std::mem::take(&mut self.rode);
+            self.earlier_leaves(0, said);
         }
         if self.not_taken(self.turns) {
             self.withhold();
         }
+    }
+
+    /// What rode into the latest turn from the session before (#1151), where
+    /// that turn is one that goes on.
+    fn resumed(&self) -> Option<&log::Resumed> {
+        let asked = self
+            .log
+            .iter()
+            .rev()
+            .find_map(|logged| match &logged.event {
+                Event::Asked { resumed, .. } => Some(resumed.as_ref()),
+                _ => None,
+            });
+        asked.flatten()
     }
 
     /// What stays in the conversation of `ran`, the messages of the latest turn,
@@ -3812,7 +3874,8 @@ impl State {
     }
 
     /// Whether the latest turn went on from a step that ran: a request of its
-    /// before the last one was answered with calls, and the answer was whole.
+    /// before the last one was answered with calls, and the answer was whole. Or
+    /// steps of the session before rode into it (#1151).
     fn went_on(&self) -> bool {
         let asked = |logged: &&Logged| matches!(logged.event, Event::Asked { .. });
         let last = |logged: &&Logged| {
@@ -3824,9 +3887,10 @@ impl State {
                 }
             )
         };
+        let rode = self.resumed().is_some_and(|rode| rode.turn_steps_kept > 0);
         let turn = self.log.iter().rev().take_while(|logged| !asked(logged));
-        turn.skip_while(|logged| !last(logged))
-            .any(|logged| matches!(logged.event, Event::Called { .. }))
+        let mut turn = turn.skip_while(|logged| !last(logged));
+        rode || turn.any(|logged| matches!(logged.event, Event::Called { .. }))
     }
 
     /// The turn that is over joins the conversation, with `exchange`: its ask,
@@ -3839,9 +3903,12 @@ impl State {
     /// Take out of the conversation what no answered request has held
     /// ([`super::refused::withhold`]), and out of the one that a tangent's
     /// close goes back to, where they end alike. No command is told of again
-    /// whose output went with it.
+    /// whose output went with it. What came from the session before is logged
+    /// ([`Event::EarlierLeftOut`]), since this log holds no line of it.
     fn withhold(&mut self) {
         let unheard = self.unheard();
+        // What had an answer there stays at the first refusal alone (#1214).
+        self.answered_before = Some(false);
         if unheard == 0 {
             return;
         }
@@ -3851,32 +3918,83 @@ impl State {
         {
             super::refused::withhold(fork_point, unheard);
         }
+        let end = self.trunk.iter().rev().take(unheard);
+        let outputs = end.filter(|message| {
+            message.role == Role::Tool && message.content != super::refused::LEFT_OUT
+        });
+        let outputs = outputs.count() as u64;
         let said = super::refused::withhold(&mut self.trunk, unheard);
+        self.resumed_at = self.resumed_at.min(self.trunk.len());
         self.shells.refused(self.turns, &said);
+        let here = self
+            .log
+            .iter()
+            .any(|logged| self.answer_to(logged).is_some());
+        if !here {
+            // It was the last that they had said before, or in the resumed turn.
+            for _ in &said {
+                if self.rode.pop().is_none() {
+                    self.said_before.pop();
+                }
+            }
+            let said = said.into_iter().map(|message| message.content);
+            self.earlier_leaves(outputs, said.collect());
+        }
+    }
+
+    /// The turn that ends takes `outputs` results and what the operator `said`
+    /// along, which this session had from the one before.
+    fn earlier_leaves(&mut self, outputs: u64, said: Vec<String>) {
+        if outputs > 0 || !said.is_empty() {
+            self.push(Event::EarlierLeftOut {
+                turn: self.turns,
+                outputs,
+                said,
+            });
+        }
+    }
+
+    /// The trunk request that `logged` is the server's answer to, if it is one:
+    /// one that was cut off is, and so is what it had said when a cancel came.
+    fn answer_to(&self, logged: &Logged) -> Option<u64> {
+        let request = match &logged.event {
+            Event::Cancelled { partial, .. } if partial.is_empty() => return None,
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+            | Event::Cancelled { request, .. } => *request,
+            _ => return None,
+        };
+        let sent = self.log.get(usize::try_from(request).ok()?)?;
+        let trunk = matches!(
+            sent.event,
+            Event::Requested {
+                lane: Lane::Trunk,
+                ..
+            }
+        );
+        trunk.then_some(request)
     }
 
     /// How many messages at the end of the conversation no answered request has
     /// held ([`super::refused::unheard`]).
     fn unheard(&self) -> usize {
-        let trunk = |request: u64| {
-            let request = usize::try_from(request).ok();
-            let sent = request.and_then(|request| self.log.get(request));
-            sent.is_some_and(|logged| {
-                matches!(
-                    logged.event,
-                    Event::Requested {
-                        lane: Lane::Trunk,
-                        ..
-                    }
-                )
-            })
-        };
+        self.unheard_here(self.answered_before == Some(true))
+    }
+
+    /// The same, where an answer in the session `before` counts or does not. A
+    /// refill counts none. It keeps what the operator said of that behind its
+    /// own message, where a refusal can still take it out (#1214).
+    fn unheard_here(&self, before: bool) -> usize {
         let calls = super::refused::last_calls(&self.trunk);
         // Read back to the server's last answer: which request was answered with
         // these calls, and how often anything was said since that joined the
         // conversation. A refused turn's end took out what was said before it.
         let (mut asked, mut said, mut refused) = (BTreeSet::new(), 0, false);
         for logged in self.log.iter().rev() {
+            if let Some(request) = self.answer_to(logged) {
+                return super::refused::unheard(&self.trunk, asked.contains(&request), said);
+            }
             match &logged.event {
                 Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => {
                     asked.insert(line.request);
@@ -3885,27 +4003,11 @@ impl State {
                 Event::Steered { turn, .. } if self.joined.contains(turn) => {
                     said += usize::from(!refused);
                 }
-                Event::Cancelled { partial, .. } if partial.is_empty() => {}
-                Event::Answered { request, .. }
-                | Event::Called { request, .. }
-                | Event::Capped { request, .. }
-                | Event::Cancelled { request, .. }
-                    if trunk(*request) =>
-                {
-                    return super::refused::unheard(&self.trunk, asked.contains(request), said);
-                }
-                // All of a resumed turn went out in the session before.
-                Event::Asked {
-                    resumed: Some(_), ..
-                } => return 0,
                 _ => {}
             }
         }
-        // It has answered nothing in this session. What was said at the end that
-        // this one goes on from went out before, since the rest came back.
-        let said = self.trunk.last().is_some_and(|message| message.steered);
-        let went_out = said && self.turns_before > 0;
-        super::refused::unheard(&self.trunk, !(calls.is_empty() || went_out), 0)
+        // It has answered nothing in this session.
+        super::refused::unheard(&self.trunk, !before, said)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -4193,7 +4295,9 @@ impl<S> Shared<S> {
 /// read by `serve --carry` from the first session's log and recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
-    /// The refilled trunk, exactly as the meditation sent it.
+    /// The refilled trunk as the meditation sent it, but for what comes back at
+    /// its end ([`Self::returned`]) and the results that the operator had cleared
+    /// or wrapped since they were last sent.
     pub trunk: Vec<Message>,
     /// The working object's dump, when the first session kept one.
     pub object: Option<String>,
@@ -4220,13 +4324,18 @@ pub struct Carry {
     /// The working directory the carried log's commands ran in, as its
     /// last `tool_call` before the refill names it (#1151's re-review).
     pub recorded_cwd: Option<String>,
-    /// The first session's calls whose results the carry sends and that show
-    /// a file (#1149, #1150): what the carried session's shown rule pairs
-    /// those results with, since its own log holds none of their calls.
-    pub calls: Vec<super::shown_files::Showing>,
-    /// What the next message tells the model of the operator's own commands
-    /// that had ended before the meditation ([`super::shell::untold`]).
-    pub untold: Vec<String>,
+    /// What stood beside the trunk (#1209): what the operator had said; what
+    /// the next message tells the model of their own commands that had ended
+    /// before the meditation; and the first session's calls whose results the
+    /// carry sends and that show a file (#1149, #1150), which the carried
+    /// session's shown rule pairs those results with.
+    pub beside: super::resume::Beside,
+    /// What the operator said that neither the trunk nor what rode after it
+    /// holds, for the surface to put in the box.
+    pub returned: Vec<super::resume::Returned>,
+    /// The worktree's files when the conversation began, by path to digest, as
+    /// the first session's log lists them.
+    pub worktree_at_start: Option<BTreeMap<String, String>>,
 }
 
 /// An interactive session on one trunk.
@@ -4492,7 +4601,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// refilled trunk that meditation kept, and its working memory the
     /// object it kept, loaded under this session's own regime. Its trunk's
     /// growth counts from the carried trunk, and its `session.start` names
-    /// what it carried.
+    /// what it carried. What the operator said before the carry stays known to
+    /// it, so each of its refills lists that too (#1209).
     ///
     /// # Errors
     ///
@@ -4534,6 +4644,9 @@ impl<S: Streaming + 'static> Session<S> {
                     ));
                 }
             }
+            // The refill that the trunk begins with names the files that had
+            // changed by then, and this session's next one takes its place.
+            let counted_from = state.count_changes_from(carry.worktree_at_start);
             // The head sent is the carried trunk's, so the start names the
             // nonce it carries, not the one this session drew (#969).
             let carried_nonce = carry
@@ -4541,6 +4654,12 @@ impl<S: Streaming + 'static> Session<S> {
                 .first()
                 .and_then(|first| crate::drive::regimen::nonce_in(&first.content));
             state.trunk = carry.trunk;
+            // The session's next refill takes the place of that one.
+            let head = self.shared.template.messages.len();
+            state.refilled = state
+                .trunk
+                .get(head)
+                .is_some_and(crate::meditation::render::is_refill);
             // What rode after it (#1151), for `resume` to send.
             state.riding = carry.riding;
             state.riding_files = carry.riding_files;
@@ -4556,8 +4675,15 @@ impl<S: Streaming + 'static> Session<S> {
                     .kept_at_start
                     .push((object, "application/x-ndjson".to_owned()));
             }
-            state.carried_calls = carry.calls;
-            state.notices.extend(carry.untold);
+            // And what stood beside them, for the same reason.
+            let beside = carry.beside;
+            let kept = kept_json(beside.json());
+            let beside_sha256 = Some(crate::digest::sha256_hex(&kept.0));
+            state.kept_at_start.push(kept);
+            state.said_before = beside.said;
+            state.answered_before = beside.answered;
+            state.carried_calls = beside.calls;
+            state.notices.extend(beside.notices);
             // The phase the carried session was in (#1071), when the graph
             // has it: its rules ride in the carried refill, so no note is due
             // unless that refill has no system prompt to hold them. With none
@@ -4598,12 +4724,19 @@ impl<S: Streaming + 'static> Session<S> {
                         head_nonce,
                         phases,
                         phase_document,
+                        worktree_start_sha256,
                         ..
                     },
                 ..
             }) = state.log.first_mut()
             {
-                *carried_from = Some(carry.from);
+                if counted_from.is_some() {
+                    *worktree_start_sha256 = counted_from;
+                }
+                *carried_from = Some(Box::new(log::CarriedFrom {
+                    beside_sha256,
+                    ..carry.from
+                }));
                 *carried_source = carry.source;
                 *head_nonce = carried_nonce;
                 // The start names the phase the session opens in (#1071).
@@ -4612,6 +4745,7 @@ impl<S: Streaming + 'static> Session<S> {
                     *phase_document = opened_document;
                 }
             }
+            state.gives_back(carry.returned);
         }
         Ok(self)
     }
@@ -4670,6 +4804,7 @@ impl<S: Streaming + 'static> Session<S> {
             state.turns_before = other.turns;
             state.turns_at_meditation = beside.meditated_at;
             state.said_before.clone_from(&beside.said);
+            state.answered_before = beside.answered;
             state.operator_pending.clone_from(&beside.changes);
             state.notices.clone_from(&beside.notices);
             state.carried_calls.clone_from(&beside.calls);
@@ -4736,15 +4871,8 @@ impl<S: Streaming + 'static> Session<S> {
             let the_same = theirs
                 .zip(here.as_deref())
                 .is_some_and(|(theirs, here)| same_cwd(&theirs, here));
-            let mut counted_from = None;
-            if let Some(files) = other
-                .worktree_at_start
-                .filter(|_| the_same && state.worktree_at_start.is_some())
-            {
-                state.kept_at_start.clear();
-                state.worktree_earlier = Some(files);
-                counted_from = state.keep_worktree_start();
-            }
+            let counted_from =
+                state.count_changes_from(other.worktree_at_start.filter(|_| the_same));
             state.trunk_tokens = None;
             let floor = trunk_now(&state, template);
             state.meditation_floor = floor;
@@ -4809,16 +4937,7 @@ impl<S: Streaming + 'static> Session<S> {
             for line in carried {
                 state.push(line);
             }
-            for super::resume::Returned { text, files } in returned {
-                let files = files
-                    .into_iter()
-                    .map(|(file, bytes)| {
-                        state.kept_at_start.push((bytes, file.media_type.clone()));
-                        file
-                    })
-                    .collect();
-                state.push(Event::AskReturned { text, files });
-            }
+            state.gives_back(returned);
         }
         Ok(self)
     }
@@ -5986,6 +6105,12 @@ impl<S: Streaming + 'static> Session<S> {
         let opened_at = tangent.at_turn();
         state.joined.retain(|turn| *turn <= opened_at);
         state.said_before.retain(|(turn, _)| *turn <= opened_at);
+        // So did the last turn before this session, where it was in there.
+        if opened_at < state.turns_before {
+            for note in &mut state.resumed_notes {
+                *note = note.replace(CUT_SHORT, "");
+            }
+        }
         // The trunk is the one measured before the tangent opened, so its next
         // request is sized from that measurement.
         state.set_sizing(sizing);
@@ -7243,7 +7368,7 @@ impl<S: Streaming + 'static> Session<S> {
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
         let tail_tokens = tail_between_turns(&self.shared.template, &state, interview);
-        let kept = super::refused::tail(turns, tail_tokens, state.unheard());
+        let kept = super::refused::tail(turns, tail_tokens, state.unheard_here(false));
         let mut after = kept.to_vec();
         let said = state.said();
         if state.settlement == Settlement::Turn {
@@ -8100,6 +8225,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
                 .map(|(_, said)| said.clone())
                 .filter(|said| !said.is_empty()),
         },
+        Event::EarlierLeftOut {
+            turn,
+            outputs,
+            said,
+        } => log::Event::EarlierLeftOut {
+            turn: *turn,
+            outputs: *outputs,
+            said: (!said.is_empty()).then(|| said.clone()),
+        },
         Event::AskReturned { text, files } => log::Event::AskReturned {
             text: text.clone(),
             files: (!files.is_empty()).then(|| files.clone()),
@@ -8578,7 +8712,9 @@ fn call<S: Streaming + 'static>(
     // never (D13).
     let mut exchange = opening;
     let mut cut_off = CutOff::default();
-    shared.lock().ran.clear();
+    // The steps that rode into a resumed turn (#1151) are finished ones.
+    let rode = steps_in(&exchange) > 0;
+    shared.lock().ran = if rode { exchange.clone() } else { Vec::new() };
     while let Some((next, a_step)) = step(
         shared,
         &mut shape,
@@ -11602,7 +11738,7 @@ fn refilled(
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
     // rides on and names their calls, then the results.
-    let kept = super::refused::tail(turns, tail_tokens, state.unheard()).to_vec();
+    let kept = super::refused::tail(turns, tail_tokens, state.unheard_here(false)).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let after = [&kept, riding].concat();
     // The render, under the regimen's budget when it declares one (#565).
@@ -11947,8 +12083,8 @@ fn said_by_the_operator<'a>(
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
-                    // All of it went out before, with the steps that ride on.
-                    (began, unheard) = (said.len(), said.len());
+                    // An answer had followed what is left of it.
+                    unheard = said.len();
                 }
             }
             Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
@@ -13164,10 +13300,19 @@ fn wrap_refusal(
     Ok((id, shown, held))
 }
 
+/// Whether a later call has the `id` of the one logged at `call`. That one has
+/// left the conversation then: no two calls in it have the same id
+/// ([`tool_loop::Calls::into_calls`]).
+fn came_again(log: &[Logged], call: u64, id: &str) -> bool {
+    let mut since = log.iter().rev().take_while(|logged| logged.seq > call);
+    since.any(|logged| matches!(&logged.event, Event::ToolCalled(line) if line.id == id))
+}
+
 /// Each wrap waiting for a trunk request (#1030), applied to `shape`, the
 /// request about to be sent, and to every copy of the trunk the session
-/// holds -- the settled trunk, the running turn's steps and, mid-turn, its
-/// `exchange` -- each logged `wrapped` with `shape`'s head before and after.
+/// holds -- the settled trunk, the one that an open tangent's close goes back
+/// to (#1214), the running turn's steps and, mid-turn, its `exchange` -- each
+/// logged `wrapped` with `shape`'s head before and after.
 /// A wrap whose result `shape` no longer carries waits.
 fn apply_wraps(
     state: &mut State,
@@ -13178,7 +13323,7 @@ fn apply_wraps(
     let waiting: Vec<u64> = state
         .wraps
         .iter()
-        .filter(|(_, wrap)| !wrap.applied)
+        .filter(|(call, wrap)| !wrap.applied && !came_again(&state.log, **call, &wrap.id))
         .map(|(call, _)| *call)
         .collect();
     for call in waiting {
@@ -13197,6 +13342,9 @@ fn apply_wraps(
         shape.messages.iter_mut().for_each(wrapped);
         state.trunk.iter_mut().for_each(wrapped);
         state.ran.iter_mut().for_each(wrapped);
+        if let Some((_, fork_point, _)) = state.tangent.as_mut() {
+            fork_point.iter_mut().for_each(wrapped);
+        }
         if let Some(exchange) = exchange.as_deref_mut() {
             exchange.iter_mut().for_each(wrapped);
         }
@@ -15059,7 +15207,7 @@ fn window_split(
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if super::refused::tail(turns, budgets.0, state.unheard()).len() == turns.len()
+    if super::refused::tail(turns, budgets.0, state.unheard_here(false)).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -16114,6 +16262,9 @@ pub fn cwd_named(line: &str) -> Option<&str> {
         .filter(|cwd| !cwd.is_empty())
 }
 
+/// What [`resumed_note`] says of a last turn that has no answer.
+const CUT_SHORT: &str = ", whose last turn was cut short";
+
 /// What tells the model, with the operator's first words, that the session
 /// goes on from another's end: that the files may have changed since, never
 /// that they did. `cut_short` when that session's last turn stands in the
@@ -16123,7 +16274,7 @@ pub fn cwd_named(line: &str) -> Option<&str> {
 pub fn resumed_note(cut_short: bool, left_running: bool) -> String {
     let mut note = "This session goes on from an earlier one".to_owned();
     if cut_short {
-        note.push_str(", whose last turn was cut short");
+        note.push_str(CUT_SHORT);
     }
     note.push_str(". Files may have changed since then");
     if left_running {
@@ -23425,6 +23576,14 @@ pub(in crate::drive) mod tests {
             text: "build it".to_owned(),
             files: Vec::new(),
         });
+        // And what this one had of it, which its server refused.
+        for said in [Vec::new(), vec!["see that?".to_owned()]] {
+            events.push(Event::EarlierLeftOut {
+                turn: 2,
+                outputs: 1,
+                said,
+            });
+        }
         events.push(Event::ShellStarted {
             command: "npm test".to_owned(),
             cwd: "~/projects/my-app".to_owned(),
@@ -23511,12 +23670,13 @@ pub(in crate::drive) mod tests {
                 Event::ModelChanged { .. } => 61,
                 Event::EffortChanged { .. } => 62,
                 Event::AskReturned { .. } => 63,
+                Event::EarlierLeftOut { .. } => 67,
                 Event::ShellStarted { .. } => 64,
                 Event::ShellEnded { .. } => 65,
                 Event::ShellTold { .. } => 66,
             });
         }
-        assert_eq!(kinds.len(), 65, "a variant has no sample");
+        assert_eq!(kinds.len(), 66, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -24151,6 +24311,13 @@ pub(in crate::drive) mod tests {
             text: "build it".to_owned(),
             files: None,
         });
+        for said in [None, Some(vec!["see that?".to_owned()])] {
+            lines.push(log::Event::EarlierLeftOut {
+                turn: 2,
+                outputs: 1,
+                said,
+            });
+        }
         lines.push(log::Event::Shell {
             command: "npm test".to_owned(),
             cwd: "~/projects/my-app".to_owned(),
@@ -25556,7 +25723,10 @@ pub(in crate::drive) mod tests {
         };
         let own_head = session.shared.template.messages.len();
         let mut trunk = state.trunk.clone();
-        for wrap in state.wraps.values().filter(|wrap| !wrap.applied) {
+        for (call, wrap) in state.wraps.iter().filter(|(_, wrap)| !wrap.applied) {
+            if came_again(&state.log, *call, &wrap.id) {
+                continue;
+            }
             for message in &mut trunk {
                 if message.tool_call_id.as_deref() == Some(wrap.id.as_str())
                     && message.content == wrap.shown
@@ -40583,8 +40753,8 @@ pub(in crate::drive) mod tests {
             (None, refused.clone(), false, &[][..]),
             (None, stopped(""), false, &[]),
             (None, stopped("It is"), true, &["look"]),
-            (Some(went_on.clone()), refused, false, both),
-            (Some(went_on), stopped(""), false, both),
+            (Some(went_on.clone()), refused.clone(), true, both),
+            (Some(went_on), refused, false, &[]),
         ] {
             let events = [
                 Event::Asked {
@@ -45778,6 +45948,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         };
         let session = Session::open_with(Canned::new(vec![]), template(), None, None, None, None)
             .with_carry(Carry {
@@ -45791,8 +45962,9 @@ pub(in crate::drive) mod tests {
                 riding_prompt: None,
                 riding_steps: 0,
                 recorded_cwd: None,
-                calls: Vec::new(),
-                untold: Vec::new(),
+                beside: crate::drive::resume::Beside::default(),
+                returned: Vec::new(),
+                worktree_at_start: None,
             })
             .expect("it carries");
         let state = session.shared.lock();
@@ -45813,7 +45985,12 @@ pub(in crate::drive) mod tests {
         else {
             panic!("a start line");
         };
-        assert_eq!(carried_from.as_ref(), Some(&from));
+        let beside = crate::drive::resume::Beside::default().json();
+        let from = log::CarriedFrom {
+            beside_sha256: Some(crate::digest::sha256_hex(beside.as_bytes())),
+            ..from
+        };
+        assert_eq!(carried_from.as_deref(), Some(&from));
         assert_eq!(
             carried_source.as_deref(),
             Some(&["src/scene-core.ts".to_owned()][..])
@@ -45834,6 +46011,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         };
         let carried = |system: &str| {
             Session::open_with(Canned::new(vec![]), template(), None, None, None, None)
@@ -45852,8 +46030,9 @@ pub(in crate::drive) mod tests {
                     riding_prompt: None,
                     riding_steps: 0,
                     recorded_cwd: None,
-                    calls: Vec::new(),
-                    untold: Vec::new(),
+                    beside: crate::drive::resume::Beside::default(),
+                    returned: Vec::new(),
+                    worktree_at_start: None,
                 })
                 .expect("it carries")
         };
@@ -46755,6 +46934,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         }
     }
 
@@ -46885,8 +47065,9 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
+            worktree_at_start: None,
         })
         .expect("it carries");
         assert_eq!(
@@ -47059,8 +47240,9 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
+            worktree_at_start: None,
         };
         let (interview, shape) = capturing_under(in_the_starter_library_at("orient"));
         let Err(refused) = Session::open_with(
@@ -47140,8 +47322,9 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
+            worktree_at_start: None,
         })
         .expect("it carries");
         assert_eq!(
@@ -47309,7 +47492,8 @@ pub(in crate::drive) mod tests {
                 .expect("it carries");
         let rode = steps_ridden(&next);
         assert_eq!(carry.riding.len(), 1 + 3 * rode.len());
-        let shown: Vec<String> = carry.calls.iter().map(|call| call.file.clone()).collect();
+        let calls = carry.beside.calls.iter();
+        let shown: Vec<String> = calls.map(|call| call.file.clone()).collect();
         let whole: Vec<String> = rode
             .iter()
             .filter(|(_, whole)| *whole)
@@ -47673,8 +47857,9 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
+            worktree_at_start: None,
         }
     }
 

@@ -22,7 +22,9 @@ pub const SENTENCE: &str =
 
 /// The section a refill carries of `asks` -- each `(turn, text)`, in the
 /// order asked -- after the render; `None` when there is none. Each ask is
-/// under a heading naming its turn, so an ask's own blank lines stay its.
+/// under a heading naming its turn, so an ask's own blank lines stay its. One
+/// of turn 0 was asked before a carry, and the carried session counts its own
+/// turns from 1.
 #[must_use]
 pub fn section(asks: &[(u32, &str)]) -> Option<String> {
     if asks.is_empty() {
@@ -30,7 +32,12 @@ pub fn section(asks: &[(u32, &str)]) -> Option<String> {
     }
     let mut text = format!("\n{HEADER}{SENTENCE}\n");
     for (turn, ask) in asks {
-        let _ = write!(text, "\n## turn {turn}\n{ask}\n");
+        let named = if *turn == 0 {
+            "before turn 1".to_owned()
+        } else {
+            format!("turn {turn}")
+        };
+        let _ = write!(text, "\n## {named}\n{ask}\n");
     }
     Some(text)
 }
@@ -42,12 +49,13 @@ mod tests {
     #[test]
     fn no_asks_is_no_section_and_each_ask_keeps_its_own_bytes() {
         assert_eq!(section(&[]), None);
-        let text = section(&[(1, "first"), (2, "two lines\n\nkept")]).expect("a section");
+        let asks = [(0, "carried"), (1, "first"), (2, "two lines\n\nkept")];
+        let text = section(&asks).expect("a section");
         assert_eq!(
             text,
             "\n# user messages\nThe user's messages before context was compacted, \
-             verbatim, in the order they were sent:\n\n## turn 1\nfirst\n\n## turn 2\ntwo \
-             lines\n\nkept\n"
+             verbatim, in the order they were sent:\n\n## before turn 1\ncarried\n\n## turn \
+             1\nfirst\n\n## turn 2\ntwo lines\n\nkept\n"
         );
     }
 }
