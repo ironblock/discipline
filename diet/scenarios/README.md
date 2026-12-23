@@ -281,6 +281,7 @@ Beside it the command writes:
   - a pin;
   - a message sent while a turn ran (`steer`);
   - a change of model (`model.changed`);
+  - a change of effort (`effort.changed`), when the operator made it;
   - a wrap that keeps nothing;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;

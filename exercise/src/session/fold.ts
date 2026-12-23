@@ -968,6 +968,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         changed = e;
         era().slots.push({ kind: 'model', line: e });
         break;
+      // A change of the level of effort (#1182), not drawn yet.
+      case 'effort.changed':
+        break;
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;

@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::head::Head;
 use crate::client::shape::{
-    Limits, Message, RequestShape, Role, SamplerCard, ToolCall, ToolDefinition,
+    EFFORT, Limits, Message, RequestShape, Role, SamplerCard, ToolCall, ToolDefinition,
 };
 use crate::formats::log::{self, Event as Line, Lane};
 use crate::formats::record::json::Decimal;
@@ -1906,6 +1906,12 @@ impl<'a> Walk<'a> {
                 };
                 self.name(line.seq, log::Kind::ModelChanged.tag(), why, None);
             }
+            // The level of effort (#1182): every later head carries it. No
+            // row either; the first request at another has a `prefix.changed`
+            // row that names both.
+            Line::EffortChanged {
+                from, to, request, ..
+            } => self.effort(line.seq, (from.as_deref(), to.as_deref()), *request),
             // A tool call (v3, #302): its row carries how it ran under the
             // log's own words, so the record says what confined it.
             Line::ToolCall { .. }
@@ -2616,6 +2622,52 @@ impl<'a> Walk<'a> {
             reason: PrefixReason::Unattributed,
             diff: Vec::new(),
         }));
+    }
+
+    /// The level of effort from here on (#1182): `to`, where the operator
+    /// asked for it, or where the server refused the one that `request`
+    /// carried. A refusal by another model than the session's is that model's
+    /// alone, and one that another request met first changes nothing more.
+    fn effort(&mut self, seq: u64, (from, to): (Option<&str>, Option<&str>), request: Option<u64>) {
+        use crate::formats::record::json::Value;
+        let named = |level: Option<&str>| {
+            level.map_or_else(
+                || "the server's own default".to_owned(),
+                |level| format!("`{level}`"),
+            )
+        };
+        let why = request.map_or_else(
+            || {
+                format!(
+                    "the record has no row for a change of effort: from here on {} is asked for \
+                     and not {}",
+                    named(to),
+                    named(from)
+                )
+            },
+            |request| {
+                format!(
+                    "the record has no row for a refused effort: the server refused {} of request \
+                     {request}, which went again at {}",
+                    named(from),
+                    named(to)
+                )
+            },
+        );
+        self.name(seq, log::Kind::EffortChanged.tag(), why, None);
+        let asks = |level: &str| Value::String(level.to_owned());
+        let another = |request| {
+            let fork = self.fork_calls.get(&request);
+            fork.is_some_and(|fork| self.asked_elsewhere.contains_key(fork))
+        };
+        let in_force = self.template_kwargs.get(EFFORT) == from.map(asks).as_ref();
+        if !in_force || request.is_some_and(another) {
+            return;
+        }
+        match to {
+            Some(level) => self.template_kwargs.insert(EFFORT.to_owned(), asks(level)),
+            None => self.template_kwargs.remove(EFFORT),
+        };
     }
 
     /// A side lane's head moving (v5, #374). A whole-trunk fork on the
