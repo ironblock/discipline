@@ -5478,17 +5478,22 @@ for _ in range(20000):
         assert!(!path.exists(), "the spill goes with its last holder");
     }
 
-    /// PROBE: what a 2 s `yes` leaves in memory at its timeout.
+    /// PROBE: what a command that prints much leaves in memory at its timeout.
+    /// It ends by itself, should the timeout not end it.
     #[test]
-    fn probe_yes_until_timeout() {
-        let ground = Ground::make("probe-yes");
+    fn probe_a_large_output_until_timeout() {
+        let ground = Ground::make("probe-large");
         let warn = || {};
         let started = std::time::Instant::now();
         let finished = Confinement::Unconfined
             .run_promotable(
                 &Policy::unconfined(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "/usr/bin/yes"]),
+                &argv(&[
+                    "/bin/sh",
+                    "-c",
+                    "/usr/bin/head -c 50000000 /dev/zero; exec /bin/sleep 60",
+                ]),
                 &|| false,
                 (
                     &|| None,
@@ -5503,7 +5508,7 @@ for _ in range(20000):
             panic!("promoted")
         };
         eprintln!(
-            "PROBE yes for {:?}: timed_out={} stdout_bytes={} ({} MiB)",
+            "PROBE after {:?}: timed_out={} stdout_bytes={} ({} MiB)",
             started.elapsed(),
             ran.timed_out,
             ran.stdout_bytes,

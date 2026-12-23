@@ -659,7 +659,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a folder");
         // It takes longer to end than the runner once waited for it.
         let start = "bash -c 'trap \"sleep 1; echo done > $DIET_SERVICE_DIR/ended; exit 0\" TERM; \
-                     echo ready > $DIET_SERVICE_DIR/ready; while true; do sleep 0.1; done' \
+                     echo ready > $DIET_SERVICE_DIR/ready; for n in $(seq 1200); do sleep 0.1; done' \
                      > /dev/null 2>&1 & echo $! > \"$DIET_SERVICE_DIR/pids\"";
         let service = Service {
             name: "slow".to_owned(),

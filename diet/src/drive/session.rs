@@ -20081,6 +20081,10 @@ pub(in crate::drive) mod tests {
         }
     }
 
+    /// A command that waits until the test makes the file `go` in its folder. One
+    /// that nobody stops ends by itself, after two minutes.
+    const UNTIL_GO: &str = "for n in $(seq 1200); do [ -e go ] && break; sleep 0.1; done";
+
     /// Wait until `file` is there, which a command of the test makes: the
     /// command has come that far, however long a busy machine took over it.
     fn wait_for_file(file: &Path) {
@@ -25290,7 +25294,7 @@ pub(in crate::drive) mod tests {
         let tree = scratch("bg-start");
         let recording = scratch("bg-start-recording");
         let recording = std::fs::canonicalize(&recording).expect("the recording");
-        let command = "until [ -e go ]; do sleep 0.1; done; echo ready";
+        let command = &format!("{UNTIL_GO}; echo ready");
         let session = backgrounding(
             &tree,
             Some(&recording),
@@ -25570,7 +25574,7 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_running_call_moved_to_the_background_returns_and_runs_on() {
         let tree = scratch("bg-promote");
-        let command = "echo early; until [ -e go ]; do sleep 0.1; done; echo late";
+        let command = &format!("echo early; {UNTIL_GO}; echo late");
         let session = backgrounding(
             &tree,
             None,
@@ -27450,7 +27454,7 @@ pub(in crate::drive) mod tests {
             Canned::new([
                 vec![bash(
                     "call-1",
-                    "echo early; until [ -e go ]; do sleep 0.1; done; echo late > late.txt",
+                    &format!("echo early; {UNTIL_GO}; echo late > late.txt"),
                 )],
                 deltas(&["moved on"]),
             ]),
@@ -36816,7 +36820,7 @@ pub(in crate::drive) mod tests {
         session.ask("look", None).expect("accepted");
         assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let slow = session
-            .shell("until [ -e go ]; do sleep 0.01; done; echo late")
+            .shell(&format!("{UNTIL_GO}; echo late"))
             .expect("it runs");
         let (quick, _) = shelled(&session, "echo soon");
         let _ = held(&session, "see that?");
@@ -37338,7 +37342,7 @@ pub(in crate::drive) mod tests {
             .shell("echo one; touch printed; sleep 600")
             .expect("it runs");
         let other = session
-            .shell("until [ -e go ]; do sleep 0.01; done; echo two")
+            .shell(&format!("{UNTIL_GO}; echo two"))
             .expect("it runs");
         wait_for_file(&tree.join("printed"));
         session.stop_shell(stopped).expect("it stops");
