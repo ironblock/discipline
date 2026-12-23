@@ -59,7 +59,9 @@ export interface UserNode extends Provenance {
    * Not in what the model reads from here on (#289): its turn failed or timed out before any step finished, or was
    * cancelled before anything was said -- a failed or timed-out turn keeps its ask and every finished step on the trunk
    * and loses only its last request (#541); a cancelled one keeps its ask, its steps and what it had said (#575). The fact
-   * is the log's `turn.settled`, and this is its word. A capped turn is `failed` (#290).
+   * is the log's `turn.settled`, and this is its word. A capped turn is `failed` (#290). `refused` is of a message that
+   * joined a turn: no answer had followed it when the server refused a request that held it, and the turn stays without it
+   * (log v56, #1200).
    */
   readonly outOfContext?: OffTrunk;
   /**
@@ -77,6 +79,8 @@ export interface UserNode extends Provenance {
    * whatever else the model was told with it, in the order it was.
    */
   readonly noticed?: string;
+  /** The commands of the person's own whose output the model was sent with this message, each by its `shell` line. */
+  readonly ran?: readonly { readonly id: string; readonly command: string }[];
   /** Self-capture's reminder after this ask (log v7's `reminded`, #619): a note the model was sent, the harness's words. */
   readonly reminded?: string;
   /** A phase's ground rules on this ask (log v8's `phase.noted`, #787): the phase entered with no meditation, first among the notes. */
@@ -98,8 +102,12 @@ export interface Waiting extends Provenance {
 
 export type Progress = 'prefill' | 'streaming' | 'done' | 'cancelled' | 'failed';
 
-/** The settle words that leave a turn off the trunk. */
-export type OffTrunk = 'cancelled' | 'failed' | 'timeout' | 'rolled-back';
+/** What leaves a turn, or a message that joined one, off the trunk: the settle words that do, or one of the page's own. */
+export type OffTrunk = (typeof SHORT)[number] | 'rolled-back' | 'refused';
+
+/** How a turn ends short of an answer, as its `turn.settled` says it. */
+const SHORT = ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed'] as const;
+const endedShort = (reason: string): reason is (typeof SHORT)[number] => (SHORT as readonly string[]).includes(reason);
 
 /**
  * Why a generation stopped: the response's `finish_reason` as llama.cpp spells it, `cancelled` for a stopped call, or
@@ -281,6 +289,8 @@ export interface ToolNode extends Provenance {
   readonly wrapped?: { readonly text: string; readonly turn: number; readonly bytesBefore: number; readonly bytesAfter: number; readonly tailTokens: number };
   /** The operator's wrap of it, accepted and not yet carried by a trunk request (log v35's `wrap.accepted`, #1030). */
   readonly wrapWaiting?: true;
+  /** No answer had followed its result when the server refused a request that held it: a line stands there (log v56, #1200). */
+  readonly leftOut?: true;
   /** A phase proposal the operator ruled on (#651): the choice, and the phase it proposed. */
   readonly ruled?: { readonly choice: string; readonly to: string };
   /** Running, it is near its timeout (log v7's `timeout.near`, #613): its timeout, and when the warning came. */
@@ -337,7 +347,34 @@ export interface EffortNode extends Provenance {
   readonly endedAt: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode> | Folded<EffortNode>;
+/** A command the person ran in the project folder (the log's `shell` line), apart from the model's own calls. */
+export interface ShellNode extends Provenance {
+  readonly kind: 'shell';
+  /** The `seq` of its `shell` line: what a stop names. */
+  readonly id: string;
+  readonly command: string;
+  readonly cwd: string;
+  readonly isolation: IsolationWord;
+  readonly network: NetworkWord;
+  readonly startedAt: number;
+  readonly running: boolean;
+  /** How it ended; absent while it runs, and `cut` when a log which is over says nothing of its end. */
+  readonly outcome?: LineOf<'shell.ended'>['outcome'] | 'cut';
+  readonly exit?: number;
+  readonly timeoutMs?: number;
+  /** What it printed, as the model is told of it. */
+  readonly output?: string;
+  /** The whole of that, by reference, when it is capped. */
+  readonly files?: readonly FileRef[];
+  /** The message that told the model of it, by its node's id. */
+  readonly told?: string;
+  /** The message that would have, and that the server would not take: no later one tells of it. With neither, the next one will. */
+  readonly refused?: string;
+  readonly ms?: number;
+  readonly endedAt?: number;
+}
+
+export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode> | Folded<EffortNode> | Folded<ShellNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -903,11 +940,24 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
+  // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
+  const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
+  // What came since the trunk's last answer, which no answered request has carried, each by its line: the messages that
+  // joined a turn, the calls that ran, and the commands that were told of. A turn's end does not empty it: the next turn's
+  // request carries it again. And whether the turn's last request came back as one that the server would not take, now or
+  // again (`not_taken` in `diet/src/formats/log.rs`).
+  const nothing = () => ({ said: [] as number[], calls: [] as LineOf<'tool_call'>[], shells: [] as number[] });
+  let since = nothing();
+  let notTaken = false;
+  // The messages and the calls that `diet` then leaves out of the conversation, though their turn stays in it.
+  const leftOut = new Set<number>();
+  const toldWith = new Map<number, number[]>();
 
   type Slot =
     | { kind: 'user'; turn: number; steer?: number }
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
+    | { kind: 'shell'; shell: number }
     | { kind: 'settled'; line: LineOf<'turn.settled'> }
     | { kind: 'model'; line: LineOf<'model.changed'> }
     | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
@@ -998,6 +1048,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'steered':
         waiting.delete(e.steer);
         joined = e.steer;
+        since.said.push(e.steer);
         era().slots.push({ kind: 'user', turn: e.turn, steer: e.steer });
         break;
       case 'steer.returned': {
@@ -1048,6 +1099,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           readBy = changed?.to ?? start.model;
           wentAt = { effort };
           turned = undefined;
+          notTaken = false;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
           trunkRequestsOfTurn.set(e.turn, [...(trunkRequestsOfTurn.get(e.turn) ?? []), e.seq]);
@@ -1089,20 +1141,25 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'response': {
         const g = generations.get(e.to_request);
         if (g) g.response = e;
+        if (g?.request.lane === 'trunk') since = nothing();
         if (g && e.capped && g.request.lane === 'trunk' && g.request.turn !== undefined) cappedTurns.add(g.request.turn);
         break;
       }
       case 'cancelled': {
         const g = generations.get(e.request);
         if (g) g.cancelled = e;
+        // It had begun its answer, so the server took what the request held.
+        if (g?.request.lane === 'trunk' && e.partial !== '') since = nothing();
         break;
       }
       case 'request.failed': {
         const g = generations.get(e.request);
         if (g) g.failed = e;
+        if (g?.request.lane === 'trunk') notTaken = (e.reason === 'context_overflow' && e.inferred !== true) || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
         break;
       }
       case 'tool_call': {
+        since.calls.push(e);
         const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {
@@ -1114,8 +1171,21 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       }
       case 'turn.settled':
         settles.set(e.seq, e);
-        if (e.reason === 'cancelled' || e.reason === 'failed' || e.reason === 'timeout') offTrunk.set(e.turn, e.reason as OffTrunk);
+        if (endedShort(e.reason)) offTrunk.set(e.turn, e.reason);
         lastSettled = e.seq;
+        // A step that the turn failed in is not in the conversation, nor is one past its limit.
+        if (['failed', 'timeout', 'api_cap', 'max_steps'].includes(e.reason)) {
+          const last = trunkRequestsOfTurn.get(e.turn)?.at(-1);
+          since.calls = since.calls.filter((call) => call.request !== last);
+        }
+        // The server refused what no answer had followed, and the model does not have it.
+        if (notTaken) {
+          for (const shell of since.shells) shells.get(shell)!.told!.refused = true;
+          // Before log v56 a turn kept the rest of it.
+          if (start.version >= 56) for (const seq of [...since.said, ...since.calls.map((call) => call.seq)]) leftOut.add(seq);
+          since = nothing();
+        }
+        notTaken = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
         if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
@@ -1218,8 +1288,24 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'recalled':
         recalls.set(e.turn, e);
         break;
+      case 'shell':
+        shells.set(e.seq, { line: e });
+        era().slots.push({ kind: 'shell', shell: e.seq });
+        break;
+      case 'shell.ended': {
+        const shell = shells.get(e.shell);
+        if (shell) shell.end = e;
+        break;
+      }
       case 'notice':
-        if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
+        if (e.shell !== undefined) {
+          const message = joined ?? asks.get(e.turn)?.seq;
+          const shell = shells.get(e.shell);
+          if (message === undefined || !shell) break;
+          shell.told = { message, turn: e.turn };
+          since.shells.push(e.shell);
+          toldWith.set(message, [...(toldWith.get(message) ?? []), e.shell]);
+        } else if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
         else notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
         break;
       // A background job's end (#614): onto the call that started it; what it said reaches the model as the next ask's
@@ -1478,22 +1564,24 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const why = turn !== undefined ? offTrunk.get(turn) : undefined;
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
+        const last = steps.at(-1);
+        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
-        const stepped = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined);
-        if (why === 'cancelled') {
-          const silent = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.cancelled?.partial === '';
-          if (request === undefined) return !stepped && silent(steps.at(-1)) ? why : undefined;
-          return request === steps.at(-1) && silent(request) ? why : undefined;
-        }
-        const cutOff = (seq: number) => generations.get(seq)?.response?.capped === true;
-        const left = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined && !cutOff(seq));
-        if (request === undefined) return left ? undefined : why;
-        return request === steps.at(-1) || cutOff(request) ? why : undefined;
+        const cutOff = (seq: number) => why !== 'cancelled' && generations.get(seq)?.response?.capped === true;
+        const stepped = steps.slice(0, -1).some((seq) => answered(seq) && !cutOff(seq));
+        // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
+        // model had said when the cancel came.
+        const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
+        const stays = !failed && (answered(last) || (generations.get(last ?? -1)?.cancelled?.partial ?? '') !== '');
+        if (request === undefined) return stepped || stays ? undefined : why;
+        return (request === last && !stays) || cutOff(request) ? why : undefined;
       };
+      const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
       switch (slot.kind) {
         case 'user': {
           const said = slot.steer !== undefined ? steers.get(slot.steer) : undefined;
-          if (said)
+          if (said) {
+            const out = outOf(slot.turn) ?? (leftOut.has(said.seq) ? 'refused' : undefined);
             return brand<UserNode>({
               kind: 'user',
               id: id(said.seq),
@@ -1502,11 +1590,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
               logged: { seq: said.seq, text: said.text },
               endedAt: said.t,
               steered: true,
-              ...(outOf(slot.turn) ? { outOfContext: outOf(slot.turn)! } : {}),
+              ...(out ? { outOfContext: out } : {}),
               ...(said.files && said.files.length > 0 ? { files: said.files } : {}),
               ...(joinedNotices.has(said.seq) ? { noticed: joinedNotices.get(said.seq)!.join('\n\n') } : {}),
+              ...ranWith(said.seq),
               ...provenance(said),
             });
+          }
           const ask = asks.get(slot.turn)!;
           const firstSeq = firstRequestOfTurn.get(slot.turn);
           const first = firstSeq !== undefined ? generations.get(firstSeq) : undefined;
@@ -1529,6 +1619,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
               ? { recalled: { recall: recalls.get(slot.turn)!.recall, text: recalls.get(slot.turn)!.text } }
               : {}),
             ...(notices.has(slot.turn) ? { noticed: notices.get(slot.turn)!.join('\n\n') } : {}),
+            ...ranWith(ask.seq),
             ...(reminders.has(slot.turn) ? { reminded: reminders.get(slot.turn)!.text } : {}),
             ...(phaseNotes.has(slot.turn) ? { phaseNoted: phaseNotes.get(slot.turn)!.text } : {}),
             ...provenance(ask, first?.response),
@@ -1591,6 +1682,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(rulings.has(slot.call) ? { ruled: { choice: rulings.get(slot.call)!.choice, to: rulings.get(slot.call)!.to } } : {}),
                   ...(line.reason !== undefined ? { refusal: line.reason } : {}),
                   ...(() => {
+                    // What was left out took a wrap's span with it.
+                    if (leftOut.has(line.seq)) return { leftOut: true as const };
                     const wrap = wraps.get(line.seq);
                     if (wrap) return { wrapped: { text: wrap.text, turn: wrap.turn, bytesBefore: wrap.bytes_before, bytesAfter: wrap.bytes_after, tailTokens: wrap.tail_tokens } };
                     return wrapsAccepted.has(line.seq) ? { wrapWaiting: true as const } : {};
@@ -1613,6 +1706,36 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                 }
               : {}),
             ...provenance(c.first, line),
+          });
+        }
+        case 'shell': {
+          const { line, end, told } = shells.get(slot.shell)!;
+          // A message that the model never took told it nothing.
+          const lost = told !== undefined && (told.refused || ['failed', 'timeout', 'cancelled'].includes(outOf(told.turn) ?? ''));
+          return brand<ShellNode>({
+            kind: 'shell',
+            id: id(line.seq),
+            command: line.command,
+            cwd: line.cwd,
+            isolation: line.isolation,
+            network: line.network,
+            startedAt: line.t,
+            running: end === undefined && !over,
+            ...(end === undefined && over ? { outcome: 'cut' as const } : {}),
+            ...(end
+              ? {
+                  outcome: end.outcome,
+                  output: end.shown,
+                  ms: Math.max(0, end.t - line.t),
+                  endedAt: end.t,
+                  ...(end.exit !== undefined ? { exit: end.exit } : {}),
+                  ...(end.timeout_ms !== undefined ? { timeoutMs: end.timeout_ms } : {}),
+                  ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
+                }
+              : {}),
+            ...(told && !lost ? { told: id(told.message) } : {}),
+            ...(told?.refused ? { refused: id(told.message) } : {}),
+            ...provenance(line, end),
           });
         }
         case 'settled':

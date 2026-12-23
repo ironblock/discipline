@@ -374,6 +374,10 @@ export type ModelChanged = V0.ModelChangedLine;
 export type EffortChanged = V0.EffortChangedLine;
 /** It was said in the session this one goes on from, whose conversation does not hold it (v55). */
 export type AskReturned = V0.AskReturnedLine;
+/** A command the person ran in the project folder, as it starts. */
+export type Shell = V0.ShellLine;
+/** How that command ended, and what it printed as the model is told of it. */
+export type ShellEnded = V0.ShellEndedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -432,6 +436,8 @@ export type LogLine =
   | Steered
   | SteerReturned
   | AskReturned
+  | Shell
+  | ShellEnded
   | Correction
   | RequestRetried
   | Grade

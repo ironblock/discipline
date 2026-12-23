@@ -1,0 +1,322 @@
+{
+  "events": [
+    {
+      "compaction_persists": true,
+      "fork_delivery": "meditation",
+      "head": [
+        {
+          "content": "you are the trunk",
+          "role": "system"
+        }
+      ],
+      "kind": "session.start",
+      "model": "a-model",
+      "notes_in_the_ask": true,
+      "opened": 1790000000000,
+      "seq": 0,
+      "t": 0,
+      "tool_output": "capped",
+      "tool_output_max_bytes": 51200,
+      "tool_output_max_lines": 2000,
+      "tools": [
+        "bash"
+      ],
+      "version": 56
+    },
+    {
+      "command": "git status --short",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 1,
+      "t": 5
+    },
+    {
+      "exit": 0,
+      "kind": "shell.ended",
+      "outcome": "exited",
+      "seq": 2,
+      "shell": 1,
+      "shown": " M src/main.rs\n",
+      "t": 10
+    },
+    {
+      "command": "npm run dev",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 3,
+      "t": 15
+    },
+    {
+      "command": "cat notes.txt",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 4,
+      "t": 20
+    },
+    {
+      "exit": 1,
+      "kind": "shell.ended",
+      "outcome": "exited",
+      "seq": 5,
+      "shell": 4,
+      "shown": "cat: notes.txt: No such file or directory\n",
+      "t": 25
+    },
+    {
+      "kind": "ask",
+      "seq": 6,
+      "t": 30,
+      "text": "What did I change?",
+      "turn": 1
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 7,
+      "t": 35,
+      "to": "turn"
+    },
+    {
+      "kind": "notice",
+      "seq": 8,
+      "shell": 1,
+      "t": 40,
+      "text": "The user ran this command in the project folder:\n```sh\ngit status --short\n```\nIt ended with exit code 0. Its output:\n```\n M src/main.rs\n```",
+      "turn": 1
+    },
+    {
+      "kind": "notice",
+      "seq": 9,
+      "shell": 4,
+      "t": 45,
+      "text": "The user ran this command in the project folder:\n```sh\ncat notes.txt\n```\nIt ended with exit code 1. Its output:\n```\ncat: notes.txt: No such file or directory\n```",
+      "turn": 1
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 10,
+      "t": 50,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 10,
+      "seq": 11,
+      "t": 55,
+      "tool_call": {
+        "arguments": "{\"command\":\"cat notes.md\"}",
+        "id": "call-1",
+        "index": 0,
+        "name": "bash"
+      }
+    },
+    {
+      "finish_reason": "tool_calls",
+      "kind": "response",
+      "seq": 12,
+      "t": 60,
+      "text": "",
+      "to_request": 10
+    },
+    {
+      "command": "npm test",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 13,
+      "t": 65
+    },
+    {
+      "exit": 1,
+      "files": [
+        {
+          "bytes": 90112,
+          "media_type": "text/plain",
+          "path": "files/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "kind": "shell.ended",
+      "outcome": "exited",
+      "seq": 14,
+      "shell": 13,
+      "shown": "3 failed\n[… cut …]\n",
+      "t": 70
+    },
+    {
+      "kind": "steer",
+      "seq": 15,
+      "t": 75,
+      "text": "Fix the tests too.",
+      "turn": 1
+    },
+    {
+      "approval": {
+        "scope": "preseeded"
+      },
+      "arguments": "{\"command\":\"cat notes.md\"}",
+      "argv": [
+        "bash",
+        "-c",
+        "cat notes.md"
+      ],
+      "confined": [
+        "bash",
+        "-c",
+        "cat notes.md"
+      ],
+      "cwd": "~/projects/my-app",
+      "exit": 0,
+      "id": "call-1",
+      "isolation": "none",
+      "kind": "tool_call",
+      "name": "bash",
+      "network": "host",
+      "outcome": "ran",
+      "request": 10,
+      "seq": 16,
+      "shown": "a note\n",
+      "stderr": "",
+      "stderr_bytes": 0,
+      "stdout": "a note\n",
+      "stdout_bytes": 7,
+      "t": 80,
+      "turn": 1
+    },
+    {
+      "kind": "steered",
+      "seq": 17,
+      "steer": 15,
+      "t": 85,
+      "turn": 1
+    },
+    {
+      "kind": "notice",
+      "seq": 18,
+      "shell": 13,
+      "t": 90,
+      "text": "The user ran this command in the project folder:\n```sh\nnpm test\n```\nIt ended with exit code 1. Its output:\n```\n3 failed\n[… cut …]\n```",
+      "turn": 1
+    },
+    {
+      "kind": "request",
+      "lane": "trunk",
+      "seq": 19,
+      "t": 95,
+      "turn": 1
+    },
+    {
+      "kind": "delta",
+      "request": 19,
+      "seq": 20,
+      "t": 100,
+      "text": "You changed src/main.rs."
+    },
+    {
+      "finish_reason": "stop",
+      "kind": "response",
+      "seq": 21,
+      "t": 105,
+      "text": "You changed src/main.rs.",
+      "to_request": 19
+    },
+    {
+      "kind": "turn.settled",
+      "reason": "final",
+      "seq": 22,
+      "t": 110,
+      "turn": 1
+    },
+    {
+      "from": "turn",
+      "kind": "settlement",
+      "seq": 23,
+      "t": 115,
+      "to": "awaiting"
+    },
+    {
+      "because": "nothing-running",
+      "command": "stop-shell",
+      "during": "awaiting",
+      "kind": "refused",
+      "seq": 24,
+      "t": 120
+    },
+    {
+      "kind": "shell.ended",
+      "outcome": "timed-out",
+      "seq": 25,
+      "shell": 3,
+      "shown": "listening\n",
+      "t": 125,
+      "timeout_ms": 120000
+    },
+    {
+      "command": "sleep 600",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 26,
+      "t": 130
+    },
+    {
+      "kind": "shell.ended",
+      "outcome": "stopped",
+      "seq": 27,
+      "shell": 26,
+      "shown": "",
+      "t": 135
+    },
+    {
+      "command": "kill -9 $$",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 28,
+      "t": 140
+    },
+    {
+      "kind": "shell.ended",
+      "outcome": "killed",
+      "seq": 29,
+      "shell": 28,
+      "shown": "",
+      "t": 145
+    },
+    {
+      "command": "ls",
+      "cwd": "~/projects/my-app",
+      "isolation": "sandbox",
+      "kind": "shell",
+      "network": "none",
+      "seq": 30,
+      "t": 150
+    },
+    {
+      "kind": "shell.ended",
+      "outcome": "not-run",
+      "seq": 31,
+      "shell": 30,
+      "shown": "the project folder is gone",
+      "t": 155
+    },
+    {
+      "from": "awaiting",
+      "kind": "settlement",
+      "seq": 32,
+      "t": 160,
+      "to": "ended"
+    }
+  ],
+  "torn": 0
+}

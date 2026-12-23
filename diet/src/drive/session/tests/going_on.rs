@@ -215,8 +215,9 @@ struct Script {
 /// Five turns. The model reads files, a rebuild of the context comes in the
 /// middle of the first and the third and before the first request of the
 /// fifth, and the model is asked before each. It changes a file, and edits
-/// one that it read in the turn before. The operator pins a fact before the
-/// third turn, and edits one of the model's lines before the fourth.
+/// one that it read in the turn before. The operator runs a command before the
+/// second turn, pins a fact before the third, and edits one of the model's
+/// lines before the fourth.
 fn five_turns(tree: &Path) -> Script {
     let edits = Step::call(
         0,
@@ -256,6 +257,9 @@ fn five_turns(tree: &Path) -> Script {
             "what is left?",
         ],
         before: |session, turn| match turn {
+            2 => {
+                let _ = shelled(session, "echo printed by hand");
+            }
             3 => {
                 session.pin("The port is 5182.").expect("pinned");
             }
@@ -362,7 +366,8 @@ fn emptied(tree: &Path) {
 /// request of the sessions is the request that the one piece sent, but for
 /// the one note, and for which files had changed before. So the turns count on, a rebuild lists what the person said
 /// in every session, once each and in order, their edit carries its mark, a
-/// pin is told once, and the model edits a file that it read before the cut.
+/// pin and a command of theirs are told once, and the model edits a file that
+/// it read before the cut.
 /// And every head of each session's log rebuilds from it and from what is
 /// kept beside it.
 #[test]
@@ -843,6 +848,395 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// What the operator's own commands printed, and no message told of, is told
+/// with the first message of the session that goes on, once. A message that
+/// met a busy server told nothing, and neither did two of them, or one that was
+/// too long before a rebuild. What the server refused is not told again, or
+/// this session could send nothing either. A command that still ran where the
+/// log stops is not told of, since its end is not known.
+#[test]
+fn a_command_that_was_not_told_of_is_told_by_the_session_that_goes_on() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    // How each request of each turn after the first ends.
+    for (failures, told) in [
+        (&[][..], 1),
+        (&[&[503][..]], 1),
+        (&[&[503], &[503]], 1),
+        (&[&[400, 503]], 1),
+        (&[&[403]], 0),
+        (&[&[403], &[503]], 0),
+        (&[&[503], &[403]], 0),
+    ] {
+        let (tree, dir) = (scratch("untold-tree"), scratch("untold-recording"));
+        let second = scratch("untold-second");
+        let fails = |status: &u16| {
+            let body = if *status == 400 { TYPED } else { "not this" };
+            vec![Step::Reject(*status, body.to_owned())]
+        };
+        let mut acts = vec![deltas(&["hello"])];
+        acts.extend(failures.iter().flat_map(|turn| turn.iter().map(fails)));
+        let session = at_work(&tree, &dir, acts, None);
+        session.pin("use pnpm").expect("pinned");
+        session.ask("hello", None).expect("accepted");
+        wait_until(&session, "the first turn", settled);
+        let _ = shelled(&session, "echo printed by hand");
+        for turn in 2..failures.len() + 2 {
+            session.ask("what is it?", None).expect("accepted");
+            wait_until(&session, "the failure", |log| turns_settled(log) == turn);
+        }
+        let runs = session.shell("sleep 60; echo not over").expect("it runs");
+        let read = left_by(&session, &dir);
+        session.stop_shell(runs).expect("it stops");
+        assert_eq!(read.beside.notices.len(), told, "{failures:?}");
+        assert_eq!(read.returned.len(), failures.len().min(1));
+        let acts = vec![deltas(&["ok"]), deltas(&["ok"])];
+        let next = at_work(&tree, &second, acts, Some(read));
+        for (turn, text) in [(1, "go on"), (2, "and?")] {
+            next.ask(text, None).expect("accepted");
+            wait_until(&next, "the turn", |log| turns_settled(log) == turn);
+        }
+        for sent in next.shared.transport.sent() {
+            let notes = sent.messages.iter().flat_map(|message| &message.notes);
+            let printed = notes.filter(|note| note.contains("printed by hand"));
+            assert_eq!(printed.count(), told, "{failures:?}");
+        }
+        reads_whole(&next);
+        projects(&next.events_from(0), &second);
+        tidy(&[&tree, &dir, &second]);
+    }
+}
+
+/// The answer to a request that the server refuses with `status`.
+fn refuses(status: u16) -> Vec<Step> {
+    vec![Step::Reject(status, "not this, or not now".to_owned())]
+}
+
+/// A session whose first turn took a step, `meanwhile` what the operator did as
+/// it ran. The requests after it go as `then` says, and the turn is over.
+fn stepped(
+    (tree, dir): (&Path, &Path),
+    then: Vec<Vec<Step>>,
+    meanwhile: impl FnOnce(&Session<Canned>),
+) -> Session<Canned> {
+    let gate = Gate::new();
+    let mut step = reads(tree, 1, 2_000);
+    step.insert(0, Step::Hold(gate.clone()));
+    let session = at_work(tree, dir, [vec![step], then].concat(), None);
+    session.ask("look", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    meanwhile(&session);
+    gate.open();
+    wait_until(&session, "the turn", settled);
+    session
+}
+
+/// The log of a session whose turn's second request went as `failure` says,
+/// `meanwhile` what the operator did as the first step ran. It stops right
+/// after a refusal, before the turn was over; or `after` that, once the session
+/// had gone on.
+fn failed_after_a_step(
+    at: (&Path, &Path),
+    failure: Vec<Step>,
+    meanwhile: impl FnOnce(&Session<Canned>),
+    after: &[&str],
+) -> String {
+    let mut then = vec![failure];
+    then.extend(after.iter().map(|_| deltas(&["All right."])));
+    let session = stepped(at, then, meanwhile);
+    let log = session.events_from(0);
+    if after.is_empty() {
+        let refused = |logged: &Logged| matches!(logged.event, Event::Rejected { .. });
+        let end = log.iter().position(refused).map_or(log.len(), |at| at + 1);
+        return text_of(&log[..end]);
+    }
+    for (text, turn) in after.iter().zip(2..) {
+        session.ask(text, None).expect("accepted");
+        wait_until(&session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+    }
+    text_of(&session.events_from(0))
+}
+
+/// The words of what `read` lists of what the operator said, and of what comes
+/// back to them.
+fn said_and_returned(read: &Resume) -> (Vec<&str>, Vec<&str>) {
+    let said = read.beside.said.iter().map(|(_, text)| &**text);
+    let returned = read.returned.iter().map(|back| &*back.text);
+    (said.collect(), returned.collect())
+}
+
+/// What the server refused in a turn does not go on: the conversation holds
+/// the turn's finished step with a line in place of its result, and not what
+/// was said since. No rebuild lists that (#1200), and an output that went with
+/// it is not told again. The words come back to the operator, unless they said
+/// something since.
+#[test]
+fn what_was_refused_by_the_server_does_not_go_on() {
+    let (tree, dir) = (scratch("refused-tree"), scratch("refused-recording"));
+    for after in [&[][..], &["go on"]] {
+        let meanwhile = |session: &Session<Canned>| {
+            let _ = shelled(session, "echo flagged");
+            let _ = held(session, "see that?");
+        };
+        let text = failed_after_a_step((&tree, &dir), refuses(403), meanwhile, after);
+        let read = read_as(&text, &dir).expect("it reads");
+        let cut_short = after.is_empty();
+        assert_eq!(
+            (read.standing.gone, read.standing.cut_short),
+            (None, cut_short)
+        );
+        let messages = &read.standing.messages;
+        let result = result_in(messages, "call-1").expect("the step");
+        assert_eq!(result, crate::drive::refused::LEFT_OUT);
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.content != "see that?")
+        );
+        assert_eq!(read.beside.notices, Vec::<String>::new());
+        let expected: &[&str] = if cut_short { &["see that?"] } else { &[] };
+        let (said, returned) = said_and_returned(&read);
+        assert_eq!((said, &*returned), ([&["look"], after].concat(), expected));
+    }
+    tidy(&[&tree, &dir]);
+}
+
+/// A session from before log v56 kept what the server had refused in a turn,
+/// and sent it with the next message. Where that was answered, the log goes on
+/// with it. Where the log ends, the server would refuse it again: it is left
+/// out, and what was said comes back.
+#[test]
+fn an_older_log_keeps_what_was_refused_by_the_server_where_an_answer_followed() {
+    let (tree, dir) = (scratch("kept-tree"), scratch("kept-recording"));
+    // This build keeps so what met a busy server. With another status, and an
+    // older version, its log is that of such a session.
+    let older = |after: &[&str], version: i64| {
+        let meanwhile = |session: &Session<Canned>| {
+            let _ = held(session, "see that?");
+        };
+        let text = failed_after_a_step((&tree, &dir), refuses(503), meanwhile, after);
+        let refused = text.replacen("\"status\":503", "\"status\":403", 1);
+        let [newest, declared] =
+            [log::VERSION, version].map(|version| format!("\"version\":{version}"));
+        let older = refused.replacen(&newest, &declared, 1);
+        assert!(refused != text && older.contains(&declared));
+        read_as(&older, &dir)
+    };
+    let kept = |read: &Resume| {
+        let result = result_in(&read.standing.messages, "call-1").expect("a result");
+        result.contains("marker_of_log_1")
+    };
+    let read = older(&["go on"], 55).expect("it reads");
+    assert!(kept(&read));
+    let both = (vec!["look", "see that?", "go on"], Vec::new());
+    assert_eq!(said_and_returned(&read), both);
+    // Of a session that left it out, the next request says otherwise.
+    older(&["go on"], 56).expect_err("it held what it had left out");
+
+    let read = older(&[], 55).expect("it reads");
+    assert!(!kept(&read));
+    assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+    tidy(&[&tree, &dir]);
+}
+
+/// Where a log stops before an answer to a turn's last request, the server may
+/// refuse what only that request held. The step's output goes on: it gives way
+/// to a line with the first message that is refused, and the next message is
+/// answered. What was said with it comes back to the operator, and what it told
+/// of a command is told again (#1200).
+#[test]
+fn what_no_answer_followed_may_be_refused_by_the_server_once_its_log_goes_on() {
+    let (tree, dir) = (scratch("unheard-tree"), scratch("unheard-recording"));
+    let second = scratch("unheard-second");
+    let meanwhile = |session: &Session<Canned>| {
+        let _ = shelled(session, "echo printed by hand");
+        let _ = held(session, "see that?");
+    };
+    for after_a_kill in [true, false] {
+        let mut text = failed_after_a_step((&tree, &dir), refuses(503), meanwhile, &[]);
+        if after_a_kill {
+            // Killed while that request was out.
+            text.truncate(text.trim_end().rfind('\n').expect("a line") + 1);
+        }
+        let read = read_as(&text, &dir).expect("it reads");
+        assert_eq!((read.standing.gone, read.standing.cut_short), (None, true));
+        let output = result_in(&read.standing.messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{output}");
+        assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+        let [note] = &read.beside.notices[..] else {
+            panic!("one note: {:?}", read.beside.notices);
+        };
+        assert!(note.contains("printed by hand"), "{note}");
+
+        let acts = vec![refuses(400), deltas(&["All right."])];
+        let next = at_work(&tree, &second, acts, Some(read));
+        for turn in 1..=2 {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+        }
+        let sent = next.shared.transport.sent();
+        let outputs = [0, 1].map(|nth: usize| result_in(&sent[nth].messages, "call-1"));
+        let left_out = crate::drive::refused::LEFT_OUT.to_owned();
+        assert_eq!(outputs, [Some(output), Some(left_out)]);
+        reads_whole(&next);
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// What the server took goes on, whatever it refuses next (#1200). An answer
+/// that the output cap cut off is one: its turn fails there and ends on the
+/// step that the answer followed. It came in the session before, where what was
+/// said with the step stays too, or in this one.
+#[test]
+fn what_the_server_took_goes_on_when_the_next_message_is_refused_by_the_server() {
+    let (tree, dir) = (scratch("taken-tree"), scratch("taken-recording"));
+    let second = scratch("taken-second");
+    let cut_off = || vec![Step::FinishReason("length".to_owned())];
+    let answer = || deltas(&["All right."]);
+    let meanwhile = |session: &Session<Canned>| {
+        let _ = held(session, "see that?");
+    };
+    for (end, both, acts) in [
+        (cut_off(), true, vec![refuses(400), answer()]),
+        (refuses(503), false, vec![cut_off(), refuses(400), answer()]),
+    ] {
+        let text = failed_after_a_step((&tree, &dir), end, meanwhile, &[]);
+        let read = read_as(&text, &dir).expect("it reads");
+        let words = ["look", "see that?"];
+        let expected = if both {
+            (&words[..], &[][..])
+        } else {
+            words.split_at(1)
+        };
+        let (said, returned) = said_and_returned(&read);
+        assert_eq!((&*said, &*returned), expected);
+        let next = at_work(&tree, &second, acts.clone(), Some(read));
+        for turn in 1..=acts.len() {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+        }
+        let sent = next.shared.transport.sent();
+        let messages = &sent.last().expect("a request").messages;
+        let output = result_in(messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{both}: {output}");
+        assert_eq!(
+            messages.iter().any(|said| said.content == "see that?"),
+            both
+        );
+        reads_whole(&next);
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// An answer that a cancel cut short is one too (#1200): what its request held
+/// is still what they said, though the server refused the message after it. That
+/// one alone comes back.
+#[test]
+fn what_a_cut_short_answer_followed_goes_on_after_a_message_refused_by_the_server() {
+    let (tree, dir) = (scratch("words-tree"), scratch("words-recording"));
+    let begun = vec![Step::Delta("Well".to_owned()), Step::Hold(Gate::new())];
+    let then = vec![refuses(503), begun, refuses(400)];
+    let session = stepped((&tree, &dir), then, |session| {
+        let _ = held(session, "see that?");
+    });
+    session.ask("go on", None).expect("accepted");
+    wait_until(
+        &session,
+        "its first words",
+        |log| matches!(log.last(), Some(last) if matches!(last.event, Event::Delta { .. })),
+    );
+    session.cancel(2, None).expect("it is cancelled");
+    wait_until(&session, "the turn", settled);
+    session.ask("and that?", None).expect("accepted");
+    let log = wait_until(&session, "the refusal", |log| turns_settled(log) == 3);
+    let read = read_as(&text_of(&log), &dir).expect("it reads");
+    let both = (vec!["look", "see that?", "go on"], vec!["and that?"]);
+    assert_eq!(said_and_returned(&read), both);
+    tidy(&[&tree, &dir]);
+}
+
+/// Where a tangent is open, what comes back leaves the conversation that its
+/// close goes back to as well (#1200).
+#[test]
+fn what_may_be_refused_by_the_server_leaves_an_open_tangents_beginning_too() {
+    let (tree, dir) = (scratch("fork-tree"), scratch("fork-recording"));
+    let session = stepped((&tree, &dir), vec![refuses(503)], |session| {
+        let _ = held(session, "see that?");
+    });
+    session.open_tangent("t/1").expect("opened");
+    let read = read_as(&text_of(&session.events_from(0)), &dir).expect("it reads");
+    assert_eq!(said_and_returned(&read), (vec!["look"], vec!["see that?"]));
+    let standing = &read.standing;
+    assert_eq!(standing.tangent, Some(standing.messages.len()));
+    tidy(&[&tree, &dir]);
+}
+
+/// What was said in a tangent leaves the conversation with its close (#1200).
+/// No rebuild lists it: neither where the session that opened the tangent
+/// closed it, nor where the one that goes on from there does, nor in the
+/// session after that. Nor does it come back with a message that the server
+/// refuses later.
+#[test]
+fn a_closed_tangent_is_in_no_list_that_may_be_refused_by_the_server() {
+    let (tree, dir) = (scratch("closed-tree"), scratch("closed-recording"));
+    let second = scratch("closed-second");
+    let settles = |session: &Session<Canned>, turn: usize| {
+        wait_until(session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+    };
+    for closed_before in [true, false] {
+        let gate = Gate::new();
+        let mut step = reads(&tree, 1, 2_000);
+        step.insert(0, Step::Hold(gate.clone()));
+        let acts = vec![deltas(&["One."]), step, refuses(503), refuses(400)];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("look", None).expect("accepted");
+        settles(&session, 1);
+        session.open_tangent("t/1").expect("opened");
+        session.ask("an aside", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        let _ = held(&session, "see that?");
+        gate.open();
+        settles(&session, 2);
+        let expected = if closed_before {
+            session.close_tangent(&BTreeMap::new()).expect("closed");
+            session.ask("not that", None).expect("accepted");
+            settles(&session, 3);
+            (vec!["look"], vec!["not that"])
+        } else {
+            (vec!["look", "an aside"], vec!["see that?"])
+        };
+        let read = read_as(&text_of(&session.events_from(0)), &dir).expect("it reads");
+        assert_eq!(said_and_returned(&read), expected);
+
+        let next = at_work(&tree, &second, vec![deltas(&["Yes."])], Some(read));
+        if !closed_before {
+            next.close_tangent(&BTreeMap::new()).expect("closed");
+        }
+        next.ask("go on", None).expect("accepted");
+        settles(&next, 1);
+        let state = next.shared.lock();
+        let listed: Vec<&str> = state.said().into_iter().map(|(_, text)| text).collect();
+        assert_eq!(listed, ["look", "go on"]);
+        drop(state);
+        let read = read_as(&text_of(&next.events_from(0)), &second).expect("it reads");
+        assert_eq!(
+            said_and_returned(&read),
+            (vec!["look", "go on"], Vec::new())
+        );
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// A message that the server refused is nothing that the person said in the
 /// conversation (#1200). A session that goes on from there does not list it
 /// at a rebuild either, where the server would refuse it again with every
@@ -880,8 +1274,9 @@ fn a_message_that_the_server_refused_is_not_listed_by_the_next_session() {
 }
 
 /// A resumed turn (#1151) whose request is too long for the server, before a
-/// rebuild and after it. What was said in it is still among what the operator
-/// said, since all of it went out before, with the steps that ride (#1200).
+/// rebuild and after it. All of it went out before, in the session that it was
+/// carried from, so nothing of it is left out: not of the conversation, and
+/// not of what the operator said (#1200).
 #[test]
 fn a_resumed_turn_refused_by_the_server_is_still_among_what_was_said() {
     const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
@@ -912,8 +1307,11 @@ fn a_resumed_turn_refused_by_the_server_is_still_among_what_was_said() {
     assert_eq!(window_meditations(&log).len(), 1, "it was sent again");
     session.ask("go on", None).expect("accepted");
     wait_until(&session, "turn two", |log| turns_settled(log) == 2);
-    let said = left_by(&session, &dir).beside.said;
-    let said: Vec<&str> = said.iter().map(|(_, text)| &**text).collect();
+    let left = left_by(&session, &dir);
+    let messages = &left.standing.messages;
+    assert_eq!(result_in(messages, "call-0").as_deref(), Some("ran"));
+    assert!(messages.iter().any(|message| message.content == "use pnpm"));
+    let said: Vec<&str> = left.beside.said.iter().map(|(_, text)| &**text).collect();
     assert_eq!(said, ["look", "use pnpm", "go on"]);
     reads_whole(&session);
     tidy(&[&dir]);
@@ -1650,7 +2048,10 @@ fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
     let script = five_turns(&tree);
     let session = at_work(&tree, &dir, script.acts.concat(), None);
     for turn in 1..=4 {
-        (script.before)(&session, turn);
+        // No session of that version ran a command of the operator's.
+        if turn != 2 {
+            (script.before)(&session, turn);
+        }
         session.ask(script.asks[turn - 1], None).expect("accepted");
         wait_until(&session, "the turn", settled);
     }

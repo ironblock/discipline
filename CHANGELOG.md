@@ -7,6 +7,15 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Added
 
 - **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
+- **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+
+### Changed
+
+- A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. Neither is what you said in a tangent that you closed. The page marks each, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+
+### Fixed
+
+- When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 
 ## [0.4.0] - 2026-12-22
 

@@ -59,18 +59,20 @@ export function SystemMessage({ node }: { readonly node: Folded<SystemNode> }) {
 }
 
 /**
- * The mark of a turn that ended without an answer -- cancelled, failed (a capped one among them), timed out -- on its
- * ask and on what answered it (#289): the words are the surface's, the fact the log's -- `diet` sends the model only
- * finished turns, so such a turn is gone from what it reads next.
+ * The mark of a turn that ended without an answer, however it ended, on its ask and on what answered it (#289): the words
+ * are the surface's, the fact the log's -- `diet` sends the model only finished turns, so such a turn is gone from what it
+ * reads next.
  */
 const outOfContext = (why: OffTrunk) => ({
   value: <span className="ex-context-out">not in the model's context</span>,
   title:
     why === 'rolled-back'
       ? 'this turn was inside a tangent the operator closed: the trunk was rolled back to before it, and the model will not read it again (#608)'
+      : why === 'refused'
+      ? 'the server refused the request that held this, so it left the conversation: say it again if the refusal had another cause (#1200)'
       : why === 'cancelled'
       ? 'this turn was cancelled before it said anything: the drive keeps nothing of it, and the model will not read this ask or its answer (#575)'
-      : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',
+      : 'this turn ended without an answer, and the model will not read this: the drive keeps only the steps that finished, with the ask before them (#541)',
 });
 
 /**
@@ -119,7 +121,7 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
         : {})}
       stats={[
         node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: a session that asks side questions asks one after its turn (#374)' },
-        node.steered && { value: 'sent while it worked', title: 'the model read this after what stands above it, in the same turn' },
+        node.steered && { value: 'sent while it worked', title: 'it joined the turn after what stands above it' },
         node.outOfContext && outOfContext(node.outOfContext),
       ]}
       provenance={node}
@@ -140,6 +142,19 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
       {node.recalled ? <HarnessNote note="recalled" label={`harness · recall · ${node.recalled.recall}`} text={node.recalled.text} /> : null}
       {node.reminded ? <HarnessNote note="reminded" label="harness · self-capture reminder" text={node.reminded} /> : null}
       {node.noticed ? <HarnessNote note="notice" label="harness · notice" text={node.noticed} /> : null}
+      {/* The person's own commands that this message told the model of: each is drawn whole where it ran (OwnCommand.tsx). */}
+      {node.ran ? (
+        <section className="ex-harness-note" data-note="ran" aria-label="your commands sent with this message" title="the model was sent each of these commands, its exit code and its output, ahead of your words">
+          <span className="ex-harness-note__label">sent with it: the output of</span>
+          <ul className="ex-harness-note__ran">
+            {node.ran.map(({ id, command }) => (
+              <li key={id}>
+                <a href={`#${id}`}>{command}</a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </Block>
   );
 }

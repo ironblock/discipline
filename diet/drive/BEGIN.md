@@ -230,6 +230,7 @@ Open `http://localhost:5173/?drive` in the browser. From another machine, open i
 **A first drive** shows the product end to end:
 
 - **A tool call:** ask the model to list the files in its directory. Its `bash` call runs in the worktree under the sandbox, and the answer comes back.
+- **The ask box:** `@` completes the name of a file, `/` lists commands, and a text that begins with `!` runs in the worktree as a command of your own ([`exercise/README.md`](../../exercise/README.md)).
 - **A fork and a meditation:** declare a meditation from the page, or post `{"kind":"declare-meditation"}` to `/commands`. One fork asks the model first what it knows that stands only in its thinking, and its answer goes into working memory. Working memory then replaces the older part of the conversation. The newest turns stay, about 15,000 tokens of them, so a short conversation stays whole. The next ask runs on the refill.
   - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus the room of the fork that is asked first. On a window above 33,000 tokens the reserve is 20,000 smaller than that, because no native summary is written. With `meditation_interview = "off"` it is whole, and it holds a fork's room only while interview forks are on.
   - Under a running turn, the turn's ask and its last steps ride after the refill, so that the model goes on where it was. The last ones ride whole (`meditation_tail_tokens`), and older ones before them ride with their long outputs collapsed (`meditation_collapsed_tokens`). Each key is 15,000 tokens unless the regimen says, and a small window keeps less ([`diet/README.md`](../README.md)).
@@ -397,6 +398,8 @@ An ask is answered `200` with the turn it opened, `{"seq":1,"turn":1}`. `end` is
 8. after `end`, `settlement` from `awaiting` to `ended`, the log's last line.
 
 After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the same lines the stream carried. Before `end`, a command `serve` refuses is answered `409` with `{"refused": <why>}`, and the log gains a `refused` line naming it. An ask sent while a turn is in flight is one: `{"refused":"in-flight"}`. To say something to the model then, send it as `steer`: `{"kind":"steer","text":"..."}` is held, and the model reads it after the step in flight.
+
+`{"kind":"shell","command":"..."}` runs a command of your own in the worktree, as the model's commands run and with no approval. It answers with its `seq`, and a `shell.ended` line says how it ended and what it printed. The model is told of it with your next message. `{"kind":"stop-shell","shell":<seq>}` stops it.
 
 **An agent driving it reads the state, not the log.** Three routes beside `/events`, under the same `Host`, `Origin` and auth rules, log nothing:
 
