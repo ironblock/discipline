@@ -509,7 +509,7 @@
 //! now carries, the bytes before and after, the digest of the next trunk
 //! request's head before and after, and the tokens from the replaced
 //! result to the trunk's end, which the server prefills again. A wrap names
-//! an earlier `tool_call` that ran and no other wrap named; its span comes
+//! an earlier `tool_call` that was shown and no other wrap named; its span comes
 //! from that call's shown result or from the answer to an operator's fork
 //! cut at it, and is in that text; its entry is an earlier operator patch;
 //! `bytes_after` is the text's length. Each `wrapped` follows the
@@ -1375,7 +1375,8 @@ vocabulary! {
         /// The command failed under its confinement's policy (#29's I5).
         CommandFailed => "command_failed",
         /// Its outcome never arrived: the turn was cancelled, or the session
-        /// ended, mid-command.
+        /// ended, mid-command. Or the answer that made it hit its output cap
+        /// (its `response` says `capped`), and the drive ran no call of it.
         Cancelled => "cancelled",
     }
 }
@@ -2126,7 +2127,10 @@ pub enum Event {
         request: u64,
         /// The turn.
         turn: u32,
-        /// The call's id, as streamed.
+        /// The call's id, as streamed; or the one that the drive gave it,
+        /// where the server sent none, or one that an earlier call has. Its
+        /// `delta` lines keep what the server sent. A request's calls have
+        /// their lines in the order of their `index`.
         id: String,
         /// The function's name.
         name: String,
@@ -2367,7 +2371,7 @@ pub enum Event {
     /// The operator flagged an entry (v7, #150): a note on it, kept until a
     /// meditation addresses it. The entry is unchanged.
     Flag {
-        /// The latest turn when it was flagged.
+        /// The latest turn when it was flagged; 0 before the first.
         turn: u32,
         /// The entry flagged.
         entry: String,
@@ -2690,7 +2694,7 @@ pub enum Event {
         /// The tangent's id, stamped into the provenance of every entry its
         /// forks patch in.
         id: String,
-        /// The turns settled when it opened.
+        /// The turns settled when it opened; 0 before the first.
         at_turn: u32,
         /// The trunk's messages at the fork point.
         trunk_messages: u64,
@@ -2700,7 +2704,7 @@ pub enum Event {
     TangentClose {
         /// The tangent's id.
         id: String,
-        /// The turns settled when it closed.
+        /// The turns settled when it closed; 0 before the first.
         at_turn: u32,
         /// The entries kept live.
         kept: Vec<String>,
@@ -4891,6 +4895,18 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 turns = *turn;
                 forks.asks.insert(*turn, line.seq);
             }
+            // What the operator does before the first message is in no turn.
+            Event::Flag { turn: 0, .. }
+            | Event::TangentOpen { at_turn: 0, .. }
+            | Event::TangentClose { at_turn: 0, .. }
+                if turns > 0 =>
+            {
+                let kind = kind_of(line).unwrap_or_default();
+                return Err(at(
+                    index,
+                    format!("a `{kind}` that counts no turn, where the latest is {turns}"),
+                ));
+            }
             Event::Request {
                 turn, lane, fork, ..
             } => {
@@ -5369,8 +5385,8 @@ impl<'a> Steers<'a> {
 }
 
 /// The operator's wraps (v35, #1030), each against what came before it. A
-/// `wrap.accepted`: an earlier `tool_call` that ran and was shown, accepted
-/// once; a source that is that call or the answer to an operator's fork cut
+/// `wrap.accepted`: an earlier `tool_call` whose result the model was shown,
+/// whatever became of the call, accepted once; a source that is that call or the answer to an operator's fork cut
 /// at it; an earlier operator entry. A `wrapped`: the `wrap.accepted` of its
 /// call, source and entry, applied once; its text in that source;
 /// `bytes_before` the result's length as shown, and `bytes_after` the
@@ -5386,7 +5402,7 @@ fn wraps(lines: &[Line]) -> Result<(), (usize, String)> {
 /// What [`wraps`] has read so far (v35, #1030).
 #[derive(Default)]
 struct Wraps<'a> {
-    /// Each `tool_call` that ran and was shown, by `seq`: what it showed.
+    /// Each `tool_call` that was shown, by `seq`: what it showed.
     shown: BTreeMap<u64, &'a str>,
     /// Each operator's fork cut at a `tool_call`, by `seq`: that call.
     operator_cuts: BTreeMap<u64, u64>,
@@ -5406,9 +5422,7 @@ impl<'a> Wraps<'a> {
     fn line(&mut self, line: &'a Line) -> Result<(), String> {
         match &line.event {
             Event::ToolCall {
-                outcome: ToolOutcome::Ran,
-                shown: Some(text),
-                ..
+                shown: Some(text), ..
             } => {
                 self.shown.insert(line.seq, text);
             }
@@ -5478,7 +5492,7 @@ impl<'a> Wraps<'a> {
     fn accept(&mut self, call: u64, from: u64, entry: Option<&'a str>) -> Result<(), String> {
         if !self.shown.contains_key(&call) {
             return Err(format!(
-                "a wrap of seq {call}, which is no earlier `tool_call` that ran and was shown"
+                "a wrap of seq {call}, which is no earlier `tool_call` that was shown"
             ));
         }
         if self.accepted.insert(call, (from, entry)).is_some() {
@@ -6201,12 +6215,12 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         },
         Kind::TangentOpen => Event::TangentOpen {
             id: fields.string("id")?,
-            at_turn: fields.turn("at_turn")?,
+            at_turn: fields.turns("at_turn")?,
             trunk_messages: fields.count("trunk_messages")?,
         },
         Kind::TangentClose => Event::TangentClose {
             id: fields.string("id")?,
-            at_turn: fields.turn("at_turn")?,
+            at_turn: fields.turns("at_turn")?,
             kept: fields.optional_strings("kept")?.unwrap_or_default(),
             dropped: fields.optional_strings("dropped")?.unwrap_or_default(),
             parked: fields.optional_strings("parked")?.unwrap_or_default(),
@@ -6366,7 +6380,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             tail_tokens: fields.count("tail_tokens")?,
         },
         Kind::Flag => Event::Flag {
-            turn: fields.turn("turn")?,
+            turn: fields.turns("turn")?,
             entry: fields.string("entry")?,
             note: fields.string("note")?,
         },
@@ -11222,6 +11236,11 @@ impl Fields<'_> {
             .ok()
             .filter(|turn| *turn > 0)
             .ok_or_else(|| format!("`{key}` is not a turn (1 or more)"))
+    }
+
+    /// How many turns there had been: 0 before the first message.
+    fn turns(&self, key: &str) -> Result<u32, String> {
+        u32::try_from(self.count(key)?).map_err(|_| format!("`{key}` is past the last turn"))
     }
 
     fn tag<T>(&self, key: &str, from_tag: fn(&str) -> Option<T>) -> Result<T, String> {

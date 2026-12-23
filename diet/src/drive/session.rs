@@ -8324,7 +8324,7 @@ fn step<S: Streaming + 'static>(
     // keeps the answer as the model wrote it; the trunk carries what is left
     // of it, with the recovered calls.
     let mut said_text = None;
-    let mut recovered = BTreeMap::new();
+    let mut recovered: BTreeMap<u64, String> = BTreeMap::new();
     if let Ok(StreamEnded::Finished {
         finish_reason: Some(reason),
         ..
@@ -8338,26 +8338,37 @@ fn step<S: Streaming + 'static>(
         && crate::client::xml_fallback::contains_xml_tool_calls(&partial)
         && let Some(recovery) = crate::client::xml_fallback::try_recover(&partial)
     {
-        for (index, call) in recovery.calls.iter().enumerate() {
+        for (index, call) in (0..).zip(&recovery.calls) {
             let id = format!("recovered-{request}-{index}");
             let arguments = serde_json::Value::Object(call.arguments.clone()).to_string();
-            calls.piece(index as u64, Some(&id), Some(&call.name), &arguments);
-            recovered.insert(id, call.source.clone());
+            calls.piece(index, Some(&id), Some(&call.name), &arguments);
+            recovered.insert(index, call.source.clone());
         }
         said_text = Some(recovery.remaining);
     }
+    let calls = calls.into_calls(request, &shape.messages);
     let mut state = shared.lock();
     state.flight = None;
-    state.recovered.extend(recovered);
+    state.recovered.extend(
+        calls
+            .iter()
+            .filter_map(|call| Some((call.id.clone(), recovered.remove(&call.index)?))),
+    );
     let mut forked = None;
     match result {
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
         }) if calls.is_empty() || capped(finish_reason.as_deref()) => {
+            // An answer that its output cap ended runs no call. Each that it
+            // had begun leaves its line all the same (#431).
+            let cut = calls
+                .iter()
+                .map(|call| cut_off_line(shared, (turn, request), call))
+                .collect();
             if settle_finished(
                 &mut state,
-                std::mem::take(exchange),
+                (std::mem::take(exchange), cut),
                 (request, turn),
                 (partial, reasoning),
                 (finish_reason, timings, hosted),
@@ -8397,7 +8408,6 @@ fn step<S: Streaming + 'static>(
                 request,
                 cancel: cancel.clone(),
             });
-            let calls = calls.into_calls();
             let reasoning = Some(reasoning).filter(|thought| !thought.is_empty());
             let mut said = Message::new(
                 Role::Assistant,
@@ -8921,8 +8931,8 @@ fn network_word(network: crate::isolation::Network) -> log::Network {
     }
 }
 
-/// A call left unanswered by a stop: `cancelled`, with its confinement and,
-/// where its command parsed, its argv.
+/// A call left with no outcome: `cancelled`, with its confinement and, where
+/// its command parsed, its argv.
 fn cancelled_line<S: Streaming>(
     shared: &Shared<S>,
     (turn, request): (u32, u64),
@@ -8938,6 +8948,22 @@ fn cancelled_line<S: Streaming>(
         }
     }
     line
+}
+
+/// The line of a call whose answer the output cap ended (#431): it never ran,
+/// so it has no outcome. Where the session has no tools, a `bash` call has no
+/// confinement to say, and names a tool that nobody declared.
+fn cut_off_line<S: Streaming>(
+    shared: &Shared<S>,
+    (turn, request): (u32, u64),
+    call: &Call,
+) -> ToolLine {
+    if call.name == BASH && shared.tools.is_none() {
+        let mut line = ToolLine::of(request, turn, call, log::ToolOutcome::Refused);
+        line.reason = Some(log::ToolRefusal::UnknownTool);
+        return line;
+    }
+    cancelled_line(shared, (turn, request), call)
 }
 
 /// Wait for the operator's answer to `prompt`, with no timeout: the decision
@@ -14034,7 +14060,7 @@ fn aside<S: Streaming>(
         partial,
         reasoning,
         called,
-        calls: calls.into_calls(),
+        calls: calls.into_calls(request, &shape.messages),
         hosted,
     }
 }
@@ -16030,14 +16056,15 @@ fn trunk_tokens_of(timings: &Timings) -> Option<u64> {
 
 /// A call that finished. One its output cap ended is not an answer: off the
 /// trunk, settled `failed` (#290, ruled 5969297103), as a failed or
-/// cancelled call is (D13). On the floor a loop on a literal `</think>`
+/// cancelled call is (D13), with a line for each tool call that it had begun,
+/// `cut`: none of them ran (#431). On the floor a loop on a literal `</think>`
 /// followed truncated reasoning re-sent as history; whether that was the
 /// cause, the template, or both is unmeasured (#94). Any other is the
 /// turn's answer, and the session moves to `capture`: whether it settled
 /// `final`, and so whether its gap is the caller's to run.
 fn settle_finished(
     state: &mut State,
-    exchange: Vec<Message>,
+    (exchange, cut): (Vec<Message>, Vec<ToolLine>),
     (request, turn): (u64, u32),
     (partial, reasoning): (String, String),
     (finish_reason, timings, hosted): (Option<String>, Option<Timings>, Hosted),
@@ -16054,6 +16081,9 @@ fn settle_finished(
             timings,
             hosted,
         });
+        for line in cut {
+            state.push(Event::ToolCalled(Box::new(line)));
+        }
         state.keep_ran_steps();
         state.push(Event::TurnSettled {
             turn,
@@ -17979,7 +18009,7 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
         tools,
         hosted,
     } = run;
-    let calls = calls.into_calls();
+    let calls = calls.into_calls(request, &forked.shape.messages);
     // A refutation fork is answered through its tool alone (#878), whatever
     // the session's modality: its prose is never read.
     let refuting = refutation_pointer(&state.log, fork).is_some();
@@ -23552,6 +23582,70 @@ pub(in crate::drive) mod tests {
         );
     }
 
+    /// An answer that its output cap ended inside a call leaves a line for
+    /// each call that it had begun (#431), before the turn's end, in a session
+    /// with tools and in one with none; the log reads, and nothing of the
+    /// answer goes back.
+    #[test]
+    fn each_call_of_a_capped_answer_leaves_its_line_and_none_runs() {
+        let tree = scratch("capped-calls");
+        let half = r#"{"path":"long.txt","content":"half"#;
+        let acts = || {
+            Canned::new([
+                vec![
+                    bash("call-1", "touch made.txt"),
+                    Step::call(1, "call-2", "write", half),
+                    Step::FinishReason("length".to_owned()),
+                ],
+                deltas(&["ok"]),
+            ])
+        };
+        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let cancelled = (log::ToolOutcome::Cancelled, None);
+        let undeclared = (
+            log::ToolOutcome::Refused,
+            Some(log::ToolRefusal::UnknownTool),
+        );
+        for (session, first) in [
+            (Session::open_looping(acts(), shape, None, tools), cancelled),
+            (Session::open(acts(), template()), undeclared),
+        ] {
+            session.ask("write it", None).expect("accepted");
+            let log = wait_until(&session, "the turn", settled);
+            let over = seq_of(&log, |event| matches!(event, Event::TurnSettled { .. }));
+            let lines: Vec<(u64, &ToolLine)> = log
+                .iter()
+                .filter_map(|logged| match &logged.event {
+                    Event::ToolCalled(line) => Some((logged.seq, &**line)),
+                    _ => None,
+                })
+                .collect();
+            let became: Vec<_> = lines.iter().map(|(_, l)| (l.outcome, l.reason)).collect();
+            assert_eq!(became, [first, cancelled]);
+            assert_eq!(lines[1].1.arguments, half);
+            assert!(
+                lines
+                    .iter()
+                    .all(|(seq, l)| *seq < over && l.shown.is_none())
+            );
+            assert_eq!(settled_as(&log), Some(SettleReason::Failed));
+            session.ask("go on", None).expect("accepted");
+            wait_until(&session, "the next turn", two_settled);
+            assert!(calls_sent(&session).is_empty(), "nothing of it goes back");
+            reads_whole(&session);
+        }
+        assert!(!tree.join("made.txt").exists() && !tree.join("long.txt").exists());
+        tidy(&[&tree]);
+    }
+
+    /// The ids of the calls that the last request carried.
+    fn calls_sent(session: &Session<Canned>) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        let messages = &sent.last().expect("a request").messages;
+        let calls = messages.iter().flat_map(|message| &message.tool_calls);
+        calls.map(|call| call.id.clone()).collect()
+    }
+
     /// A whole session with one capped turn, as the session logs it, with
     /// `opened` and each `t` pinned so the text is the same on every run.
     fn a_capped_session_log() -> String {
@@ -26360,6 +26454,89 @@ pub(in crate::drive) mod tests {
         );
         every_head_rebuilds(&log);
         tidy(&[&tree]);
+    }
+
+    /// The operator clears or wraps any result that the conversation holds,
+    /// the drive's word on a call that it refused, and on one that a stop
+    /// reached, among them. The log reads, and its heads rebuild.
+    #[test]
+    fn the_result_of_a_call_that_did_not_run_is_cleared_or_wrapped_like_any() {
+        let tree = scratch("wrap-refused");
+        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let session = Session::open_with(
+            Canned::new([
+                vec![
+                    Step::call(0, "call-1", "bash", "no JSON"),
+                    Step::call(1, "call-2", "bash", "none here"),
+                ],
+                vec![bash("call-3", "sleep 60")],
+                deltas(&["ok"]),
+            ]),
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(interviewing(&[])),
+        );
+        session.ask("run it", None).expect("accepted");
+        wait_until(&session, "the command", |log| {
+            log.iter()
+                .filter(|logged| matches!(logged.event, Event::Called { .. }))
+                .count()
+                == 2
+        });
+        session.cancel(1, None).expect("stop asked");
+        let log = wait_until(&session, "the turn", settled);
+        let became: Vec<log::ToolOutcome> = lines(&log).iter().map(|line| line.outcome).collect();
+        let (refused, stopped) = (log::ToolOutcome::Refused, log::ToolOutcome::Cancelled);
+        assert_eq!(became, [refused, refused, stopped]);
+        let [one, two, last] = ["call-1", "call-2", "call-3"].map(|id| call_seq(&log, id));
+        session.wrap_without_span(one).expect("cleared");
+        session.wrap(two, two, "did not run").expect("wrapped");
+        session.wrap_without_span(last).expect("cleared");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the next turn", two_settled);
+        let shown: Vec<String> = results_sent(&session);
+        let cleared = crate::dogma::compaction::QWEN_CODE_CLEARED;
+        assert_eq!(shown, [cleared, "did not run", cleared]);
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        tidy(&[&tree]);
+    }
+
+    /// What the operator does before their first message is in no turn yet: a
+    /// line that counts the turns so far says 0. The log reads, and another
+    /// session goes on from it once something was asked.
+    #[test]
+    fn what_the_operator_does_before_the_first_message_leaves_a_log_that_reads() {
+        let session = Session::open_with(
+            Canned::new([deltas(&["ok"]), deltas(&["ok again"])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(in_the_starter_library_at("plan")),
+        );
+        let pin = session.pin("The port is 5182.").expect("pinned");
+        session.flag_entry(&pin, "still so?").expect("flagged");
+        session
+            .edit_entry(&pin, "The port is 5183.")
+            .expect("edited");
+        session.start_phase("build").expect("begun");
+        session.move_phase("test", false).expect("moved");
+        session.open_tangent("t/1").expect("opened");
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        session.open_tangent("t/2").expect("opened");
+        let before = session.events_from(0);
+        let text: String = before.iter().map(|logged| render(logged) + "\n").collect();
+        log::parse(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
+        session.ask("and this?", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        reads_whole(&session);
+        session.ask("hello", None).expect("accepted");
+        wait_until(&session, "the next turn", two_settled);
+        reads_whole(&session);
     }
 
     /// #1149: a file `bash` creates is marked, since `bash` output never
