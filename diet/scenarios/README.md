@@ -66,7 +66,7 @@ A run may need things beside serve: a dev server, a browser daemon, a grader's o
 - **Ports:** each named port is reserved for the run on loopback, so runs side by side never collide.
 - **A service is one of two kinds:**
   - `run`: a command that stays in the foreground. Its process group is stopped with TERM, then KILL after 10 s.
-  - `start` and `stop`: a daemon that detaches. `start` writes the PIDs it leaves, one per word, to `$DIET_SERVICE_DIR/pids`. After the run the runner runs `stop`, then ends any of those PIDs still alive, TERM then KILL. Nothing is stopped by a pattern.
+  - `start` and `stop`: a daemon that detaches. `start` writes the PIDs it leaves, one per word, to `$DIET_SERVICE_DIR/pids`. After the run the runner runs `stop`, then ends any of those PIDs still alive in the same way, and goes on when they have ended. Nothing is stopped by a pattern.
 - **Ready:** `{"tcp": PORT}` (the port accepts a connection) or `{"command": TEXT}` (polled until it exits 0), within `ready_timeout_s` (60 unless given). A service not ready in time, or one that exits first, voids the run as `services`, and serve never starts.
 - **Values:** a service may write `$DIET_SERVICE_DIR/provides.json`, an object of strings: a socket's path, a session id.
 - **What each is told,** beside the runner's environment:
