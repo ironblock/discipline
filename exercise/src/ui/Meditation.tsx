@@ -63,6 +63,13 @@ export function Meditation({ node }: { readonly node: Folded<MeditationNode> }) 
             {node.carried.turns === 1 ? 'turn' : 'turns'}
           </span>
         ) : null}
+        {/* Under a running turn: the steps it goes on from. */}
+        {node.steps ? (
+          <span className="ex-meditation__steps" title="the steps of the running turn that the model still has: each with its thinking, its calls and their results">
+            kept {node.steps.kept} {node.steps.kept === 1 ? 'step' : 'steps'} of this turn
+            {node.steps.collapsed > 0 ? `, the oldest ${node.steps.collapsed === 1 ? '' : `${node.steps.collapsed} `}with long outputs cut to a line` : ''}
+          </span>
+        ) : null}
         {node.warm ? (
           // Its time when the timings carry one (the app audit's page walk, F13); else what it read.
           <span title="the pre-warm: the new prefix sent once so the next ask finds it cached">

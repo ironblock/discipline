@@ -412,6 +412,8 @@ export interface MeditationNode extends Provenance {
    */
   readonly reconcile?: Reconcile;
   readonly unaddressed?: readonly string[];
+  /** The steps of the running turn that rode after the refill, and how many of them, the oldest, rode with their long outputs cut to a line. */
+  readonly steps?: { readonly kept: number; readonly collapsed: number };
   /** A compaction tail that kept no turn (log v7, #693): the newest turn's size, and the tail's budget it was over. */
   readonly zeroTurns?: { readonly newest: number; readonly budget: number };
   /** The operator refilled it anyway over changes the reconcile left unaddressed (log v7, #150's gate). */
@@ -1668,6 +1670,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           ...(meditationLine.carried_entries !== undefined && meditationLine.carried_turns !== undefined
             ? { carried: { entries: meditationLine.carried_entries, turns: meditationLine.carried_turns } }
             : {}),
+          ...(meditationLine.turn_steps_kept !== undefined ? { steps: { kept: meditationLine.turn_steps_kept, collapsed: meditationLine.turn_steps_collapsed ?? 0 } } : {}),
           ...(meditationLine.warm ? { warm: meditationLine.warm } : {}),
           ...(meditationLine.prompt_tokens !== undefined && meditationLine.window !== undefined ? { size: { promptTokens: meditationLine.prompt_tokens, window: meditationLine.window, ...(meditationLine.native_reserve !== undefined ? { reserve: meditationLine.native_reserve + (meditationLine.fork_room ?? 0) } : {}) } } : {}),
           ...(meditationLine.operator_changes !== undefined && meditationLine.operator_changes.length > 0 ? { operatorChanges: meditationLine.operator_changes } : {}),
