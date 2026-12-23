@@ -1296,7 +1296,8 @@ pub enum Event {
         prefix_before: String,
         /// The next trunk request's head digest with the replacement.
         prefix_after: String,
-        /// The estimated tokens from the replaced result to the trunk's end.
+        /// The estimated tokens from the text in the result's place to the
+        /// trunk's end.
         tail_tokens: u64,
     },
     /// The operator's answer to a shadow offered as a suggestion (#1031).
@@ -6462,6 +6463,24 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
+    }
+
+    /// What a wrap of the result of the `tool_call` line `call` would cost now
+    /// (#1035): the estimated tokens of all that the conversation holds after
+    /// that result. The server reads them again, and then the text in the
+    /// result's place and the next message, which a `wrapped` line's
+    /// `tail_tokens` counts too.
+    ///
+    /// # Errors
+    ///
+    /// Why [`Self::wrap_without_span`] would refuse it. Nothing is logged.
+    pub fn wrap_preview(&self, call: u64) -> Result<u64, Refusal> {
+        let state = self.shared.lock();
+        let (id, shown) = unspanned_wrap_refusal(&state, call)?;
+        let after = held_trunk(&state)
+            .skip_while(|message| !carries(message, &id, &shown))
+            .skip(1);
+        Ok(after.map(crate::meditation::render::estimated_tokens).sum())
     }
 
     /// Answer the shadow at the `fork.shadowed` line `shadow`, offered as a
@@ -13026,6 +13045,19 @@ fn kept_from(state: &State, from: u64) -> Option<crate::object::KeptFrom> {
     }
 }
 
+/// The conversation as the session holds it: the settled trunk, then the
+/// steps that the running turn has finished.
+fn held_trunk(state: &State) -> impl Iterator<Item = &Message> {
+    state.trunk.iter().chain(&state.ran)
+}
+
+/// Whether `message` carries the result of call `id`, as `shown`.
+fn carries(message: &Message, id: &str, shown: &str) -> bool {
+    message.role == Role::Tool
+        && message.tool_call_id.as_deref() == Some(id)
+        && message.content == shown
+}
+
 /// Why a wrap of the result at `call` with no span is refused, if it is
 /// (#1050); admitted, the call's id and the result as the trunk carries it.
 fn unspanned_wrap_refusal(state: &State, call: u64) -> Result<(String, String), Refusal> {
@@ -13046,12 +13078,7 @@ fn unspanned_wrap_refusal(state: &State, call: u64) -> Result<(String, String), 
     if state.wraps.contains_key(&call) {
         return Err(Refusal::WrappedAlready);
     }
-    let carried = |message: &Message| {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(id.as_str())
-            && message.content == shown
-    };
-    if !state.trunk.iter().chain(&state.ran).any(carried) {
+    if !held_trunk(state).any(|message| carries(message, &id, &shown)) {
         return Err(Refusal::NotOnTheTrunk);
     }
     Ok((id, shown))
@@ -13120,12 +13147,7 @@ fn wrap_refusal(
     if !source.contains(span) {
         return Err(Refusal::NotInSource);
     }
-    let carried = |message: &Message| {
-        message.role == Role::Tool
-            && message.tool_call_id.as_deref() == Some(id.as_str())
-            && message.content == shown
-    };
-    if !state.trunk.iter().chain(&state.ran).any(carried) {
+    if !held_trunk(state).any(|message| carries(message, &id, &shown)) {
         return Err(Refusal::NotOnTheTrunk);
     }
     // The span as the operator's entry: a new one, or one the model or a
@@ -13161,19 +13183,11 @@ fn apply_wraps(
         .collect();
     for call in waiting {
         let wrap = state.wraps[&call].clone();
-        let carried = |message: &Message| {
-            message.role == Role::Tool
-                && message.tool_call_id.as_deref() == Some(wrap.id.as_str())
-                && message.content == wrap.shown
-        };
+        let carried = |message: &Message| carries(message, &wrap.id, &wrap.shown);
         let Some(at) = shape.messages.iter().position(carried) else {
             continue;
         };
         let prefix_before = crate::client::head::Head::of(shape).digest().to_owned();
-        let tail_tokens = shape.messages[at..]
-            .iter()
-            .map(crate::meditation::render::estimated_tokens)
-            .sum();
         let wrapped = |message: &mut Message| {
             if carried(message) {
                 message.content.clone_from(&wrap.text);
@@ -13187,6 +13201,12 @@ fn apply_wraps(
             exchange.iter_mut().for_each(wrapped);
         }
         let prefix_after = crate::client::head::Head::of(shape).digest().to_owned();
+        // What the server reads again: the text in the result's place, and
+        // all that comes after it.
+        let tail_tokens = shape.messages[at..]
+            .iter()
+            .map(crate::meditation::render::estimated_tokens)
+            .sum();
         if let Some(applied) = state.wraps.get_mut(&call) {
             applied.applied = true;
         }
@@ -35152,6 +35172,9 @@ pub(in crate::drive) mod tests {
     /// the trunk is the span's from the next trunk request, the `wrapped`
     /// line just before it naming the call, the bytes and that request's
     /// head; the request before it stood as sent; a second wrap is refused.
+    /// What the server reads again is the span, what stands after it and the
+    /// next message, and not the result that the span replaced (#1035). The
+    /// preview says how much stands after it, until a wrap is accepted.
     #[test]
     fn a_wrap_between_turns_replaces_the_result_at_the_next_trunk_request() {
         let tree = scratch("wrap-between-turns");
@@ -35171,6 +35194,9 @@ pub(in crate::drive) mod tests {
             session.wrap(called, called, "port 5182 is taken"),
             Err(Rejected::Refused(Refusal::NotInSource))
         );
+        // `Read it.`, eight characters.
+        assert_eq!(session.wrap_preview(called), Ok(2));
+        assert_eq!(session.wrap_preview(0), Err(Refusal::NotASource));
         let entry = session
             .wrap(called, called, "port 5182 is free")
             .expect("wrapped");
@@ -35178,6 +35204,7 @@ pub(in crate::drive) mod tests {
             session.wrap(called, called, "and more"),
             Err(Rejected::Refused(Refusal::WrappedAlready))
         );
+        assert_eq!(session.wrap_preview(called), Err(Refusal::WrappedAlready));
         let log = session.events_from(0);
         assert!(
             wrapped_lines(&log).is_empty(),
@@ -35215,7 +35242,8 @@ pub(in crate::drive) mod tests {
         );
         assert_eq!((*bytes_before, *bytes_after), (27, 17));
         assert_ne!(prefix_before, prefix_after);
-        assert!(*tail_tokens > 0);
+        // `port 5182 is free`, `Read it.` and `go on`.
+        assert_eq!(*tail_tokens, 5 + 2 + 2);
         let (_, head) = trunk_request_after(&log, *seq);
         assert_eq!(&head, prefix_after, "the next trunk request carries it");
         let sent = session.shared.transport.sent();

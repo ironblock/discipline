@@ -158,6 +158,12 @@ function posting(log: string): Web {
   };
 }
 
+/** `posting`, and what a wrap of the result at line CALL has the server read again: TOKENS (#1035). */
+function costing(log: string, call: number, tokens: number): Web {
+  const web = posting(log);
+  return { ...web, fetch: async (url, init) => (String(url).endsWith(`wrap-preview/${call}`) ? Response.json({ tokens }) : web.fetch(url, init)) };
+}
+
 /** `posting`, every command refused with REFUSED, as serve refuses one (409). */
 function refusing(log: string, refused: string): Web {
   return {
@@ -1925,10 +1931,11 @@ function select(raw: HTMLElement, length: number) {
   selection.addRange(range);
 }
 
-/** `?drive` (#1030): the operator wraps a tool result with a span of it as shown, and the view closes. */
+/** `?drive` (#1030): the operator wraps a tool result with a span of it as shown, told what it costs (#1035), and the view
+ * closes. */
 export const ServedWrapFromTheRawText: Story = {
   name: '?drive: wrap a tool result with a span of it',
-  args: { drive: true, web: posting(gestures) },
+  args: { drive: true, web: costing(gestures, 6, 1234) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
     await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'));
@@ -1936,6 +1943,7 @@ export const ServedWrapFromTheRawText: Story = {
     await cornerClick(await page.findByRole('button', { name: 'Wrap from call call-1' }));
     const raw = await page.findByLabelText('What call call-1 logged, to wrap', undefined, slow);
     await expect(raw.textContent).toBe('a note\n');
+    await waitFor(async () => expect(page.getByText(/about 1,234 tokens$/)).toBeTruthy(), slow);
     select(raw, 'a note'.length);
     posted.length = 0;
     await userEvent.click(page.getByRole('button', { name: 'Wrap with the selection from call call-1' }));
