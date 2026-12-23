@@ -23,6 +23,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::client::shape::Message;
 use crate::formats::log::{self, Event};
 use crate::formats::record::Regime;
 use crate::object::tangent::{Disposition, Tangent};
@@ -103,12 +104,16 @@ pub struct Returned {
 
 /// What stands beside a conversation and its working memory, and is in
 /// neither: kept in the recording of a session that goes on from another's
-/// end, so that a third can go on from its own.
+/// end or from its refill, so that a third can go on from its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Beside {
     /// Everything the operator said, each with its turn, in the order they
-    /// said it: what a refill lists of it.
+    /// said it: what a refill lists of it. Its turn is 0 where it was said
+    /// before a carry, since a carried session counts its own turns from 1.
     pub said: Vec<(u32, String)>,
+    /// Whether an answered request had held the end of the conversation
+    /// ([`super::refused`]); none in what was kept before log v58.
+    pub answered: Option<bool>,
     /// Their edits and flags that no meditation has addressed (#150).
     pub changes: Vec<Pending>,
     /// What the next message tells the model of the background commands that
@@ -150,6 +155,7 @@ impl Beside {
                 .iter()
                 .map(|(turn, text)| json!({"turn": turn, "text": text}))
                 .collect::<Vec<_>>(),
+            "answered": self.answered,
             "changes": self
                 .changes
                 .iter()
@@ -222,6 +228,7 @@ impl Beside {
         };
         Some(Self {
             said: read["said"].as_array()?.iter().filter_map(said).collect(),
+            answered: read["answered"].as_bool(),
             changes: read["changes"]
                 .as_array()?
                 .iter()
@@ -303,12 +310,8 @@ pub(super) fn left(
         return Err("it does not begin with its session".to_owned());
     };
     let kept = |sha256: &str| kept_text(recording, sha256);
-    let mut before = match resumed_from {
-        None => Beside::default(),
-        Some(from) => kept(&from.beside_sha256)
-            .and_then(|text| Beside::read(&text))
-            .ok_or("what the session started with is not kept beside its log")?,
-    };
+    let mut before = began_with(lines, recording)
+        .ok_or("what the session started with is not kept beside its log")?;
     let turns_before = resumed_from.as_ref().map_or(0, |from| from.turns);
     let asked = lines.iter().rev().find_map(|line| match &line.event {
         Event::Ask { turn, .. } => Some(*turn),
@@ -322,15 +325,7 @@ pub(super) fn left(
     // conversation, so the next ask is that turn.
     let gone = standing.gone;
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
-    let mut words = Words {
-        unheard: before.said.len(),
-        said: std::mem::take(&mut before.said),
-        opened: before.tangent.as_ref().map(|open| (open.at_turn(), 0)),
-        ..Words::default()
-    };
-    for line in lines {
-        words.line(line, &standing, recording);
-    }
+    let mut words = Words::of(lines, &standing, (&mut before, recording));
     words.stopped(&standing);
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
@@ -370,6 +365,7 @@ pub(super) fn left(
         cwd: cwd.clone(),
         beside: Beside {
             said,
+            answered: Some(standing.answered),
             changes: pending(lines, before.changes),
             notices,
             cut_short: standing.cut_short || (untold && before.cut_short),
@@ -394,6 +390,104 @@ pub(super) fn left(
     })
 }
 
+/// What stood beside the conversation that a session started with, as the
+/// first of `lines` names it: nothing, where it started with none, or where a
+/// build from before log v58 carried it. `None`, when it is not kept.
+fn began_with(lines: &[log::Line], recording: &Path) -> Option<Beside> {
+    let sha256 = match &lines.first()?.event {
+        Event::SessionStart {
+            resumed_from: Some(from),
+            ..
+        } => Some(&from.beside_sha256),
+        Event::SessionStart {
+            carried_from: Some(from),
+            ..
+        } => from.beside_sha256.as_ref(),
+        _ => None,
+    };
+    sha256.map_or(Some(Beside::default()), |sha256| {
+        Beside::read(&kept_text(recording, sha256)?)
+    })
+}
+
+/// Whether an answered request had held the end of the conversation that a
+/// session started with, as what is kept as `sha256` says.
+pub(super) fn answered(recording: &Path, sha256: &str) -> Option<bool> {
+    Beside::read(&kept_text(recording, sha256)?)?.answered
+}
+
+/// What stands beside `trunk`, the conversation that a meditation kept, for a
+/// session that is carried from it, `lines` the ones before that meditation;
+/// and what the operator said that the new session does not hold, which comes
+/// back to them as it does where a session goes on from another's end. That is
+/// the message of a turn that the meditation cut, unless the turn is a `ride`:
+/// what rode on, with whether an answer followed it. And it is what they said at
+/// the end of either with no answer to it, which is taken out of there: the
+/// server may refuse it (#1200). A clear or a wrap of theirs that no request had
+/// carried yet is put into `trunk`.
+///
+/// A log that does not walk leaves nothing but what the next message tells.
+pub(super) fn carried(
+    lines: &[log::Line],
+    recording: &Path,
+    trunk: &mut Vec<Message>,
+    ride: Option<(&mut Vec<Message>, bool)>,
+) -> (Beside, Vec<Returned>) {
+    let rides = ride.is_some();
+    let Some((standing, nothing)) =
+        projection::before_a_carry(lines, Some(recording), trunk, rides)
+    else {
+        let beside = Beside {
+            notices: super::shell::untold(lines, &BTreeSet::new()),
+            ..Beside::default()
+        };
+        return (beside, Vec::new());
+    };
+    let mut before = began_with(lines, recording).unwrap_or_default();
+    let mut words = Words::of(lines, &standing, (&mut before, recording));
+    let mut notices = before.notices;
+    notices.retain(|text| !words.noted.contains(text));
+    notices.extend(super::shell::untold(lines, &nothing));
+    // A refill made before log v56 listed them, and the trunk ends without.
+    if !standing.unheard.is_empty() && !super::refused::unsaid(trunk).is_empty() {
+        words.stopped(&standing);
+        notices.extend(told_with(&standing.unheard));
+    }
+    let mut answered = standing.answered;
+    if let Some((riding, followed)) = ride {
+        if followed || !super::refused::last_calls(riding).is_empty() {
+            answered = followed;
+        }
+        let unsaid = if followed {
+            Vec::new()
+        } else {
+            super::refused::unsaid(riding)
+        };
+        notices.extend(told_with(&unsaid));
+        // What was held still rides where it had joined the turn by then.
+        let joined = |said: &Said| riding.iter().any(|message| message.content == said.0);
+        words.held.retain(|_, said| !joined(said));
+        let held = |text: &str| words.held.values().any(|said| said.0 == text);
+        let unsaid = unsaid.into_iter().map(|message| message.content);
+        let unsaid: Vec<String> = unsaid.filter(|text| !held(text)).collect();
+        words.without_a_line(unsaid);
+    }
+    let said = std::mem::take(&mut words.said).into_iter();
+    let beside = Beside {
+        said: said.map(|(_, text)| (0, text)).collect(),
+        answered: Some(answered),
+        notices,
+        ..Beside::default()
+    };
+    (beside, words.returned(recording))
+}
+
+/// The notes of `messages` that tell of a command of the operator's.
+fn told_with(messages: &[Message]) -> impl Iterator<Item = String> {
+    let notes = messages.iter().flat_map(|message| &message.notes);
+    notes.filter(|note| super::shell::is_note(note)).cloned()
+}
+
 /// What the next message tells the model of the commands that the operator ran
 /// ([`super::shell::untold`]). What a message told that comes back, as
 /// `standing` has it, is told again.
@@ -404,8 +498,7 @@ fn told_of_commands(lines: &[log::Line], standing: &Standing) -> Vec<String> {
     });
     let nothing = turns.filter(|turn| !standing.joined.contains(turn));
     let mut notes = super::shell::untold(lines, &nothing.collect());
-    let told = standing.unheard.iter().flat_map(|message| &message.notes);
-    notes.extend(told.filter(|note| super::shell::is_note(note)).cloned());
+    notes.extend(told_with(&standing.unheard));
     notes
 }
 
@@ -501,6 +594,25 @@ struct Words {
 }
 
 impl Words {
+    /// Those of `lines`, a log whose conversation is `standing`, after what was
+    /// said in the sessions `before` it, which is taken from there.
+    fn of(
+        lines: &[log::Line],
+        standing: &Standing,
+        (before, recording): (&mut Beside, &Path),
+    ) -> Self {
+        let mut words = Self {
+            unheard: before.said.len(),
+            said: std::mem::take(&mut before.said),
+            opened: before.tangent.as_ref().map(|open| (open.at_turn(), 0)),
+            ..Self::default()
+        };
+        for line in lines {
+            words.line(line, standing, recording);
+        }
+        words
+    }
+
     /// One line of the log, whose conversation is `standing`.
     fn line(&mut self, line: &log::Line, standing: &Standing, recording: &Path) {
         let gone = standing.gone;
@@ -537,7 +649,7 @@ impl Words {
                 }
                 self.said.push((*turn, text.clone()));
                 // What they had said in a resumed turn (#1151), of which this
-                // log has no line. All of it went out before.
+                // log has no line. An answer had followed it, or it came back.
                 if let Some(resumed) = resumed {
                     let rode = kept_text(recording, &resumed.steps_sha256)
                         .and_then(|text| crate::client::shape::messages_of_json(&text).ok());
@@ -617,12 +729,24 @@ impl Words {
     }
 
     /// The log stops, and its conversation is `standing`. What no answered
-    /// request has held at its end comes back to them, refused or not.
+    /// request has held at its end comes back to them, refused or not. A
+    /// session that was carried before log v58 may have begun with it, and
+    /// holds no line of it.
     fn stopped(&mut self, standing: &Standing) {
+        let began_with = standing.unheard.len().saturating_sub(self.joined.len());
+        let began_with = standing.unheard[..began_with].iter();
+        self.without_a_line(began_with.map(|message| message.content.clone()));
         if self.refused || !standing.unheard.is_empty() {
             self.said.truncate(self.unheard);
             self.unsaid.append(&mut self.joined);
         }
+    }
+
+    /// `texts` come back too, which they said in words that this log holds no
+    /// line of at hand.
+    fn without_a_line(&mut self, texts: impl IntoIterator<Item = String>) {
+        let texts = texts.into_iter().map(|text| (text, Vec::new()));
+        self.given_back.extend(texts);
     }
 
     /// They said something, so what had come back before it was in the box

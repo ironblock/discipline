@@ -16,6 +16,8 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Fixed
 
 - When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- When you go on with an old session, the model keeps every output that the server had taken before, also when the server refuses your first message. ([#1214](https://github.com/ironblock/discipline/issues/1214))
+- A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild. Before, it was gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
 
 ## [0.4.0] - 2026-12-22
 

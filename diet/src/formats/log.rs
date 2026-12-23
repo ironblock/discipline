@@ -268,6 +268,17 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v58 (#1209) names what stood beside the conversation that a session is
+//! carried with. The `carried_from` of its start has `beside_sha256`, as
+//! `resumed_from` does: what the operator had said, and whether the server had
+//! answered the end of that conversation. What they had said there with no
+//! answer to it is no part of the conversation that the session starts from,
+//! which `variant_sha256` then names, and an `ask.returned` line gives it back.
+//! The session's next refill takes the place of the one that it started from.
+//! The key, and an `ask.returned` in a carried session, are refused in an older
+//! log. For a reader of earlier logs: a carried session's next refill kept the
+//! one before it as a turn.
+//!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
 //! level before it, `from`, and the one that every later `request` asks for,
@@ -669,13 +680,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 57;
+pub const VERSION: i64 = 58;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57,
+    50, 51, 52, 53, 54, 55, 56, 57, 58,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -692,6 +703,10 @@ const SHELL: i64 = 56;
 /// The version a change of effort arrived in (#1182): its line, its command
 /// and its refusal.
 const CHANGED_EFFORT: i64 = 57;
+
+/// The version in which a carried session names what stood beside its
+/// conversation (#1209).
+pub(crate) const BESIDE_A_CARRY: i64 = 58;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -1970,7 +1985,7 @@ pub enum Event {
         answer_tools_sha256: Option<Vec<String>>,
         /// The session's start from another's meditation (v24, #948): the
         /// first log, the meditation and what it carried.
-        carried_from: Option<CarriedFrom>,
+        carried_from: Option<Box<CarriedFrom>>,
         /// The files the carry restored that lie under the run's sealed paths
         /// (v24, #948), relative to them: a sealed arm whose carry held
         /// source, told apart from memory alone.
@@ -3173,6 +3188,10 @@ pub struct CarriedFrom {
     pub variant_sha256: Option<String>,
     /// The carried text rerooted into this session's worktree (v28).
     pub rerooted: Option<Box<Rerooted>>,
+    /// The sha256 of what stood beside the trunk (v58), kept in the recording:
+    /// what the operator had said, and whether the server had answered the end
+    /// of it (`drive::resume`).
+    pub beside_sha256: Option<String>,
 }
 
 /// A carry's text rerooted (v28, #948): every occurrence of the first
@@ -3470,6 +3489,9 @@ fn carried_from_value(carried: &CarriedFrom) -> Value {
                 Value::String(object.clone()),
             );
         }
+    }
+    if let Some(beside) = &carried.beside_sha256 {
+        members.insert("beside_sha256".to_owned(), Value::String(beside.clone()));
     }
     if let Some((sha256, from)) = &carried.worktree {
         members.insert("worktree_sha256".to_owned(), Value::String(sha256.clone()));
@@ -4763,6 +4785,19 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
         } => Some(from.turns),
         _ => None,
     };
+    // What came along from another session: what the operator said also where
+    // this one was carried from the other's refill (v58).
+    let carried = matches!(
+        lines[0].event,
+        Event::SessionStart {
+            carried_from: Some(_),
+            ..
+        }
+    );
+    let came_along = |event: &Event| {
+        let said = matches!(event, Event::AskReturned { .. });
+        resumed.is_some() || (said && carried && declared >= BESIDE_A_CARRY)
+    };
     let mut turns = resumed.unwrap_or(0);
     let mut settled: BTreeSet<u32> = resumed.into_iter().collect();
     let mut requests = BTreeSet::new();
@@ -4848,13 +4883,18 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             Event::AskReturned { .. }
             | Event::Patch {
                 carried: Some(_), ..
-            } if resumed.is_none() || !forks.asks.is_empty() => {
-                let why = if resumed.is_none() {
-                    "brought along from another session, and this one goes on from none"
+            } if !came_along(&line.event) || !forks.asks.is_empty() => {
+                let why = if came_along(&line.event) {
+                    "brought along from another session, after the first ask of this one".to_owned()
+                } else if carried && matches!(line.event, Event::AskReturned { .. }) {
+                    format!(
+                        "a v{declared} log whose carried session gives words back, which \
+                         arrived in v{BESIDE_A_CARRY}"
+                    )
                 } else {
-                    "brought along from another session, after the first ask of this one"
+                    "brought along from another session, and this one goes on from none".to_owned()
                 };
-                return Err(at(index, why.to_owned()));
+                return Err(at(index, why));
             }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
@@ -5871,7 +5911,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     digests => digests,
                 },
                 carried_from: if object.contains_key("carried_from") {
-                    Some(fields.carried_from("carried_from")?)
+                    Some(Box::new(fields.carried_from("carried_from")?))
                 } else {
                     None
                 },
@@ -7964,6 +8004,16 @@ const fn must_resumed(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// An optional key that arrived with [`BESIDE_A_CARRY`].
+const fn may_beside(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: BESIDE_A_CARRY,
+    }
+}
+
 /// An optional key that arrived with [`RESUMED_IN`].
 const fn may_resumed(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -8399,6 +8449,7 @@ pub const CARRIED_FROM: &[Field] = &[
     may_v28("rerooted", Holds::Count),
     may_v28("rerooted_trunk_sha256", Holds::Digest),
     may_v28("rerooted_object_sha256", Holds::Digest),
+    may_beside("beside_sha256", Holds::Digest),
 ];
 
 /// The keys a `session.start`'s `resumed_from` carries (v55).
@@ -12253,6 +12304,10 @@ impl Fields<'_> {
                 None => None,
                 Some(_) => Some(inner.digest("variant_sha256").map_err(within)?),
             },
+            beside_sha256: match inner.0.get("beside_sha256") {
+                None => None,
+                Some(_) => Some(inner.digest("beside_sha256").map_err(within)?),
+            },
             rerooted: match (
                 inner.0.get("rerooted"),
                 inner.0.get("rerooted_trunk_sha256"),
@@ -12754,17 +12809,17 @@ mod tests {
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
     /// say while a turn runs, a change of model or of effort (#1182), a session
-    /// that goes on from another's end, and the commands they run: this module
-    /// writes v57.
+    /// that goes on from another's end, the commands they run, and what stood
+    /// beside a carried conversation (#1209): this module writes v58.
     #[test]
-    fn this_module_writes_v57_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 57);
+    fn this_module_writes_v58_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 58);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58
             ]
         );
     }

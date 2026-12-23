@@ -1038,10 +1038,7 @@ fn a_closed_tangent_is_in_no_list_that_may_be_refused_by_the_server() {
         }
         next.ask("go on", None).expect("accepted");
         settles(&next, 1);
-        let state = next.shared.lock();
-        let listed: Vec<&str> = state.said().into_iter().map(|(_, text)| text).collect();
-        assert_eq!(listed, ["look", "go on"]);
-        drop(state);
+        assert_eq!(listed(&next), ["look", "go on"]);
         let read = read_as(&text_of(&next.events_from(0)), &second).expect("it reads");
         assert_eq!(
             said_and_returned(&read),
@@ -1089,9 +1086,9 @@ fn a_message_that_the_server_refused_is_not_listed_by_the_next_session() {
 }
 
 /// A resumed turn (#1151) whose request is too long for the server, before a
-/// rebuild and after it. All of it went out before, in the session that it was
-/// carried from, so nothing of it is left out: not of the conversation, and
-/// not of what the operator said (#1200).
+/// rebuild and after it. An answer had followed all of it, in the session that
+/// it was carried from, so nothing of it is left out: not of the conversation,
+/// and not of what the operator said (#1200).
 #[test]
 fn a_resumed_turn_refused_by_the_server_is_still_among_what_was_said() {
     const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
@@ -1107,6 +1104,7 @@ fn a_resumed_turn_refused_by_the_server_is_still_among_what_was_said() {
     let kept = crate::client::shape::messages_json(&trunk);
     let mut carry = carrying(trunk, riding);
     carry.from.trunk_sha256 = crate::digest::sha256_hex(kept.as_bytes());
+    carry.beside.answered = Some(true);
     let mut shape = template();
     shape.limits.context_window = Some(100_000);
     let too_long = || vec![Step::Reject(400, TYPED.to_owned())];
@@ -1898,6 +1896,566 @@ fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
     assert!(crate::drive::carry::read(&dir.join("session.log"), &[]).is_ok());
     assert!(!why.contains("--"), "{why}");
     tidy(&[&tree, &dir]);
+}
+
+/// `session` rebuilds its context, and is asked `text` after it: the request
+/// that this sends.
+fn rebuilt_and_asked(session: &Session<Canned>, text: &str) -> RequestShape {
+    let refills = |log: &[Logged]| {
+        let made = |logged: &&Logged| matches!(logged.event, Event::Meditated { .. });
+        log.iter().filter(made).count()
+    };
+    let before = refills(&session.events_from(0));
+    session.declare_meditation(None).expect("declared");
+    wait_until(session, "the rebuild", |log| {
+        refills(log) > before && meditated(log)
+    });
+    asked(session, text)
+}
+
+/// `session` is asked `text`, and that turn ends: the last request it sent.
+fn asked(session: &Session<Canned>, text: &str) -> RequestShape {
+    let before = turns_settled(&session.events_from(0));
+    session.ask(text, None).expect("accepted");
+    wait_until(session, "the turn", |log| {
+        turns_settled(log) > before && settled(log)
+    });
+    let sent = session.shared.transport.sent();
+    sent.last().expect("a request").clone()
+}
+
+/// How many messages of `sent` hold `text`.
+fn holding(sent: &RequestShape, text: &str) -> usize {
+    let messages = sent.messages.iter();
+    messages
+        .filter(|message| message.content.contains(text))
+        .count()
+}
+
+/// What `session` gives back to the operator, as its log says it.
+fn given_back(session: &Session<Canned>) -> Vec<String> {
+    let log = session.events_from(0).into_iter();
+    let back = log.filter_map(|logged| match logged.event {
+        Event::AskReturned { text, .. } => Some(text),
+        _ => None,
+    });
+    back.collect()
+}
+
+/// What `session` lists at a rebuild of what the operator said.
+fn listed(session: &Session<Canned>) -> Vec<String> {
+    let state = session.shared.lock();
+    let said = state.said().into_iter();
+    said.map(|(_, text)| text.to_owned()).collect()
+}
+
+/// The carry from the rebuild at `at` in `from`'s log, or from the last; that
+/// session's recording is in `dir`.
+fn carry_from(from: &Session<Canned>, dir: &Path, at: Option<u64>) -> Carry {
+    let log = dir.join("session.log");
+    std::fs::write(&log, text_of(&from.events_from(0))).expect("the log");
+    crate::drive::carry::read_at(&log, &[], at).expect("a carry")
+}
+
+/// [`at_work`], carried by `carry`.
+fn carried_at_work(
+    (tree, dir): (&Path, &Path),
+    acts: Vec<Vec<Step>>,
+    carry: Carry,
+) -> Session<Canned> {
+    let session = at_work(tree, dir, acts, None).with_carry(carry);
+    let session = session.expect("it is carried");
+    // What it started with, which it had not when it was opened.
+    session.keep_recording_in(dir.to_path_buf());
+    session
+}
+
+/// `log` as a build from before log v58 wrote it, each request's head as
+/// `sent_then` has it by its place among the trunk's; and what stood beside
+/// its conversation, kept in `dir`, as such a build kept it.
+fn as_before_v58(
+    (session, dir): (&Session<Canned>, &Path),
+    sent_then: impl Fn(usize, &mut RequestShape),
+) -> String {
+    let digest = |sent: &RequestShape| {
+        let head = crate::client::head::Head::of(sent);
+        head.digest().to_owned()
+    };
+    let mut text = text_of(&session.events_from(0));
+    for (at, sent) in session.shared.transport.sent().iter().enumerate() {
+        let mut then = sent.clone();
+        sent_then(at, &mut then);
+        text = text.replace(&digest(sent), &digest(&then));
+    }
+    let start: serde_json::Value =
+        serde_json::from_str(text.lines().next().expect("a line")).expect("JSON");
+    let [newest, older] = [log::VERSION, 57].map(|version| format!("\"version\":{version}"));
+    let mut text = text.replacen(&newest, &older, 1);
+    if let Some(sha256) = start["resumed_from"]["beside_sha256"].as_str() {
+        let kept = std::fs::read(dir.join("files").join(sha256)).expect("it is kept");
+        let mut beside: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
+        beside
+            .as_object_mut()
+            .expect("an object")
+            .remove("answered");
+        let bytes = beside.to_string().into_bytes();
+        let kept = attach::kept_whole(dir, &bytes, "application/json").expect("kept");
+        text = text.replace(sha256, &kept.sha256);
+    }
+    if let Some(sha256) = start["carried_from"]["beside_sha256"].as_str() {
+        text = text.replace(&format!("\"beside_sha256\":\"{sha256}\","), "");
+    }
+    text
+}
+
+/// The model's answer, which the output cap cut off at once.
+fn cut_off() -> Vec<Step> {
+    vec![Step::FinishReason("length".to_owned())]
+}
+
+/// A session that is carried from another's rebuild lists at its own what the
+/// operator had said before (#1209), and not what they said after the first
+/// one. Its rebuild takes the place of the one that it started from. So it goes
+/// on through a session that goes on from its end, and through a second carry.
+#[test]
+fn a_carried_session_lists_what_was_said_before_the_carry_at_its_next_rebuild() {
+    let tree = scratch("said-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("said-{name}")));
+    let long = || says(&"hello ".repeat(12_000), 1_000);
+    let rebuild = || deltas(&[ROWS]);
+    let first = at_work(&tree, &dirs[0], vec![long(), rebuild(), long()], None);
+    asked(&first, "look");
+    rebuilt_and_asked(&first, "after the rebuild");
+
+    let acts = vec![long(), rebuild(), long()];
+    let carry = carry_from(&first, &dirs[0], None);
+    let next = carried_at_work((&tree, &dirs[1]), acts, carry);
+    assert_eq!(given_back(&next), Vec::<String>::new());
+    asked(&next, "go on");
+    let sent = rebuilt_and_asked(&next, "and now?");
+    let said = "\n## before turn 1\nlook\n\n## turn 1\ngo on\n";
+    assert_eq!(holding(&sent, said), 1, "{:?}", sent.messages[1]);
+    assert_eq!(holding(&sent, "<summary>"), 1, "one rebuild");
+    assert_eq!(holding(&sent, "after the rebuild"), 0);
+    projects(&next.events_from(0), &dirs[1]);
+    reads_whole(&next);
+
+    let words = ["look", "go on", "and now?", "the last"];
+    let third = at_work(
+        &tree,
+        &dirs[2],
+        vec![long()],
+        Some(left_by(&next, &dirs[1])),
+    );
+    asked(&third, "the last");
+    assert_eq!(listed(&third), words);
+    let carry = carry_from(&next, &dirs[1], None);
+    let third = carried_at_work((&tree, &dirs[2]), vec![long()], carry);
+    asked(&third, "the last");
+    assert_eq!(listed(&third), [words[0], words[1], words[3]]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// What waits to be told with the next message waits on through a carried
+/// session whose one message met a busy server (#1209): the command that the
+/// operator ran before the first rebuild is told of, once, in the session
+/// after that.
+#[test]
+fn a_carried_session_hands_on_what_waits_to_be_told() {
+    let tree = scratch("waits-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("waits-{name}")));
+    let rebuilds = |session: &Session<Canned>| {
+        session.declare_meditation(None).expect("declared");
+        wait_until(session, "the rebuild", meditated);
+    };
+    let acts = vec![deltas(&["Yes."]), deltas(&[ROWS])];
+    let first = at_work(&tree, &dirs[0], acts, None);
+    asked(&first, "look");
+    let _ = shelled(&first, "echo printed by hand");
+    rebuilds(&first);
+    let carry = carry_from(&first, &dirs[0], None);
+    let next = carried_at_work((&tree, &dirs[1]), vec![refuses(503)], carry);
+    asked(&next, "busy");
+    rebuilds(&next);
+    let carry = carry_from(&next, &dirs[1], None);
+    let third = carried_at_work((&tree, &dirs[2]), vec![deltas(&["Yes."]); 2], carry);
+    for told in [1, 0] {
+        let sent = asked(&third, "go on");
+        let notes = sent.messages.last().expect("the message").notes.iter();
+        let told_of = notes.filter(|note| note.contains("printed by hand"));
+        assert_eq!(told_of.count(), told);
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// Carried from a rebuild in the middle of a turn, a session does not hold that
+/// turn's message, which rode on after the rebuild. It comes back to the
+/// operator (#1209). Where the turn is carried too, it does not.
+#[test]
+fn a_carried_session_gives_back_the_message_of_a_turn_that_its_rebuild_cut() {
+    let (dir, second) = (scratch("cut-1"), scratch("cut-2"));
+    let served = crate::meditation::policy::Served::default;
+    let first = windowed(one_long_turn(24), 100_000, served());
+    first.keep_recording_in(dir.clone());
+    first.ask("build it", None).expect("accepted");
+    let log = wait_until(&first, "the long turn", settled);
+    let at = log[*mid_turn_refills(&log).last().expect("a refill")].seq;
+    let rides = carry_from(&first, &dir, Some(at));
+    assert!(!rides.riding.is_empty() && rides.returned.is_empty());
+    assert_eq!(rides.beside.said, Vec::new());
+
+    let carry = carry_from(&first, &dir, None);
+    let next = windowed(vec![deltas(&["Yes."])], 100_000, served()).with_carry(carry);
+    let next = next.expect("it is carried");
+    next.keep_recording_in(second.clone());
+    assert_eq!(given_back(&next), ["build it"]);
+    asked(&next, "build it");
+    assert_eq!(listed(&next), ["build it"]);
+    projects(&next.events_from(0), &second);
+    reads_whole(&next);
+    tidy(&[&dir, &second]);
+}
+
+/// The steps of a turn that a rebuild had cut stay where the first request of
+/// the session that goes on with it fails (#1209), as the steps of any turn do:
+/// they ran in the session before. Its log says the same, so another session
+/// goes on from there. A turn that had taken no step leaves nothing, and no
+/// rebuild lists it.
+#[test]
+fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
+    for steps in [true, false] {
+        let dir = scratch("cut-turn");
+        let mut riding = vec![Message::new(Role::User, "look")];
+        if steps {
+            riding.extend(ridden_step("call-0"));
+        }
+        let summary = Message::new(Role::User, "what the summary holds");
+        let trunk = vec![Message::new(Role::System, HEAD), summary];
+        let kept = crate::client::shape::messages_json(&trunk);
+        let mut carry = carrying(trunk, riding);
+        carry.from.trunk_sha256 = crate::digest::sha256_hex(kept.as_bytes());
+        let acts = Canned::new([refuses(503), deltas(&["done"])]);
+        let session = Session::open_with(acts, template(), None, None, None, None)
+            .with_carry(carry)
+            .expect("it carries");
+        session.keep_recording_in(dir.clone());
+        session.resume().expect("the cut turn resumes");
+        wait_until(&session, "the failure", settled);
+        let sent = asked(&session, "go on");
+        assert_eq!(holding(&sent, "look"), usize::from(steps));
+        let ran = result_in(&sent.messages, "call-0");
+        assert_eq!(ran.as_deref(), steps.then_some("ran"));
+        let said = if steps {
+            &["look", "go on"][..]
+        } else {
+            &["go on"]
+        };
+        assert_eq!(listed(&session), said);
+        projects(&session.events_from(0), &dir);
+        let read = left_by(&session, &dir);
+        assert_eq!(said_and_returned(&read).0, said);
+        tidy(&[&dir]);
+    }
+}
+
+/// A long turn over a small window, whose step before its first rebuild waits
+/// on `gate`; the request after that rebuild meets a busy server when `busy`.
+/// Its log, with the rebuild's place in it. The operator says `see that?` while
+/// that step runs, and it is kept in `dir`.
+fn cut_with_words(dir: &Path, busy: bool) -> (Vec<Logged>, usize) {
+    let build = |acts: Vec<Vec<Step>>| {
+        let served = crate::meditation::policy::Served::default();
+        windowed(acts, 100_000, served)
+    };
+    let refill = |log: &[Logged]| *mid_turn_refills(log).first().expect("a refill");
+    let session = build(one_long_turn(24));
+    session.ask("build it", None).expect("accepted");
+    let log = wait_until(&session, "the long turn", settled);
+    let after = sent_before(&log, refill(&log));
+
+    let gate = Gate::new();
+    let mut acts = one_long_turn(24);
+    acts[after - 1].insert(0, Step::Hold(gate.clone()));
+    if busy {
+        acts[after] = refuses(503);
+    }
+    let session = build(acts);
+    session.keep_recording_in(dir.to_path_buf());
+    session.ask("build it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(60)), "the step");
+    let _ = held(&session, "see that?");
+    gate.open();
+    let log = wait_until(&session, "the long turn", settled);
+    let at = refill(&log);
+    (log, at)
+}
+
+/// The end of a turn that a rebuild had cut may be what the server refuses,
+/// where the session before had no answer to the request after that rebuild
+/// (#1209): it met a busy server, or the log stops there. So the output of the
+/// turn's last step goes with the first request that is refused, and the next
+/// message is answered. What was said with that step comes back to the
+/// operator. Where there was an answer, all of it stays.
+#[test]
+fn a_carried_session_goes_on_without_the_end_of_a_cut_turn_that_had_no_answer() {
+    let (dir, second) = (scratch("end-1"), scratch("end-2"));
+    let (log, at) = cut_with_words(&dir, false);
+    let (busy, busy_at) = cut_with_words(&dir, true);
+    for (lines, at, followed) in [
+        (&log[..], at, true),
+        (&log[..=at], at, false),
+        (&busy[..], busy_at, false),
+    ] {
+        let path = dir.join("session.log");
+        std::fs::write(&path, text_of(lines)).expect("the log");
+        let carry = crate::drive::carry::read_at(&path, &[], Some(lines[at].seq)).expect("a carry");
+        let served = crate::meditation::policy::Served::default();
+        let acts = vec![refuses(400), deltas(&["Yes."])];
+        let next = windowed(acts, 100_000, served).with_carry(carry);
+        let next = next.expect("it is carried");
+        next.keep_recording_in(second.clone());
+        let back = given_back(&next);
+        assert_eq!(back, if followed { &[][..] } else { &["see that?"] });
+        next.resume().expect("the cut turn resumes");
+        wait_until(&next, "the refusal", settled);
+        let sent = asked(&next, "go on");
+        let left_out = holding(&sent, crate::drive::refused::LEFT_OUT);
+        assert_eq!(left_out, usize::from(!followed));
+        assert_eq!(holding(&sent, "see that?"), usize::from(followed));
+        let said = ["build it", "see that?", "go on"];
+        let said = said.iter().filter(|text| followed || **text != said[1]);
+        let said: Vec<&str> = said.copied().collect();
+        assert_eq!(listed(&next), said);
+        assert_eq!(said_and_returned(&left_by(&next, &second)).0, said);
+        projects(&next.events_from(0), &second);
+        reads_whole(&next);
+    }
+    tidy(&[&dir, &second]);
+}
+
+/// So do words that had joined the cut turn before its rebuild: the request
+/// with them was longer than the window, and the one after the rebuild met a
+/// busy server. The command that they told of is told of again.
+#[test]
+fn a_carried_session_gives_back_what_had_joined_a_cut_turn_with_no_answer() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let (tree, dir) = (scratch("joined-tree"), scratch("joined-1"));
+    let second = scratch("joined-2");
+    let gate = Gate::new();
+    let mut step = reads(&tree, 1, 2_000);
+    step.insert(0, Step::Hold(gate.clone()));
+    let too_long = vec![Step::Reject(400, TYPED.to_owned())];
+    let answer = || deltas(&["Yes."]);
+    // A request that is too long is asked nothing before its rebuild.
+    let acts = vec![answer(), step, too_long, refuses(503)];
+    let first = at_work(&tree, &dir, acts, None);
+    first.pin("the port is 5182").expect("pinned");
+    asked(&first, "hello");
+    first.ask("look", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    let _ = shelled(&first, "echo printed by hand");
+    let _ = held(&first, "see that?");
+    gate.open();
+    wait_until(&first, "the turn", |log| {
+        turns_settled(log) == 2 && settled(log)
+    });
+    let log = first.events_from(0);
+    let at = log[*mid_turn_refills(&log).first().expect("a refill")].seq;
+    let carry = carry_from(&first, &dir, Some(at));
+    assert_eq!(steps_in(&carry.riding), 1);
+    let next = carried_at_work((&tree, &second), vec![deltas(&["Yes."]); 2], carry);
+    assert_eq!(given_back(&next), ["see that?"]);
+    next.resume().expect("the cut turn resumes");
+    wait_until(&next, "the turn", settled);
+    let sent = asked(&next, "go on");
+    assert_eq!(holding(&sent, "see that?"), 0);
+    let mut notes = sent.messages.last().expect("the message").notes.iter();
+    assert!(notes.any(|note| note.contains("printed by hand")));
+    projects(&next.events_from(0), &second);
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// What a carried session starts with stays when the server refuses its first
+/// message, where the session before had an answer to it (#1209): an answer
+/// that the output cap cut off is one too. What had none, as before a busy
+/// server, may be what the server refuses. So its words come back to the
+/// operator, and the step's output goes with the refusal.
+#[test]
+fn a_carried_session_keeps_what_the_server_had_taken_when_it_refuses_the_first_message() {
+    let (tree, dir) = (scratch("had-tree"), scratch("had-1"));
+    let second = scratch("had-2");
+    for (end, taken) in [(cut_off(), true), (refuses(503), false)] {
+        let first = stepped((&tree, &dir), vec![end], |session| {
+            let _ = shelled(session, "echo printed by hand");
+            let _ = held(session, "see that?");
+        });
+        first.pin("the port is 5182").expect("pinned");
+        first.declare_meditation(None).expect("declared");
+        wait_until(&first, "the rebuild", meditated);
+        let acts = vec![refuses(400), deltas(&["Yes."])];
+        let next = carried_at_work((&tree, &second), acts, carry_from(&first, &dir, None));
+        let back = given_back(&next);
+        assert_eq!(back.iter().any(|text| text == "see that?"), !taken);
+        // A session that goes on from here, before a message, knows as much.
+        let read = left_by(&next, &second);
+        assert_eq!(read.beside.notices.len(), usize::from(!taken));
+        let mut shown = read.beside.calls.iter().map(|call| &*call.file);
+        assert_eq!((shown.next(), shown.next()), (Some("log-1.txt"), None));
+        // The command that those words told of is told of again.
+        let sent = asked(&next, "not this");
+        let last = sent.messages.last().expect("the message");
+        let told = |message: &Message| {
+            let mut notes = message.notes.iter();
+            notes.any(|note| note.contains("printed by hand"))
+        };
+        assert_eq!(told(last), !taken);
+        let sent = asked(&next, "go on");
+        let output = result_in(&sent.messages, "call-1").expect("the step");
+        assert_eq!(output.contains("marker_of_log_1"), taken, "{output}");
+        assert_eq!(holding(&sent, "see that?"), usize::from(taken));
+        let words = if taken {
+            &["look", "see that?", "go on"][..]
+        } else {
+            &["look", "go on"]
+        };
+        assert_eq!(listed(&next), words);
+        projects(&next.events_from(0), &second);
+        reads_whole(&next);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// The operator may clear or wrap an output right before a rebuild that keeps
+/// it, so that no request has carried that yet. It holds in the session that is
+/// carried from there (#1209), whose start names the conversation as sent.
+#[test]
+fn a_carried_session_holds_a_clear_that_no_request_had_carried() {
+    let (tree, dir) = (scratch("clear-tree"), scratch("clear-1"));
+    let second = scratch("clear-2");
+    for span in [None, Some("marker_of_log_1")] {
+        let acts = vec![reads(&tree, 1, 2_000), deltas(&["Yes."]), deltas(&[ROWS])];
+        let first = at_work(&tree, &dir, acts, None);
+        asked(&first, "look");
+        let call = call_seq(&first.events_from(0), "call-1");
+        match span {
+            None => first.wrap_without_span(call).expect("cleared"),
+            Some(span) => drop(first.wrap(call, call, span).expect("wrapped")),
+        }
+        first.declare_meditation(None).expect("declared");
+        wait_until(&first, "the rebuild", meditated);
+        let carry = carry_from(&first, &dir, None);
+        let next = carried_at_work((&tree, &second), vec![deltas(&["Yes."])], carry);
+        let output = result_in(&asked(&next, "go on").messages, "call-1");
+        let text = span.unwrap_or(crate::dogma::compaction::QWEN_CODE_CLEARED);
+        assert_eq!(output.as_deref(), Some(text));
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// A session that a build from before log v58 carried may have begun with words
+/// that no answer had followed. Its log holds no line of them, and they come
+/// back all the same where another session goes on from its end (#1209).
+#[test]
+fn what_an_older_carried_session_began_with_comes_back_too() {
+    let dir = scratch("began-with");
+    let mut trunk = vec![Message::new(Role::System, HEAD)];
+    trunk.push(Message::new(Role::User, "look"));
+    trunk.extend(ridden_step("call-0"));
+    trunk.push(Message {
+        steered: true,
+        ..Message::new(Role::User, "see that?")
+    });
+    let kept = crate::client::shape::messages_json(&trunk);
+    let mut carry = carrying(trunk, Vec::new());
+    carry.from.trunk_sha256 = crate::digest::sha256_hex(kept.as_bytes());
+    let session = Session::open_with(Canned::new([]), template(), None, None, None, None)
+        .with_carry(carry)
+        .expect("it carries");
+    session.keep_recording_in(dir.clone());
+    let read = left_by(&session, &dir);
+    assert_eq!(said_and_returned(&read), (Vec::new(), vec!["see that?"]));
+    assert_eq!(read.standing.messages.len(), 3);
+    tidy(&[&dir]);
+}
+
+/// A log from before log v58 reads as its session sent it. What was said at the
+/// end that a session went on from counted as answered, and an output there did
+/// not. And the next refill of a carried session kept the one that it had
+/// started from, as if that were a turn.
+#[test]
+fn an_older_log_rebuilds_as_its_session_went_on() {
+    let tree = scratch("older-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("older-{name}")));
+    let rebuilds = |text: &str| {
+        let lines = log::parse(text).expect("it reads");
+        let projected =
+            crate::drive::projection::project_in(&lines, &regime(), None, Some(&dirs[1]));
+        let named = projected.expect("it projects").unspellable;
+        let unrebuilt = named
+            .iter()
+            .filter(|line| line.kind == "request" && line.why.contains("could not be rebuilt"));
+        unrebuilt.map(|line| line.seq).collect::<Vec<_>>()
+    };
+    for (end, words) in [(cut_off(), true), (refuses(503), false)] {
+        let first = stepped((&tree, &dirs[0]), vec![end], |session| {
+            if words {
+                let _ = held(session, "see that?");
+            }
+        });
+        let acts = vec![refuses(400), deltas(&["Yes."])];
+        let from = left_by(&first, &dirs[0]);
+        let next = at_work(&tree, &dirs[1], acts, Some(from));
+        asked(&next, "not this");
+        asked(&next, "go on");
+        let older = as_before_v58((&next, &dirs[1]), |_, _| ());
+        assert_eq!(rebuilds(&older), Vec::<u64>::new(), "{words}");
+    }
+    let short = || vec![deltas(&["Yes."]), deltas(&[ROWS]), deltas(&["Yes."])];
+    let first = at_work(&tree, &dirs[0], short(), None);
+    asked(&first, "look");
+    rebuilt_and_asked(&first, "go on");
+    let carry = carry_from(&first, &dirs[0], None);
+    let began_with = carry.trunk[1].clone();
+    let next = carried_at_work((&tree, &dirs[1]), short(), carry);
+    asked(&next, "go on");
+    rebuilt_and_asked(&next, "and now?");
+    let last = next.shared.transport.sent().len() - 1;
+    let older = as_before_v58((&next, &dirs[1]), |at, sent| {
+        if at == last {
+            sent.messages.insert(2, began_with.clone());
+        }
+    });
+    assert_eq!(rebuilds(&older), Vec::<u64>::new());
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// The output of a step stays where the server had taken it (#1214), though
+/// nothing was said after it, and the server refuses the first message of the
+/// session that goes on. So it does in the session after that.
+#[test]
+fn an_output_that_the_server_had_taken_stays_when_it_refuses_the_first_message() {
+    let tree = scratch("output-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("output-{name}")));
+    let mut before = stepped((&tree, &dirs[0]), vec![cut_off()], |_| {});
+    for (from, dir) in dirs.iter().zip(&dirs[1..]) {
+        let acts = vec![refuses(400), refuses(400), deltas(&["Yes."])];
+        let next = at_work(&tree, dir, acts, Some(left_by(&before, from)));
+        asked(&next, "not this");
+        let sent = asked(&next, "nor this");
+        let output = result_in(&sent.messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{output}");
+        projects(&next.events_from(0), dir);
+        before = next;
+    }
+    let sent = asked(&before, "go on");
+    let output = result_in(&sent.messages, "call-1").expect("the step");
+    assert!(output.contains("marker_of_log_1"), "{output}");
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
 /// A session that was carried from a rebuild goes on, and so does the one

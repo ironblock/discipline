@@ -459,7 +459,7 @@ pub enum Event {
         answer_tools_sha256: Option<Vec<String>>,
         /// Where a carried session started (#948): `serve --carry`'s log,
         /// meditation and digests.
-        carried_from: Option<log::CarriedFrom>,
+        carried_from: Option<Box<log::CarriedFrom>>,
         /// The carried files under the run's sealed paths (#948).
         carried_source: Option<Vec<String>>,
         /// The directory the session's commands run in, as the model is told
@@ -2842,15 +2842,19 @@ struct State {
     /// What this session was started with that another log or none holds,
     /// each with its media type, until a recording keeps it: the carried
     /// trunk (#1151's re-review), or the conversation, working memory and
-    /// what stood beside them of a session that goes on from another's end.
-    /// A reader of this log rebuilds its heads from them.
+    /// what stood beside them, of a session that goes on from another's end or
+    /// is carried. A reader of this log rebuilds its heads from them.
     kept_at_start: Vec<(Vec<u8>, String)>,
     /// How many turns the conversation had before this session went on with
     /// it: its own are counted on from there.
     turns_before: u32,
-    /// What the operator said in those turns, which this log holds no line
-    /// of.
+    /// What the operator said in those turns, or before a carry, which this
+    /// log holds no line of.
     said_before: Vec<(u32, String)>,
+    /// Whether an answered request had held the end of the conversation that
+    /// this session started with ([`super::refused`]), or of the turn that it
+    /// resumes; none where it started with nothing.
+    answered_before: Option<bool>,
     /// What tells the model that the session goes on from another's end, due
     /// with the operator's words until the conversation holds it
     /// ([`State::resumed_notes_due`]).
@@ -3184,6 +3188,7 @@ impl State {
             kept_at_start: Vec::new(),
             turns_before: 0,
             said_before: Vec::new(),
+            answered_before: None,
             resumed_notes: Vec::new(),
             resumed_at: 0,
             changed_refills: 0,
@@ -3549,6 +3554,21 @@ impl State {
         Some(sha256)
     }
 
+    /// Give the operator back what they said in another session that this one
+    /// does not hold: a line for each, its files kept beside the log.
+    fn gives_back(&mut self, returned: Vec<super::resume::Returned>) {
+        for super::resume::Returned { text, files } in returned {
+            let files = files
+                .into_iter()
+                .map(|(file, bytes)| {
+                    self.kept_at_start.push((bytes, file.media_type.clone()));
+                    file
+                })
+                .collect();
+            self.push(Event::AskReturned { text, files });
+        }
+    }
+
     /// The notes that say this session goes on from another's end, but for
     /// those that its own part of the conversation holds: its messages since
     /// `resumed_at`, or the running turn's once a step of it ran. So one whose
@@ -3836,17 +3856,11 @@ impl State {
                         asked.contains(request)
                     };
                 }
-                // All of a resumed turn went out in the session before.
-                Event::Asked {
-                    resumed: Some(_), ..
-                } => return false,
                 _ => {}
             }
         }
-        // It has answered nothing in this session. What was said at the end that
-        // this one goes on from went out before, since the rest came back.
-        let went_out = said && self.turns_before > 0;
-        !(calls.is_empty() || went_out)
+        // It has answered nothing in this session.
+        !(calls.is_empty() || self.answered_before == Some(true))
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -4134,7 +4148,9 @@ impl<S> Shared<S> {
 /// read by `serve --carry` from the first session's log and recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
-    /// The refilled trunk, exactly as the meditation sent it.
+    /// The refilled trunk as the meditation sent it, but for what comes back at
+    /// its end ([`Self::returned`]) and the results that the operator had cleared
+    /// or wrapped since they were last sent.
     pub trunk: Vec<Message>,
     /// The working object's dump, when the first session kept one.
     pub object: Option<String>,
@@ -4161,13 +4177,15 @@ pub struct Carry {
     /// The working directory the carried log's commands ran in, as its
     /// last `tool_call` before the refill names it (#1151's re-review).
     pub recorded_cwd: Option<String>,
-    /// The first session's calls whose results the carry sends and that show
-    /// a file (#1149, #1150): what the carried session's shown rule pairs
-    /// those results with, since its own log holds none of their calls.
-    pub calls: Vec<super::shown_files::Showing>,
-    /// What the next message tells the model of the operator's own commands
-    /// that had ended before the meditation ([`super::shell::untold`]).
-    pub untold: Vec<String>,
+    /// What stood beside the trunk (#1209): what the operator had said; what
+    /// the next message tells the model of their own commands that had ended
+    /// before the meditation; and the first session's calls whose results the
+    /// carry sends and that show a file (#1149, #1150), which the carried
+    /// session's shown rule pairs those results with.
+    pub beside: super::resume::Beside,
+    /// What the operator said that neither the trunk nor what rode after it
+    /// holds, for the surface to put in the box.
+    pub returned: Vec<super::resume::Returned>,
 }
 
 /// An interactive session on one trunk.
@@ -4433,7 +4451,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// refilled trunk that meditation kept, and its working memory the
     /// object it kept, loaded under this session's own regime. Its trunk's
     /// growth counts from the carried trunk, and its `session.start` names
-    /// what it carried.
+    /// what it carried. What the operator said before the carry stays known to
+    /// it, so each of its refills lists that too (#1209).
     ///
     /// # Errors
     ///
@@ -4482,6 +4501,12 @@ impl<S: Streaming + 'static> Session<S> {
                 .first()
                 .and_then(|first| crate::drive::regimen::nonce_in(&first.content));
             state.trunk = carry.trunk;
+            // The session's next refill takes the place of that one.
+            let head = self.shared.template.messages.len();
+            state.refilled = state
+                .trunk
+                .get(head)
+                .is_some_and(crate::meditation::render::is_refill);
             // What rode after it (#1151), for `resume` to send.
             state.riding = carry.riding;
             state.riding_files = carry.riding_files;
@@ -4497,8 +4522,15 @@ impl<S: Streaming + 'static> Session<S> {
                     .kept_at_start
                     .push((object, "application/x-ndjson".to_owned()));
             }
-            state.carried_calls = carry.calls;
-            state.notices.extend(carry.untold);
+            // And what stood beside them, for the same reason.
+            let beside = carry.beside;
+            let kept = kept_json(beside.json());
+            let beside_sha256 = Some(crate::digest::sha256_hex(&kept.0));
+            state.kept_at_start.push(kept);
+            state.said_before = beside.said;
+            state.answered_before = beside.answered;
+            state.carried_calls = beside.calls;
+            state.notices.extend(beside.notices);
             // The phase the carried session was in (#1071), when the graph
             // has it: its rules ride in the carried refill, so no note is due
             // unless that refill has no system prompt to hold them. With none
@@ -4544,7 +4576,10 @@ impl<S: Streaming + 'static> Session<S> {
                 ..
             }) = state.log.first_mut()
             {
-                *carried_from = Some(carry.from);
+                *carried_from = Some(Box::new(log::CarriedFrom {
+                    beside_sha256,
+                    ..carry.from
+                }));
                 *carried_source = carry.source;
                 *head_nonce = carried_nonce;
                 // The start names the phase the session opens in (#1071).
@@ -4553,6 +4588,7 @@ impl<S: Streaming + 'static> Session<S> {
                     *phase_document = opened_document;
                 }
             }
+            state.gives_back(carry.returned);
         }
         Ok(self)
     }
@@ -4611,6 +4647,7 @@ impl<S: Streaming + 'static> Session<S> {
             state.turns_before = other.turns;
             state.turns_at_meditation = beside.meditated_at;
             state.said_before.clone_from(&beside.said);
+            state.answered_before = beside.answered;
             state.operator_pending.clone_from(&beside.changes);
             state.notices.clone_from(&beside.notices);
             state.carried_calls.clone_from(&beside.calls);
@@ -4750,16 +4787,7 @@ impl<S: Streaming + 'static> Session<S> {
             for line in carried {
                 state.push(line);
             }
-            for super::resume::Returned { text, files } in returned {
-                let files = files
-                    .into_iter()
-                    .map(|(file, bytes)| {
-                        state.kept_at_start.push((bytes, file.media_type.clone()));
-                        file
-                    })
-                    .collect();
-                state.push(Event::AskReturned { text, files });
-            }
+            state.gives_back(returned);
         }
         Ok(self)
     }
@@ -8500,7 +8528,9 @@ fn call<S: Streaming + 'static>(
     // steps that completed join it (`State::keep_ran_steps`); cancelled,
     // never (D13).
     let mut exchange = opening;
-    shared.lock().ran.clear();
+    // The steps that rode into a resumed turn (#1151) are finished ones.
+    let rode = steps_in(&exchange) > 0;
+    shared.lock().ran = if rode { exchange.clone() } else { Vec::new() };
     while let Some((next, a_step)) = step(
         shared,
         &mut shape,
@@ -11801,8 +11831,8 @@ fn said_by_the_operator<'a>(
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
-                    // All of it went out before, with the steps that ride on.
-                    (began, unheard) = (said.len(), said.len());
+                    // An answer had followed what is left of it.
+                    unheard = said.len();
                 }
             }
             Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
@@ -40199,8 +40229,8 @@ pub(in crate::drive) mod tests {
             (None, refused.clone(), false, &[][..]),
             (None, stopped(""), false, &[]),
             (None, stopped("It is"), true, &["look"]),
-            (Some(went_on.clone()), refused, false, both),
-            (Some(went_on), stopped(""), false, both),
+            (Some(went_on.clone()), refused.clone(), true, both),
+            (Some(went_on), refused, false, &[]),
         ] {
             let events = [
                 Event::Asked {
@@ -45389,6 +45419,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         };
         let session = Session::open_with(Canned::new(vec![]), template(), None, None, None, None)
             .with_carry(Carry {
@@ -45402,8 +45433,8 @@ pub(in crate::drive) mod tests {
                 riding_prompt: None,
                 riding_steps: 0,
                 recorded_cwd: None,
-                calls: Vec::new(),
-                untold: Vec::new(),
+                beside: crate::drive::resume::Beside::default(),
+                returned: Vec::new(),
             })
             .expect("it carries");
         let state = session.shared.lock();
@@ -45424,7 +45455,12 @@ pub(in crate::drive) mod tests {
         else {
             panic!("a start line");
         };
-        assert_eq!(carried_from.as_ref(), Some(&from));
+        let beside = crate::drive::resume::Beside::default().json();
+        let from = log::CarriedFrom {
+            beside_sha256: Some(crate::digest::sha256_hex(beside.as_bytes())),
+            ..from
+        };
+        assert_eq!(carried_from.as_deref(), Some(&from));
         assert_eq!(
             carried_source.as_deref(),
             Some(&["src/scene-core.ts".to_owned()][..])
@@ -45445,6 +45481,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         };
         let carried = |system: &str| {
             Session::open_with(Canned::new(vec![]), template(), None, None, None, None)
@@ -45463,8 +45500,8 @@ pub(in crate::drive) mod tests {
                     riding_prompt: None,
                     riding_steps: 0,
                     recorded_cwd: None,
-                    calls: Vec::new(),
-                    untold: Vec::new(),
+                    beside: crate::drive::resume::Beside::default(),
+                    returned: Vec::new(),
                 })
                 .expect("it carries")
         };
@@ -46366,6 +46403,7 @@ pub(in crate::drive) mod tests {
             worktree: None,
             variant_sha256: None,
             rerooted: None,
+            beside_sha256: None,
         }
     }
 
@@ -46496,8 +46534,8 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
         })
         .expect("it carries");
         assert_eq!(
@@ -46670,8 +46708,8 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
         };
         let (interview, shape) = capturing_under(in_the_starter_library_at("orient"));
         let Err(refused) = Session::open_with(
@@ -46751,8 +46789,8 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
         })
         .expect("it carries");
         assert_eq!(
@@ -46920,7 +46958,8 @@ pub(in crate::drive) mod tests {
                 .expect("it carries");
         let rode = steps_ridden(&next);
         assert_eq!(carry.riding.len(), 1 + 3 * rode.len());
-        let shown: Vec<String> = carry.calls.iter().map(|call| call.file.clone()).collect();
+        let calls = carry.beside.calls.iter();
+        let shown: Vec<String> = calls.map(|call| call.file.clone()).collect();
         let whole: Vec<String> = rode
             .iter()
             .filter(|(_, whole)| *whole)
@@ -47284,8 +47323,8 @@ pub(in crate::drive) mod tests {
             riding_prompt: None,
             riding_steps: 0,
             recorded_cwd: None,
-            calls: Vec::new(),
-            untold: Vec::new(),
+            beside: crate::drive::resume::Beside::default(),
+            returned: Vec::new(),
         }
     }
 
