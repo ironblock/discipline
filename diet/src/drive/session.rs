@@ -13178,6 +13178,14 @@ fn wrap_refusal(
     Ok((id, shown, held))
 }
 
+/// Whether a later call has the `id` of the one logged at `call`. That one has
+/// left the conversation then: no two calls in it have the same id
+/// ([`tool_loop::Calls::into_calls`]).
+fn came_again(log: &[Logged], call: u64, id: &str) -> bool {
+    let mut since = log.iter().rev().take_while(|logged| logged.seq > call);
+    since.any(|logged| matches!(&logged.event, Event::ToolCalled(line) if line.id == id))
+}
+
 /// Each wrap waiting for a trunk request (#1030), applied to `shape`, the
 /// request about to be sent, and to every copy of the trunk the session
 /// holds -- the settled trunk, the one that an open tangent's close goes back
@@ -13193,7 +13201,7 @@ fn apply_wraps(
     let waiting: Vec<u64> = state
         .wraps
         .iter()
-        .filter(|(_, wrap)| !wrap.applied)
+        .filter(|(call, wrap)| !wrap.applied && !came_again(&state.log, **call, &wrap.id))
         .map(|(call, _)| *call)
         .collect();
     for call in waiting {
@@ -25579,7 +25587,10 @@ pub(in crate::drive) mod tests {
         };
         let own_head = session.shared.template.messages.len();
         let mut trunk = state.trunk.clone();
-        for wrap in state.wraps.values().filter(|wrap| !wrap.applied) {
+        for (call, wrap) in state.wraps.iter().filter(|(_, wrap)| !wrap.applied) {
+            if came_again(&state.log, *call, &wrap.id) {
+                continue;
+            }
             for message in &mut trunk {
                 if message.tool_call_id.as_deref() == Some(wrap.id.as_str())
                     && message.content == wrap.shown

@@ -2912,6 +2912,39 @@ fn a_wrap_before_a_tangent_stays_after_its_close() {
     tidy(&[&tree, &dir]);
 }
 
+/// A clear holds for its own call alone (#1214). The step of a cut answer leaves
+/// the conversation with a turn that fails (#1205), and the server may then give
+/// its id to a later call, whose output reads the same.
+#[test]
+fn a_clear_does_not_reach_a_later_call_under_the_same_id() {
+    let (tree, dir) = (scratch("later-tree"), scratch("later-1"));
+    for carried in [true, false] {
+        let gate = Gate::new();
+        let end = if carried { cut_off("b") } else { refuses(503) };
+        let end = [vec![Step::Hold(gate.clone())], end].concat();
+        let mut acts = vec![cut_off("a"), end];
+        acts.extend(carried.then(|| refuses(503)));
+        acts.extend([cut_off("a"), deltas(&["Yes."]), deltas(&["Yes."])]);
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("write it", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "an answer");
+        let call = call_seq(&session.events_from(0), "a");
+        session.wrap_without_span(call).expect("cleared");
+        gate.open();
+        wait_until(&session, "the turn", settled);
+        asked(&session, "again");
+        let sent = asked(&session, "go on");
+        let read = left_by(&session, &dir).standing.messages;
+        for messages in [&sent.messages, &read] {
+            let told = tool_loop::cut_off_text(&session.shared.template.tools);
+            assert_eq!(result_in(messages, "a"), Some(told), "{carried}");
+        }
+        reads_whole(&session);
+        projects(&session.events_from(0), &dir);
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A log from before log v58 reads as its session sent it. What was said at the
 /// end that a session went on from counted as answered, and an output there did
 /// not. And the next refill of a carried session kept the one that it had

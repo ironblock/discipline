@@ -2310,7 +2310,8 @@ impl<'a> Walk<'a> {
     /// carries it: the words of the entry it names in the result's place, or
     /// the cleared stub. No request had carried some of them yet. Another may
     /// stand in the way it was before its wrap, since a tangent's close brought
-    /// it back in a log from before v58.
+    /// it back in a log from before v58. One whose call left the conversation
+    /// holds for no later call that has its id.
     fn waiting_wraps(&mut self, lines: &[log::Line]) {
         let mut written: BTreeMap<&str, &str> = BTreeMap::new();
         for line in lines {
@@ -2318,7 +2319,7 @@ impl<'a> Walk<'a> {
                 Line::Patch { entry, .. } => {
                     written.insert(&entry.id, &entry.text);
                 }
-                Line::WrapAccepted { call, entry, .. } => {
+                Line::WrapAccepted { call, entry, .. } if !self.came_again(*call) => {
                     let text = match entry {
                         Some(entry) => written.get(entry.as_str()).copied(),
                         None => Some(crate::dogma::compaction::QWEN_CODE_CLEARED),
@@ -2330,6 +2331,14 @@ impl<'a> Walk<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a later call has the id of the one logged at `call`, as the
+    /// session tells (`came_again`).
+    fn came_again(&self, call: u64) -> bool {
+        let mut since = self.call_lines.range(call..).map(|(_, (id, _))| id);
+        let id = since.next();
+        since.any(|later| Some(later) == id)
     }
 
     /// The result of the call logged at `call`, replaced by `text`.
