@@ -3,15 +3,21 @@ import { describe, expect, it } from 'vitest';
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
-import type { LogLine } from '../drive/log.ts';
+import type { LogLine, McpServer } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, gaveOf, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, serverGone, serverOffers, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
+/** The start of a session with one MCP server, whose first tool has a title of its own. */
+const SERVERS = {
+  version: 60,
+  tools: ['bash', 'mcp__notes__find', 'mcp__notes__add'],
+  mcp_servers: [{ name: 'notes', tools: ['mcp__notes__find', 'mcp__notes__add'], titles: ['Find a note', 'add'], tools_sha256: 'a'.repeat(64), tools_tokens: 1_240 }] as [McpServer],
+};
 /** The one call of a day in which the model makes CALL. */
 const called = (call: Call) => tools(new Day().asks('Go on.').step({ calls: [call] }).session())[0]!;
 /** What its line says. */
@@ -104,6 +110,39 @@ describe('what a call did, in one line', () => {
     const cut = (args: string) => deedOf({ ...called({ name: 'write', args: {}, gave: { outcome: 'cancelled' } }), outcome: 'capped', arguments: args, args: {} });
     expect(cut('{"path":"site/index.html","content":"<!doctype html>\\n<p>The fi')).toEqual({ did: 'Did not write', what: 'site/index.html', ended: 'the answer was cut off before it could run', failed: true });
     expect(cut('{"path":"site/ind')).toMatchObject({ did: 'Did not use', what: 'write' });
+  });
+
+  it('names a server’s tool by what the server calls it for a person, and the server', () => {
+    const said = (name: string, gave?: Call['gave']) => {
+      const [node] = tools(new Day(SERVERS).asks('Go on.').step({ calls: [{ name, args: { text: 'milk' }, ...(gave !== undefined ? { gave } : {}) }] }).session());
+      const { did, what, ended, failed } = deedOf(node!);
+      return [[did, what, ended].filter((part) => part !== undefined).join(' '), failed, gaveOf(node!)];
+    };
+    expect(said('mcp__notes__find')).toEqual(['Using Find a note in notes', false, '']);
+    expect(said('mcp__notes__find', 'Buy milk.')).toEqual(['Used Find a note in notes', false, 'Buy milk.']);
+    // One that has no title has its name.
+    expect(said('mcp__notes__add', 'Done.')).toEqual(['Used add in notes', false, 'Done.']);
+    // What the tool says of its error stands under the line without the words that the model reads before it.
+    expect(said('mcp__notes__find', 'MCP tool \'find\' reported an error: There is no such note.\nTry another word.')).toEqual(['Used Find a note in notes it reported an error', true, 'There is no such note.\nTry another word.']);
+    expect(said('mcp__notes__find', 'MCP tool \'find\' reported an error.')).toEqual(['Used Find a note in notes it reported an error', true, '']);
+    const stopped = '(the MCP server `notes` stopped before it answered this call. What the call was to do may be done, or a part of it.)\n';
+    expect(said('mcp__notes__find', stopped)).toEqual(['Used Find a note in notes it gave no result', true, 'The MCP server notes stopped before it answered this call. What the call was to do may be done, or a part of it.']);
+    expect(said('mcp__notes__find', { outcome: 'refused', reason: 'server_gone' })[0]).toBe('Did not use Find a note in notes its server has stopped');
+    expect(said('mcp__notes__find', { outcome: 'cancelled' })[0]).toBe('Did not finish Find a note in notes the turn was stopped');
+    // A name that no server has is as the model wrote it, and only a server's tool is read for such words.
+    expect(said('mcp__notes__fnd', { outcome: 'refused', reason: 'unknown_tool' })[0]).toBe('Did not use mcp__notes__fnd there is no such tool');
+    expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
+  });
+
+  it('says of an MCP server that it is not there and why, and what the others take', () => {
+    expect(serverGone({ name: 'notes', failed: 'It did not list its tools within 30 seconds.' })).toEqual(['The MCP server notes did not start, so the model has none of its tools.', 'It did not list its tools within 30 seconds.']);
+    expect(serverGone({ name: 'notes', exit: 3 })[1]).toBe('It ended with the exit status 3. A new session starts it again.');
+    expect(serverGone({ name: 'notes' })).toEqual(['The MCP server notes has stopped, so the model cannot use its tools any more.', 'A new session starts it again.']);
+    const [notes] = SERVERS.mcp_servers;
+    expect(serverOffers(notes)).toBe('2 tools, about 1,240 tokens in every request');
+    expect(serverOffers({ ...notes, stopped: true })).toBe('stopped. It had 2 tools, about 1,240 tokens in every request');
+    expect(serverOffers({ name: 'bare', tools: [], titles: [], tools_tokens: 0 })).toBe('no tools');
+    expect(serverOffers({ name: 'maps', failed: 'Its program was not found on the PATH.' })).toBe('did not start: Its program was not found on the PATH.');
   });
 
   it('says how a command in the background goes on, and which run now', () => {

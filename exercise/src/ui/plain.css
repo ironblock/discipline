@@ -504,10 +504,19 @@ p.ex-wrong {
 }
 
 /* What the next message costs stands close under what was changed. */
-.ex-changed-to > p:last-child:not(.ex-between) {
+.ex-changed-to > p:not(.ex-between) {
   margin: -1.1rem 0 1.4rem;
   color: var(--ink-muted);
   text-align: center;
+}
+
+/* And what a server wrote before it stopped, in a line of its own that opens. */
+.ex-wrote {
+  margin: -1.1rem 0 1.4rem;
+}
+
+.ex-wrote > .ex-line {
+  justify-content: center;
 }
 
 .ex-session[data-plain] .ex-goes-on {

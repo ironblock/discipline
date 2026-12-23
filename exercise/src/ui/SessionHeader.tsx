@@ -10,6 +10,7 @@ import { EffortLevel } from './Effort.tsx';
 import { ContextGauge } from './Gauge.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
+import { serverOffers } from './plain.ts';
 import { Settings } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { laneStyle } from './sets.ts';
@@ -88,6 +89,20 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
                 {/* As the start row spells it, which is what an operator checks against (the app audit's page walk, F7). */}
                 <dt>{lever}</dt>
                 <dd>{state}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ) : null}
+      {/* Each MCP server (#1184), and what its tools take of every request. */}
+      {session.servers.length > 0 ? (
+        <details className="ex-header__item ex-header__levers">
+          <summary title="the MCP servers that this session was started with, and what their tools take of every request">servers</summary>
+          <dl>
+            {session.servers.map((server) => (
+              <div key={server.name} data-server={server.name}>
+                <dt>{server.name}</dt>
+                <dd>{serverOffers(server)}</dd>
               </div>
             ))}
           </dl>

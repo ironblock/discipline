@@ -5,7 +5,7 @@
  */
 
 import type { Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
 import { gaugeOf, gaugeSaid } from './gauge.ts';
 import { DEFAULT_EFFORT } from './levels.ts';
@@ -68,6 +68,7 @@ const NOT_RUN: Readonly<Record<string, string>> = {
   unknown_tool: 'there is no such tool',
   denylist: 'it is on the list of what is never run',
   declined: 'you said no',
+  server_gone: 'its server has stopped',
 };
 
 /** How a command that was left running in the background goes on. */
@@ -110,7 +111,7 @@ export function deedOf(node: ToolNode, asks = false): Deed {
   const said = path ?? (call?.known === true && Object.hasOwn(WORDS, node.tool) ? call.text : undefined);
   const known = said !== undefined;
   const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
-  const what = said ?? node.tool;
+  const what = said ?? (node.served ? `${node.served.title} in ${node.served.server}` : node.tool);
   if (asks) return { did: 'Wants to run', what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
@@ -147,9 +148,31 @@ export function deedOf(node: ToolNode, asks = false): Deed {
     default:
   }
   if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
+  const wrong = node.served && servedBadly(node.output ?? '');
+  if (wrong !== undefined) return { did: done, what, ended: wrong, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
+}
+
+/**
+ * The words that `diet` puts before an error that a server's tool reports, and how each sentence begins that it gives in the
+ * place of a result that did not come (`diet/src/drive/mcp_servers.rs`). The log does not say in another way that such a
+ * call failed.
+ */
+const REPORTED = /^MCP tool '[^\n]*?' reported an error(?:: |\.$)/;
+const NO_RESULT = '(the MCP server `';
+
+const servedBadly = (output: string): string | undefined => (REPORTED.test(output) ? 'it reported an error' : output.startsWith(NO_RESULT) ? 'it gave no result' : undefined);
+
+/**
+ * All that a call gave: its output, and then what it wrote to the error stream. An error of a server's tool stands in the
+ * tool's own words, and what the model is told where no result came is a sentence.
+ */
+export function gaveOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+  let output = node.output;
+  if (node.served && output !== undefined) output = output.startsWith(NO_RESULT) ? asSentence(output.trim().replace(/^\(|\)$/g, '').replaceAll('`', '')) : output.replace(REPORTED, '');
+  return [output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
 }
 
 /** The path that a call names, from where the model has written all of it: its ARGUMENTS may break off anywhere. */
@@ -323,6 +346,23 @@ export function effortChanged(node: EffortNode): readonly [string, string?] {
   }
   const what = `The effort is ${after} from here on.`;
   return node.unread ? [what, 'For the next message, the server may read the whole conversation again.'] : [what];
+}
+
+// ------------------------------------------------------------------ an MCP server that is not there
+
+/** That a server did not start, or has stopped: what that means for the session, and what more is known of it. */
+export function serverGone(server: { readonly name: string; readonly failed: string } | Pick<ServerNode, 'name' | 'exit'>): readonly [string, string] {
+  if ('failed' in server) return [`The MCP server ${server.name} did not start, so the model has none of its tools.`, server.failed];
+  const how = server.exit === undefined ? '' : `It ended with the exit status ${server.exit}. `;
+  return [`The MCP server ${server.name} has stopped, so the model cannot use its tools any more.`, `${how}A new session starts it again.`];
+}
+
+/** What a server offers and what that takes, in a few words. */
+export function serverOffers(server: Session['servers'][number]): string {
+  if (server.failed !== undefined) return `did not start: ${server.failed}`;
+  const tools = server.tools?.length ?? 0;
+  const offers = tools === 0 ? 'no tools' : `${count(tools)} ${tools === 1 ? 'tool' : 'tools'}, about ${count(server.tools_tokens ?? 0)} tokens in every request`;
+  return server.stopped ? `stopped. It had ${offers}` : offers;
 }
 
 // ------------------------------------------------------------------ what did not reach the model, and what to do next

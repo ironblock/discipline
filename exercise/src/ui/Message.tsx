@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, ServerNode, Session, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
 import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
@@ -9,7 +9,7 @@ import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { DEFAULT_EFFORT } from './levels.ts';
 import { FileResults } from './Files.tsx';
-import { earlierGone } from './plain.ts';
+import { earlierGone, serverGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
@@ -386,6 +386,28 @@ export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
       ) : null}
       {node.unread ? (
         <p className="ex-model-change__cost">For the next message, the server may read the whole conversation again, because some models are told the effort at its start.</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** An MCP server that did not start, or that stopped (#1184): its last lines are there to open. */
+export function ServerEnd({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
+  const [what, more] = serverGone(server);
+  const place = 'id' in server ? { id: server.id, 'data-id': server.id, 'data-from': server.from.join(' '), 'data-needs': server.needs.join(' ') } : {};
+  return (
+    <div className="ex-model-change" role="note" data-server={server.name} {...place}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        <span>{what}</span>
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      <p className="ex-model-change__cost">{more}</p>
+      {server.said !== undefined ? (
+        <details className="ex-model-change__cost">
+          <summary>what it wrote last</summary>
+          <pre>{server.said}</pre>
+        </details>
       ) : null}
     </div>
   );

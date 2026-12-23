@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 
 import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, ServerNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
 import { diffLines, newlineOnly, withContext } from './diff.ts';
@@ -12,7 +12,7 @@ import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, gaveOf, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, serverGone, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -155,6 +155,8 @@ export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onP
       return <Changed node={node} says={modelChanged(node, holds(node))} />;
     case 'effort':
       return <Changed node={node} says={effortChanged(node)} />;
+    case 'server':
+      return <ServerGone server={node} />;
     default: {
       const unhandled: never = node;
       return unhandled;
@@ -290,6 +292,30 @@ function Changed({ node, says: [what, costs] }: { readonly node: Folded<ModelNod
   );
 }
 
+/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why, and is there to open. */
+export function ServerGone({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
+  const [open, setOpen] = useState(false);
+  const [what, more] = serverGone(server);
+  const place = 'id' in server ? { id: server.id, 'data-id': server.id } : {};
+  return (
+    <div className="ex-changed-to" role="note" data-server={server.name} {...place}>
+      <p className="ex-between">
+        <span>{what}</span>
+      </p>
+      <p>{more}</p>
+      {server.said !== undefined ? (
+        <div className="ex-wrote">
+          <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <Arrow />
+            <span>What it wrote last</span>
+          </button>
+          {open ? <pre className="ex-under ex-output">{server.said}</pre> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Where the context was rebuilt, and SAYS what that left the model (`roomMade`). */
 export function PlainRefill({ node, says }: { readonly node: Folded<MeditationNode>; readonly says: string }) {
   return (
@@ -318,7 +344,7 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   const lines = linesOf(changesIn([node]));
   const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
   // What went wrong stands in the error stream as often as not, and that comes last.
-  const said = deed.failed ? printed(node) : '';
+  const said = deed.failed ? gaveOf(node) : '';
   return (
     <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
@@ -361,9 +387,6 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   );
 }
 
-/** All that a call gave: its output, and then what it wrote to the error stream. */
-const printed = (node: Pick<ToolNode, 'output' | 'stderr'>): string => [node.output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
-
 /** The last LINES lines of TEXT that hold something: where a command says what went wrong. */
 const lastOf = (text: string, lines: number): string =>
   text
@@ -393,7 +416,7 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
   const written = useMemo(() => (write ? write.content.replace(/\n$/, '').split('\n') : []), [write?.content]);
   const became = landing(node);
   const undone = became === 'failed' || became === 'stopped' ? { notApplied: true } : {};
-  const said = printed(node);
+  const said = gaveOf(node);
   if (edit || write) {
     const total = edit ? rows.length : written.length;
     return (
@@ -406,17 +429,24 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
     );
   }
   const call = callOf(node.tool, node.args);
-  const text = node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
+  const text = node.served ? given(node) : node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
   return (
     <>
-      {!call.known || text.includes('\n') ? <pre>{text}</pre> : null}
-      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">It printed nothing.</p> : null}
+      {text !== '' && (!call.known || text.includes('\n')) ? <pre>{text}</pre> : null}
+      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">{node.served ? 'It gave nothing back.' : 'It printed nothing.'}</p> : null}
       <p className="ex-mark">
         {call.prompt === '$' ? <Copy text={call.text} label="Copy the command" /> : null}
         {said !== '' ? <Copy text={said} label="Copy the output" /> : null}
       </p>
     </>
   );
+}
+
+/** What a call to a server's tool was given, a line for each argument. As the model wrote it, where that is no object. */
+function given({ args, arguments: written }: Pick<ToolNode, 'args' | 'arguments'>): string {
+  const names = Object.keys(args);
+  if (names.length === 0) return /^\s*\{\s*\}\s*$/.test(written) ? '' : written;
+  return names.map((name) => `${name}: ${typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name], null, 2)}`).join('\n');
 }
 
 /** What a command printed: its first lines, and all of them on asking. */

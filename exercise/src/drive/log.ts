@@ -232,6 +232,8 @@ export type ToolCall = Omit<V0.ToolCallLine, 'reason' | 'approval'> & {
  * `path`: it asks for the bytes by digest and checks them (`files.ts`).
  */
 export type FileRef = V0.RecordedFile;
+/** An MCP server that the session was started with (log v60, #1184): its tools and what they take, or why it did not start. */
+export type McpServer = V0.McpServer;
 
 // ------------------------------------------------------------------ forks, patches, the meditation
 
