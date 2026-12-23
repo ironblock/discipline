@@ -64,7 +64,14 @@ async function mount(): Promise<void> {
   const credential = drive ? await shellCredential() : {};
   if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false, earlier: false });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
-  const recording = session === null ? undefined : await recordingOf(session);
+  let recording: Recording | undefined;
+  try {
+    recording = session === null ? undefined : await recordingOf(session);
+  } catch (err) {
+    root!.setAttribute('data-failed', '');
+    root!.textContent = `could not load the recording ${session}: ${(err as Error).message}`;
+    return;
+  }
 
   createRoot(root!).render(
     <StrictMode>
