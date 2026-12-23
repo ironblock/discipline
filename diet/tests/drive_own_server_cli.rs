@@ -3138,6 +3138,40 @@ fn a_drive_servers_third_answer_in_a_row_that_is_cut_off_ends_the_turn() {
     assert!(last.contains("whose last turn was cut short"), "{last}");
 }
 
+/// A model may run something after each cut, and then write the same long file
+/// again. No three of its answers in a row are cut off, so the turn ends at the
+/// tenth in all.
+#[test]
+fn a_drive_servers_tenth_answer_of_a_turn_that_is_cut_off_ends_it() {
+    if !sandboxed() {
+        return;
+    }
+    let half = r#"{"path":"made/long.html","content":"<!doctype html>\n<p>half"#;
+    let again = || {
+        let list = a_call(0, None, "bash", r#"{"command":"ls"}"#);
+        [
+            (vec![a_call(0, None, "write", half)], "length"),
+            (vec![list], "tool_calls"),
+        ]
+    };
+    let server = giving((0..12).flat_map(|_| again()).collect());
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+    let lines = session.ask("write the page", &log);
+    assert_eq!(session.end(), Some(0));
+    let outcomes: Vec<String> = calls(&lines)
+        .into_iter()
+        .map(|(_, became)| became)
+        .collect();
+    let count = |outcome: &str| outcomes.iter().filter(|became| *became == outcome).count();
+    assert_eq!((count("cancelled"), count("ran")), (10, 9));
+    let settled = lines.iter().rfind(|line| line["kind"] == "turn.settled");
+    assert_eq!(settled.expect("the turn")["reason"], "failed");
+    can_be_gone_on_from(&desk, (&log, &record));
+}
+
 /// The limit may end an answer before it names the function that it calls.
 /// The call has its line all the same. A record has no row for a call with no
 /// name, so its sidecar says so, and the record reads.

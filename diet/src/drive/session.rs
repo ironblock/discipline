@@ -598,7 +598,8 @@ pub enum Event {
     /// streamed is not an answer, so neither its ask nor `text` is on the
     /// trunk, and the turn settles `failed`. Where it made a tool call, it is a
     /// step whose calls did not run, and the turn goes on, up to
-    /// [`CUT_OFF_IN_A_ROW`] (#1205). Written as a `response` with
+    /// [`CUT_OFF_IN_A_ROW`] and [`CUT_OFF_IN_A_TURN`] (#1205). Written as a
+    /// `response` with
     /// `capped` (ruled on #290, comment 5969297103; log v3's `capped` settle
     /// word replaces `failed` here once it applies, #297).
     Capped {
@@ -8197,8 +8198,7 @@ fn call<S: Streaming + 'static>(
     // steps that completed join it (`State::keep_ran_steps`); cancelled,
     // never (D13).
     let mut exchange = opening;
-    // How many of its answers in a row the output cap ended, up to now.
-    let mut cut_off = 0;
+    let mut cut_off = CutOff::default();
     shared.lock().ran.clear();
     while let Some((next, a_step)) = step(
         shared,
@@ -8219,6 +8219,19 @@ fn call<S: Streaming + 'static>(
 /// the turn settles `failed` (#1205): as many as in `OpenCode` 2
 /// (`oc:packages/core/src/session/runner/llm.ts:290`).
 const CUT_OFF_IN_A_ROW: u32 = 3;
+
+/// The same, of all the answers of a turn. A model that runs something after
+/// each cut, and then writes the same long file again, would go on for ever.
+const CUT_OFF_IN_A_TURN: u32 = 10;
+
+/// How many answers of a turn the output cap has ended up to now.
+#[derive(Default)]
+struct CutOff {
+    /// In a row, up to the latest: none where that was not cut off.
+    in_a_row: u32,
+    /// In the whole turn.
+    in_the_turn: u32,
+}
 
 /// The server refused `level`, the effort that `request` asked `model` for
 /// (#1182), and the request goes again at another: logged, and what the
@@ -8273,7 +8286,7 @@ fn step<S: Streaming + 'static>(
     cancel: &Cancel,
     exchange: &mut Vec<Message>,
     (turn, request, steps): (u32, u64, u32),
-    cut_off: &mut u32,
+    cut_off: &mut CutOff,
 ) -> Option<(u64, bool)> {
     let deadline = Instant::now() + shared.template.limits.call;
     let mut partial = String::new();
@@ -8373,15 +8386,17 @@ fn step<S: Streaming + 'static>(
     }
     let calls = calls.into_calls(request, &shape.messages);
     if let Ok(StreamEnded::Finished { finish_reason, .. }) = &result {
-        *cut_off = if capped(finish_reason.as_deref(), &hosted, allowed) {
-            *cut_off + 1
+        if capped(finish_reason.as_deref(), &hosted, allowed) {
+            cut_off.in_a_row += 1;
+            cut_off.in_the_turn += 1;
         } else {
-            0
-        };
+            cut_off.in_a_row = 0;
+        }
     }
     // An answer that its output cap ended inside its calls runs none of them,
     // and is a step all the same: each is told so, and the turn goes on.
-    let goes_on = (1..CUT_OFF_IN_A_ROW).contains(cut_off)
+    let goes_on = (1..CUT_OFF_IN_A_ROW).contains(&cut_off.in_a_row)
+        && cut_off.in_the_turn < CUT_OFF_IN_A_TURN
         && calls.iter().any(|call| !call.name.is_empty())
         && shared
             .tools
@@ -8399,9 +8414,9 @@ fn step<S: Streaming + 'static>(
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
-        }) if calls.is_empty() || (*cut_off > 0 && !goes_on) => {
+        }) if calls.is_empty() || (cut_off.in_a_row > 0 && !goes_on) => {
             // Each call that a cut answer had begun leaves its line (#431).
-            let cut = (*cut_off > 0).then(|| {
+            let cut = (cut_off.in_a_row > 0).then(|| {
                 calls
                     .iter()
                     .map(|call| cut_off_line(shared, (turn, request), call))
