@@ -3580,6 +3580,52 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
+/// A session does not go on from a log whose last request or whose conversation
+/// held a picture that is gone, since neither can be checked without it. It says
+/// which picture that was, by the words that it was sent with.
+#[test]
+fn a_session_that_cannot_go_on_without_a_picture_says_which_one_it_was() {
+    let (tree, dir) = (scratch("without-tree"), scratch("without-recording"));
+    let two_lines = "Make it look like this one,\nand keep the colours that the page has now.";
+    for (text, then, sent) in [
+        ("like this", refuses(400), "with “like this”"),
+        ("", refuses(400), "without words"),
+        (
+            two_lines,
+            deltas(&["Yes."]),
+            "with “Make it look like this one, and keep the colours that the pa…”",
+        ),
+    ] {
+        let picture = picture_in(&dir, 90);
+        let acts = vec![deltas(&["Yes."]), then, deltas(&["Yes."])];
+        let session = at_work(&tree, &dir, acts, None);
+        asked(&session, "look");
+        let pictures = std::slice::from_ref(&picture);
+        let attached = attach::attached_with(text, pictures, &Attaching::default());
+        let attached = attached.expect("attached");
+        session
+            .ask_attached(attached, None, false)
+            .expect("accepted");
+        wait_until(&session, "the turn", |log| {
+            turns_settled(log) == 2 && settled(log)
+        });
+        let log = text_of(&session.events_from(0));
+        assert!(read_as(&log, &dir).is_ok(), "it is there");
+        std::fs::remove_file(dir.join(&picture.file.path)).expect("removed");
+        let at = dir.join("session.log");
+        assert_eq!(
+            read_as(&log, &dir).err(),
+            Some(format!(
+                "This session cannot go on from where {} stops: the picture that was sent {sent} \
+                 is gone. Its file was {}, beside the log.",
+                at.display(),
+                picture.file.path
+            ))
+        );
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A message that failed comes back to the operator, and the next one takes its
 /// turn's number. Where a tangent was opened in between, that next one is said
 /// in the tangent all the same, so it leaves with the tangent's close, and no

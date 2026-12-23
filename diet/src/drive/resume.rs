@@ -281,12 +281,43 @@ pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let read = left(&lines, recording, regime)
-        .map_err(|why| format!("This session cannot go on from where {shown} stops: {why}."))?;
+    let read = left(&lines, recording, regime).map_err(|why| {
+        let why = picture_behind(&why, &lines, recording).unwrap_or(why);
+        format!("This session cannot go on from where {shown} stops: {why}.")
+    })?;
     Ok(Resume {
         log_sha256: crate::digest::sha256_hex(&bytes),
         ..read
     })
+}
+
+/// `why` a log cannot be gone on from, where that is the file of a picture of
+/// the operator's: which one it was, by the words that it was sent with.
+fn picture_behind(why: &str, lines: &[log::Line], recording: &Path) -> Option<String> {
+    let said = lines.iter().filter_map(|line| match &line.event {
+        Event::Ask { text, files, .. } | Event::Steer { text, files, .. } => {
+            Some((text, files.as_ref()?))
+        }
+        _ => None,
+    });
+    let mut pictures = said.flat_map(|(text, files)| files.iter().map(move |file| (text, file)));
+    let (text, file) = pictures.find(|(_, file)| why.contains(&file.path))?;
+    let words = super::sessions::first_words(text);
+    let begins: String = words.chars().take(60).collect();
+    let sent = match begins.as_str() {
+        "" => "without words".to_owned(),
+        all if all == words => format!("with “{all}”"),
+        begins => format!("with “{begins}…”"),
+    };
+    let now = if recording.join(&file.path).exists() {
+        "cannot be read. Its file is"
+    } else {
+        "is gone. Its file was"
+    };
+    Some(format!(
+        "the picture that was sent {sent} {now} {}, beside the log",
+        file.path
+    ))
 }
 
 /// What `lines`, a log with its recording in `recording`, leave to go on
