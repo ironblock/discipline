@@ -12449,7 +12449,9 @@ fn shadow_place(state: &State, at: u64) -> u64 {
         .log
         .iter()
         .find(|logged| match &logged.event {
-            Event::Called { request, .. } | Event::Answered { request, .. } => *request == at,
+            Event::Called { request, .. }
+            | Event::Capped { request, .. }
+            | Event::Answered { request, .. } => *request == at,
             _ => false,
         })
         .map_or(at, |logged| logged.seq)
@@ -36496,6 +36498,48 @@ pub(in crate::drive) mod tests {
             session.suggestion(shadow, SuggestionAnswer::Accept),
             Err(Rejected::Refused(Refusal::AnsweredAlready))
         );
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A suggestion at a step whose answer the output cap ended (#1205) is
+    /// taken as at any other: the fork is cut at that step.
+    #[test]
+    fn a_suggestion_at_a_step_that_was_cut_off_is_taken() {
+        let tree = scratch("shadow-cut-off");
+        let cut = vec![
+            Step::call(0, "call-1", "bash", r#"{"command":"cat"#),
+            Step::FinishReason("length".to_owned()),
+        ];
+        let session = offering(
+            &tree,
+            vec![cut, deltas(&["It is done."])],
+            (&[log::Warrant::Open], true),
+            vec![deltas(&["NONE"])],
+        );
+        let mut state = session.shared.lock();
+        let memory = state.interview.as_mut().expect("memory");
+        memory.shadow_step.open_every_steps = 1;
+        drop(state);
+        session.ask("look around", None).expect("accepted");
+        let log = wait_until(&session, "the turn and its gap", settled);
+        let cut_step = log.iter().find_map(|logged| match logged.event {
+            Event::Capped { request, .. } => Some(request),
+            _ => None,
+        });
+        let (shadow, ..) = shadow_lines(&log).first().cloned().expect("a shadow");
+        let fork = session
+            .suggestion(shadow, SuggestionAnswer::Accept)
+            .expect("taken")
+            .expect("a fork");
+        let log = wait_until(&session, "the fork", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        let forked_at = log.iter().find_map(|logged| match logged.event {
+            Event::Forked { at, .. } if logged.seq == fork => Some(at),
+            _ => None,
+        });
+        assert_eq!(forked_at, cut_step);
         reads_whole(&session);
         tidy(&[&tree]);
     }
