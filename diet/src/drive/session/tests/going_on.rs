@@ -876,6 +876,57 @@ fn a_call_that_ran_under_the_id_of_a_cut_one_stays_when_the_turn_fails() {
     tidy(&[&tree, &dir]);
 }
 
+/// A rebuild may compact the steps of a turn that ran, and keep a cut answer
+/// alone. Where the turn then fails or is cancelled, its message stays in the
+/// conversation, as the rebuild tells of what came of it. Where no step of the
+/// turn ran, it goes.
+#[test]
+fn a_message_stays_whose_steps_that_ran_were_compacted_before_a_cut_answer() {
+    let tree = scratch("cut-compacted");
+    let fact = "The tree holds logs.";
+    let whole = |id: &str| [cut_off(id), vec![measured(70_000)]].concat();
+    for (ran, cancelled) in [(true, false), (false, false), (true, true)] {
+        let gate = Gate::new();
+        let mut acts = vec![
+            vec![Step::Delta(fact.to_owned()), record("note", "fact", fact)],
+            deltas(&["One."]),
+        ];
+        acts.extend(ran.then(|| vec![bash("ran", "touch made.txt")]));
+        let last = if cancelled {
+            vec![Step::Hold(gate.clone())]
+        } else {
+            cut_off("c")
+        };
+        acts.extend([whole("a"), whole("b"), last, deltas(&["Three."])]);
+        let served = crate::meditation::policy::Served {
+            tail_tokens: 0,
+            collapsed_tokens: 0,
+            ..crate::meditation::policy::Served::default()
+        };
+        let session = windowed_tools(&tree, acts, served);
+        for (turn, text) in (1..).zip(["look", "write it", "go on"]) {
+            session.ask(text, None).expect("accepted");
+            if cancelled && turn == 2 {
+                assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+                session.cancel(2, None).expect("it is cancelled");
+            }
+            let log = wait_until(&session, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+            reads_whole(&session);
+            projects(&log, &tree);
+        }
+        let log = session.events_from(0);
+        assert!(!mid_turn_refills(&log).is_empty(), "{log:#?}");
+        let trunk = session.trunk();
+        let holds: Vec<&str> = trunk[2..].iter().map(|said| &*said.content).collect();
+        let stays: &[&str] = if ran { &["write it"] } else { &[] };
+        let said = [stays, &["go on", "Three."]].concat();
+        assert_eq!(holds, said, "ran: {ran}, cancelled: {cancelled}");
+    }
+    tidy(&[&tree]);
+}
+
 /// A rebuild of the context keeps such a step as it keeps any other. What the
 /// model was told of its call stays as it is where the step is collapsed: the
 /// line that takes the place of a long result would say that the call had run.

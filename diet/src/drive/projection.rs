@@ -1327,7 +1327,9 @@ struct Walk<'a> {
     ridden: BTreeMap<u32, u64>,
     /// Each turn's steps a window meditation compacted out of its requests
     /// (#813, #884): the session's exchange keeps them, and they rejoin the
-    /// trunk with the turn when it settles.
+    /// trunk with the turn when it settles. An empty list is of a turn that is
+    /// over: what it ran may be compacted for good, and its ask joins the trunk
+    /// all the same (#1205).
     compacted: BTreeMap<u32, Vec<Step>>,
     /// Why the trunk stopped being rebuildable, from the first turn whose
     /// attachment could not be read back: every later head names it (#471's
@@ -3099,6 +3101,11 @@ impl<'a> Walk<'a> {
     /// answer (`State::keep_ran_steps`). What the operator said after one stays.
     fn leave_cut_off_out(&mut self, turn: u32) {
         let steps = self.steps.remove(&turn).unwrap_or_default();
+        if self.went_on(turn) {
+            // A rebuild may have kept these alone, and compacted the steps that
+            // ran. The ask stays for them.
+            self.compacted.entry(turn).or_default();
+        }
         let mut kept: Vec<Step> = Vec::new();
         for step in steps {
             if !self.capped.contains(&step.request) {
@@ -3116,6 +3123,16 @@ impl<'a> Walk<'a> {
         if !kept.is_empty() {
             self.steps.insert(turn, kept);
         }
+    }
+
+    /// Whether turn `turn` went on from a step that ran: a request of its
+    /// before the last one was answered, and the answer was whole.
+    fn went_on(&self, turn: u32) -> bool {
+        let requests = self.turn_of.iter().filter(|(_, of)| **of == turn);
+        requests.rev().skip(1).any(|(request, _)| {
+            let answer = self.outcome.get(request);
+            matches!(answer, Some(Line::Response { .. })) && !self.capped.contains(request)
+        })
     }
 
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
@@ -3289,7 +3306,7 @@ impl<'a> Walk<'a> {
             .cancelled_text
             .remove(&turn)
             .filter(|text| !text.is_empty());
-        if steps == 0 && said.is_none() {
+        if steps == 0 && said.is_none() && !self.compacted.contains_key(&turn) {
             return;
         }
         self.onto_the_trunk(turn, usize::MAX);

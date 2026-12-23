@@ -3780,13 +3780,33 @@ impl State {
             // What was measured held them.
             self.step_tokens = None;
         }
-        if steps_in(&ran) > 0 {
+        // A rebuild may have kept these alone, and compacted the steps that
+        // ran. The ask stays for them.
+        if steps_in(&ran) > 0 || self.went_on() {
             self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
         }
         if self.not_taken(self.turns) {
             self.withhold();
         }
+    }
+
+    /// Whether the latest turn went on from a step that ran: a request of its
+    /// before the last one was answered with calls, and the answer was whole.
+    fn went_on(&self) -> bool {
+        let asked = |logged: &&Logged| matches!(logged.event, Event::Asked { .. });
+        let last = |logged: &&Logged| {
+            matches!(
+                logged.event,
+                Event::Requested {
+                    lane: Lane::Trunk,
+                    ..
+                }
+            )
+        };
+        let turn = self.log.iter().rev().take_while(|logged| !asked(logged));
+        turn.skip_while(|logged| !last(logged))
+            .any(|logged| matches!(logged.event, Event::Called { .. }))
     }
 
     /// The turn that is over joins the conversation, with `exchange`: its ask,
