@@ -1,0 +1,56 @@
+# Changelog
+
+This file says what changed in each version for a person who uses it, newest first. [`docs/releases.md`](docs/releases.md) says what each version means, also for the versions before 0.4.0.
+
+## [Unreleased]
+
+## [0.4.0] - 2026-12-22
+
+This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 14 or newer. Until now it was tried on macOS 26 alone.
+
+The app needs a model server that speaks the OpenAI API, such as vLLM or llama.cpp. Discipline is experimental, and it is no replacement for a production tool.
+
+### Open the app
+
+1. Download `exercise-0.4.0-apple-silicon.tar.gz` or `exercise-0.4.0-intel.tar.gz`, whichever fits your Mac.
+2. Open the file, and move `exercise` to your Applications folder.
+3. Start `exercise` once. macOS refuses, because the app is not notarized by Apple. Open System Settings, go to Privacy & Security, and choose **Open Anyway**.
+4. Fill in the setup page. It asks for a project folder, the address of your server, a model and a context window. It also takes a key, if your server wants one.
+
+The model's commands run in a sandbox, and the app does not ask before each one.
+
+- A command can write only in the project folder and in a temporary folder.
+- A command can read every file that you can read, except in places that are known to hold secrets, such as `~/.ssh` and `~/.aws`.
+- A command can use the network.
+
+### Added
+
+- **A session on any server that speaks the OpenAI API.** Nothing has to be registered, and no file has to be written. ([#1189](https://github.com/ironblock/discipline/pull/1189), [#1190](https://github.com/ironblock/discipline/pull/1190))
+- **A context window of at most 131,072 tokens.** You can type a larger number, if your server has it. ([#1202](https://github.com/ironblock/discipline/pull/1202))
+- **A rebuilt context that keeps the work.** Before the context is full, the session asks the model what it knows that stands nowhere else. The new context holds those notes, your messages, the model's last steps, and older steps without their long outputs. ([#1167](https://github.com/ironblock/discipline/pull/1167), [#1188](https://github.com/ironblock/discipline/pull/1188))
+- **In the ask box,** `@` completes the name of a file in the project, and `/` opens your own commands from the folder `.opencode`. A message that you send while the model works reaches it after its current step. ([#1193](https://github.com/ironblock/discipline/pull/1193), [#1194](https://github.com/ironblock/discipline/pull/1194), [#1191](https://github.com/ironblock/discipline/pull/1191))
+- **Within a session,** you can pin a fact so that no rebuild loses it, and change to another model of the same server. ([#1191](https://github.com/ironblock/discipline/pull/1191), [#1196](https://github.com/ironblock/discipline/pull/1196))
+- **The page shows** each edit as a diff, the files that changed, and how full the context is. ([#1185](https://github.com/ironblock/discipline/pull/1185))
+- **Old sessions.** The app lists them, and opens one to read. ([#1195](https://github.com/ironblock/discipline/pull/1195))
+- **Notes by hand.** You can keep a passage, ask the model a side question, or put a short text in the place of a long result. ([#1024](https://github.com/ironblock/discipline/pull/1024), [#1026](https://github.com/ironblock/discipline/pull/1026), [#1033](https://github.com/ironblock/discipline/pull/1033))
+- **Comparisons.** `diet-drive pair` and `diet-drive arms` run one scripted session under several settings, and `diet-drive table` compares what each cost. ([#940](https://github.com/ironblock/discipline/pull/940), [#951](https://github.com/ironblock/discipline/pull/951), [#941](https://github.com/ironblock/discipline/pull/941))
+
+### Changed
+
+- A rebuild keeps each of your messages word for word, and names the files that the model changed. ([#1126](https://github.com/ironblock/discipline/pull/1126), [#1135](https://github.com/ironblock/discipline/pull/1135))
+- Each sandboxed session has a temporary folder of its own. ([#836](https://github.com/ironblock/discipline/pull/836))
+
+### Fixed
+
+- A message that the server refused does not come back when the context is rebuilt. Before, such a message could block the session for good. ([#1203](https://github.com/ironblock/discipline/pull/1203))
+
+### Removed
+
+- What the prototype does not run. [`docs/removed.md`](https://github.com/ironblock/discipline/blob/develop/docs/removed.md) has a line for each part, and says which old logs no longer read. ([#1164](https://github.com/ironblock/discipline/pull/1164))
+
+### Not there yet
+
+- Going on with an old session ([#1179](https://github.com/ironblock/discipline/issues/1179))
+- A setting for the model's effort ([#1182](https://github.com/ironblock/discipline/issues/1182))
+- Undo ([#1180](https://github.com/ironblock/discipline/issues/1180))
+- Tools from MCP servers ([#1184](https://github.com/ironblock/discipline/issues/1184))
