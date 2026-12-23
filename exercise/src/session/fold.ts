@@ -528,6 +528,18 @@ export interface PhaseDocument {
   readonly transitions: readonly { readonly to: string; readonly kind: string }[];
 }
 
+/**
+ * What the operator said that came back unsent, by its line. They said it while a turn ran, and took it back, or the turn
+ * was cut short (log v53). Or they said it in the session this one goes on from, whose conversation does not hold it (log
+ * v55): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
+ * they have said something in this session, since what they sent is it, or is what they made of it.
+ */
+export interface Returned {
+  readonly steer: number;
+  readonly text: string;
+  readonly given?: { readonly session: number; readonly files: readonly FileRef[] };
+}
+
 export interface Session {
   readonly state: SessionState;
   /** The `seq` of the latest `turn.settled`: the gap a person's next command ends opened there. */
@@ -542,8 +554,8 @@ export interface Session {
   readonly queuedFork?: { readonly question: string; readonly t: number };
   /** What the operator said while a turn ran that the model has not read yet, oldest first (log v53). */
   readonly waiting: readonly Folded<Waiting>[];
-  /** What the operator said while a turn ran that came back unsent: taken back, or its turn was cut short (log v53). */
-  readonly returned: readonly { readonly steer: number; readonly text: string }[];
+  /** What the operator said that came back unsent. */
+  readonly returned: readonly Returned[];
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -829,22 +841,24 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const calls = new Map<number, { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; line?: LineOf<'tool_call'> }>();
   const callAt = new Map<string, number>();
   const forks = new Map<number, { fork: LineOf<'fork'>; request?: number; settled?: LineOf<'fork.settled'>; patches: LineOf<'patch'>[]; audited?: string[] }>();
-  const entries = new Map<string, Mutable<Omit<MemoryEntry, 'fresh' | 'landedAt'>> & { seq: number }>();
+  const entries = new Map<string, Mutable<Omit<MemoryEntry, 'fresh' | 'landedAt'>> & { seq: number; carried?: number }>();
   // An id diet aliased to the live entry already holding its content (a restated add), to that entry's id.
   const aliases = new Map<string, string>();
-  // The tangent open now (#608), the turns asked inside each, and the turns a close rolled the trunk back over.
-  let openTangent: string | undefined;
-  let tangentsOpened = 0;
-  const tangentTurns = new Map<string, number[]>();
+  // The tangent open now (#608), the turns asked inside each, and the turns a close rolled the trunk back over. A session
+  // that goes on from another's end counts on from its tangents, and holds the one still open there (log v55).
+  let openTangent: string | undefined = start.resumed_from?.tangent;
+  let tangentsOpened = start.resumed_from?.tangents ?? 0;
+  const tangentTurns = new Map<string, number[]>(openTangent !== undefined ? [[openTangent, []]] : []);
   const rolledBack = new Set<number>();
 
   // What the operator said while a turn ran (v53): every message by its `steer` line, and those still held.
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
-  const returned: { steer: number; text: string }[] = [];
-  // The operator's last change of model (#1182), and the model that the conversation last went to.
+  const returned: Returned[] = [];
+  // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
+  // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
-  let readBy: string | undefined;
+  let readBy: string | undefined = (start.resumed_from?.turns ?? 0) > 0 ? start.model : undefined;
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
@@ -953,6 +967,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'model.changed':
         changed = e;
         era().slots.push({ kind: 'model', line: e });
+        break;
+      case 'ask.returned':
+        returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
       case 'ask':
         asks.set(e.turn, e);
@@ -1098,6 +1115,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(e.lane !== undefined ? { lane: e.lane } : {}),
             ...(source !== undefined ? { source } : {}),
             ...(e.entry.pinned === true ? { pinned: true as const } : {}),
+            ...(e.carried === true ? { carried: e.seq } : {}),
           });
           break;
         }
@@ -1676,7 +1694,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
               ? 'capture'
               : 'awaiting';
 
-  const memory = [...entries.values()].map(({ seq, ...entry }) => brand<MemoryEntry>({ ...entry, landedAt: seq, fresh: seq > lastAskSeq }));
+  // An entry that came along with the conversation is nothing new, until something here changes it.
+  const memory = [...entries.values()].map(({ seq, carried, ...entry }) => brand<MemoryEntry>({ ...entry, landedAt: seq, fresh: seq > lastAskSeq && seq !== carried }));
 
   return {
     state,
@@ -1684,7 +1703,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
-    returned,
+    returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',
@@ -1698,7 +1717,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(proposal ? { proposal } : {}),
     ...(asked ? { asked } : {}),
     ...(answered ? { answered } : {}),
-    ...(asks.size === 0 && start.phases !== undefined && start.phases.length > 0 ? { startable: start.phases } : {}),
+    ...(asks.size === 0 && start.resumed_from === undefined && start.phases !== undefined && start.phases.length > 0 ? { startable: start.phases } : {}),
     ...(inForce
       ? { phaseDocument: { name: inForce.name, groundRules: inForce.ground_rules, transitions: inForce.transitions.map(({ to, kind }) => ({ to, kind })) } }
       : {}),

@@ -228,6 +228,19 @@ impl Tangent {
         })
     }
 
+    /// The tangent `id` as another session opened it, `at` its fork point's
+    /// turn and version, `prefix` what that session recorded there: a session
+    /// that goes on from its end closes it.
+    #[must_use]
+    pub fn reopened(id: &str, (at_turn, at_version): (u32, u32), prefix: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            at_turn,
+            at_version,
+            prefix_at_open: prefix.to_owned(),
+        }
+    }
+
     /// The tangent's id, as it is stamped into provenance.
     #[must_use]
     pub fn id(&self) -> &str {

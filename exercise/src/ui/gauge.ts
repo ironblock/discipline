@@ -76,6 +76,7 @@ function windowSaid({ window, by, offers }: Gauge): readonly [string, string] {
   const tokens = count(window);
   if (by === 'default') return [` of ${tokens}, the default`, ` The server offers ${offers !== undefined ? count(offers) : 'more'}.`];
   if (by === 'flag' || by === 'regimen') return [` of the ${tokens} that this session was given`, ''];
+  if (by === 'resumed') return [` of the ${tokens} that the earlier session had`, ''];
   if (by === 'assumed' || by === 'kept') return [` of an assumed ${tokens}`, ' The server does not say how much the model can take.'];
   return [` of the ${tokens} the model can take`, ''];
 }

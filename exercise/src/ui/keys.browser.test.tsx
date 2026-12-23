@@ -6,14 +6,19 @@ import { afterEach, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
+import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
+import { sha256 } from '../drive/files.ts';
 import type { LogLine } from '../drive/log.ts';
 import { respelled } from '../drive/spelling.ts';
 import type { Command } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
+import type { Returned } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { FilesContext } from './Files.tsx';
 import { ForkAction, GestureContext, KeepAction } from './Gestures.tsx';
 import { Memory } from './Memory.tsx';
+import { SessionView } from './SessionView.tsx';
 
 /**
  * The page's dialogs and keys under the browser's own keys and focus (the app audit's page walk, F4, F5, F11, F18):
@@ -241,6 +246,56 @@ test('what another page sent, and what an earlier page got back, stay out of thi
   const { box } = await steering([{ steer: 4, text: 'From the other window.' }]);
   await settle();
   await expect.element(box).toHaveValue('');
+});
+
+test('a session whose first ask is turn 13 is drawn whole, in the trunk and in the minimap', async () => {
+  const log = goesOn.trim().split('\n').map((line) => JSON.parse(line) as LogLine);
+  const post = async () => ({ ok: true as const });
+  await mount(() => <SessionView session={fold(log)} surface={{ curtain: false, gaps: false }} composer={{ phases: PHASES, dispatch: post, tangents: true }} />);
+  await expect.poll(() => document.querySelector('button[aria-label="Keep from ask 13"]')).not.toBeNull();
+  await expect.element(page.getByText('Done.')).toBeInTheDocument();
+  // The ask and its answer.
+  const drawn = document.querySelectorAll('.ex-trunk .ex-block, .ex-trunk .ex-turnend').length;
+  expect(drawn).toBeGreaterThan(1);
+  await expect.poll(() => document.querySelectorAll('.ex-mm__picture > *').length).toBe(drawn);
+});
+
+test('what an earlier session gave back goes in the box once, with its picture, and the next ask names it', async () => {
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const digest = await sha256(bytes);
+  const file = { path: `files/${digest}`, sha256: digest, media_type: 'image/png', bytes: bytes.length };
+  const back = [
+    { steer: 3, text: 'Make it look like this.', given: { session: 7, files: [file] } },
+    { steer: 4, text: 'Use pnpm.', given: { session: 7, files: [] } },
+  ];
+  sessionStorage.clear();
+  const sent: Command[] = [];
+  const post = async (command: Command) => (sent.push(command), { ok: true as const });
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const show = (key: string, returned: readonly Returned[]) =>
+    act(async () =>
+      root!.render(
+        <FilesContext.Provider value={async () => ({ kind: 'bytes', bytes })}>
+          <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
+        </FilesContext.Provider>,
+      ),
+    );
+  const box = page.getByRole('textbox', { name: 'your ask' });
+  // The log says so a line at a time.
+  await show('a page', back.slice(0, 1));
+  await expect.element(box).toHaveValue('Make it look like this.');
+  await show('a page', back);
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+  await userEvent.click(box);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Make it look like this.\n\nUse pnpm.', files: [digest] }]);
+  // The page loaded again before anything was said: the draft is what it was, and nothing goes in twice.
+  await userEvent.fill(box, 'Something else.');
+  await show('the page again', back);
+  await expect.element(box).toHaveValue('Something else.');
 });
 
 test('the Enter that picks a word from an input method sends nothing, as WebKit sends it too', async () => {

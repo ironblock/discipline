@@ -450,6 +450,15 @@ pub enum Event {
         carried_from: Option<log::CarriedFrom>,
         /// The carried files under the run's sealed paths (#948).
         carried_source: Option<Vec<String>>,
+        /// The directory the session's commands run in, as the model is told
+        /// it, when it runs any.
+        cwd: Option<String>,
+        /// The session whose end this one goes on from: `serve --resume`'s
+        /// log and what was kept of it.
+        resumed_from: Option<Box<log::ResumedFrom>>,
+        /// The worktree's files as they stood when the conversation began,
+        /// kept in the recording by this sha256 ([`super::carry::digests`]).
+        worktree_start_sha256: Option<String>,
     },
     /// An ask was accepted, and a turn begins on it.
     Asked {
@@ -1014,6 +1023,8 @@ pub enum Event {
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (#878).
         refuted: Option<log::Refuted>,
+        /// Whether the entry came with the session this one goes on from.
+        carried: bool,
     },
     /// A self-capture call and what it came to (#609).
     /// The operator's ruling on the model's pending phase proposal (#124).
@@ -1142,6 +1153,15 @@ pub enum Event {
     ForkQueued {
         /// The question the fork will ask.
         question: String,
+    },
+    /// Something the operator said in the session this one goes on from,
+    /// which the conversation does not hold: the surface puts it back in the
+    /// box ([`Session::going_on_from`]).
+    AskReturned {
+        /// What they said.
+        text: String,
+        /// The files they attached to it, by reference.
+        files: Vec<log::RecordedFile>,
     },
     /// The operator's message taken while a turn runs, held until a
     /// [`Event::Steered`], an [`Event::Asked`] or an
@@ -2766,10 +2786,25 @@ struct State {
     /// until the turn is resumed.
     riding_prompt: Option<u64>,
     riding_steps: u64,
-    /// The carried trunk as this session was started from it (#1151's
-    /// re-review), until a recording keeps it: what a reader of this log
-    /// rebuilds its heads from.
-    carried_json: Option<String>,
+    /// What this session was started with that another log or none holds,
+    /// each with its media type, until a recording keeps it: the carried
+    /// trunk (#1151's re-review), or the conversation, working memory and
+    /// what stood beside them of a session that goes on from another's end.
+    /// A reader of this log rebuilds its heads from them.
+    kept_at_start: Vec<(Vec<u8>, String)>,
+    /// How many turns the conversation had before this session went on with
+    /// it: its own are counted on from there.
+    turns_before: u32,
+    /// What the operator said in those turns, which this log holds no line
+    /// of.
+    said_before: Vec<(u32, String)>,
+    /// What tells the model that the session goes on from another's end, due
+    /// with the operator's words until the conversation holds it
+    /// ([`State::resumed_notes_due`]).
+    resumed_notes: Vec<String>,
+    /// How many messages the trunk held that are not this session's own to
+    /// tell them in: the other's, or a refill and what it kept.
+    resumed_at: usize,
     /// The refills that replaced the trunk (#1151's re-review): what the
     /// stop counts, where a refill that changed nothing is none.
     changed_refills: u64,
@@ -2945,6 +2980,10 @@ struct State {
     /// The worktree's files at the session's start (N5), by path to digest:
     /// what a refill's line of the files the model changed counts from.
     worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The same of when the conversation began, in a session that goes on
+    /// from another's end: what changed by the time this one started is said
+    /// apart, since nothing says who changed it.
+    worktree_earlier: Option<BTreeMap<String, String>>,
     /// Who vouches for the note the latest self-capture call wrote, under a
     /// contract whose `update_record` takes no field kind (#1016): read by
     /// its result and its `patch` lines, and taken.
@@ -3082,7 +3121,11 @@ impl State {
             riding_files: Vec::new(),
             riding_prompt: None,
             riding_steps: 0,
-            carried_json: None,
+            kept_at_start: Vec::new(),
+            turns_before: 0,
+            said_before: Vec::new(),
+            resumed_notes: Vec::new(),
+            resumed_at: 0,
             changed_refills: 0,
             resuming: None,
             carried_calls: Vec::new(),
@@ -3129,6 +3172,7 @@ impl State {
             // to their placeholders (path-free scenario outputs).
             start_cwd: tools.map(|tools| start_cwd_note(&tools.shown_roots.text(&tools.cwd))),
             worktree_at_start: tools.and_then(|tools| super::carry::digests(&tools.worktree).ok()),
+            worktree_earlier: None,
             vouched: None,
             confirmed: None,
             jobs: BTreeMap::new(),
@@ -3428,6 +3472,44 @@ impl State {
             });
         }
         notes
+    }
+
+    /// The worktree's files as they stood when the conversation began, by
+    /// path to digest, for the recording to keep, and the sha256 of that:
+    /// what a refill's changed-files line counts from (N5), for a session
+    /// that goes on from this one's end. `None` where nothing is recorded.
+    fn keep_worktree_start(&mut self) -> Option<String> {
+        self.recording.as_ref()?;
+        let begun = self.worktree_earlier.as_ref();
+        let text = serde_json::to_string(begun.or(self.worktree_at_start.as_ref())?).ok()?;
+        let sha256 = crate::digest::sha256_hex(text.as_bytes());
+        self.kept_at_start.push(kept_json(text));
+        Some(sha256)
+    }
+
+    /// The notes that say this session goes on from another's end, but for
+    /// those that its own part of the conversation holds: its messages since
+    /// `resumed_at`, or the running turn's once a step of it ran. So one whose
+    /// ask never joined the conversation, since its turn failed first, is due
+    /// again, and one that the other session was told does not count.
+    fn resumed_notes_due(&self) -> Vec<String> {
+        let here = self.trunk.get(self.resumed_at..).unwrap_or_default();
+        let running = Some(self.ran.as_slice()).filter(|ran| steps_in(ran) > 0);
+        self.resumed_notes
+            .iter()
+            .filter(|note| !tells(here, note) && !tells(running.unwrap_or_default(), note))
+            .cloned()
+            .collect()
+    }
+
+    /// Everything the operator said in the conversation, each with its turn,
+    /// in the order they said it ([`said_by_the_operator`]).
+    fn said(&self) -> Vec<(u32, &str)> {
+        self.said_before
+            .iter()
+            .map(|(turn, text)| (*turn, text.as_str()))
+            .chain(said_by_the_operator(&self.log, &self.rode))
+            .collect()
     }
 
     fn deliver(&mut self, turn: u32) -> Option<Message> {
@@ -4040,6 +4122,7 @@ impl<S: Streaming + 'static> Session<S> {
         // so they ride as a note on the first ask.
         let phase_document = state.phase_document();
         state.phase_note_due = state.phase_note();
+        let worktree_start_sha256 = state.keep_worktree_start();
         state.push(Event::Started {
             opened,
             model: template.model.clone(),
@@ -4076,6 +4159,11 @@ impl<S: Streaming + 'static> Session<S> {
             answer_tools_sha256: None,
             carried_from: None,
             carried_source: None,
+            cwd: tools
+                .as_ref()
+                .map(|tools| tools.shown_roots.text(&tools.cwd)),
+            resumed_from: None,
+            worktree_start_sha256,
         });
         Self::sharing(Shared {
             transport,
@@ -4128,10 +4216,12 @@ impl<S: Streaming + 'static> Session<S> {
         if state.recording.is_none() {
             state.recording = Some(dir);
         }
-        // The trunk a carried session started from (#1151's re-review), by
-        // its digest beside the log, as the first session kept it.
-        if let (Some(json), Some(dir)) = (state.carried_json.take(), state.recording.clone()) {
-            let _ = super::attach::kept_whole(&dir, json.as_bytes(), "application/json");
+        // What the session was started with, by its digest beside the log, as
+        // the first session kept it (#1151's re-review).
+        if let Some(dir) = state.recording.clone() {
+            for (bytes, media_type) in std::mem::take(&mut state.kept_at_start) {
+                let _ = super::attach::kept_whole(&dir, &bytes, &media_type);
+            }
         }
     }
 
@@ -4193,30 +4283,22 @@ impl<S: Streaming + 'static> Session<S> {
             state.riding_files = carry.riding_files;
             state.riding_prompt = carry.riding_prompt;
             state.riding_steps = carry.riding_steps;
-            state.carried_json = Some(crate::client::shape::messages_json(&state.trunk));
+            let trunk = crate::client::shape::messages_json(&state.trunk);
+            state.kept_at_start.push(kept_json(trunk));
+            // Its working memory too, which a session that goes on from this
+            // one's end starts from.
+            if let Some(object) = &carry.object {
+                let object = object.clone().into_bytes();
+                state
+                    .kept_at_start
+                    .push((object, "application/x-ndjson".to_owned()));
+            }
             state.carried_calls = carry.calls;
             // The phase the carried session was in (#1071), when the graph
             // has it: its rules ride in the carried refill, so no note is due
             // unless that refill has no system prompt to hold them. With none
             // carried, the starting phase and its note, as before.
-            // A carried phase the graph lacks is refused, never dropped for
-            // the starting phase (#1071); with no graph there is nothing to
-            // restore.
-            let graph: Vec<String> = state
-                .interview
-                .as_ref()
-                .map(|interview| interview.phases.phases().to_vec())
-                .unwrap_or_default();
-            let carried = carry.phase.filter(|_| !graph.is_empty());
-            if let Some(phase) = &carried
-                && !graph.contains(phase)
-            {
-                return Err(format!(
-                    "the carried phase `{phase}` is not in this regimen's phase graph ({})",
-                    graph.join(", ")
-                ));
-            }
-            if let Some(phase) = carried {
+            if let Some(phase) = state.phase_brought(carry.phase)? {
                 state.phase = Some(phase);
                 state.phase_note_due = if state.phase_document().is_some()
                     && crate::meditation::render::carries_ground_rules(&state.trunk)
@@ -4265,6 +4347,213 @@ impl<S: Streaming + 'static> Session<S> {
                     *first = phase;
                     *phase_document = opened_document;
                 }
+            }
+        }
+        Ok(self)
+    }
+
+    /// This session, going on from another's end (`serve --resume`,
+    /// [`super::resume`]).
+    ///
+    /// * **The conversation** is the other's, after this session's own head.
+    ///   Its turns count on from there.
+    /// * **Working memory** is the other's, under this session's regime. Each
+    ///   live entry is logged as a `patch` line that says it was `carried`, so
+    ///   that a reader of this log alone holds it.
+    /// * **The first message** carries what the other's next one would have:
+    ///   what waited to be told, and one note more, that the session goes on
+    ///   from an earlier one ([`resumed_note`]). It says where the commands
+    ///   run too, when the conversation names no directory or another.
+    /// * **What the operator said that the conversation does not hold** is
+    ///   logged [`Event::AskReturned`], for the surface to put in the box.
+    ///
+    /// What does not come along: a command's approval for the session, the
+    /// archive a recall reads (#566), and a phase proposal waiting on its
+    /// answer.
+    ///
+    /// # Errors
+    ///
+    /// When the other holds working memory and this session keeps none, or it
+    /// was in a phase that this regimen's graph lacks.
+    #[allow(clippy::too_many_lines)]
+    pub fn going_on_from(self, other: super::resume::Resume) -> Result<Self, String> {
+        use crate::meditation::render;
+        {
+            let mut state = self.shared.lock();
+            let template = &self.shared.template;
+            let super::resume::Resume {
+                standing,
+                object,
+                mut beside,
+                returned,
+                ..
+            } = other;
+            let phase = state.phase_brought(other.phase)?;
+            let here = state.start_cwd.clone();
+            // Under this session's own head, with the rules of the phase that
+            // its last refill was made in, as a refill's head has them (#787).
+            let refilled_in = beside
+                .refilled_in
+                .as_deref()
+                .filter(|_| standing.refilled)
+                .and_then(|phase| state.document_of(phase));
+            let head = render::with_ground_rules(&template.messages, refilled_in.as_ref());
+            let from_head = head.len();
+            state.trunk = head;
+            state.trunk.extend(standing.messages);
+            state.refilled = standing.refilled;
+            state.turns = other.turns;
+            state.turns_before = other.turns;
+            state.turns_at_meditation = beside.meditated_at;
+            state.said_before.clone_from(&beside.said);
+            state.operator_pending.clone_from(&beside.changes);
+            state.notices.clone_from(&beside.notices);
+            state.carried_calls.clone_from(&beside.calls);
+            state.undelivered = other.undelivered;
+            // Sized from what the server measured of it, when the model that
+            // was asked last is asked again (#588).
+            beside.measured = beside.measured.filter(|_| other.model == template.model);
+            state.measured_prompt = beside.measured;
+            // A reminder that came round with the last turn is due still
+            // (#609).
+            for (turn, recorded) in &other.recorded {
+                let due = state
+                    .reminder
+                    .as_mut()
+                    .and_then(|reminder| reminder.observe(*turn, *recorded));
+                state.reminder_due = due.filter(|_| *turn == other.turns).map(|ask| ask.text());
+            }
+            if let Some(phase) = phase {
+                state.phase = Some(phase);
+                let said_in_the_head = refilled_in
+                    .is_some_and(|document| state.phase.as_deref() == Some(&document.name))
+                    && render::carries_ground_rules(&state.trunk);
+                state.phase_note_due = state
+                    .phase_note()
+                    .filter(|note| !said_in_the_head && !tells(&state.trunk, note));
+            }
+            match (object, state.interview.as_mut()) {
+                (Some(object), Some(interview)) => interview.object = object,
+                (Some(_), None) => {
+                    return Err(
+                        "it holds working memory, and this session keeps none: start it under a \
+                         regimen that keeps working memory"
+                            .to_owned(),
+                    );
+                }
+                (None, _) => {}
+            }
+            let tangent = beside
+                .tangent
+                .clone()
+                .zip(standing.tangent)
+                .filter(|_| state.interview.is_some());
+            if let Some((tangent, messages)) = &tangent {
+                let fork_point = state.trunk[..from_head + messages].to_vec();
+                state.tangent = Some((tangent.clone(), fork_point, (None, None, None)));
+            }
+            // Where the commands run, when the conversation names no
+            // directory, or another than this session's: the last it names.
+            let named = cwd_lines(&state.trunk).last();
+            let elsewhere = here
+                .as_deref()
+                .filter(|here| !named.as_deref().is_some_and(|named| same_cwd(named, here)));
+            if state.trunk.len() > from_head {
+                state
+                    .resumed_notes
+                    .push(resumed_note(beside.cut_short, beside.left_running));
+            }
+            state.resumed_notes.extend(elsewhere.map(str::to_owned));
+            state.resumed_at = state.trunk.len();
+            // What changed in this worktree since the conversation began is
+            // counted from then, for this session and for the next, where the
+            // other's log lists the files of this one.
+            let theirs = other.cwd.as_deref().map(start_cwd_note);
+            let the_same = theirs
+                .zip(here.as_deref())
+                .is_some_and(|(theirs, here)| same_cwd(&theirs, here));
+            let mut counted_from = None;
+            if let Some(files) = other
+                .worktree_at_start
+                .filter(|_| the_same && state.worktree_at_start.is_some())
+            {
+                state.kept_at_start.clear();
+                state.worktree_earlier = Some(files);
+                counted_from = state.keep_worktree_start();
+            }
+            state.trunk_tokens = None;
+            let floor = trunk_now(&state, template);
+            state.meditation_floor = floor;
+            state.phase_floor = floor;
+            // What a reader of this log starts from, by digest.
+            let trunk = crate::client::shape::messages_json(&state.trunk).into_bytes();
+            let dump = state
+                .interview
+                .as_ref()
+                .filter(|interview| interview.object.entries().next().is_some())
+                .map(|interview| interview.object.dump().into_bytes());
+            let digest = |bytes: &[u8]| crate::digest::sha256_hex(bytes);
+            let beside = beside.json().into_bytes();
+            let resumed_from = log::ResumedFrom {
+                log_sha256: other.log_sha256,
+                opened: other.opened,
+                last_seq: other.last_seq,
+                turns: other.turns,
+                trunk_sha256: digest(&trunk),
+                refilled: standing.refilled,
+                object_sha256: dump.as_deref().map(digest),
+                beside_sha256: digest(&beside),
+                tangent: tangent.map(|(tangent, messages)| {
+                    (tangent.id().to_owned(), (from_head + messages) as u64)
+                }),
+                tangents: other.tangents,
+            };
+            let json = || "application/json".to_owned();
+            state.kept_at_start.push((trunk, json()));
+            state.kept_at_start.push((beside, json()));
+            if let Some(dump) = dump {
+                state
+                    .kept_at_start
+                    .push((dump, "application/x-ndjson".to_owned()));
+            }
+            let (opened_in, opened_document) = (state.phase.clone(), state.phase_document());
+            if let Some(Logged {
+                event:
+                    Event::Started {
+                        resumed_from: from,
+                        worktree_start_sha256,
+                        phases,
+                        phase_document,
+                        ..
+                    },
+                ..
+            }) = state.log.first_mut()
+            {
+                *from = Some(Box::new(resumed_from));
+                if counted_from.is_some() {
+                    *worktree_start_sha256 = counted_from;
+                }
+                if let (Some((_, _, first)), Some(phase)) = (phases.as_mut(), opened_in) {
+                    *first = phase;
+                    *phase_document = opened_document;
+                }
+            }
+            let carried = state
+                .interview
+                .as_ref()
+                .map_or_else(Vec::new, |interview| carried_entries(&interview.object));
+            for line in carried {
+                state.push(line);
+            }
+            for super::resume::Returned { text, files } in returned {
+                let files = files
+                    .into_iter()
+                    .map(|(file, bytes)| {
+                        state.kept_at_start.push((bytes, file.media_type.clone()));
+                        file
+                    })
+                    .collect();
+                state.push(Event::AskReturned { text, files });
             }
         }
         Ok(self)
@@ -5314,6 +5603,7 @@ impl<S: Streaming + 'static> Session<S> {
             unreachable!("a close that applied had a tangent open");
         };
         let rolled_back = state.trunk.len().saturating_sub(fork_point.len()) as u64;
+        state.resumed_at = state.resumed_at.min(fork_point.len());
         state.trunk = fork_point;
         // The trunk is the one measured before the tangent opened, so its next
         // request is sized from that measurement.
@@ -6293,7 +6583,8 @@ impl<S: Streaming + 'static> Session<S> {
             .filter(|waiting| waiting.answer.is_none())
             .map(|waiting| waiting.prompt.value());
         let turn = match (state.turns, settled) {
-            (0, _) => None,
+            // No turn of this session's yet.
+            (n, _) if n == state.turns_before => None,
             (n, Some(reason)) => Some(object(vec![
                 ("number", number(u64::from(n))),
                 ("state", text("settled")),
@@ -6537,7 +6828,7 @@ impl<S: Streaming + 'static> Session<S> {
             .unwrap_or_default();
         let kept = crate::meditation::render::tail(turns, interview.meditations.tail_tokens);
         let mut after = kept.to_vec();
-        let said = said_by_the_operator(&state.log, &state.rode);
+        let said = state.said();
         if state.settlement == Settlement::Turn {
             let running = said.iter().filter(|(turn, _)| *turn == state.turns);
             after.extend(running.map(|(_, text)| Message::new(Role::User, *text)));
@@ -6720,9 +7011,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
             answer_tools_sha256,
             carried_from,
             carried_source,
+            cwd,
+            resumed_from,
+            worktree_start_sha256,
         } => log::Event::SessionStart {
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
+            cwd: cwd.clone(),
+            resumed_from: resumed_from.clone(),
+            worktree_start_sha256: worktree_start_sha256.clone(),
             run: run.clone(),
             rehearsing_as: rehearsing_as.clone(),
             head_nonce: head_nonce.clone(),
@@ -7211,6 +7508,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             tangent,
             reason,
             refuted,
+            carried,
         } => log::Event::Patch {
             fork: *fork,
             lane: lane.clone(),
@@ -7220,6 +7518,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             tangent: tangent.clone(),
             reason: reason.clone(),
             refuted: refuted.clone(),
+            carried: carried.then_some(true),
         },
         Event::PhaseRuled {
             call,
@@ -7351,6 +7650,10 @@ pub fn line_of(logged: &Logged) -> log::Line {
             to: to.clone(),
             window: *window,
             window_by: (*window_by).to_owned(),
+        },
+        Event::AskReturned { text, files } => log::Event::AskReturned {
+            text: text.clone(),
+            files: (!files.is_empty()).then(|| files.clone()),
         },
         Event::WrapAccepted { call, from, entry } => log::Event::WrapAccepted {
             call: *call,
@@ -8990,6 +9293,27 @@ fn mechanically_captured<S>(
     lines
 }
 
+/// What the entries that `call` of `request` writes are named by. A served
+/// call's id is the model's, and the model may reuse one across turns; the
+/// request's sequence number makes the entry's id the record's. A session that
+/// goes on from another's end holds entries that were named by another log's
+/// numbers: where one has this name, the call takes the first that is free.
+fn call_named(state: &State, request: u64, call: &Call) -> String {
+    let object = state.interview.as_ref().map(|interview| &interview.object);
+    let taken = |name: &str| {
+        let mut entries = object.into_iter().flat_map(WorkingObject::entries);
+        entries.any(|entry| {
+            let after = entry.id.as_str().strip_prefix(name);
+            after.is_some_and(|after| after.starts_with(['/', '.']))
+        })
+    };
+    let name = format!("r{request}/{}", call.id);
+    std::iter::once(name.clone())
+        .chain((2..=u32::MAX).map(|n| format!("{name}-{n}")))
+        .find(|name| !taken(name))
+        .unwrap_or(name)
+}
+
 /// A self-capture call's patches (#609): its arguments through the contract
 /// and, for `update_record`, the groundedness gate against what the model
 /// saw by turn `turn` (`capture::tools::apply_call`), each stamped with an
@@ -9002,9 +9326,7 @@ fn capture_patches(
     let index = state.captures_this_turn;
     state.captures_this_turn += 1;
     let seen = seen_by(&state.log, turn);
-    // A served call's id is the model's, and the model may reuse one across
-    // turns; the request's sequence number makes the entry's id the record's.
-    let id = format!("r{request}/{}", call.id);
+    let id = call_named(state, request, call);
     // Under the contract set the session offered (#1016): its parameters
     // admit the call, and its `update_record` says what is grounded.
     let set = state
@@ -9453,10 +9775,23 @@ fn begin_turn<S: Streaming + 'static>(
     if let Some(text) = state.noted(turn) {
         message.notes.push(text);
     }
+    // What says that the session goes on from another's end, until the
+    // conversation holds it.
+    let resumed = state.resumed_notes_due();
+    for text in &resumed {
+        state.push(Event::Notified {
+            turn,
+            text: text.clone(),
+        });
+        message.notes.push(text.clone());
+    }
     // The first ask names the working directory: before, the model was
     // never told where it was. A refill says it again.
     if turn == 1
-        && let Some(text) = state.start_cwd.clone()
+        && let Some(text) = state
+            .start_cwd
+            .clone()
+            .filter(|text| !resumed.contains(text))
     {
         state.push(Event::Notified {
             turn,
@@ -9556,9 +9891,7 @@ fn spawn_turn<S: Streaming + 'static>(
                 let mut shape = shape;
                 let first = first
                     .or_else(|| {
-                        arrival.and_then(|forked| {
-                            on_arrival(&shared, &forked, turn, &opening, &mut shape)
-                        })
+                        arrival.and_then(|forked| on_arrival(&shared, &forked, turn, &mut shape))
                     })
                     .or_else(|| {
                         deferred
@@ -9591,13 +9924,12 @@ fn spawn_turn<S: Streaming + 'static>(
 /// The operator's arrival fork `forked` (#904), streamed and settled on the
 /// turn's thread; then the fork that follows it there, when one does
 /// ([`after_on_arrival`]); then the turn's first trunk request, which waited.
-/// A stop meanwhile ends the turn there, cancelled, the ask on the trunk with
-/// no answer, as a stopped trunk call leaves it.
+/// A stop meanwhile ends the turn there, cancelled, with nothing of it on the
+/// trunk, as a trunk call stopped before its first word leaves it (#575).
 fn on_arrival<S: Streaming>(
     shared: &Shared<S>,
     forked: &Fired,
     turn: u32,
-    opening: &[Message],
     shape: &mut RequestShape,
 ) -> Option<(u64, Cancel)> {
     let run = stream_fork(shared, forked);
@@ -9606,10 +9938,6 @@ fn on_arrival<S: Streaming>(
     state.forking = None;
     let outcome = state.aside_sizing(|state| settle_fork(state, forked, run));
     let first = if outcome == log::ForkOutcome::Cancelled {
-        state.trunk.extend(opening.iter().cloned());
-        state
-            .trunk
-            .push(Message::new(Role::Assistant, String::new()));
         state.push(Event::TurnSettled {
             turn,
             reason: SettleReason::Cancelled,
@@ -9619,7 +9947,7 @@ fn on_arrival<S: Streaming>(
     } else if let Some(next) = after_on_arrival(shared, &mut state, forked, shape) {
         drop(state);
         shared.changed.notify_all();
-        return on_arrival(shared, &next, turn, opening, shape);
+        return on_arrival(shared, &next, turn, shape);
     } else {
         trunk_opening(&shared.template, &mut state, turn, shape)
     };
@@ -10462,10 +10790,14 @@ fn reaper<S: Streaming + 'static>(
             match running[at].1.try_wait() {
                 Ok(None) => at += 1,
                 done => {
-                    let (id, _) = running.swap_remove(at);
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
+                    if !call_logged(&shared.lock(), &running[at].0) {
+                        at += 1;
+                        continue;
+                    }
+                    let (id, _) = running.swap_remove(at);
                     ended(
                         &shared,
                         &id,
@@ -10475,6 +10807,17 @@ fn reaper<S: Streaming + 'static>(
             }
         }
     }
+}
+
+/// Whether the log holds the call that started job `id`, which its end waits
+/// for however soon it came: a log names a job by its call. One that the
+/// session's end cut off is waited for no longer.
+fn call_logged(state: &State, id: &str) -> bool {
+    state.settlement == Settlement::Ended
+        || state.log.iter().rev().any(|logged| {
+            matches!(&logged.event, Event::ToolCalled(line)
+                if line.background.as_deref() == Some(id))
+        })
 }
 
 /// Job `id` ended with `code` (#614): its status file says so, its output
@@ -10649,12 +10992,7 @@ fn refilled(
     // and carries none.
     let asks = native
         .is_none()
-        .then(|| {
-            compacted_asks(
-                said_by_the_operator(&state.log, &state.rode),
-                &user_texts(&after),
-            )
-        })
+        .then(|| compacted_asks(state.said(), &user_texts(&after)))
         .flatten();
     let (head, phase_document) = state.phase_head(&template.messages);
     // The refill fits the window (#814): sized past its line, the render is
@@ -10731,6 +11069,8 @@ fn refilled(
     let prefix_hash_after = digest(&refilled);
     // Between turns the request is the trunk and the next ask, the same ask
     // either way; under one, `refill_mid_turn` counts the request instead.
+    state.resumed_notes = state.resumed_notes_due();
+    state.resumed_at = refilled.len();
     let trunk_before = std::mem::take(&mut state.trunk);
     refill_counted(state, &trunk_before, &refilled);
     state.trunk = refilled;
@@ -10849,7 +11189,8 @@ fn refill_outputs(
 
 /// `render` as a refill sends it and its meditation line logs it, when the
 /// session has tools: the files the model changed since the session started
-/// (N5), counted from the worktree as it stands, then the working directory
+/// (N5), counted from the worktree as it stands, and the ones that had changed
+/// before, in a session that goes on from another's end; then the working directory
 /// said again, the last of its computed lines (#1112). A `native` refill
 /// carries Pi's own `<modified-files>` list in the changed line's place
 /// (#1012).
@@ -10860,27 +11201,35 @@ fn refill_outputs(
 /// rows, the plan, the changed-files line, and -- `said` -- the user's
 /// messages, which follow the render in the same summary.
 fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
-    let changed = state
+    let (changed, earlier) = state
         .worktree
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+        .map_or((None, None), |(worktree, started)| {
+            super::carry::changed_lines(worktree, started, state.worktree_earlier.as_ref())
+        });
+    let named = match (&changed, &earlier) {
+        (_, Some(_)) => Some(crate::meditation::rows::CHANGED),
+        (Some(_), None) => Some(crate::meditation::rows::CHANGED_BY_YOU),
+        (None, None) => None,
+    };
+    // Until the model has been told that the session goes on from another's
+    // end, nothing says that the files stand as it knew them.
+    let sure = state.resumed_notes_due().is_empty();
     let standing = state
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
-        .map(|interview| {
-            crate::meditation::rows::standing(&interview.object, changed.is_some(), said)
-        });
-    let render = match standing {
+        .map(|interview| crate::meditation::rows::standing(&interview.object, named, said, sure));
+    let mut render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
         None => render,
     };
-    let render = match changed {
-        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
-        None => render,
-    };
+    for line in changed.iter().chain(&earlier) {
+        render.push_str("\n\n");
+        render.push_str(&state.shown_roots.text(line));
+    }
     match state.start_cwd.as_deref() {
         Some(cwd) => format!("{render}\n\n{cwd}"),
         None => render,
@@ -11402,7 +11751,7 @@ fn ruled(state: &State, change: &Patch) -> Option<Patch> {
             refuted,
             ..
         } => Patch::Supersede {
-            id: user_entry_id(state.log.len()).ok()?,
+            id: user_entry_id(state)?,
             content: content.clone(),
             voids: voids.clone(),
             provenance,
@@ -12157,7 +12506,7 @@ fn apply_wraps(
 /// The operator's entry a keep of `span` adds (#1021): coined from the
 /// log's position, the operator's lane, no field kind.
 fn kept_patch(state: &State, span: &str) -> Patch {
-    let Ok(id) = user_entry_id(state.log.len()) else {
+    let Some(id) = user_entry_id(state) else {
         unreachable!("an id this session coins");
     };
     Patch::Add {
@@ -12244,8 +12593,7 @@ fn pin_admitted(state: &State, text: &str) -> Result<Patch, (Refusal, Option<Str
 
 /// The id of the operator's pin coined at the log's position.
 fn pin_id(state: &State) -> Option<crate::object::EntryId> {
-    let prefix = crate::meditation::pins::PIN_PREFIX;
-    crate::object::EntryId::new(&format!("{prefix}{}", state.log.len())).ok()
+    coined_id(state, crate::meditation::pins::PIN_PREFIX)
 }
 
 /// The id of the operator's edit of `id`, coined at the log's position: a
@@ -12259,7 +12607,7 @@ fn edited_id(state: &State, id: &str) -> Option<crate::object::EntryId> {
     if pin {
         pin_id(state)
     } else {
-        user_entry_id(state.log.len()).ok()
+        user_entry_id(state)
     }
 }
 
@@ -12385,9 +12733,19 @@ const USER_ENTRY: &str = "user-entry";
 /// provenance (`Object::by_operator` reads the entry's provenance).
 pub const USER_ENTRY_ID_PREFIX: &str = "user-";
 
-/// The id of the operator's entry coined at log position `seq`.
-fn user_entry_id(seq: usize) -> Result<crate::object::EntryId, crate::object::ObjectError> {
-    crate::object::EntryId::new(&format!("{USER_ENTRY_ID_PREFIX}{seq}"))
+/// The id of the operator's entry coined at the log's position.
+fn user_entry_id(state: &State) -> Option<crate::object::EntryId> {
+    coined_id(state, USER_ENTRY_ID_PREFIX)
+}
+
+/// The id coined for the operator under `prefix` at the log's position: its
+/// number, or the first after it whose id working memory does not hold, as it
+/// may in a session that goes on from another, whose log counted from 0 too.
+fn coined_id(state: &State, prefix: &str) -> Option<crate::object::EntryId> {
+    let object = state.interview.as_ref().map(|interview| &interview.object);
+    (state.log.len()..)
+        .map_while(|n| crate::object::EntryId::new(&format!("{prefix}{n}")).ok())
+        .find(|id| object.is_none_or(|object| object.canonical(id).is_none()))
 }
 
 /// `interview`'s working memory rendered for a refill under `budget`, the
@@ -12408,14 +12766,14 @@ fn marked_render(
 }
 
 /// An operator change a meditation has yet to address (#150).
-#[derive(Debug, Clone)]
-struct Pending {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
     /// The entry it changed: the edit's new entry, or the flagged one.
-    entry: String,
+    pub entry: String,
     /// `edit` or `flag`.
-    kind: &'static str,
+    pub kind: &'static str,
     /// A flag's note.
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// The markers the operator's pending changes put on their notes (#150):
@@ -15002,6 +15360,87 @@ pub fn cwd_named(line: &str) -> Option<&str> {
         .filter(|cwd| !cwd.is_empty())
 }
 
+/// What tells the model, with the operator's first words, that the session
+/// goes on from another's end: that the files may have changed since, never
+/// that they did. `cut_short` when that session's last turn stands in the
+/// conversation with no answer; `left_running` when a background command was
+/// running there still, and nothing says what became of it.
+#[must_use]
+pub fn resumed_note(cut_short: bool, left_running: bool) -> String {
+    let mut note = "This session goes on from an earlier one".to_owned();
+    if cut_short {
+        note.push_str(", whose last turn was cut short");
+    }
+    note.push_str(". Files may have changed since then");
+    if left_running {
+        note.push_str(", and commands that ran in the background may have stopped");
+    }
+    note.push('.');
+    note
+}
+
+/// Whether a message of `sent` carries `note`.
+fn tells(sent: &[Message], note: &str) -> bool {
+    sent.iter()
+        .any(|message| message.notes.iter().any(|told| told == note))
+}
+
+/// `text`, a JSON document, as a recording keeps it.
+fn kept_json(text: String) -> (Vec<u8>, String) {
+    (text.into_bytes(), "application/json".to_owned())
+}
+
+/// Each live entry of `object`, a working memory that came along with a
+/// conversation, as the line that brings it into this log: the lane that
+/// wrote it first, and what its words came from (#1050).
+fn carried_entries(object: &WorkingObject) -> Vec<Event> {
+    use crate::object::Origin;
+    object
+        .live()
+        .map(|entry| {
+            let theirs = object.by_operator(&entry.id);
+            let first = entry.provenances.first();
+            let pinned = crate::meditation::pins::is_pin(object, entry);
+            let lane = if theirs {
+                crate::object::OPERATOR.to_owned()
+            } else {
+                first.map_or_else(String::new, |first| first.lane.clone())
+            };
+            let (authority, kept_from, category) = match &entry.origin {
+                Some(Origin::Noted(vouched)) if !theirs => (Some(vouched.word()), None, None),
+                Some(Origin::Kept { from, tag }) => (
+                    Some(log::OPERATOR_AUTHORITY),
+                    Some(from.word().to_owned()),
+                    tag.clone(),
+                ),
+                _ => (theirs.then_some(log::OPERATOR_AUTHORITY), None, None),
+            };
+            Event::Patched {
+                fork: None,
+                lane: Some(lane),
+                op: log::PatchOp::Add,
+                entry: log::PatchEntry {
+                    id: entry.id.as_str().to_owned(),
+                    text: entry.content.clone(),
+                    category,
+                    authority: authority.map(str::to_owned),
+                    kept_from,
+                    confirms: entry.confirms.as_ref().map(|id| id.as_str().to_owned()),
+                    pinned: (theirs && pinned).then_some(true),
+                },
+                supersedes: None,
+                tangent: entry
+                    .provenances
+                    .iter()
+                    .find_map(|provenance| provenance.tangent.clone()),
+                reason: None,
+                refuted: None,
+                carried: true,
+            }
+        })
+        .collect()
+}
+
 /// Whether two lines naming a working directory, as [`start_cwd_note`]
 /// words them, name one directory (#1157): word for word, or, where both
 /// resolve -- a `~` path under this machine's home, a symlinked parent --
@@ -15267,6 +15706,27 @@ struct PendingProposal {
 }
 
 impl State {
+    /// The phase `brought` from another session (#1071), when the graph has
+    /// it; `None` with no graph, which has nothing to restore.
+    ///
+    /// # Errors
+    ///
+    /// One the graph lacks, never dropped for the starting phase.
+    fn phase_brought(&self, brought: Option<String>) -> Result<Option<String>, String> {
+        let graph = self
+            .interview
+            .as_ref()
+            .map(|interview| interview.phases.phases().to_vec())
+            .unwrap_or_default();
+        match brought.filter(|_| !graph.is_empty()) {
+            Some(phase) if !graph.contains(&phase) => Err(format!(
+                "the carried phase `{phase}` is not in this regimen's phase graph ({})",
+                graph.join(", ")
+            )),
+            brought => Ok(brought),
+        }
+    }
+
     /// The document of the phase `name` (#787), under a phase library.
     fn document_of(&self, name: &str) -> Option<log::PhaseDocument> {
         self.interview
@@ -18042,17 +18502,16 @@ fn refute_patches(
             .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
+    let named = call_named(state, request, call);
     let mut patches = Vec::new();
     let mut refused = Vec::new();
     let mut voided = Vec::new();
     for (at, item) in items.iter().enumerate() {
         let n = at + 1;
         let read = match item {
-            Value::Object(item) => {
-                crate::object::EntryId::new(&format!("r{request}/{}.{n}", call.id))
-                    .map_err(|why| why.to_string())
-                    .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided))
-            }
+            Value::Object(item) => crate::object::EntryId::new(&format!("{named}.{n}"))
+                .map_err(|why| why.to_string())
+                .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided)),
             _ => Err("not an object".to_owned()),
         };
         match read {
@@ -18540,6 +18999,7 @@ fn patched(fork: Option<u64>, patch: &Patch, object: &WorkingObject) -> Event {
             }),
             _ => None,
         },
+        carried: false,
     }
 }
 
@@ -18627,6 +19087,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 #[cfg(test)]
 pub(in crate::drive) mod tests {
+    mod going_on;
+
     use super::*;
     use crate::client::shape::{Limits, SamplerCard};
     use crate::client::stream::{Canned, Gate, Step};
@@ -20007,6 +20469,30 @@ pub(in crate::drive) mod tests {
             Ok((Vec::new(), Vec::new())),
             "`[]` asks for nothing"
         );
+    }
+
+    /// A session that goes on from another's end may hold entries under the
+    /// name that a call's own would have. They stand, and the call's take the
+    /// next name that is free.
+    #[test]
+    fn a_refute_calls_entries_take_a_name_that_is_free() {
+        let session = refuting(&["the loader reads ./config.toml"], 1);
+        let mut state = session.shared.lock();
+        let mut named = Vec::new();
+        for port in [8080, 8081] {
+            let asks = refute(&format!(
+                r#"{{"refuted":[{{"claim":"the port is {port}","confidence":3,"because":"it did not answer","now":"{port} is free"}}]}}"#
+            ));
+            let read = refute_patches(&state, (2, 9), &asks, ("call c", "interview"));
+            let object = &mut state.interview.as_mut().expect("memory").object;
+            for patch in read.expect("it reads").0 {
+                object.apply(&patch).expect("it is written");
+                if let Patch::Supersede { id, .. } = patch {
+                    named.push(id.as_str().to_owned());
+                }
+            }
+        }
+        assert_eq!(named, ["r9/c.1", "r9/c-2.1"]);
     }
 
     /// #878: each item is checked on its own. A confidence of 0 or 11, or
@@ -21593,6 +22079,9 @@ pub(in crate::drive) mod tests {
                 answer_tools_sha256: None,
                 carried_from: None,
                 carried_source: None,
+                cwd: None,
+                resumed_from: None,
+                worktree_start_sha256: None,
                 bash_timeout_ms: None,
                 shown_roots: None,
                 opened: 1_790_000_000_000,
@@ -21851,6 +22340,7 @@ pub(in crate::drive) mod tests {
                 tangent: Some("t/1".to_owned()),
                 reason: None,
                 refuted: None,
+                carried: false,
             },
             Event::Meditated {
                 asks: None,
@@ -22146,6 +22636,11 @@ pub(in crate::drive) mod tests {
             window: 32_768,
             window_by: "reported",
         });
+        // What the session this one goes on from gave back.
+        events.push(Event::AskReturned {
+            text: "build it".to_owned(),
+            files: Vec::new(),
+        });
         let mut kinds = std::collections::BTreeSet::new();
         for event in &events {
             kinds.insert(match event {
@@ -22209,9 +22704,10 @@ pub(in crate::drive) mod tests {
                 Event::Steered { .. } => 59,
                 Event::SteerReturned { .. } => 60,
                 Event::ModelChanged { .. } => 61,
+                Event::AskReturned { .. } => 62,
             });
         }
-        assert_eq!(kinds.len(), 60, "a variant has no sample");
+        assert_eq!(kinds.len(), 61, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -22293,6 +22789,9 @@ pub(in crate::drive) mod tests {
                 answer_tools_sha256: None,
                 carried_from: None,
                 carried_source: None,
+                cwd: None,
+                resumed_from: None,
+                worktree_start_sha256: None,
             },
             log::Event::Ask {
                 turn: 1,
@@ -22533,6 +23032,7 @@ pub(in crate::drive) mod tests {
                 tangent: Some("t/1".to_owned()),
                 reason: None,
                 refuted: None,
+                carried: None,
             },
             log::Event::Meditation {
                 asks: None,
@@ -22824,6 +23324,10 @@ pub(in crate::drive) mod tests {
             to: "another-model".to_owned(),
             window: 32_768,
             window_by: "reported".to_owned(),
+        });
+        lines.push(log::Event::AskReturned {
+            text: "build it".to_owned(),
+            files: None,
         });
         lines
     }
@@ -23637,6 +24141,50 @@ pub(in crate::drive) mod tests {
             .count()
     }
 
+    /// A command that has ended before the call that started it is logged, as
+    /// on a machine under load: its end waits for that line. A log names a
+    /// job by its call, so one that named its end first would not read (#614).
+    #[test]
+    fn a_background_commands_end_is_logged_after_the_call_that_started_it() {
+        let tree = scratch("bg-at-once");
+        let session = backgrounding(&tree, None, Vec::new());
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a command");
+        child.wait().expect("it has ended");
+        let job = super::super::background::Job {
+            id: "bg_00000001".to_owned(),
+            command: "true".to_owned(),
+            cwd: "~/git/a-worktree".to_owned(),
+            pid: child.id(),
+            output: tree.join("output"),
+            status_file: tree.join("status"),
+            status: super::super::background::Status::Running,
+            exit: None,
+            stopping: false,
+            listed: None,
+            pid_shown: None,
+        };
+        register(&session.shared, job, child);
+        let more = session.wait_from(1, Duration::from_millis(500));
+        assert!(more.is_empty(), "no call started it yet: {more:?}");
+        let call = Call {
+            index: 0,
+            id: "call-1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: r#"{"command":"true","is_background":true}"#.to_owned(),
+        };
+        let mut line = ToolLine::of(3, 1, &call, log::ToolOutcome::Ran);
+        line.background = Some("bg_00000001".to_owned());
+        let line = Event::ToolCalled(Box::new(line));
+        session.shared.lock().push(line);
+        let log = wait_until(&session, "the command's end", |log| {
+            ended_jobs(log).len() == 1
+        });
+        assert!(matches!(log[1].event, Event::ToolCalled(_)), "{log:#?}");
+        tidy(&[&tree]);
+    }
+
     /// A background call (#614) returns at once with Qwen Code's start
     /// text, its bare trailing `&` taken off; the command runs on, its
     /// status file says so, and when it ends its output is kept by digest,
@@ -24018,7 +24566,8 @@ pub(in crate::drive) mod tests {
         said
     }
 
-    /// The log a session wrote, read back whole by the format's own reader.
+    /// The log a session wrote, read back whole by the format's own reader;
+    /// and, between turns, it leaves another session what this one holds.
     fn reads_whole<S: Streaming>(session: &Session<S>) {
         let text: String = session
             .events_from(0)
@@ -24027,6 +24576,166 @@ pub(in crate::drive) mod tests {
             .collect();
         if let Err(why) = log::parse(&text) {
             panic!("the log does not read: {why}\n{text}");
+        }
+        leaves_what_it_holds(session);
+    }
+
+    /// Each entry of `object` by its id, less what no line says of it: the
+    /// place of a patch among those of its answer, and an id that the operator
+    /// was never told of, which named an entry they kept.
+    fn as_logged(object: &WorkingObject) -> BTreeMap<String, serde_json::Value> {
+        object
+            .dump_values()
+            .into_iter()
+            .map(|(id, value)| {
+                let mut line = String::new();
+                crate::formats::record::json::render(&value, &mut line);
+                let mut value: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+                for provenance in value["provenances"].as_array_mut().expect("a list") {
+                    provenance["index"] = serde_json::Value::Null;
+                }
+                if let Some(entry) = value.as_object_mut() {
+                    entry.remove("aliases");
+                }
+                (id.as_str().to_owned(), value)
+            })
+            .collect()
+    }
+
+    /// What a session that goes on from this one's end starts with, read from
+    /// this one's log, is what this one holds: the conversation, working
+    /// memory, what the operator said and what waits to be told. Between
+    /// turns alone, and only where the projection rebuilds the log's heads.
+    fn leaves_what_it_holds<S: Streaming>(session: &Session<S>) {
+        let state = session.shared.lock();
+        if !matches!(state.settlement, Settlement::Awaiting | Settlement::Ended) {
+            return;
+        }
+        let lines: Vec<log::Line> = state.log.iter().map(line_of).collect();
+        let nowhere = PathBuf::from("/no recording");
+        let recording = state.recording.clone().unwrap_or(nowhere);
+        let regime = state
+            .interview
+            .as_ref()
+            .map(|interview| interview.object.regime().clone());
+        let left = match super::super::resume::left(&lines, &recording, regime.as_ref()) {
+            Ok(left) => left,
+            Err(why) => {
+                let projected = crate::drive::projection::project_in(
+                    &lines,
+                    &super::tests::regime(),
+                    None,
+                    Some(&recording),
+                );
+                let unrebuilt = projected.map_or(true, |projected| {
+                    projected
+                        .unspellable
+                        .iter()
+                        .any(|named| named.why.contains("could not be rebuilt"))
+                });
+                assert!(unrebuilt || why == "nothing was asked in it", "{why}");
+                return;
+            }
+        };
+        let own_head = session.shared.template.messages.len();
+        let mut trunk = state.trunk.clone();
+        for wrap in state.wraps.values().filter(|wrap| !wrap.applied) {
+            for message in &mut trunk {
+                if message.tool_call_id.as_deref() == Some(wrap.id.as_str())
+                    && message.content == wrap.shown
+                {
+                    message.content.clone_from(&wrap.text);
+                    message.images.clear();
+                }
+            }
+        }
+        assert_eq!(left.standing.messages, trunk[own_head.min(trunk.len())..]);
+        // A carried session does not say that its trunk begins with a refill.
+        if !matches!(
+            &lines[0].event,
+            log::Event::SessionStart {
+                carried_from: Some(_),
+                ..
+            }
+        ) {
+            assert_eq!(left.standing.refilled, state.refilled, "refilled");
+            // An audit between turns moves the session's own to the prompt that
+            // the audit sent, which is not the conversation's.
+            let audits = |line: &log::Line| {
+                let lane = log::Lane::Audit;
+                matches!(&line.event, log::Event::Request { lane: of, .. } if *of == lane)
+            };
+            if !lines.iter().any(audits) {
+                assert_eq!(left.beside.measured, state.measured_prompt, "its length");
+            }
+        }
+        // A last turn of which nothing stands goes back to the operator, and
+        // the next is that turn again.
+        let gone = left.standing.gone;
+        assert_eq!(left.turns, state.turns - u32::from(gone.is_some()), "turns");
+        assert_eq!(left.phase, state.phase, "the phase");
+        assert_eq!(left.model, session.shared.template.model, "the model");
+        let said: Vec<(u32, String)> = state
+            .said()
+            .into_iter()
+            .filter(|(turn, _)| gone != Some(*turn))
+            .map(|(turn, text)| (turn, text.to_owned()))
+            .collect();
+        assert_eq!(left.beside.said, said, "what the operator said");
+        assert_eq!(left.beside.changes, state.operator_pending, "their changes");
+        // What no message of it has told of where the session before stopped.
+        let due = state.resumed_notes_due().concat();
+        assert_eq!(
+            left.beside.cut_short,
+            left.standing.cut_short || due.contains("cut short"),
+            "{due}"
+        );
+        assert!(
+            left.beside.left_running || !due.contains("background"),
+            "{due}"
+        );
+        holds_the_same(left.object.as_ref(), &state, &lines);
+    }
+
+    /// Working memory as it was `brought` from the log `lines` is the live
+    /// session's, entry by entry: every one that a line wrote. A test may write
+    /// one of its own into working memory, which no log knows of.
+    fn holds_the_same(brought: Option<&WorkingObject>, state: &State, lines: &[log::Line]) {
+        let written: std::collections::BTreeSet<&str> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                log::Event::Patch {
+                    entry,
+                    op: log::PatchOp::Add | log::PatchOp::Supersede,
+                    ..
+                } => Some(entry.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let held = state
+            .interview
+            .as_ref()
+            .map_or_else(BTreeMap::new, |interview| as_logged(&interview.object));
+        let brought = brought.map_or_else(BTreeMap::new, as_logged);
+        for (id, mut held) in held {
+            if !written.contains(id.as_str()) {
+                continue;
+            }
+            let mut read = brought.get(&id).cloned().unwrap_or_default();
+            // One the operator endorsed that a test wrote has a provenance
+            // more than its lines say.
+            let by = |entry: &mut serde_json::Value| {
+                entry["provenances"]
+                    .as_array_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+            };
+            let (theirs, ours) = (by(&mut held), by(&mut read));
+            assert_eq!(read, held, "working memory");
+            assert!(
+                !ours.is_empty() && ours.iter().all(|by| theirs.contains(by)),
+                "{id}: {ours:?} of {theirs:?}"
+            );
         }
     }
 
@@ -29076,6 +29785,7 @@ pub(in crate::drive) mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: false,
         };
         for op in [
             log::PatchOp::Park,
@@ -39361,6 +40071,56 @@ pub(in crate::drive) mod tests {
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
         assert!(rebuilds(&log).is_empty());
         assert_eq!(session.shared.transport.sent().len(), 3);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A stop that reaches the interview asked when a message arrives ends
+    /// the turn before its first request, and leaves nothing of it on the
+    /// conversation, as a stop before the answer's first word does (#575).
+    /// The heads after it rebuild.
+    #[test]
+    fn a_turn_stopped_at_the_interview_on_arrival_leaves_nothing_of_it() {
+        let tree = scratch("interview-stopped-on-arrival");
+        let gate = Gate::new();
+        let first = vec![
+            Step::Delta("the cache is in src/cache.rs".to_owned()),
+            measured(90_000),
+        ];
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                first,
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+                deltas(&["NONE"]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("never mind", None).expect("accepted");
+        assert!(
+            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            "the interview never reached the gate"
+        );
+        session.cancel(2, None).expect("stop asked");
+        gate.open();
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Cancelled), "{log:#?}");
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| {
+            turns_settled(log) == 3 && settled(log)
+        });
+        let sent = session.shared.transport.sent();
+        assert!(
+            sent[2..]
+                .iter()
+                .flat_map(|shape| &shape.messages)
+                .all(|message| message.content != "never mind"),
+            "{sent:#?}"
+        );
+        every_head_rebuilds(&log);
         reads_whole(&session);
         tidy(&[&tree]);
     }

@@ -1,0 +1,1 @@
+A start's `cwd` is a directory as a `tool_call`'s is: absolute, or under the home as `~`. A relative one names no place.

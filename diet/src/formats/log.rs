@@ -268,6 +268,25 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v55 goes on from another session's end (`serve --resume`). The start's
+//! `resumed_from` names that session's log by its digest and by when it
+//! `opened`, and says how far it was read (`last_seq`) and how many `turns`
+//! the conversation had: this log's first ask is the turn after them. The
+//! conversation it started from is kept in the recording by `trunk_sha256`,
+//! which every head here rebuilds from. `refilled` says that a meditation's
+//! refill stands after its head. `tangent` names the one still open, and
+//! `tangent_messages` how much of the conversation stood where it began.
+//! Working memory is kept by `object_sha256`, and what stood beside the two
+//! by `beside_sha256`. A `patch` line that says `carried` is an entry that
+//! was live there, written before the first ask so that a reader of this
+//! log alone holds it. An `ask.returned` line is something the operator said
+//! there that the conversation does not hold, with its files as an `ask`'s:
+//! the surface puts it back in the box. For every session, the start's `cwd`
+//! names the directory its commands run in, as a `tool_call`'s does, and
+//! `worktree_start_sha256` the kept list of the worktree's files, by digest,
+//! that a refill's changed-files line counts from. Each is refused in a log
+//! that declares 54 or less. For a reader of earlier logs, the migration is
+//! nothing: no session went on from another's end.
 //! v54 (#1182) changes the model within a session, between turns, on a server
 //! that nobody registered. A `model.changed` line names the model that was
 //! asked before it, `from`, and the one that every later `request` asks,
@@ -275,8 +294,9 @@
 //! the context window in force from there, in tokens, and `window_by` who said
 //! so: `reported`, the server for that model; `flag` or `regimen`, the
 //! session's own upper bound; `default`, the bound that serve takes where the
-//! session has none of its own and the server offers more; `kept`, the server
-//! says none for it, so the one that the conversation was last read in stands.
+//! session has none of its own and the server offers more; `resumed`, the
+//! session that this one goes on from (v55); `kept`, the server says none for
+//! it, so the one that the conversation was last read in stands.
 //! Where `from` is `to`, the operator picked the model in use again, and its
 //! window is another now. A `fork` of a meditation's interview carries `model`
 //! when it asks a model that the session changed from: one whose window still
@@ -616,18 +636,21 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 54;
+pub const VERSION: i64 = 55;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54,
+    50, 51, 52, 53, 54, 55,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
 /// and its refusals, and a `fork`'s `model`.
 const CHANGED_MODEL: i64 = 54;
+
+/// The version a session that goes on from another's end arrived in.
+const RESUMED_IN: i64 = 55;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -710,6 +733,9 @@ vocabulary! {
         SteerReturned => "steer.returned",
         /// The operator changed the model that the session asks (v54, #1182).
         ModelChanged => "model.changed",
+        /// Something the operator said in the session this one goes on from,
+        /// which the conversation does not hold (v55).
+        AskReturned => "ask.returned",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -1872,6 +1898,15 @@ pub enum Event {
         /// (v24, #948), relative to them: a sealed arm whose carry held
         /// source, told apart from memory alone.
         carried_source: Option<Vec<String>>,
+        /// The directory the session's commands run in (v55), as the model is
+        /// told it: a `~` path under the home directory, never expanded.
+        cwd: Option<String>,
+        /// The session whose end this one goes on from (v55).
+        resumed_from: Option<Box<ResumedFrom>>,
+        /// The sha256 of the worktree's files as they stood when the
+        /// conversation began (v55), by path to digest, kept in the recording:
+        /// what a refill's changed-files line counts from.
+        worktree_start_sha256: Option<String>,
     },
     /// An ask was admitted.
     Ask {
@@ -2254,6 +2289,10 @@ pub enum Event {
         reason: Option<String>,
         /// What showed the entry a `supersede` voids wrong (v9, #878).
         refuted: Option<Refuted>,
+        /// Whether the entry came with the session this one goes on from
+        /// (v55): `true`, or absent. Only on an `add` before the first ask,
+        /// its `lane` the one that wrote it there.
+        carried: Option<bool>,
     },
     /// Forks' patches delivered to the trunk (v7, the fork delivery lever):
     /// one note at the tail of turn `turn`'s first request, after its ask,
@@ -2561,8 +2600,19 @@ pub enum Event {
         to: String,
         /// The context window in force from here, in tokens.
         window: u64,
-        /// Who said it: `reported`, `default`, `flag`, `regimen` or `kept`.
+        /// Who said it: `reported`, `default`, `flag`, `regimen`, `resumed`
+        /// or `kept`.
         window_by: String,
+    },
+    /// Something the operator said in the session this one goes on from
+    /// (v55), which the conversation does not hold: the ask of a turn that
+    /// ran nothing before that session's log stopped, or a message it still
+    /// held. Before the first ask, in the order they were said.
+    AskReturned {
+        /// What they said.
+        text: String,
+        /// The files they attached to it, as an ask's.
+        files: Option<Vec<RecordedFile>>,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
     /// trunk, from the trunk request this names on, by a span the operator
@@ -3013,6 +3063,39 @@ pub struct Rerooted {
     pub object_sha256: Option<String>,
 }
 
+/// Where a session that goes on from another's end started (v55): what
+/// `serve --resume` read, by digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumedFrom {
+    /// The sha256 of the other session's log, as it stood when it was read.
+    pub log_sha256: String,
+    /// When that session opened, as its log says: what names it to a reader
+    /// who has both logs.
+    pub opened: u64,
+    /// The `seq` of the last line that was read of it.
+    pub last_seq: u64,
+    /// How many turns the conversation had had. This log's go on from there.
+    pub turns: u32,
+    /// The sha256 of the conversation as this session started from it, kept
+    /// in the recording.
+    pub trunk_sha256: String,
+    /// Whether a meditation's refill stands after that conversation's head.
+    pub refilled: bool,
+    /// The sha256 of the working object's dump it started from, when working
+    /// memory held anything.
+    pub object_sha256: Option<String>,
+    /// The sha256 of what stood beside the two, kept in the recording: what
+    /// the operator said, turn by turn, their changes to working memory that
+    /// no meditation has addressed, and where an open tangent began
+    /// (`drive::resume`).
+    pub beside_sha256: String,
+    /// The tangent that was open: its id, and how many of the conversation's
+    /// messages stood where it began, which its close rolls back to.
+    pub tangent: Option<(String, u64)>,
+    /// How many tangents had been opened.
+    pub tangents: u64,
+}
+
 /// Where a carried session's worktree came from (v26, #948).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorktreeFrom {
@@ -3269,6 +3352,33 @@ fn carried_from_value(carried: &CarriedFrom) -> Value {
             "worktree_from".to_owned(),
             Value::String(from.tag().to_owned()),
         );
+    }
+    Value::Object(members)
+}
+
+/// A `resumed_from` as the log writes it (v55).
+fn resumed_from_value(from: &ResumedFrom) -> Value {
+    let digest = |sha256: &str| Value::String(sha256.to_owned());
+    let mut members = BTreeMap::from([
+        ("log_sha256".to_owned(), digest(&from.log_sha256)),
+        ("opened".to_owned(), count(from.opened)),
+        ("last_seq".to_owned(), count(from.last_seq)),
+        ("turns".to_owned(), count(u64::from(from.turns))),
+        ("trunk_sha256".to_owned(), digest(&from.trunk_sha256)),
+        ("beside_sha256".to_owned(), digest(&from.beside_sha256)),
+    ]);
+    if from.refilled {
+        members.insert("refilled".to_owned(), Value::Boolean(true));
+    }
+    if let Some(object) = &from.object_sha256 {
+        members.insert("object_sha256".to_owned(), digest(object));
+    }
+    if let Some((tangent, messages)) = &from.tangent {
+        members.insert("tangent".to_owned(), Value::String(tangent.clone()));
+        members.insert("tangent_messages".to_owned(), count(*messages));
+    }
+    if from.tangents > 0 {
+        members.insert("tangents".to_owned(), count(from.tangents));
     }
     Value::Object(members)
 }
@@ -4519,8 +4629,17 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     };
     let declared = begins_with_the_session(lines)?;
     let mut state = State::Awaiting;
-    let mut turns = 0_u32;
-    let mut settled = BTreeSet::new();
+    // A session that goes on from another's end counts its turns on (v55):
+    // the ones before are settled, whatever they came to there.
+    let resumed = match &lines[0].event {
+        Event::SessionStart {
+            resumed_from: Some(from),
+            ..
+        } => Some(from.turns),
+        _ => None,
+    };
+    let mut turns = resumed.unwrap_or(0);
+    let mut settled: BTreeSet<u32> = resumed.into_iter().collect();
     let mut requests = BTreeSet::new();
     let mut settlings = BTreeSet::new();
     let mut ended = BTreeSet::new();
@@ -4590,6 +4709,19 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             }
             Event::SteerReturned { steer } => {
                 steers.returned(*steer).map_err(|why| at(index, why))?;
+            }
+            // What came with the session this one goes on from stands before
+            // the first ask (v55).
+            Event::AskReturned { .. }
+            | Event::Patch {
+                carried: Some(_), ..
+            } if resumed.is_none() || !forks.asks.is_empty() => {
+                let why = if resumed.is_none() {
+                    "brought along from another session, and this one goes on from none"
+                } else {
+                    "brought along from another session, after the first ask of this one"
+                };
+                return Err(at(index, why.to_owned()));
             }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
@@ -5537,6 +5669,22 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     None
                 },
                 carried_source: fields.optional_strings("carried_source")?,
+                cwd: fields.optional_working_directory("cwd")?,
+                resumed_from: match object.get("resumed_from") {
+                    None => None,
+                    Some(_) if object.contains_key("carried_from") => {
+                        return Err(
+                            "`session.start` carries `carried_from` and `resumed_from`: a \
+                             session starts from another's meditation or from its end, not both"
+                                .to_owned(),
+                        );
+                    }
+                    Some(_) => Some(Box::new(fields.resumed_from("resumed_from")?)),
+                },
+                worktree_start_sha256: match object.get("worktree_start_sha256") {
+                    None => None,
+                    Some(_) => Some(fields.digest("worktree_start_sha256")?),
+                },
                 phases: fields.optional_strings("phases")?,
                 phase_transitions: match object.get("phase_transitions") {
                     None => None,
@@ -5902,6 +6050,17 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                         .map_or_else(|| "a fork".to_owned(), |lane| format!("`{lane}`"))
                 ));
             }
+            let carried = fields.optional_flag("carried")?;
+            // An entry that came with the session this one goes on from (v55).
+            if carried.is_some() && (fork.is_some() || op != PatchOp::Add) {
+                return Err(format!(
+                    "a patch whose `op` is `{}`, by {}, is `carried`: only an `add` that names \
+                     its `lane` brings an entry along",
+                    op.tag(),
+                    lane.as_deref()
+                        .map_or_else(|| "a fork".to_owned(), |lane| format!("`{lane}`"))
+                ));
+            }
             Event::Patch {
                 fork,
                 lane,
@@ -5911,6 +6070,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 tangent: fields.optional_string("tangent")?,
                 reason,
                 refuted,
+                carried,
             }
         }
         Kind::Capture => Event::Capture {
@@ -6118,6 +6278,10 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             to: fields.string("to")?,
             window: fields.count("window")?,
             window_by: fields.string("window_by")?,
+        },
+        Kind::AskReturned => Event::AskReturned {
+            text: fields.string("text")?,
+            files: fields.optional_files("files")?,
         },
         Kind::WrapAccepted => Event::WrapAccepted {
             call: fields.count("call")?,
@@ -6988,6 +7152,9 @@ pub enum Holds {
     /// A `session.start`'s [`CarriedFrom`]: an object of the keys
     /// [`CARRIED_FROM`] declares (v24, #948).
     CarriedFrom,
+    /// A `session.start`'s [`ResumedFrom`]: an object of the keys
+    /// [`RESUMED_FROM`] declares (v55).
+    ResumedFrom,
     /// A list of text (v3).
     Strings,
     /// An object of names to words (v7, #573): a `session.start`'s
@@ -7415,6 +7582,27 @@ const fn of_a_change(key: &'static str, holds: Holds, required: bool) -> Field {
     }
 }
 
+/// A key that arrived with [`RESUMED_IN`] and is required wherever its
+/// object is written.
+const fn must_resumed(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: RESUMED_IN,
+    }
+}
+
+/// An optional key that arrived with [`RESUMED_IN`].
+const fn may_resumed(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: RESUMED_IN,
+    }
+}
+
 /// A key that arrived in v51, optional on its kind.
 const fn may_v51(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -7823,6 +8011,21 @@ pub const CARRIED_FROM: &[Field] = &[
     may_v28("rerooted_object_sha256", Holds::Digest),
 ];
 
+/// The keys a `session.start`'s `resumed_from` carries (v55).
+pub const RESUMED_FROM: &[Field] = &[
+    must_resumed("log_sha256", Holds::Digest),
+    must_resumed("opened", Holds::Count),
+    must_resumed("last_seq", Holds::Count),
+    must_resumed("turns", Holds::Count),
+    must_resumed("trunk_sha256", Holds::Digest),
+    may_resumed("refilled", Holds::Flag),
+    may_resumed("object_sha256", Holds::Digest),
+    must_resumed("beside_sha256", Holds::Digest),
+    may_resumed("tangent", Holds::Text),
+    may_resumed("tangent_messages", Holds::Count),
+    may_resumed("tangents", Holds::Count),
+];
+
 pub const RUN: &[Field] = &[
     must_v17("script_sha256", Holds::Digest),
     must_v17("repeat", Holds::Count),
@@ -7882,6 +8085,7 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
         Holds::Serving => Some(SERVING),
         Holds::Run => Some(RUN),
         Holds::CarriedFrom => Some(CARRIED_FROM),
+        Holds::ResumedFrom => Some(RESUMED_FROM),
         Holds::TemplateKwargs => Some(TEMPLATE_KWARGS),
         Holds::Unsent => Some(UNSENT),
         Holds::PhaseMove | Holds::PhaseMoves => Some(PHASE_MOVE),
@@ -7966,6 +8170,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::ForkQueued => 48,
         Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
         Kind::ModelChanged => CHANGED_MODEL,
+        Kind::AskReturned => RESUMED_IN,
         _ => 0,
     }
 }
@@ -8262,6 +8467,9 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v30("answer_tools_sha256", Holds::Strings),
                 may_v24("carried_from", Holds::CarriedFrom),
                 may_v24("carried_source", Holds::Strings),
+                may_resumed("cwd", Holds::WorkingDirectory),
+                may_resumed("resumed_from", Holds::ResumedFrom),
+                may_resumed("worktree_start_sha256", Holds::Digest),
             ];
             F
         }
@@ -8459,6 +8667,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("tangent", Text),
                 may_v8("reason", Text),
                 may_v9("refuted", Holds::Refuted),
+                may_resumed("carried", Holds::Flag),
             ];
             F
         }
@@ -8536,6 +8745,13 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 of_a_change("to", Text, true),
                 of_a_change("window", Count, true),
                 of_a_change("window_by", Text, true),
+            ];
+            F
+        }
+        Kind::AskReturned => {
+            const F: &[Field] = &[
+                must_resumed("text", Text),
+                may_resumed("files", Holds::Files),
             ];
             F
         }
@@ -8928,6 +9144,7 @@ fn ts_holds(holds: Holds) -> String {
         Holds::Serving => "Serving".to_owned(),
         Holds::Run => "Run".to_owned(),
         Holds::CarriedFrom => "CarriedFrom".to_owned(),
+        Holds::ResumedFrom => "ResumedFrom".to_owned(),
         Holds::TemplateKwargs => "TemplateKwargs".to_owned(),
         Holds::Unsent => "Unsent".to_owned(),
         Holds::PhaseMove => "PhaseMove".to_owned(),
@@ -9056,6 +9273,7 @@ pub fn typescript() -> String {
         ("Serving", SERVING),
         ("Run", RUN),
         ("CarriedFrom", CARRIED_FROM),
+        ("ResumedFrom", RESUMED_FROM),
         ("TemplateKwargs", TEMPLATE_KWARGS),
         ("Unsent", UNSENT),
         ("PhaseMove", PHASE_MOVE),
@@ -9195,6 +9413,9 @@ fn to_value(line: &Line) -> Value {
             answer_tools_sha256,
             carried_from,
             carried_source,
+            cwd,
+            resumed_from,
+            worktree_start_sha256,
             phases,
             phase_transitions,
             opening_phase,
@@ -9321,6 +9542,15 @@ fn to_value(line: &Line) -> Value {
                     "carried_source",
                     Value::Array(paths.iter().map(|path| text(path)).collect()),
                 );
+            }
+            if let Some(cwd) = cwd {
+                put("cwd", text(cwd));
+            }
+            if let Some(from) = resumed_from {
+                put("resumed_from", resumed_from_value(from));
+            }
+            if let Some(files) = worktree_start_sha256 {
+                put("worktree_start_sha256", text(files));
             }
             if let Some(keys) = api_unchecked {
                 put(
@@ -9872,7 +10102,11 @@ fn to_value(line: &Line) -> Value {
             tangent,
             reason,
             refuted,
+            carried,
         } => {
+            if let Some(carried) = carried {
+                put("carried", Value::Boolean(*carried));
+            }
             if let Some(reason) = reason {
                 put("reason", text(reason));
             }
@@ -10044,6 +10278,13 @@ fn to_value(line: &Line) -> Value {
             put("window", count(*window));
             put("window_by", text(window_by));
             Kind::ModelChanged
+        }
+        Event::AskReturned { text: said, files } => {
+            put("text", text(said));
+            if let Some(files) = files {
+                put("files", files_value(files));
+            }
+            Kind::AskReturned
         }
         Event::WrapAccepted { call, from, entry } => {
             put("call", count(*call));
@@ -11542,6 +11783,42 @@ impl Fields<'_> {
         })
     }
 
+    /// A `session.start`'s `resumed_from` (v55).
+    fn resumed_from(&self, key: &str) -> Result<ResumedFrom, String> {
+        let inner = Fields(self.object(key, RESUMED_FROM)?);
+        let read = || {
+            Ok(ResumedFrom {
+                log_sha256: inner.digest("log_sha256")?,
+                opened: inner.count("opened")?,
+                last_seq: inner.count("last_seq")?,
+                turns: u32::try_from(inner.count("turns")?)
+                    .map_err(|_| "`turns` is past any count of turns".to_owned())?,
+                trunk_sha256: inner.digest("trunk_sha256")?,
+                refilled: inner.optional_flag("refilled")?.unwrap_or(false),
+                object_sha256: match inner.0.get("object_sha256") {
+                    None => None,
+                    Some(_) => Some(inner.digest("object_sha256")?),
+                },
+                beside_sha256: inner.digest("beside_sha256")?,
+                tangent: match (
+                    inner.optional_string("tangent")?,
+                    inner.optional_count("tangent_messages")?,
+                ) {
+                    (None, None) => None,
+                    (Some(tangent), Some(messages)) => Some((tangent, messages)),
+                    _ => {
+                        return Err(
+                            "`tangent` and `tangent_messages` name one tangent: both or neither"
+                                .to_owned(),
+                        );
+                    }
+                },
+                tangents: inner.optional_count("tangents")?.unwrap_or(0),
+            })
+        };
+        read().map_err(|why: String| format!("`{key}`: {why}"))
+    }
+
     fn run(&self, key: &str) -> Result<Run, String> {
         let inner = Fields(self.object(key, RUN)?);
         let within = |why: String| format!("`{key}`: {why}");
@@ -11941,17 +12218,18 @@ mod tests {
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
-    /// say while a turn runs, and a change of model (#1182): this module
-    /// writes v54.
+    /// (audit 9), the session's stop (#1151), the operator's pins, what they
+    /// say while a turn runs, a change of model (#1182), and a session that
+    /// goes on from another's end: this module writes v55.
     #[test]
-    fn this_module_writes_v54_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 54);
+    fn this_module_writes_v55_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 55);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55
             ]
         );
     }
@@ -12024,6 +12302,9 @@ mod tests {
                 build_dirty: Some(false),
                 carried_from: None,
                 carried_source: None,
+                cwd: None,
+                resumed_from: None,
+                worktree_start_sha256: None,
             },
         }
     }
@@ -12424,6 +12705,7 @@ mod tests {
                 tangent: Some("t/1".to_owned()),
                 reason: None,
                 refuted: None,
+                carried: None,
             },
             // The trunk's own (#609): named by its lane, not a fork.
             Event::Patch {
@@ -12448,6 +12730,7 @@ mod tests {
                     because: "the operator said the tracker is the team's".to_owned(),
                     pointer: "log seq 1".to_owned(),
                 }),
+                carried: None,
             },
             Event::TangentOpen {
                 id: "t/1".to_owned(),
@@ -12796,6 +13079,7 @@ mod tests {
                 tangent: None,
                 reason: None,
                 refuted: None,
+                carried: None,
             },
             // v36 (#1037): the operator's reason for the wrap, before it.
             Event::OperatorNote {
@@ -12869,6 +13153,7 @@ mod tests {
             tangent: None,
             reason: None,
             refuted: None,
+            carried: None,
         });
         // v54 (#1182): another model, and a fork that the one before it
         // answers.
@@ -12984,6 +13269,7 @@ mod tests {
                 | Holds::Serving
                 | Holds::Run
                 | Holds::CarriedFrom
+                | Holds::ResumedFrom
                 | Holds::TemplateKwargs
                 | Holds::Unsent
                 | Holds::PhaseMove
@@ -13246,6 +13532,7 @@ mod tests {
             ("serving", SERVING),
             ("run", RUN),
             ("carried_from", CARRIED_FROM),
+            ("resumed_from", RESUMED_FROM),
             ("template_kwargs", TEMPLATE_KWARGS),
             ("unsent", UNSENT),
             ("phase", PHASE_MOVE),
@@ -13527,7 +13814,9 @@ mod tests {
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
                         || (tags == Tags::PatchOp
-                            && (why.contains("`supersedes`") || why.contains("a `pinned` entry")))
+                            && (why.contains("`supersedes`")
+                                || why.contains("a `pinned` entry")
+                                || why.contains("is `carried`")))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason
@@ -14334,7 +14623,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed ask.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),

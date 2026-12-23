@@ -233,6 +233,9 @@ pub struct Config {
     /// The folder of the person's own slash commands ([`super::slash`]).
     /// `None` reads the project's alone.
     pub slash: Option<std::path::PathBuf>,
+    /// The PNGs of what an earlier session gives back, which an ask of this
+    /// one may name as it names an upload.
+    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -314,6 +317,7 @@ impl Default for Config {
             ui: None,
             own_server: None,
             slash: None,
+            uploads: Vec::new(),
         }
     }
 }
@@ -360,11 +364,17 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
+            uploads: Arc::new(Mutex::new(
+                config
+                    .uploads
+                    .iter()
+                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
+                    .collect(),
+            )),
             config,
             render,
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
-            uploads: Arc::new(Mutex::new(BTreeMap::new())),
             paths: Arc::default(),
         };
         let accept = thread::Builder::new()
@@ -3938,7 +3948,7 @@ mod tests {
         .expect("loopback");
         let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
         let transport = crate::client::stream::HttpStream::new(endpoint);
-        let own = super::super::own_server::Own::new(transport, None);
+        let own = super::super::own_server::Own::new(transport, None, None);
         let config = Config {
             own_server: Some(own),
             ..quick()

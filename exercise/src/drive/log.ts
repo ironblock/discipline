@@ -370,6 +370,8 @@ export type Steered = V0.SteeredLine;
 export type SteerReturned = V0.SteerReturnedLine;
 /** The operator changed the model (#1182): every later request asks `to`, in the window it names. */
 export type ModelChanged = V0.ModelChangedLine;
+/** It was said in the session this one goes on from, whose conversation does not hold it (v55). */
+export type AskReturned = V0.AskReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -426,6 +428,7 @@ export type LogLine =
   | Steer
   | Steered
   | SteerReturned
+  | AskReturned
   | Correction
   | RequestRetried
   | Grade
