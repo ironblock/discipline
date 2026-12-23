@@ -147,6 +147,8 @@ vocabulary! {
         /// Ask another of the server's models from the next request on
         /// (#1182).
         ChangeModel => "change-model",
+        /// Ask for another level of effort from the next request on (#1182).
+        ChangeEffort => "change-effort",
     }
 }
 
@@ -255,6 +257,9 @@ vocabulary! {
         /// A model with no room for the conversation, in a session that makes
         /// no rebuild with it (#1182).
         TooLong => "too-long",
+        /// Another effort asked for in a session that is not on the
+        /// operator's own server (#1182): it keeps the one it started with.
+        EffortFixed => "effort-fixed",
     }
 }
 
@@ -1204,6 +1209,17 @@ pub enum Event {
         /// (`default`), or nobody, so that it is the one that the conversation
         /// was last read in (`kept`).
         window_by: &'static str,
+    },
+    /// The level of effort changed (#1182): every later request asks for
+    /// `to`. None is the server's own default, for which nothing is sent.
+    EffortChanged {
+        /// The level so far.
+        from: Option<String>,
+        /// The one from here on.
+        to: Option<String>,
+        /// The request whose level the server refused, which went again at
+        /// `to`, and what the server said. None for the operator's own change.
+        refused: Option<(u64, String)>,
     },
     /// The operator's wrap, accepted (#1030): applied at the next trunk
     /// request, or never, when the session ends first.
@@ -3591,7 +3607,8 @@ impl State {
                 | CommandKind::RetireEntry
                 | CommandKind::Steer
                 | CommandKind::TakeBack
-                | CommandKind::ChangeModel => {
+                | CommandKind::ChangeModel
+                | CommandKind::ChangeEffort => {
                     unreachable!("a tangent, background or phase ruling carries no idle gap")
                 }
             };
@@ -5015,10 +5032,10 @@ impl<S: Streaming + 'static> Session<S> {
         model: &str,
         reported: impl FnOnce() -> Result<Option<(u64, &'static str)>, Refusal>,
     ) -> Result<(), Rejected> {
-        drop(self.between_turns()?);
+        drop(self.between_turns(CommandKind::ChangeModel)?);
         let reported = reported();
         // Whatever began while the server was asked goes first.
-        let mut state = self.between_turns()?;
+        let mut state = self.between_turns(CommandKind::ChangeModel)?;
         let reported = match reported {
             Ok(reported) => reported,
             Err(because) => return Err(self.refused(state, CommandKind::ChangeModel, because)),
@@ -5062,9 +5079,39 @@ impl<S: Streaming + 'static> Session<S> {
         Ok(())
     }
 
-    /// The session held between turns, for a change of model: a pre-warm in
-    /// flight is cancelled, as an ask cancels it.
-    fn between_turns(&self) -> Result<MutexGuard<'_, State>, Rejected> {
+    /// Ask for `level` of effort from the next request on, or for the server's
+    /// own default (#1182). The server is not asked whether it takes the level:
+    /// a request that it refuses for it goes again at the level before
+    /// ([`level_refused`]). The level in force already changes nothing, and is
+    /// not logged.
+    ///
+    /// # Errors
+    ///
+    /// Refused, and logged unless the session has ended: [`Refusal::Ended`],
+    /// and [`Refusal::InFlight`] as [`Self::change_model`]'s.
+    pub fn change_effort(&self, level: Option<&str>) -> Result<(), Rejected> {
+        let mut state = self.between_turns(CommandKind::ChangeEffort)?;
+        let mut shape = self.shared.template.clone();
+        let from = shape.effort().map(str::to_owned);
+        if from.as_deref() == level {
+            return Ok(());
+        }
+        shape.at_effort(level);
+        state.admit_within_the_gap();
+        state.push(Event::EffortChanged {
+            from,
+            to: level.map(str::to_owned),
+            refused: None,
+        });
+        self.shared.template.change_to(shape);
+        drop(state);
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    /// The session held between turns, for `command`, a change of what its
+    /// requests ask for: a pre-warm in flight is cancelled, as an ask cancels it.
+    fn between_turns(&self, command: CommandKind) -> Result<MutexGuard<'_, State>, Rejected> {
         let mut state = self.shared.lock();
         while let Some(warm) = state.warming.as_ref() {
             warm.ask();
@@ -5079,7 +5126,7 @@ impl<S: Streaming + 'static> Session<S> {
             _ if state.idle() && state.steers.is_empty() => return Ok(state),
             _ => Refusal::InFlight,
         };
-        Err(self.refused(state, CommandKind::ChangeModel, because))
+        Err(self.refused(state, command, because))
     }
 
     /// A change of model refused, and logged, in a session that keeps the one
@@ -5091,6 +5138,17 @@ impl<S: Streaming + 'static> Session<S> {
             self.shared.lock(),
             CommandKind::ChangeModel,
             Refusal::ModelFixed,
+        )
+    }
+
+    /// The same of a change of effort: the regimen names a registered
+    /// substrate's.
+    #[must_use]
+    pub fn refuse_another_effort(&self) -> Rejected {
+        self.refused(
+            self.shared.lock(),
+            CommandKind::ChangeEffort,
+            Refusal::EffortFixed,
         )
     }
 
@@ -7651,6 +7709,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
             window: *window,
             window_by: (*window_by).to_owned(),
         },
+        Event::EffortChanged { from, to, refused } => log::Event::EffortChanged {
+            from: from.clone(),
+            to: to.clone(),
+            request: refused.as_ref().map(|(request, _)| *request),
+            said: refused
+                .as_ref()
+                .map(|(_, said)| said.clone())
+                .filter(|said| !said.is_empty()),
+        },
         Event::AskReturned { text, files } => log::Event::AskReturned {
             text: text.clone(),
             files: (!files.is_empty()).then(|| files.clone()),
@@ -8033,6 +8100,7 @@ fn command_of(command: CommandKind) -> log::Command {
         CommandKind::Steer => log::Command::Steer,
         CommandKind::TakeBack => log::Command::TakeBack,
         CommandKind::ChangeModel => log::Command::ChangeModel,
+        CommandKind::ChangeEffort => log::Command::ChangeEffort,
     }
 }
 
@@ -8077,6 +8145,7 @@ fn refusal_of(refusal: Refusal) -> log::Refusal {
         Refusal::ModelFixed => log::Refusal::ModelFixed,
         Refusal::NoSuchModel => log::Refusal::NoSuchModel,
         Refusal::TooLong => log::Refusal::TooLong,
+        Refusal::EffortFixed => log::Refusal::EffortFixed,
     }
 }
 
@@ -8138,6 +8207,35 @@ fn call<S: Streaming + 'static>(
     }
 }
 
+/// The server refused `level`, the effort that `request` asked `model` for
+/// (#1182), and the request goes again at another: logged, and what the
+/// session asks for from here on. A turn that runs takes it as each of its
+/// requests is logged. Not where the request asked another model than the
+/// session's, whose refusal is its own; nor where another request met the same
+/// refusal first.
+fn level_refused<S>(
+    shared: &Shared<S>,
+    (model, request): (&str, u64),
+    level: Option<crate::client::stream::LevelRefused<'_>>,
+) {
+    let Some(refused) = level else {
+        return;
+    };
+    let mut state = shared.lock();
+    let mut shape = shared.template.clone();
+    if shape.model == model && shape.effort() == Some(refused.level) {
+        shape.at_effort(refused.to);
+        shared.template.change_to(shape);
+    }
+    state.push(Event::EffortChanged {
+        from: Some(refused.level.to_owned()),
+        to: refused.to.map(str::to_owned),
+        refused: Some((request, refused.said.to_owned())),
+    });
+    drop(state);
+    shared.changed.notify_all();
+}
+
 /// Whether `finish_reason` is a cap's.
 fn capped(finish_reason: Option<&str>) -> bool {
     finish_reason.is_some_and(|reason| CAPPED_FINISH_REASONS.contains(&reason))
@@ -8185,13 +8283,17 @@ fn step<S: Streaming + 'static>(
                     retry_after,
                     attempt,
                     wait_ms,
-                } => Event::Retried {
-                    request,
-                    status,
-                    retry_after,
-                    attempt,
-                    wait_ms,
-                },
+                    level,
+                } => {
+                    level_refused(shared, (&shape.model, request), level);
+                    Event::Retried {
+                        request,
+                        status,
+                        retry_after,
+                        attempt,
+                        wait_ms,
+                    }
+                }
                 Piece::Signature(_) | Piece::Redacted(_) | Piece::Usage(_) => return,
                 // Each fragment as the server sent it, and assembled beside
                 // the log: never answer text (#298 T11).
@@ -8781,6 +8883,7 @@ fn run_calls<S: Streaming + 'static>(
     // leave it its cap, or it waits for them.
     let (mut state, max_tokens) = trunk_sized(shared, state, shape, (turn, cancel));
     let beside = state.trunk_beside();
+    shape.at_effort(shared.template.effort());
     state.wrote_cache(shape);
     let next = state.push(Event::Requested {
         turn,
@@ -9688,6 +9791,7 @@ fn trunk_opening(
     }
     let max_tokens = state.sized(shape, template.limits.max_output_tokens);
     let beside = state.trunk_beside();
+    shape.at_effort(template.effort());
     state.wrote_cache(shape);
     let request = state.push(Event::Requested {
         turn,
@@ -13220,7 +13324,9 @@ fn summarize<'a, S: Streaming>(
                     retry_after,
                     attempt,
                     wait_ms,
+                    level,
                 } => {
+                    level_refused(shared, (&shape.model, request), level);
                     shared.lock().push(Event::Retried {
                         request,
                         status,
@@ -13329,7 +13435,9 @@ fn prewarm<'a, S: Streaming>(
                     retry_after,
                     attempt,
                     wait_ms,
+                    level,
                 } => {
+                    level_refused(shared, (&shape.model, request), level);
                     shared.lock().push(Event::Retried {
                         request,
                         status,
@@ -13886,13 +13994,17 @@ fn aside<S: Streaming>(
                     retry_after,
                     attempt,
                     wait_ms,
-                } => Event::Retried {
-                    request,
-                    status,
-                    retry_after,
-                    attempt,
-                    wait_ms,
-                },
+                    level,
+                } => {
+                    level_refused(shared, (&shape.model, request), level);
+                    Event::Retried {
+                        request,
+                        status,
+                        retry_after,
+                        attempt,
+                        wait_ms,
+                    }
+                }
                 Piece::ToolCall {
                     index,
                     id,
@@ -14689,6 +14801,7 @@ fn retried(
     };
     let max_tokens = state.sized_at(shape, cap, prompt);
     let beside = state.trunk_beside();
+    shape.at_effort(template.effort());
     state.wrote_cache(shape);
     let next = state.push(Event::Requested {
         turn,
@@ -17809,13 +17922,17 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
                 retry_after,
                 attempt,
                 wait_ms,
-            } => Event::Retried {
-                request,
-                status,
-                retry_after,
-                attempt,
-                wait_ms,
-            },
+                level,
+            } => {
+                level_refused(shared, (&shape.model, request), level);
+                Event::Retried {
+                    request,
+                    status,
+                    retry_after,
+                    attempt,
+                    wait_ms,
+                }
+            }
             // Every call is logged on either route (#806): a fork cut from
             // the trunk carries the trunk's tools, and its answer may be a
             // call. None runs.
@@ -22636,6 +22753,17 @@ pub(in crate::drive) mod tests {
             window: 32_768,
             window_by: "reported",
         });
+        // Their change of effort, which the server refuses.
+        events.push(Event::EffortChanged {
+            from: None,
+            to: Some("high".to_owned()),
+            refused: None,
+        });
+        events.push(Event::EffortChanged {
+            from: Some("high".to_owned()),
+            to: None,
+            refused: Some((3, "Unexpected reasoning effort high.".to_owned())),
+        });
         // What the session this one goes on from gave back.
         events.push(Event::AskReturned {
             text: "build it".to_owned(),
@@ -22704,10 +22832,11 @@ pub(in crate::drive) mod tests {
                 Event::Steered { .. } => 59,
                 Event::SteerReturned { .. } => 60,
                 Event::ModelChanged { .. } => 61,
-                Event::AskReturned { .. } => 62,
+                Event::EffortChanged { .. } => 62,
+                Event::AskReturned { .. } => 63,
             });
         }
-        assert_eq!(kinds.len(), 61, "a variant has no sample");
+        assert_eq!(kinds.len(), 62, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -23325,6 +23454,18 @@ pub(in crate::drive) mod tests {
             window: 32_768,
             window_by: "reported".to_owned(),
         });
+        lines.push(log::Event::EffortChanged {
+            from: None,
+            to: Some("high".to_owned()),
+            request: None,
+            said: None,
+        });
+        lines.push(log::Event::EffortChanged {
+            from: Some("high".to_owned()),
+            to: None,
+            request: Some(3),
+            said: Some("Unexpected reasoning effort high.".to_owned()),
+        });
         lines.push(log::Event::AskReturned {
             text: "build it".to_owned(),
             files: None,
@@ -23796,12 +23937,12 @@ pub(in crate::drive) mod tests {
             ),
             "ask cancel declare-meditation end open-tangent close-tangent background ratify-phase \
              edit-entry flag-entry refill-anyway start-phase propose-phase move-phase grade keep pin fork \
-             suggestion wrap correction retire-entry steer take-back change-model"
+             suggestion wrap correction retire-entry steer take-back change-model change-effort"
         );
         assert_eq!(
             tags(&Refusal::ALL.iter().map(|it| it.tag()).collect::<Vec<_>>()),
             "in-flight ended nothing-in-flight nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed"
         );
         assert_eq!(
             tags(
@@ -40260,6 +40401,261 @@ pub(in crate::drive) mod tests {
         crate::formats::record::parse(&record)
             .unwrap_or_else(|why| panic!("the record does not read: {why:?}\n{record}"));
         tidy(&[&tree]);
+    }
+
+    // -----------------------------------------------------------------------
+    // the operator's change of effort (#1182)
+    // -----------------------------------------------------------------------
+
+    /// A change of effort: from, to, and the request that the server refused
+    /// with its words.
+    type Effort<'a> = (Option<&'a str>, Option<&'a str>, Option<(u64, &'a str)>);
+
+    /// Each change of effort `log` holds.
+    fn efforts(log: &[Logged]) -> Vec<Effort<'_>> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::EffortChanged { from, to, refused } => Some((
+                    from.as_deref(),
+                    to.as_deref(),
+                    refused
+                        .as_ref()
+                        .map(|(request, said)| (*request, said.as_str())),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The model and the level that each request of `session` asked for.
+    fn asked_at(session: &Session<Canned>) -> Vec<(String, Option<String>)> {
+        let sent = session.shared.transport.sent();
+        sent.into_iter()
+            .map(|shape| (shape.model.clone(), shape.effort().map(str::to_owned)))
+            .collect()
+    }
+
+    /// What `asked_at` says, with no owned text.
+    fn at<'a>(asked: &[(&'a str, Option<&'a str>)]) -> Vec<(String, Option<String>)> {
+        let own =
+            |(model, level): &(&str, Option<&str>)| ((*model).to_owned(), level.map(str::to_owned));
+        asked.iter().map(own).collect()
+    }
+
+    /// The next request asks for the level that was picked, and the one after a
+    /// change back for none. The level in force is taken and logs nothing. Every
+    /// head rebuilds, and the record says at which request the level moved. A
+    /// model and a level changed before one message go with it together.
+    #[test]
+    fn the_next_request_asks_for_the_effort_the_operator_changed_to() {
+        let session = Session::open(
+            Canned::new(["one", "two", "three"].map(|text| deltas(&[text]))),
+            template(),
+        );
+        assert_eq!(session.change_effort(None), Ok(()));
+        session.ask("first", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        for _ in 0..2 {
+            assert_eq!(session.change_effort(Some("low")), Ok(()));
+        }
+        assert_eq!(change(&session, "another-model", None), Ok(()));
+        session.ask("second", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        assert_eq!(session.change_effort(None), Ok(()));
+        session.ask("third", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| {
+            settled(log) && own_requests(log, 3).len() == 1
+        });
+        assert_eq!(
+            asked_at(&session),
+            at(&[
+                ("a-model", None),
+                ("another-model", Some("low")),
+                ("another-model", None),
+            ])
+        );
+        assert_eq!(
+            efforts(&log),
+            [(None, Some("low"), None), (Some("low"), None, None)]
+        );
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        let moved: Vec<PrefixReason> = prefix_moves(&log).into_iter().map(|(why, _)| why).collect();
+        assert_eq!(moved.len(), 2, "{moved:?}");
+        assert_eq!(moved[1], PrefixReason::Effort);
+    }
+
+    /// A change of effort waits for the turn, as a change of model does. It can
+    /// be made right after a cancelled turn, and not once the session has ended.
+    #[test]
+    fn a_change_of_effort_waits_for_the_turn() {
+        let gate = Gate::new();
+        let session = Session::open(
+            Canned::new([
+                vec![Step::Hold(gate.clone()), Step::Delta("late".to_owned())],
+                deltas(&["two"]),
+            ]),
+            template(),
+        );
+        session.ask("first", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        let refused = |because| Err(Rejected::Refused(because));
+        assert_eq!(
+            session.change_effort(Some("low")),
+            refused(Refusal::InFlight)
+        );
+        session.cancel(1, None).expect("the turn runs");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(session.change_effort(Some("low")), Ok(()));
+        session.ask("second", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(efforts(&log), [(None, Some("low"), None)]);
+        assert_eq!(
+            session.refuse_another_effort(),
+            Rejected::Refused(Refusal::EffortFixed)
+        );
+        session.end(None).expect("ended");
+        assert_eq!(session.change_effort(None), refused(Refusal::Ended));
+        assert_eq!(
+            asked_at(&session),
+            at(&[("a-model", None), ("a-model", Some("low"))])
+        );
+        reads_whole(&session);
+    }
+
+    /// The template's refusal of a level that it does not know.
+    const UNKNOWN: &str = "Unexpected reasoning effort high.";
+
+    /// A level that the server refuses costs one request, and not the turn. The
+    /// log says which request it was, what the server said and what the session
+    /// goes on at. The turn's later steps and the next turn ask for that.
+    #[test]
+    fn a_refused_effort_is_logged_and_the_session_goes_on_at_the_one_it_had() {
+        let tree = scratch("effort-refused");
+        let refused = Step::RefuseLevel(UNKNOWN.to_owned(), Some("low".to_owned()));
+        let session = rebuilding(
+            &tree,
+            false,
+            vec![
+                deltas(&["one"]),
+                vec![refused, bash("call-1", "true")],
+                deltas(&["two"]),
+                deltas(&["three"]),
+            ],
+        );
+        assert_eq!(session.change_effort(Some("low")), Ok(()));
+        session.ask("first", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(session.change_effort(Some("high")), Ok(()));
+        session.ask("second", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        session.ask("third", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| {
+            settled(log) && own_requests(log, 3).len() == 1
+        });
+        let request = own_requests(&log, 2)[0];
+        assert_eq!(
+            efforts(&log),
+            [
+                (None, Some("low"), None),
+                (Some("low"), Some("high"), None),
+                (Some("high"), Some("low"), Some((request, UNKNOWN))),
+            ]
+        );
+        assert_eq!(
+            asked_at(&session),
+            at(&[
+                ("a-model", Some("low")),
+                ("a-model", Some("high")),
+                ("a-model", Some("low")),
+                ("a-model", Some("low")),
+            ])
+        );
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        tidy(&[&tree]);
+    }
+
+    /// A message whose level is refused, and which the server then calls too
+    /// long, goes again after the rebuild at the level that the server took.
+    #[test]
+    fn a_request_sent_again_after_an_overflow_keeps_the_effort_that_was_taken() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let mut acts = two_turns_measuring(1_000);
+        acts.truncate(2);
+        acts.push(vec![
+            Step::RefuseLevel(UNKNOWN.to_owned(), None),
+            Step::Reject(400, TYPED.to_owned()),
+        ]);
+        acts.push(deltas(&["after the rebuild"]));
+        let session = windowed(
+            acts,
+            1_000_000,
+            crate::meditation::policy::Served::default(),
+        );
+        session
+            .ask("how are blank lines treated?", None)
+            .expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(session.change_effort(Some("high")), Ok(()));
+        session.ask("second", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(window_meditations(&log).len(), 1, "{log:#?}");
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert_eq!(
+            asked_at(&session)[2..],
+            at(&[("a-model", Some("high")), ("a-model", None)])
+        );
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+    }
+
+    /// The question before a rebuild goes at the session's level. A refusal of
+    /// it costs no answer, whether the operator asked for the rebuild or their
+    /// message met a full window, and the message then goes at the level that
+    /// the server took. Where the question is asked of the model before a
+    /// change, the refusal is that model's: the session's own level stands.
+    #[test]
+    fn a_refused_effort_of_the_question_before_a_rebuild_loses_no_answer() {
+        for (model, prompt, stands) in [
+            (None, 60_000, None),
+            (None, 88_000, None),
+            (Some("small-model"), 60_000, Some("high")),
+        ] {
+            let tree = scratch("effort-in-the-question");
+            let first = vec![
+                Step::Delta("the cache is in src/cache.rs".to_owned()),
+                measured(prompt),
+            ];
+            let mut rows = vec![Step::RefuseLevel(UNKNOWN.to_owned(), None)];
+            rows.extend(deltas(&[ROWS]));
+            let session = rebuilding(&tree, true, vec![first, rows, deltas(&["done"])]);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            if let Some(model) = model {
+                assert_eq!(change(&session, model, Some(32_768)), Ok(()));
+            }
+            assert_eq!(session.change_effort(Some("high")), Ok(()));
+            if (model, prompt) == (None, 60_000) {
+                session.declare_meditation(None).expect("admitted");
+                wait_until(&session, "the meditation", meditated);
+            }
+            session.ask("now build it", None).expect("accepted");
+            let log = wait_until(&session, "turn two", two_settled);
+            assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value], "{model:?}");
+            let last = model.unwrap_or("a-model");
+            assert_eq!(
+                asked_at(&session),
+                at(&[("a-model", None), ("a-model", Some("high")), (last, stands)])
+            );
+            assert_eq!(efforts(&log).len(), 2, "{log:#?}");
+            every_head_rebuilds(&log);
+            // The log's reader has the session at the same level.
+            assert_eq!(session.change_effort(Some("medium")), Ok(()));
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
     }
 
     // -----------------------------------------------------------------------

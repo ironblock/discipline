@@ -33,8 +33,21 @@
 //!   refuses one is sent words in its place ([`UNSEEN`]), as `OpenCode` 2
 //!   does for a model that it knows takes none
 //!   (`packages/opencode/src/provider/transform.ts:439`).
-//! * **`chat_template_kwargs`** goes only when a regimen asks for it, and the
-//!   built-in one does not.
+//! * **The level of effort** goes only when somebody names one, and then in two
+//!   fields, because no single one is read everywhere. The model's chat
+//!   template reads `chat_template_kwargs.reasoning_effort`, on vLLM, on
+//!   `TabbyAPI` (`endpoints/OAI/utils/chat_completion.py:476` at `be74bf0`)
+//!   and on llama.cpp, which reads no other
+//!   (`tools/server/server-common.cpp:1072` at `4fc4ec554`). Hosted servers
+//!   and Ollama (`openai/openai.go:587`) read `reasoning_effort` at the top of
+//!   the request, and so do Pi's (line 971) and `OpenCode` 2's requests to a
+//!   server that they do not know (`packages/ai/src/protocols/openai-chat.ts:801`
+//!   at `v2.0.32`). vLLM reads that one too, and then turns on the thinking of
+//!   a model whose template has it off (`ChatCompletionRequest.build_chat_params`,
+//!   `vllm/entrypoints/openai/chat_completion/protocol.py`). A server that
+//!   refuses `chat_template_kwargs` is sent the other alone. One that refuses
+//!   the level is sent the one that the session had before
+//!   ([`Compatible::instead_of`]).
 //!
 //! A refusal is read for the name of a field that was sent, never for what
 //! it means: the server's own complaint, as [`super::Client`]'s retry reads
@@ -85,6 +98,9 @@ pub struct Takes {
     thinking_back: ThinkingBack,
     /// Whether an image goes as one, and not as [`UNSEEN`].
     pub images: bool,
+    /// Whether it is sent arguments for its chat template
+    /// (`chat_template_kwargs`).
+    pub template: bool,
 }
 
 /// What stands in an image's place for a server that takes none: the model
@@ -100,6 +116,7 @@ impl Default for Takes {
             thinks_in: None,
             thinking_back: ThinkingBack::default(),
             images: true,
+            template: true,
         }
     }
 }
@@ -142,6 +159,13 @@ impl Takes {
     /// `None` when it names none, and the refusal is about something else.
     fn less(self, complaint: &str) -> Option<Self> {
         let names = |field: &str| complaint.contains(field);
+        // First: what it repeats of the field may name the level inside it.
+        if self.template && names("chat_template_kwargs") {
+            return Some(Self {
+                template: false,
+                ..self
+            });
+        }
         if self.usage && names("stream_options") {
             return Some(Self {
                 usage: false,
@@ -166,7 +190,9 @@ impl Takes {
             };
             return Some(Self { cap, ..self });
         }
-        if self.thinking_field().is_some_and(names) {
+        // vLLM's field for thinking is `reasoning`, which a refusal of a level
+        // of effort names too.
+        if self.thinking_field().is_some_and(names) && !of_the_level(complaint) {
             // `DeepSeek`: "reasoning_content is missing in assistant tool call
             // message", and "must be passed back to the API".
             let complaint = complaint.to_lowercase();
@@ -213,6 +239,10 @@ struct Seen {
     /// The field that thinking came in last, whichever model's it was: where
     /// an earlier model's goes back to one that has not thought yet.
     thinks_in: Option<&'static str>,
+    /// The level of effort that the session began at, then the one that a
+    /// request was last answered at, whichever model's it was: none is the
+    /// server's own.
+    level: Option<String>,
 }
 
 impl Seen {
@@ -222,6 +252,34 @@ impl Seen {
             thinks_in: takes.thinks_in.or(self.thinks_in),
             ..takes
         }
+    }
+}
+
+/// How a server says that a level of effort is not one it takes, in lower
+/// case: `reasoning_effort` in most, "Unexpected reasoning effort high" in a
+/// chat template (Qwen's), and Ollama's own words.
+const OF_THE_LEVEL: &[&str] = &["effort", "reasoning value"];
+
+/// Whether `complaint` is about the level of effort. After what is wrong, vLLM
+/// repeats the request that it is wrong with, as `'input'`: a level in there is
+/// not what it complains of.
+fn of_the_level(complaint: &str) -> bool {
+    let wrong = complaint.split("'input'").next().unwrap_or(complaint);
+    let wrong = wrong.to_lowercase();
+    OF_THE_LEVEL.iter().any(|said| wrong.contains(said))
+}
+
+/// Whether `ended` is a refusal of the level of effort that its request asked
+/// for. llama.cpp answers 500 where its template raises.
+#[must_use]
+pub fn refuses_level(ended: &Ended) -> bool {
+    match ended {
+        Ended::Rejected {
+            status: 400 | 422 | 500,
+            body,
+            ..
+        } => !overflows(ended) && of_the_level(&complaint(body)),
+        _ => false,
     }
 }
 
@@ -267,6 +325,20 @@ impl Compatible {
             seen.takes.insert(model.to_owned(), less);
         }
         true
+    }
+
+    /// The session has this level of effort: it began at it, or a request was
+    /// answered at it.
+    pub fn has_level(&self, level: Option<&str>) {
+        self.seen().level = level.map(str::to_owned);
+    }
+
+    /// The level that a request goes again at where the server refused `level`:
+    /// the one that the session had, or none, the server's own, where that is
+    /// the one refused.
+    #[must_use]
+    pub fn instead_of(&self, level: &str) -> Option<String> {
+        self.seen().level.clone().filter(|had| had != level)
     }
 
     /// `ended`, a refusal's body made the sentence the log and the surface
@@ -453,21 +525,29 @@ fn complaint(body: &str) -> String {
 /// How much of a server's own words a sentence repeats.
 const REPEATED_CHARS: usize = 300;
 
-/// The server's own words, ready to follow a sentence: one line of them, cut
-/// at [`REPEATED_CHARS`]. Nothing for a web page, which a proxy sent.
-fn repeated(body: &str) -> String {
+/// The server's own words: one line of them, cut at [`REPEATED_CHARS`]. None
+/// for a web page, which a proxy sent.
+#[must_use]
+pub fn words(body: &str) -> String {
     let said = complaint(body)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if said.is_empty() || said.starts_with('<') {
+    if said.starts_with('<') {
         return String::new();
     }
-    let cut = match said.char_indices().nth(REPEATED_CHARS) {
+    match said.char_indices().nth(REPEATED_CHARS) {
         Some((at, _)) => format!("{}…", &said[..at]),
         None => said,
-    };
-    format!(" The server said: {cut}")
+    }
+}
+
+/// [`words`], ready to follow a sentence.
+fn repeated(body: &str) -> String {
+    match words(body) {
+        said if said.is_empty() => said,
+        said => format!(" The server said: {said}"),
+    }
 }
 
 /// A refused chat request as a person reads it: what happened, the next
@@ -769,18 +849,37 @@ mod tests {
         sent_under(None, acts, shapes)
     }
 
+    /// [`sent`], in a session that begins at `level` of effort.
+    fn sent_from(
+        level: Option<&str>,
+        acts: Vec<Act>,
+        shapes: &[RequestShape],
+    ) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
+        sent_by(|transport| transport.beginning_at(level), acts, shapes)
+    }
+
     /// [`sent`], a 429 or 529 tried again under `policy`, when there is one.
     fn sent_under(
         policy: Option<RetryPolicy>,
         acts: Vec<Act>,
         shapes: &[RequestShape],
     ) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
+        let tries = |transport: HttpStream| match policy {
+            Some(policy) => transport.with_retries(policy),
+            None => transport,
+        };
+        sent_by(tries, acts, shapes)
+    }
+
+    /// [`sent`], by the transport that `made` makes of the plain one.
+    fn sent_by(
+        made: impl FnOnce(HttpStream) -> HttpStream,
+        acts: Vec<Act>,
+        shapes: &[RequestShape],
+    ) -> (Vec<Ended>, Vec<String>, Vec<Value>) {
         let stub = Stub::serving(acts).expect("loopback");
         let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
-        let mut transport = HttpStream::new(endpoint).compatible();
-        if let Some(policy) = policy {
-            transport = transport.with_retries(policy);
-        }
+        let transport = made(HttpStream::new(endpoint).compatible());
         let mut delivered = Vec::new();
         let ended = shapes
             .iter()
@@ -797,6 +896,16 @@ mod tests {
                                 arguments,
                                 ..
                             } => delivered.push(format!("{index} {id:?} {arguments}")),
+                            Piece::Retried {
+                                status,
+                                level: Some(refused),
+                                ..
+                            } => delivered.push(format!(
+                                "{status}: {} then {}: {}",
+                                refused.level,
+                                refused.to.unwrap_or("none"),
+                                refused.said
+                            )),
                             Piece::Retried { status, .. } => delivered.push(format!("{status}")),
                             _ => {}
                         },
@@ -810,6 +919,212 @@ mod tests {
             .map(|body| serde_json::from_str(body).expect("JSON"))
             .collect();
         (ended, delivered, bodies)
+    }
+
+    /// [`asking`] at `level` of effort, of `model`.
+    fn at(model: &str, level: Option<&str>) -> RequestShape {
+        let mut shape = asking(false);
+        shape.model = model.to_owned();
+        shape.at_effort(level);
+        shape
+    }
+
+    /// The level in each field of each body: the chat template's argument, then
+    /// the one at the top.
+    fn levels(bodies: &[Value]) -> Vec<[Option<&str>; 2]> {
+        let fields = [
+            "/chat_template_kwargs/reasoning_effort",
+            "/reasoning_effort",
+        ];
+        bodies
+            .iter()
+            .map(|body| fields.map(|field| body.pointer(field).and_then(Value::as_str)))
+            .collect()
+    }
+
+    /// The level of effort goes to the model's chat template and at the top of
+    /// the request, since each server reads one of the two. A hosted server that
+    /// refuses the template's arguments is sent the other alone from there on.
+    /// With no level, neither is sent.
+    #[test]
+    fn a_level_of_effort_goes_in_both_fields_that_servers_read_it_in() {
+        let refused = "{\"error\":{\"message\":\"Unrecognized request argument supplied: \
+                       chat_template_kwargs\"}}";
+        let (_, delivered, bodies) = sent(
+            vec![
+                streamed("{\"content\":\"yes\"}"),
+                streamed("{\"content\":\"yes\"}"),
+                Act::Status(400, refused.to_owned()),
+                streamed("{\"content\":\"yes\"}"),
+                streamed("{\"content\":\"yes\"}"),
+            ],
+            &[
+                at("m", None),
+                at("m", Some("low")),
+                at("hosted", Some("low")),
+                at("hosted", Some("high")),
+            ],
+        );
+        assert_eq!(delivered, ["400"]);
+        assert_eq!(
+            levels(&bodies),
+            [
+                [None, None],
+                [Some("low"), Some("low")],
+                [Some("low"), Some("low")],
+                [None, Some("low")],
+                [None, Some("high")],
+            ]
+        );
+        assert!(
+            bodies[0].get("chat_template_kwargs").is_none(),
+            "{}",
+            bodies[0]
+        );
+        assert!(
+            bodies[3].get("chat_template_kwargs").is_none(),
+            "{}",
+            bodies[3]
+        );
+    }
+
+    /// A chat template's refusal of a level that it does not know, as Qwen's
+    /// writes it.
+    const UNKNOWN_LEVEL: &str = "{\"error\":{\"message\":\"Unexpected reasoning effort high. \
+        Supported types are xhigh (default), medium, and low.\"}}";
+
+    /// A refused level costs one request: it goes again at the level that a
+    /// request was last answered at. A model that refuses that one too is asked
+    /// at its server's own default.
+    #[test]
+    fn a_refused_level_goes_again_at_the_one_that_was_answered_last() {
+        let yes = || streamed("{\"content\":\"yes\"}");
+        let no = || Act::Status(400, UNKNOWN_LEVEL.to_owned());
+        // Its thinking comes in `reasoning`, a word that the refusal holds.
+        let thinks = || streamed("{\"reasoning\":\"hm\"}");
+        let (ended, delivered, bodies) = sent(
+            vec![thinks(), no(), thinks(), no(), no(), yes(), no(), yes()],
+            &[
+                at("m", Some("low")),
+                at("m", Some("high")),
+                at("another", Some("high")),
+                at("m", Some("hihg")),
+            ],
+        );
+        assert!(
+            ended
+                .iter()
+                .all(|ended| matches!(ended, Ended::Finished { .. })),
+            "{ended:?}"
+        );
+        let said = "Unexpected reasoning effort high. Supported types are xhigh (default), \
+                    medium, and low.";
+        assert_eq!(
+            delivered,
+            [
+                format!("400: high then low: {said}"),
+                format!("400: high then low: {said}"),
+                format!("400: low then none: {said}"),
+                format!("400: hihg then none: {said}"),
+            ]
+        );
+        let sent: Vec<Option<&str>> = levels(&bodies).into_iter().map(|[_, top]| top).collect();
+        assert_eq!(
+            sent,
+            [
+                Some("low"),
+                Some("high"),
+                Some("low"),
+                Some("high"),
+                Some("low"),
+                None,
+                Some("hihg"),
+                None,
+            ]
+        );
+        // Before any request was answered, it is the one that the session began
+        // at.
+        let (_, delivered, _) = sent_from(Some("low"), vec![no(), yes()], &[at("m", Some("high"))]);
+        assert_eq!(delivered, [format!("400: high then low: {said}")]);
+    }
+
+    /// Each server's words for a level that it does not take, and refusals
+    /// that are about something else.
+    #[test]
+    fn a_refusal_of_a_level_is_read_from_the_words_that_servers_use() {
+        let refused = |status: u16, body: &str| {
+            refuses_level(&Ended::Rejected {
+                status,
+                body: body.to_owned(),
+                class: None,
+            })
+        };
+        for (status, body) in [
+            (400, UNKNOWN_LEVEL),
+            // TabbyAPI, then llama.cpp, which answers 500 where a template raises.
+            (
+                400,
+                "{\"detail\":\"TemplateError: Unexpected reasoning effort high.\"}",
+            ),
+            (
+                500,
+                "{\"error\":{\"code\":500,\"message\":\"Unexpected reasoning effort high.\"}}",
+            ),
+            // vLLM's type, and FastAPI's list of what is wrong.
+            (
+                400,
+                "{\"error\":{\"message\":\"[{'type': 'literal_error', 'loc': ('body', \
+                   'reasoning_effort'), 'msg': 'Input should be none, low or medium'}]\"}}",
+            ),
+            (
+                422,
+                "{\"detail\":[{\"loc\":[\"body\",\"reasoning_effort\"],\"msg\":\"Input should be \
+                   high or none\"}]}",
+            ),
+            // Ollama, OpenAI, Groq.
+            (
+                400,
+                "{\"error\":{\"message\":\"invalid reasoning value: 'high' (must be \\\"low\\\")\"}}",
+            ),
+            (
+                400,
+                "{\"error\":{\"message\":\"Unrecognized request argument supplied: reasoning_effort\"}}",
+            ),
+            (
+                400,
+                "{\"error\":{\"message\":\"`reasoning_effort` is not supported with this model\"}}",
+            ),
+        ] {
+            assert!(refused(status, body), "{body}");
+        }
+        for (status, body) in [
+            (
+                400,
+                "{\"error\":{\"message\":\"messages: at least one message is required\"}}",
+            ),
+            (
+                400,
+                "{\"error\":{\"message\":\"reasoning_content is not allowed\"}}",
+            ),
+            (
+                404,
+                "{\"error\":{\"message\":\"No endpoint takes reasoning_effort\"}}",
+            ),
+            (500, "{\"error\":{\"message\":\"out of memory\"}}"),
+            // vLLM repeats a request that is wrong in another way.
+            (
+                400,
+                "{\"error\":{\"message\":\"[{'type': 'value_error', 'loc': ('body',), 'msg': 'Value \
+                   error, `tool_choice` needs `tools`.', 'input': {'reasoning_effort': 'low'}}]\"}}",
+            ),
+            (
+                400,
+                "{\"error\":{\"message\":\"This model's maximum context length is 100 tokens. Lower \
+                   max_tokens or reasoning_effort.\"}}",
+            ),
+        ] {
+            assert!(!refused(status, body), "{body}");
+        }
     }
 
     /// vLLM's refusal of a prompt and its cap together.

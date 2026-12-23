@@ -328,6 +328,8 @@ pub enum Piece<'a> {
         attempt: u64,
         /// How long the next attempt waits, in milliseconds.
         wait_ms: u64,
+        /// The level of effort that was refused, when that is why.
+        level: Option<LevelRefused<'a>>,
     },
     /// One fragment of a call the model is making: `delta.tool_calls[i]`,
     /// exactly as the server sent it (#298 T11). Never answer text: the
@@ -342,6 +344,18 @@ pub enum Piece<'a> {
         /// This fragment of the arguments text; empty where it sent none.
         arguments: &'a str,
     },
+}
+
+/// A level of effort that a server nobody registered refused. The request
+/// goes again at another, and so does every later one to that model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRefused<'a> {
+    /// The level refused.
+    pub level: &'a str,
+    /// The one it goes again at: none is the server's own.
+    pub to: Option<&'a str>,
+    /// What the server said.
+    pub said: &'a str,
 }
 
 /// A transport that delivers an answer as it arrives.
@@ -406,6 +420,10 @@ pub struct HttpStream {
     /// A server nobody registered, and what it has been seen to take.
     compatible: Option<Arc<Compatible>>,
 }
+
+/// What a server nobody registered is sent: the fields it takes, and the level
+/// of effort it is asked at.
+type Fields<'a> = (Takes, Option<&'a str>);
 
 /// How a session on a hosted API, or on the operator's own server, retries a
 /// 429 or 529 (#555), as its regimen declares: `api_retries` and
@@ -654,6 +672,17 @@ impl HttpStream {
         self
     }
 
+    /// The same, for a session that begins at this level of effort: where that
+    /// server refuses another before it has answered, this one is sent
+    /// ([`Compatible::instead_of`]).
+    #[must_use]
+    pub fn beginning_at(self, level: Option<&str>) -> Self {
+        if let Some(server) = &self.compatible {
+            server.has_level(level);
+        }
+        self
+    }
+
     /// The same, speaking Anthropic's Messages API under `options` (#555):
     /// its body, its headers -- the key as `x-api-key`, `anthropic-version`,
     /// the betas the options ask for -- and its events.
@@ -678,13 +707,13 @@ impl HttpStream {
     }
 
     /// One attempt of `shape`: [`Streaming::stream`]'s, without its
-    /// retries. `fields` is what a server nobody registered takes. `taken`
+    /// retries. `fields` is what a server nobody registered is sent. `taken`
     /// when the budget was taken for it already; `seen` is set to the
     /// reply's `retry-after`, in seconds, when it sent one.
     #[allow(clippy::too_many_lines)]
     fn attempt(
         &self,
-        (shape, fields, deadline, cancel): (&RequestShape, Option<Takes>, Instant, &Cancel),
+        (shape, fields, deadline, cancel): (&RequestShape, Option<Fields<'_>>, Instant, &Cancel),
         on_delta: &mut dyn FnMut(Piece<'_>),
         (taken, seen): (bool, &mut Option<u64>),
     ) -> Result<Ended, TransportFailure> {
@@ -1068,6 +1097,9 @@ impl HttpStream {
     /// kind is answered by the same prompt with no cap: the prompt fits when
     /// that is taken, and only the estimate that sized the cap was short.
     ///
+    /// A refused level of effort is announced with the resend, since the
+    /// session goes on at another.
+    ///
     /// A 429 or 529 is retried as a hosted API's is, under the policy the
     /// regimen declares (#555): it says nothing of what the request carried.
     fn learning(
@@ -1078,23 +1110,42 @@ impl HttpStream {
     ) -> Result<Ended, TransportFailure> {
         let (mut attempt, mut limited) = (0, 0);
         let mut overflowed: Option<(Ended, Option<u64>)> = None;
+        let mut level = shape.effort().map(str::to_owned);
         loop {
             let sent = if overflowed.is_some() {
                 server.takes(&shape.model).uncapped()
             } else {
                 server.takes(&shape.model)
             };
-            let mut seen = None;
+            let (mut seen, mut answers) = (None, false);
             // Read as the server wrote it: a header's value may be a word that a
             // refusal is read by. Nothing of it leaves this loop unhidden.
             let ended = self.attempt(
-                (shape, Some(sent), deadline, cancel),
-                on_delta,
+                (shape, Some((sent, level.as_deref())), deadline, cancel),
+                &mut |piece| {
+                    if !std::mem::replace(&mut answers, true) {
+                        server.has_level(level.as_deref());
+                    }
+                    on_delta(piece);
+                },
                 (false, &mut seen),
             )?;
+            let mut refused = None;
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
-                    let again = server.learned(&shape.model, (*status, body), sent);
+                    let mut again = server.learned(&shape.model, (*status, body), sent);
+                    if !again
+                        && super::compatible::refuses_level(&ended)
+                        && let Some(no) = level.take()
+                    {
+                        let said = match self.hiding(ended.clone()) {
+                            Ended::Rejected { body, .. } => super::compatible::words(&body),
+                            _ => String::new(),
+                        };
+                        level = server.instead_of(&no);
+                        refused = Some((no, said));
+                        again = true;
+                    }
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
                     {
                         overflowed = Some((ended.clone(), seen));
@@ -1116,6 +1167,11 @@ impl HttpStream {
                     retry_after,
                     attempt,
                     wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                    level: refused.as_ref().map(|(refused, said)| LevelRefused {
+                        level: refused,
+                        to: level.as_deref(),
+                        said,
+                    }),
                 });
                 if !waited(wait, cancel) {
                     return Ok(Ended::Cancelled);
@@ -1184,6 +1240,7 @@ impl Streaming for HttpStream {
                 retry_after: seen,
                 attempt,
                 wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                level: None,
             });
             if !waited(wait, cancel) {
                 return Ok(Ended::Cancelled);
@@ -1739,6 +1796,10 @@ pub enum Step {
     Fail(TransportFailure),
     /// Answer with a refusal rather than a stream.
     Reject(u16, String),
+    /// Refuse the level of effort that the request asks for, in these words,
+    /// and go on as if it had been sent again at the other: none is the
+    /// server's own.
+    RefuseLevel(String, Option<String>),
     /// Report these timings when the call finishes.
     Timings(Timings),
     /// A prefill progress frame.
@@ -1862,6 +1923,17 @@ impl Streaming for Canned {
                         body,
                     });
                 }
+                Step::RefuseLevel(said, to) => on_delta(Piece::Retried {
+                    status: 400,
+                    retry_after: None,
+                    attempt: 1,
+                    wait_ms: 0,
+                    level: shape.effort().map(|level| LevelRefused {
+                        level,
+                        to: to.as_deref(),
+                        said: &said,
+                    }),
+                }),
                 Step::Progress(progress) => on_delta(Piece::Progress(progress)),
                 Step::Timings(measured) => timings = Some(measured),
                 Step::FinishReason(reason) => finish_reason = reason,

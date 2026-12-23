@@ -54,6 +54,9 @@ pub struct Resume {
     pub model: String,
     /// The context window it ran in.
     pub window: Window,
+    /// The level of effort that it asked for last (#1182): none is the
+    /// server's own default.
+    pub effort: Option<String>,
     /// Each fork's change that waited to be told with the next ask, where a
     /// session tells them so: its op, the entry and the entry's text.
     pub undelivered: Vec<(log::PatchOp, String, String)>,
@@ -361,6 +364,7 @@ pub(super) fn left(
         phase: super::carry::carried_phase(lines, u64::MAX),
         model: asked_last(lines).unwrap_or(model).to_owned(),
         window: window(levers.as_ref(), lines),
+        effort: log::effort_at_the_end(lines).map(str::to_owned),
         undelivered,
         recorded: recorded(lines),
         worktree_at_start: worktree_start_sha256

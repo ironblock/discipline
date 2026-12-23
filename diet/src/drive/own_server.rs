@@ -21,7 +21,7 @@ use crate::client::stream::{HttpStream, RetryPolicy};
 use crate::client::transport::{Endpoint, TransportFailure, printable};
 use crate::drive::session::Refusal;
 use crate::formats::log;
-use crate::formats::record::{Regime, Weights};
+use crate::formats::record::{Budget, ReasoningControl, Regime, Weights};
 
 /// What stands where a regimen's path does when `serve` runs under the one
 /// built into this binary, and what its refusals call it.
@@ -160,6 +160,34 @@ pub fn naming(mut regime: Regime, registry: &str, model: &str) -> Regime {
             .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"));
         if own && let Weights::Hosted { model_id, .. } = &mut substrate.weights {
             model.clone_into(model_id);
+        }
+    }
+    regime
+}
+
+/// `regime` as the record of the log `lines` states it: each model that the
+/// session asked ([`naming`]), and on the operator's own server the level of
+/// effort that it began with, whoever named it. It is what was asked for: no
+/// server says whether it obeyed. A later change is a `prefix.changed` row.
+#[must_use]
+pub fn as_asked(regime: Regime, registry: &str, lines: &[log::Line]) -> Regime {
+    let mut regime = naming(regime, registry, &models_asked(lines));
+    let level = lines.first().and_then(|line| match &line.event {
+        log::Event::SessionStart {
+            template_kwargs: Some(kwargs),
+            ..
+        } => kwargs.reasoning_effort.clone(),
+        _ => None,
+    });
+    for substrate in &mut regime.substrates {
+        let own = super::registry::identity(registry, &substrate.id)
+            .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"));
+        if let Some(level) = level.as_ref().filter(|_| own) {
+            let named = substrate.reasoning_control.take();
+            substrate.reasoning_control = Some(ReasoningControl {
+                effort: level.clone(),
+                budget_tokens: named.map_or(Budget::Uncapped, |named| named.budget_tokens),
+            });
         }
     }
     regime
@@ -716,6 +744,39 @@ mod tests {
             assert_eq!(own.window("larg"), Err(Refusal::NoSuchModel));
             assert_eq!(own.window("small"), Ok(Some((8_192, "reported"))));
         }
+    }
+
+    /// A record on the operator's own server states the level of effort that its
+    /// session began with, whether a flag or the regimen named it, and leaves a
+    /// registered substrate's as its regimen has it.
+    #[test]
+    fn a_record_states_the_effort_that_was_asked_for() {
+        let log = |level: &str| {
+            let start = format!(
+                "{{\"head\":[],\"kind\":\"session.start\",\"model\":\"a\",\"opened\":1,\"seq\":0,\
+                 \"t\":0{level},\"version\":{}}}",
+                log::VERSION
+            );
+            vec![log::line(&start).expect("a line")]
+        };
+        let low = log(",\"template_kwargs\":{\"reasoning_effort\":\"low\"}");
+        let read = regimen::parse(&regimen_where(true)).expect("the built-in regimen parses");
+        let own = crate::drive::regimen::regime_registered(&read, REGISTRY).expect("registered");
+        let stated = |regime: &Regime, lines: &[log::Line]| {
+            let regime = as_asked(regime.clone(), REGISTRY, lines);
+            regime.substrates[0].reasoning_control.clone()
+        };
+        let control = |effort: &str, budget_tokens| {
+            Some(ReasoningControl {
+                effort: effort.to_owned(),
+                budget_tokens,
+            })
+        };
+        assert_eq!(stated(&own, &log("")), None);
+        assert_eq!(stated(&own, &low), control("low", Budget::Uncapped));
+        let mut registered = own.clone();
+        registered.substrates[0].id = "canned-scenario".to_owned();
+        assert_eq!(stated(&registered, &low), None);
     }
 
     /// A record names each model that the session asked, in order: not one it
