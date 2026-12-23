@@ -317,6 +317,8 @@ export const refusalOf = registry<Refusal>({
   'model-fixed': { label: 'not taken: this session keeps the model it started with', level: 'quiet' },
   'no-such-model': { label: 'not taken: the server no longer lists that model', level: 'warn' },
   'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
+  // A change of effort (#1182).
+  'effort-fixed': { label: 'not taken: this session keeps the effort it started with', level: 'quiet' },
   // An image for a model served without vision (#815), and the session's request cap reached (#555).
   'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
   'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },

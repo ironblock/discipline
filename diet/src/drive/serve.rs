@@ -33,7 +33,10 @@
 //!   `{"kind": "change-model", "model": <name>}` asks another of them from the
 //!   next request on, or reads the window of the one in use again. Any session
 //!   but one on the operator's own server keeps the model that it started with:
-//!   there the route is `404`, and the command is refused in a sentence.
+//!   there the route is `404`, and the command is refused in a sentence. So it
+//!   is with `{"kind": "change-effort", "effort": <level>}`, which asks for
+//!   another level of effort from the next request on, or for the server's own
+//!   default where it names no `effort`.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -1107,6 +1110,23 @@ impl<S: Streaming + 'static> Serving<S> {
         })
     }
 
+    /// The operator's change of effort (#1182), answered as a change of model
+    /// is.
+    fn effort_changed(&self, level: Option<&str>) -> Result<(), (Rejected, Option<String>)> {
+        let changed = match &self.config.own_server {
+            Some(_) => self.session.change_effort(level),
+            None => Err(self.session.refuse_another_effort()),
+        };
+        changed.map_err(|rejection| {
+            let why = matches!(rejection, Rejected::Refused(Refusal::EffortFixed)).then(|| {
+                "This session keeps the effort that it started with. Only a session on the \
+                 substrate `own-server`, a server that nobody registered, can change it."
+                    .to_owned()
+            });
+            (rejection, why)
+        })
+    }
+
     /// A post's JSON object, or `None` once its refusal is answered: `415`
     /// naming the content type for a body that is not `application/json`,
     /// `400` for a length that is not one or a body that is not one object,
@@ -1338,6 +1358,14 @@ impl<S: Streaming + 'static> Serving<S> {
             Rejected::NoSuchTurn(_) | Rejected::BadGap(_) => (400, BTreeMap::new()),
             Rejected::KeptAlready(entry) => kept_already(entry),
         };
+        let said = |changed: Result<(), (Rejected, Option<String>)>| match changed {
+            Ok(()) => (200, BTreeMap::new()),
+            Err((rejection, why)) => {
+                let (status, mut body) = rejected(rejection);
+                body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                (status, body)
+            }
+        };
         match command {
             Command::Ask(text, files) => self.asked(&text, &files, gap, (scoping, task)),
             Command::Steer(text, files) => self.steered(&text, &files),
@@ -1345,14 +1373,8 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
-            Command::ChangeModel(model) => match self.model_changed(&model) {
-                Ok(()) => (200, BTreeMap::new()),
-                Err((rejection, why)) => {
-                    let (status, mut body) = rejected(rejection);
-                    body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
-                    (status, body)
-                }
-            },
+            Command::ChangeModel(model) => said(self.model_changed(&model)),
+            Command::ChangeEffort(level) => said(self.effort_changed(level.as_deref())),
             Command::Shell(command) => match self.session.shell(&command) {
                 Ok(seq) => (200, BTreeMap::from([("shell".to_owned(), integer(seq))])),
                 Err(rejection) => rejected(rejection),
@@ -1508,6 +1530,9 @@ enum Command {
     TakeBack(u64),
     /// Ask this model of the server's from the next request on (#1182).
     ChangeModel(String),
+    /// Ask for this level of effort from the next request on, or for the
+    /// server's own default (#1182).
+    ChangeEffort(Option<String>),
     /// Run this command in the project folder.
     Shell(String),
     /// Stop the one whose `shell` line this is.
@@ -1633,6 +1658,13 @@ impl Command {
                     Some(Self::ChangeModel(model.clone()))
                 }
                 _ => None,
+            },
+            CommandKind::ChangeEffort => match object.get("effort") {
+                None => Some(Self::ChangeEffort(None)),
+                Some(Value::String(level)) if !level.trim().is_empty() => {
+                    Some(Self::ChangeEffort(Some(level.trim().to_owned())))
+                }
+                Some(_) => None,
             },
             CommandKind::Shell => match object.get("command") {
                 Some(Value::String(command)) => Some(Self::Shell(command.clone())),
@@ -1930,8 +1962,9 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // back.
         CommandKind::Steer => &["kind", "text", "files"],
         CommandKind::TakeBack => &["kind", "steer"],
-        // Nor does a change of model: the next ask ends it.
+        // Nor does a change of model or of effort: the next ask ends it.
         CommandKind::ChangeModel => &["kind", "model"],
+        CommandKind::ChangeEffort => &["kind", "effort"],
         // Nor does a command of the operator's own, or a stop of one.
         CommandKind::Shell => &["kind", "command"],
         CommandKind::StopShell => &["kind", "shell"],
@@ -3913,6 +3946,60 @@ mod tests {
                 matches!(&logged.event, Event::Answered { text, .. } if text == "With pnpm.")
             })
         });
+    }
+
+    /// A `change-effort` takes a level, which is not blank, or none for the
+    /// server's own default (#1182).
+    #[test]
+    fn a_change_of_effort_reads_a_level_or_none() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            match Command::from_object(&object).map(|posted| posted.command) {
+                Some(Command::ChangeEffort(level)) => Some(level),
+                _ => None,
+            }
+        };
+        let level = |text: &str| Some(Some(text.to_owned()));
+        assert_eq!(
+            read(r#"{"kind":"change-effort","effort":"low"}"#),
+            level("low")
+        );
+        assert_eq!(
+            read(r#"{"kind":"change-effort","effort":" xhigh "}"#),
+            level("xhigh")
+        );
+        assert_eq!(read(r#"{"kind":"change-effort"}"#), Some(None));
+        for refused in [
+            r#"{"kind":"change-effort","effort":" "}"#,
+            r#"{"kind":"change-effort","effort":3}"#,
+            r#"{"kind":"change-effort","effort":"low","model":"m"}"#,
+        ] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+    }
+
+    /// A session that is not on the operator's own server keeps the effort that
+    /// it started with, and says so in a sentence (#1182).
+    #[test]
+    fn a_session_on_any_other_server_keeps_its_effort_and_says_so() {
+        let (session, server) = serve(Canned::new([]), quick());
+        let refused = post(&server, r#"{"kind":"change-effort","effort":"low"}"#, "");
+        assert_eq!(status(&refused), 409, "{refused}");
+        let said: serde_json::Value = serde_json::from_str(body(&refused)).expect("an object");
+        assert_eq!(said["refused"], "effort-fixed", "{said}");
+        let why = said["why"].as_str().expect("a sentence");
+        assert!(
+            why.starts_with("This session keeps the effort that it started with. "),
+            "{why}"
+        );
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Refused {
+                command: CommandKind::ChangeEffort,
+                because: Refusal::EffortFixed,
+                ..
+            })
+        ));
     }
 
     /// A session that is not on the operator's own server has no list of

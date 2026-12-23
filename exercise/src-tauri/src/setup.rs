@@ -30,6 +30,8 @@ pub struct Setup {
     pub model: String,
     /// In tokens. None leaves it to `serve`.
     pub context_window: Option<u64>,
+    /// How much the model is asked to think. None leaves it to the server.
+    pub effort: Option<String>,
     /// A file of the headers that a gateway in front of the server asks for
     /// (`--header-file`). The page has no field for it: a person writes it into
     /// settings.json by hand.
@@ -45,6 +47,7 @@ impl Setup {
             endpoint: text("endpoint")?,
             model: text("model")?,
             context_window: serve.get("context_window").and_then(Value::as_u64),
+            effort: text("effort"),
             header_file: text("header_file"),
         })
     }
@@ -59,6 +62,9 @@ impl Setup {
         });
         if let Some(tokens) = self.context_window {
             serve["context_window"] = json!(tokens);
+        }
+        if let Some(level) = &self.effort {
+            serve["effort"] = json!(level);
         }
         if let Some(file) = &self.header_file {
             serve["header_file"] = json!(file);
@@ -79,6 +85,7 @@ impl Setup {
         endpoint: &str,
         model: &str,
         context_window: &str,
+        effort: &str,
     ) -> Result<Self, String> {
         let folder = folder.ok_or("Choose a project folder.")?;
         let endpoint = address(endpoint)?;
@@ -106,19 +113,30 @@ impl Setup {
             endpoint,
             model: model.to_owned(),
             context_window,
+            effort: Some(effort.trim().to_owned()).filter(|level| !level.is_empty()),
         })
     }
 
     /// `serve`'s arguments for this setup: the model server's key from KEY when
     /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
-    /// the log and the record in SESSION. It names no regimen and no head:
+    /// the log and the record in SESSION. RESUME is the log of the session that
+    /// this one goes on from, when it goes on from one. Such a session is given
+    /// only what belongs to it: a setting that is meant for a new session would
+    /// beat what the earlier one had. It names no regimen and no head:
     /// `diet-drive` has its own of both.
-    pub fn serve_args(&self, key: Option<&Path>, origin: &str, session: &Path) -> Vec<String> {
+    pub fn serve_args(
+        &self,
+        key: Option<&Path>,
+        origin: &str,
+        session: &Path,
+        resume: Option<&Path>,
+    ) -> Vec<String> {
         let path = |path: &Path| path.to_string_lossy().into_owned();
         let key = key.map(path);
         let window = self.context_window.map(|tokens| tokens.to_string());
         let log = path(&session.join("session.log"));
         let record = path(&session.join("session.record.jsonl"));
+        let resume = resume.map(path);
         let mut args = vec!["serve", "--endpoint", &self.endpoint];
         if let Some(key) = &key {
             args.extend(["--key-file", key]);
@@ -130,8 +148,15 @@ impl Setup {
         if let Some(window) = &window {
             args.extend(["--context-window", window]);
         }
+        // A session that goes on asks for the level that the earlier one had.
+        if let (Some(level), None) = (&self.effort, &resume) {
+            args.extend(["--effort", level]);
+        }
         args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
         args.extend(["--log", &log, "--record", &record]);
+        if let Some(resume) = &resume {
+            args.extend(["--resume", resume]);
+        }
         args.into_iter().map(str::to_owned).collect()
     }
 }
@@ -311,6 +336,7 @@ mod tests {
             endpoint: "http://localhost:8000/v1".to_owned(),
             model: "my-model".to_owned(),
             context_window: Some(131_072),
+            effort: Some("low".to_owned()),
             header_file: None,
         }
     }
@@ -340,6 +366,7 @@ mod tests {
             Some(Path::new("/config/endpoint.key")),
             "tauri://localhost",
             Path::new("/data/sessions/one"),
+            None,
         );
         assert_eq!(
             args,
@@ -355,6 +382,8 @@ mod tests {
                 "/projects/my app",
                 "--context-window",
                 "131072",
+                "--effort",
+                "low",
                 "--auth-stdin",
                 "--allow-origin",
                 "tauri://localhost",
@@ -368,12 +397,63 @@ mod tests {
         );
         let least = Setup {
             context_window: None,
+            effort: None,
             ..setup()
         };
-        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"));
-        for absent in ["--key-file", "--context-window", "--header-file"] {
+        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"), None);
+        for absent in [
+            "--key-file",
+            "--context-window",
+            "--effort",
+            "--header-file",
+        ] {
             assert!(!args.iter().any(|arg| arg == absent), "{absent}");
         }
+    }
+
+    /// All that a session is given that goes on from another. What the settings hold
+    /// for a new session alone is not among it: a flag would beat what the earlier
+    /// session had.
+    #[test]
+    fn a_session_that_goes_on_is_given_only_what_belongs_to_it() {
+        let earlier = Path::new("/data/sessions/one/session.log");
+        let going_on = |setup: &Setup| {
+            let session = Path::new("/data/sessions/two");
+            setup.serve_args(None, "tauri://localhost", session, Some(earlier))
+        };
+        assert_eq!(
+            going_on(&setup()),
+            [
+                "serve",
+                "--endpoint",
+                "http://localhost:8000/v1",
+                "--model",
+                "my-model",
+                "--worktree",
+                "/projects/my app",
+                "--context-window",
+                "131072",
+                "--auth-stdin",
+                "--allow-origin",
+                "tauri://localhost",
+                "--port",
+                "0",
+                "--log",
+                "/data/sessions/two/session.log",
+                "--record",
+                "/data/sessions/two/session.record.jsonl",
+                "--resume",
+                "/data/sessions/one/session.log",
+            ]
+        );
+        // Nobody typed a context window: none is named, so `serve` takes at least
+        // the one that the conversation had.
+        let untyped = Setup {
+            context_window: None,
+            ..setup()
+        };
+        let window = |arg: &String| arg == "--context-window";
+        assert!(!going_on(&untyped).iter().any(window));
     }
 
     /// A gateway's headers: written into settings.json by hand, given to `serve`
@@ -387,7 +467,7 @@ mod tests {
             "header_file": "/config/headers",
         });
         let kept = Setup::read(&by_hand).expect("a setup");
-        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"));
+        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"), None);
         assert!(
             args.windows(2)
                 .any(|two| two == ["--header-file", "/config/headers"])
@@ -406,7 +486,7 @@ mod tests {
         );
         let started = |endpoint| {
             let folder = Some("/projects/another".to_owned());
-            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "");
+            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "", "");
             let written: serde_json::Value =
                 serde_json::from_str(&entered.expect("a setup").settings()).expect("it reads");
             written["serve"]["header_file"].clone()
@@ -435,7 +515,8 @@ mod tests {
 
     #[test]
     fn the_page_is_told_what_diet_drive_printed_or_a_sentence() {
-        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
+        let listed =
+            r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
         assert_eq!(
             models_answer(listed.as_bytes())["models"][0]["id"],
             "my-model"
@@ -467,6 +548,7 @@ mod tests {
             setup(),
             Setup {
                 context_window: None,
+                effort: None,
                 ..setup()
             },
         ] {
@@ -489,6 +571,7 @@ mod tests {
             " http://localhost:8000/v1 ",
             " my-model ",
             "131,072",
+            " low ",
         );
         assert_eq!(entered, Ok(setup()));
         let server = "http://localhost:8000/v1";
@@ -499,7 +582,7 @@ mod tests {
             (folder(), server, "my-model", "128k", "context window"),
             (folder(), server, "my-model", "0", "context window"),
         ] {
-            let why = Setup::entered(None, folder, endpoint, model, window).expect_err(part);
+            let why = Setup::entered(None, folder, endpoint, model, window, "").expect_err(part);
             assert!(why.contains(part), "{why}");
         }
     }

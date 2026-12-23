@@ -6,6 +6,7 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ### Added
 
+- **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 
 ### Changed

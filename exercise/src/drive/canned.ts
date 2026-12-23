@@ -106,7 +106,7 @@ export interface CannedOptions {
 }
 
 /** Which command ends a gap with which `ended_by`. An answer to a prompt ends none: a turn is in flight. */
-const ENDS = { ask: 'ask', meditation: 'meditation', cancel: 'cancel', end: 'end', approve: undefined, 'open-tangent': undefined, 'close-tangent': undefined, background: undefined, 'ratify-phase': undefined, 'start-phase': undefined, 'propose-phase': undefined, 'move-phase': undefined, 'edit-entry': undefined, 'flag-entry': undefined, 'refill-anyway': undefined, fork: undefined, keep: undefined, pin: undefined, steer: undefined, 'take-back': undefined, shell: undefined, 'stop-shell': undefined, suggestion: undefined, wrap: undefined, correction: undefined, 'retire-entry': undefined, 'change-model': undefined } as const satisfies Record<Command['kind'], IdleGapBody['ended_by'] | undefined>;
+const ENDS = { ask: 'ask', meditation: 'meditation', cancel: 'cancel', end: 'end', approve: undefined, 'open-tangent': undefined, 'close-tangent': undefined, background: undefined, 'ratify-phase': undefined, 'start-phase': undefined, 'propose-phase': undefined, 'move-phase': undefined, 'edit-entry': undefined, 'flag-entry': undefined, 'refill-anyway': undefined, fork: undefined, keep: undefined, pin: undefined, steer: undefined, 'take-back': undefined, shell: undefined, 'stop-shell': undefined, suggestion: undefined, wrap: undefined, correction: undefined, 'retire-entry': undefined, 'change-model': undefined, 'change-effort': undefined } as const satisfies Record<Command['kind'], IdleGapBody['ended_by'] | undefined>;
 
 /** An event the script will play, and what follows it: what a timer holds, and what a prompt holds back. */
 interface Scheduled {

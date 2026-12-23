@@ -78,7 +78,7 @@
   cursor: pointer;
 }
 
-.ex-shell button:disabled {
+.ex-shell button:is(:disabled, [aria-disabled='true']) {
   color: var(--ink-faint);
   cursor: default;
 }

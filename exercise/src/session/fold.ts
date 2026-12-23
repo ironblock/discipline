@@ -330,6 +330,23 @@ export interface ModelNode extends Provenance {
   readonly endedAt: number;
 }
 
+/**
+ * Where the level of effort changed (#1182): the operator asked for another from here on, or a server refused the one that
+ * a request asked for, which then went again at another.
+ */
+export interface EffortNode extends Provenance {
+  readonly kind: 'effort';
+  readonly id: string;
+  /** The level before, or the one refused, and the one after. None is the server's own default. */
+  readonly was?: string;
+  readonly to?: string;
+  /** The server refused `was`, in these words. */
+  readonly refused?: { readonly said?: string; /** The model that did, where the session asks another: the session's own level stands. */ readonly by?: string };
+  /** No message has gone at it yet, so what the change can cost is still ahead. */
+  readonly unread?: true;
+  readonly endedAt: number;
+}
+
 /** A command the person ran in the project folder (the log's `shell` line), apart from the model's own calls. */
 export interface ShellNode extends Provenance {
   readonly kind: 'shell';
@@ -357,7 +374,7 @@ export interface ShellNode extends Provenance {
   readonly endedAt?: number;
 }
 
-export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode> | Folded<ShellNode>;
+export type TrunkNode = Folded<UserNode> | Folded<AssistantNode> | Folded<ToolNode> | Folded<SettledNode> | Folded<ModelNode> | Folded<EffortNode> | Folded<ShellNode>;
 
 export interface PatchNode extends Provenance {
   readonly id: string;
@@ -594,6 +611,8 @@ export interface Session {
   readonly waiting: readonly Folded<Waiting>[];
   /** What the operator said that came back unsent. */
   readonly returned: readonly Returned[];
+  /** The session that this one goes on from (its start line's `resumed_from`), when there is one: when that opened, and the turns it had. */
+  readonly goesOnFrom?: { readonly opened: number; readonly turns: number };
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -604,6 +623,11 @@ export interface Session {
   /** The context window in force since the operator changed the model, in tokens, and who gave it. Before that, the levers name it. */
   readonly window?: number;
   readonly windowBy?: string;
+  /**
+   * The level of effort that the next request asks for, on a server that nobody registered (#1182): none is the server's own
+   * default. On any other server it is absent, and the levers name what the session keeps.
+   */
+  readonly effort?: { readonly level?: string };
   /** The lever states the session ran under, as its `session.start` declares them (#573); absent when undeclared. */
   readonly levers: Levers;
   readonly slots: number;
@@ -655,7 +679,7 @@ export interface Levers {
   readonly approvals?: 'off' | 'gate' | 'no commands';
   /** How a fork's result reaches the trunk (`fork_delivery`): `meditation`, `advisory`, `imperative`, or a newer drive's word. */
   readonly forkDelivery?: string;
-  /** The reasoning state on the wire (`template_kwargs`): thinking on or off, and the effort, as sent. */
+  /** The reasoning state on the wire (`template_kwargs`): thinking on or off, and the effort where the session keeps it, as sent. */
   readonly reasoning?: string;
   /**
    * Every lever's state, as `session.start`'s `levers` declares it (#623): the record's start row, read from the log.
@@ -664,11 +688,14 @@ export interface Levers {
   readonly table?: Readonly<Record<string, string>>;
 }
 
+/** The substrate of a server that nobody registered: its sessions change their model and their effort (#1182). */
+const OWN_SERVER = 'own-server';
+
 export function leversOf(start: LineOf<'session.start'>): Levers {
   const kwargs = start.template_kwargs;
   const reasoning = [
     kwargs?.enable_thinking === undefined ? undefined : `thinking ${kwargs.enable_thinking ? 'on' : 'off'}`,
-    kwargs?.reasoning_effort === undefined ? undefined : `effort ${kwargs.reasoning_effort}`,
+    kwargs?.reasoning_effort === undefined || start.substrate === OWN_SERVER ? undefined : `effort ${kwargs.reasoning_effort}`,
   ].filter((part): part is string => part !== undefined);
   return {
     ...(start.approvals_off === true
@@ -903,6 +930,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
   let readBy: string | undefined = (start.resumed_from?.turns ?? 0) > 0 ? start.model : undefined;
+  // The level of effort that the next request asks for, their change of it that no message has gone after, and the level
+  // that the conversation last went at.
+  let effort = start.template_kwargs?.reasoning_effort;
+  let turned: LineOf<'effort.changed'> | undefined;
+  let wentAt: { readonly effort: string | undefined } | undefined = readBy !== undefined ? { effort } : undefined;
   // The one that joined last, whose notices follow it, until the request that carries it.
   let joined: number | undefined;
   const joinedNotices = new Map<number, string[]>();
@@ -925,7 +957,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'tool'; call: number }
     | { kind: 'shell'; shell: number }
     | { kind: 'settled'; line: LineOf<'turn.settled'> }
-    | { kind: 'model'; line: LineOf<'model.changed'> };
+    | { kind: 'model'; line: LineOf<'model.changed'> }
+    | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
   const system = start.head.find((m) => m.role === 'system');
   const eras: { meditation?: LineOf<'meditation'>; reconcile?: Reconcile; system: SystemNode; slots: Slot[] }[] = [
     {
@@ -1026,6 +1059,25 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         changed = e;
         era().slots.push({ kind: 'model', line: e });
         break;
+      case 'effort.changed': {
+        const { slots } = era();
+        const { request } = e;
+        if (request === undefined) {
+          turned = e;
+          effort = e.to;
+          slots.push({ kind: 'effort', line: e });
+          break;
+        }
+        const refused = generations.get(request)?.request;
+        // A refusal is one model's: where a fork asked another than the session's, the session's level stands.
+        const by = refused?.fork !== undefined ? forks.get(refused.fork)?.fork.model : undefined;
+        if (by === undefined && effort === e.from) effort = e.to;
+        if (refused?.lane === 'trunk') wentAt = { effort: e.to };
+        // Before the answer that came of it, when the request was the trunk's.
+        const answer = slots.findIndex((slot) => slot.kind === 'assistant' && slot.request === request);
+        slots.splice(answer < 0 ? slots.length : answer, 0, { kind: 'effort', line: e, ...(by !== undefined ? { by } : {}) });
+        break;
+      }
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
@@ -1043,6 +1095,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.lane === 'trunk') {
           joined = undefined;
           readBy = changed?.to ?? start.model;
+          wentAt = { effort };
+          turned = undefined;
           notTaken = false;
           trunkAt = e.seq;
           if (!firstRequestOfTurn.has(e.turn)) firstRequestOfTurn.set(e.turn, e.seq);
@@ -1702,6 +1756,21 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
+        case 'effort': {
+          const { from, to, request, said } = slot.line;
+          // Another model reads all of it in any case, which its own mark says.
+          const ahead = slot.line === turned && wentAt !== undefined && wentAt.effort !== to && readBy === (changed?.to ?? start.model);
+          return brand<EffortNode>({
+            kind: 'effort',
+            id: id(slot.line.seq),
+            ...(from !== undefined ? { was: from } : {}),
+            ...(to !== undefined ? { to } : {}),
+            ...(request !== undefined ? { refused: { ...(said !== undefined ? { said } : {}), ...(slot.by !== undefined ? { by: slot.by } : {}) } } : {}),
+            ...(ahead ? { unread: true as const } : {}),
+            endedAt: slot.line.t,
+            ...provenance(slot.line),
+          });
+        }
       }
     });
     const meditationLine = raw.meditation;
@@ -1848,12 +1917,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
+    ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',
     levers: leversOf(start),
     model: changed?.to ?? start.model,
     ...(changed ? { window: changed.window, windowBy: changed.window_by } : {}),
+    ...(start.substrate === OWN_SERVER ? { effort: effort === undefined ? {} : { level: effort } } : {}),
     slots,
     trunkSlot,
     phase,

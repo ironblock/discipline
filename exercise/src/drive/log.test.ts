@@ -696,3 +696,70 @@ describe('a change of model, as the fold names it (#1182)', () => {
     expect(branch?.model).toBe('my-model');
   });
 });
+
+describe('a change of effort, as the fold names it (#1182)', () => {
+  const log = logOf('a-change-of-effort-and-a-refused-one.jsonl');
+  const changes = log.flatMap((line, at) => (line.kind === 'effort.changed' ? [at] : []));
+  const marks = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((node) => node.kind === 'effort');
+
+  it('names the level that the next request asks for, the start’s before a change, and none for the server’s own', () => {
+    const levels = [0, ...changes].map((at) => fold(log.slice(0, at + 1)).effort);
+    // The change that the server refused leaves the level that the session had.
+    expect(levels).toEqual([{ level: 'low' }, { level: 'high' }, { level: 'low' }, {}, { level: 'medium' }]);
+    // It has a place of its own, so the levers do not name the start's beside it.
+    expect(fold(log).levers.reasoning).toBeUndefined();
+  });
+
+  it('leaves the levers to name it on any other server, whose sessions keep the level they started with', () => {
+    const { substrate, registry_sha256, ...start } = log[0] as Extract<LogLine, { kind: 'session.start' }> & { substrate?: string; registry_sha256?: string };
+    expect([substrate, registry_sha256?.length]).toEqual(['own-server', 64]);
+    const elsewhere = fold([start as LogLine, ...log.slice(1, changes[0])]);
+    expect(elsewhere).not.toHaveProperty('effort');
+    expect(elsewhere.levers.reasoning).toBe('effort low');
+  });
+
+  it('stands where it was made, and a refused level before the answer that came without it', () => {
+    const nodes = fold(log).eras.flatMap((era) => era.nodes);
+    expect(nodes.map((node) => node.kind)).toEqual(['user', 'assistant', 'effort', 'user', 'effort', 'assistant', 'effort', 'effort']);
+    const said = 'Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.';
+    expect(marks(log).map(({ was, to, refused }) => ({ was, to, refused }))).toEqual([
+      { was: 'low', to: 'high', refused: undefined },
+      { was: 'high', to: 'low', refused: { said } },
+      { was: 'low', to: undefined, refused: undefined },
+      { was: undefined, to: 'medium', refused: undefined },
+    ]);
+  });
+
+  it('says that the conversation can be read again until a message has gone, for the last change and one that changes something', () => {
+    const ahead = (lines: readonly LogLine[]) => marks(lines).map((mark) => mark.unread);
+    const [asked, , cleared] = changes as [number, number, number];
+    expect(ahead(log.slice(0, asked + 1))).toEqual([true]);
+    const sent = log.findIndex((line, at) => at > asked && line.kind === 'request');
+    expect(ahead(log.slice(0, sent + 1))).toEqual([undefined]);
+    expect(ahead(log)).toEqual([undefined, undefined, undefined, true]);
+    // Nor is it still ahead where the server refused the level of the message that went.
+    expect(ahead(log.slice(0, cleared))).toEqual([undefined, undefined]);
+    // Back at the level that the last message was answered at, which was not the refused one that it asked for.
+    const back = { ...log[cleared]!, to: 'low' } as LogLine;
+    expect(ahead([...log.slice(0, cleared), back])).toEqual([undefined, undefined, undefined]);
+    // Nothing was read before the first message, and another model reads all of it whatever the level.
+    const first = { ...log[asked]!, seq: 1 } as LogLine;
+    expect(ahead([log[0]!, first])).toEqual([undefined]);
+    // A session that goes on has a conversation before its own first message.
+    const { resumed_from } = logOf('a-session-that-goes-on-from-anothers-end.jsonl')[0] as Extract<LogLine, { kind: 'session.start' }>;
+    expect(ahead([{ ...log[0]!, resumed_from } as LogLine, first])).toEqual([true]);
+    const model = { kind: 'model.changed', seq: asked + 1, t: 36, from: 'my-model', to: 'other', window: 32_768, window_by: 'reported' } as LogLine;
+    expect(ahead([...log.slice(0, asked + 1), model])).toEqual([undefined]);
+  });
+
+  it('keeps the session’s level where another model refused it, and names that model', () => {
+    const [start, ...rest] = logOf('a-change-of-model-and-back.jsonl');
+    const at = rest.findIndex((line) => line.kind === 'request' && line.lane === 'interview');
+    const { seq: request } = rest[at]!;
+    const own = { ...start!, substrate: 'own-server', registry_sha256: '0'.repeat(64), template_kwargs: { reasoning_effort: 'high' } } as LogLine;
+    const refused = { kind: 'effort.changed', seq: 900, t: 60, from: 'high', request, said: 'No.' } as LogLine;
+    const session = [own, ...rest.slice(0, at + 1), refused];
+    expect(fold(session).effort).toEqual({ level: 'high' });
+    expect(marks(session)).toMatchObject([{ was: 'high', refused: { by: 'my-model', said: 'No.' } }]);
+  });
+});

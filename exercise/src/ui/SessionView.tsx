@@ -13,6 +13,7 @@ import type { Wire } from './Links.tsx';
 import { ENTER, place } from './placement.ts';
 import type { Placed, Side, Span } from './placement.ts';
 import { Composer } from './Composer.tsx';
+import { GoesOn } from './GoesOn.tsx';
 import type { ComposerProps } from './Composer.tsx';
 import { Memory, isUnseen } from './Memory.tsx';
 import { chain } from './chain.ts';
@@ -22,7 +23,7 @@ import type { Picking } from './Models.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
-import { AssistantMessage, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
+import { AssistantMessage, EffortChange, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -52,6 +53,8 @@ export interface SessionViewProps {
   readonly onSurface?: (next: Surface) => void;
   /** The box to ask in, and where commands go. Absent: a session to read, which takes none. */
   readonly composer?: Omit<ComposerProps, 'state' | 'phase'>;
+  /** Opens the session that this one goes on from, to read. Absent: the page has no way to it. */
+  readonly onReadEarlier?: () => Promise<void>;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
   readonly follow?: boolean;
   /** The call waiting on the operator, and how to answer it (#389). Absent: nothing waits. */
@@ -90,7 +93,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -607,6 +610,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             ) : null}
             <div className="ex-stage" ref={stage}>
               <div className="ex-trunk">
+                {session.goesOnFrom ? <GoesOn from={session.goesOnFrom} {...(onReadEarlier ? { onRead: onReadEarlier } : {})} /> : null}
                 {hidden > 0 ? (
                   <button type="button" className="ex-trunk__earlier" onClick={() => setPages((n) => n + 1)}>
                     show {Math.min(trunkShown, hidden)} earlier blocks ({hidden} not shown)
@@ -841,6 +845,8 @@ function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readon
       return <TurnEnd node={node} />;
     case 'model':
       return <ModelChange node={node} />;
+    case 'effort':
+      return <EffortChange node={node} />;
     case 'shell':
       return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {

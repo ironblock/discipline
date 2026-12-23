@@ -812,14 +812,15 @@ fn an_older_log_keeps_what_was_refused_by_the_server_where_an_answer_followed() 
     let (tree, dir) = (scratch("kept-tree"), scratch("kept-recording"));
     // This build keeps so what met a busy server. With another status, and an
     // older version, its log is that of such a session.
-    let older = |after: &[&str], version: u32| {
+    let older = |after: &[&str], version: i64| {
         let meanwhile = |session: &Session<Canned>| {
             let _ = held(session, "see that?");
         };
         let text = failed_after_a_step((&tree, &dir), 503, meanwhile, after);
         let refused = text.replacen("\"status\":503", "\"status\":403", 1);
-        let declared = format!("\"version\":{version}");
-        let older = refused.replacen("\"version\":56", &declared, 1);
+        let [newest, declared] =
+            [log::VERSION, version].map(|version| format!("\"version\":{version}"));
+        let older = refused.replacen(&newest, &declared, 1);
         assert!(refused != text && older.contains(&declared));
         read_as(&older, &dir)
     };
@@ -1691,7 +1692,8 @@ fn a_held_rebuild_does_not_hold_the_session_that_goes_on() {
 
 /// A log that an older version wrote goes on like this one's. One whose
 /// conversation does not come out as its requests carried it is refused in a
-/// sentence, with its last rebuild as the way out.
+/// sentence. It names no flag, also when the log kept a rebuild that `--carry`
+/// starts from: the desktop app shows the sentence, and has no flags.
 #[test]
 fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
     let (tree, dir) = (scratch("older-tree"), scratch("older-recording"));
@@ -1730,13 +1732,8 @@ fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
         )),
         "{why}"
     );
-    assert!(
-        why.ends_with(&format!(
-            " What it had at its last rebuild of the context can go on: start with --carry \
-             {log} in place of --resume."
-        )),
-        "{why}"
-    );
+    assert!(crate::drive::carry::read(&dir.join("session.log"), &[]).is_ok());
+    assert!(!why.contains("--"), "{why}");
     tidy(&[&tree, &dir]);
 }
 
