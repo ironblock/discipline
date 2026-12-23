@@ -243,7 +243,8 @@ export interface ToolNode extends Provenance {
   readonly args: Readonly<Record<string, unknown>>;
   /** The assistant node that made the call (its request's `seq`): the model wrote it, as the end of that generation. */
   readonly after: string;
-  /** The call as the drive names it: its request's `seq` and its id as the model streamed it. What a prompt names (#389). */
+  /** The call as the drive names it, once its line says how: its request's `seq` and its id, which is the one that the
+   * server sent unless the drive gave it another (#431). */
   readonly call: { readonly request: number; readonly id: string } | undefined;
   /** Session time the call began: its response, or the call before it ending, or its fragment if later. */
   readonly startedAt: number;
@@ -252,7 +253,7 @@ export interface ToolNode extends Provenance {
   readonly waiting?: true;
   /** Still being written: its response has not arrived, so the drive cannot have begun it. */
   readonly writing?: true;
-  /** What became of it; absent while it runs. */
+  /** What became of it; absent while it runs. `capped` where the answer that made it hit its output cap (#431). */
   readonly outcome?: ToolOutcome;
   /** The command as the drive asked for it. */
   readonly argv?: readonly string[];
@@ -846,9 +847,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const deliveries = new Map<number, LineOf<'delivered'>>();
   const recalls = new Map<number, LineOf<'recalled'>>();
   const notices = new Map<number, string[]>();
-  // Background jobs' ends, by job (#614); calls warned near their timeout, by `<request>/<call id>` (#613).
+  // Background jobs' ends, by job (#614).
   const backgroundEnds = new Map<string, LineOf<'background.ended'>>();
-  const nearTimeouts = new Map<string, LineOf<'timeout.near'>>();
   const shadows = new Map<number, Shadowed[]>();
   // The refused changes' chips (#1050), by the trunk request they were made at: a fork's at its cut, a trunk
   // capture's at the request its `capture` line names, else the trunk's latest.
@@ -869,9 +869,16 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // Self-capture's outcomes, by the call they belong to: `<request>/<call id>`.
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
-  // Each call, keyed by the `seq` of its first fragment (or of its line, where none streamed); found by its request and index.
-  const calls = new Map<number, { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; line?: LineOf<'tool_call'> }>();
+  // Each call, keyed by the `seq` of its first fragment (or of its line, where none streamed); found by its request and
+  // index. `near` is the warning that it is near its timeout (#613).
+  const calls = new Map<number, { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; line?: LineOf<'tool_call'> }>();
   const callAt = new Map<string, number>();
+  // The call of REQUEST's answer that the drive names by ID, among those with no line yet. Where the server sent no id,
+  // or one that another call has, the drive gave the call its own (#431), and it runs an answer's calls in order.
+  const callNamed = (request: number, id: string) => {
+    const left = [...calls.values()].filter((c) => c.request === request && !c.line);
+    return left.find((c) => c.id === id) ?? left[0];
+  };
   const forks = new Map<number, { fork: LineOf<'fork'>; request?: number; settled?: LineOf<'fork.settled'>; patches: LineOf<'patch'>[]; audited?: string[] }>();
   const entries = new Map<string, Mutable<Omit<MemoryEntry, 'fresh' | 'landedAt'>> & { seq: number; carried?: number }>();
   // An id diet aliased to the live entry already holding its content (a restated add), to that entry's id.
@@ -948,8 +955,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   let held: { atTurn: number; reason: string; unaddressed: readonly string[] } | undefined;
   // The last meditation's seq: an audit forked after it belongs to the next one.
   let lastMeditation = -1;
-  // A ruling, keyed by the call it ruled: the latest call before it with its id, since a model may reuse an id (#733).
-  const rulings = new Map<number, LineOf<'phase.ruled'>>();
+  // The rulings on phase proposals, each put on the call that it names once every line is read.
+  const ruled: LineOf<'phase.ruled'>[] = [];
   let openTurn: number | undefined;
   let lastAskSeq = -1;
   // The state as the log says it, when it says it (`diet` logs every move; a script logs only the end).
@@ -1056,7 +1063,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const call = at !== undefined ? calls.get(at) : undefined;
         if (call) {
           call.args += piece.arguments;
-          if (call.id === undefined && piece.id !== undefined) call.id = piece.id;
+          if (!call.id && piece.id !== undefined) call.id = piece.id;
           if (call.name === undefined && piece.name !== undefined) call.name = piece.name;
         } else {
           calls.set(e.seq, { request: e.request, t: e.t, first: e, ...(piece.id !== undefined ? { id: piece.id } : {}), ...(piece.name !== undefined ? { name: piece.name } : {}), args: piece.arguments });
@@ -1089,7 +1096,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       }
       case 'tool_call': {
         since.calls.push(e.seq);
-        const streamed = [...calls.values()].find((c) => c.request === e.request && c.id === e.id && !c.line);
+        const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {
           // A call whose fragments the log does not carry: drawn from its line alone.
@@ -1235,9 +1242,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         backgroundEnds.set(e.job, e);
         break;
       // A call near its timeout (#613): the surface's warning, which the model never sees -- onto the running call.
-      case 'timeout.near':
-        nearTimeouts.set(`${e.request}/${e.call}`, e);
+      case 'timeout.near': {
+        const warned = callNamed(e.request, e.call);
+        if (warned) warned.near = e;
         break;
+      }
       // A fork screened out of its gap (#611): no branch to draw; folded into no node yet.
       case 'fork.skipped':
         break;
@@ -1308,13 +1317,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         captures.set(`${e.request}/${e.call}`, e);
         // The model's phase proposal (#651): the latest one waits on the operator until a ruling names its call.
         if (e.tool === 'propose_phase_transition' && e.outcome === 'proposed' && e.to !== undefined) {
-          const args = objectOf(calls.get([...calls.keys()].find((k) => calls.get(k)?.id === e.call && calls.get(k)?.request === e.request) ?? -1)?.args ?? '');
+          const made = [...calls.values()].find((c) => c.request === e.request && (c.line?.id ?? c.id) === e.call) ?? callNamed(e.request, e.call);
+          const args = objectOf(made?.args ?? '');
           proposal = { call: e.call, ...(e.from !== undefined ? { from: e.from } : {}), to: e.to, ...(typeof args['reason'] === 'string' ? { reason: args['reason'] } : {}) };
         }
         break;
       case 'phase.ruled': {
-        const ruled = [...calls.entries()].filter(([at, c]) => c.id === e.call && at < e.seq).at(-1)?.[0];
-        if (ruled !== undefined) rulings.set(ruled, e);
+        ruled.push(e);
         if (proposal?.call === e.call) proposal = undefined;
         asked = undefined;
         // "keep" (v7's "continue") moves the phase with no meditation; "meditation" is followed by the meditation line,
@@ -1440,6 +1449,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     }
   }
 
+  // A ruling names the latest call before it that has its id, since a model may reuse one (#733). A call's own line says
+  // which id it has (#431), and that line comes after the ruling on the model's own move.
+  const rulings = new Map<number, LineOf<'phase.ruled'>>();
+  for (const e of ruled) {
+    const named = [...calls.entries()].filter(([at, c]) => (c.line?.id ?? c.id) === e.call && at < e.seq).at(-1)?.[0];
+    if (named !== undefined) rulings.set(named, e);
+  }
+
   // When each call began running -- AN INFERENCE, as v3 has no start line (ruled on #300, ruling 3): its response, or
   // the call before it on that response ending, or its own fragment if later. A call whose predecessor has not ended
   // has not begun.
@@ -1552,6 +1569,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           const c = calls.get(slot.call)!;
           const line = c.line;
           const startedAt = callStarts.get(slot.call)!;
+          // The server's output cap ended the answer that made it, so the drive ran no call of that answer (#431). A log
+          // that an earlier drive wrote has no line for such a call.
+          const answer = generations.get(c.request)?.response;
+          const cutOff = answer?.capped === true && (line === undefined || line.outcome === 'cancelled') ? answer : undefined;
+          const named = line?.id ?? c.id;
           const text = line?.arguments ?? c.args;
           const confinement = line && (line.confined || line.isolation || line.network) ? { ...(line.confined ? { confined: line.confined } : {}), ...(line.isolation ? { isolation: line.isolation } : {}), ...(line.network ? { network: line.network } : {}) } : undefined;
           return brand<ToolNode>({
@@ -1562,16 +1584,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             arguments: text,
             args: objectOf(text),
             after: id(c.request),
-            call: c.id !== undefined ? { request: c.request, id: c.id } : undefined,
+            call: named !== undefined ? { request: c.request, id: named } : undefined,
             startedAt,
-            running: line === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
-            ...(line === undefined && c.id !== undefined && nearTimeouts.has(`${c.request}/${c.id}`)
-              ? { nearTimeout: { timeoutMs: nearTimeouts.get(`${c.request}/${c.id}`)!.timeout_ms, at: nearTimeouts.get(`${c.request}/${c.id}`)!.t } }
-              : {}),
-            ...(line !== undefined ? {} : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : unanswered.has(slot.call) ? { writing: true as const } : notBegun.has(slot.call) ? { waiting: true as const } : {}),
+            running: line === undefined && cutOff === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
+            ...(line === undefined && c.near ? { nearTimeout: { timeoutMs: c.near.timeout_ms, at: c.near.t } } : {}),
+            ...(line !== undefined ? {} : cutOff ? { outcome: 'capped', endedAt: cutOff.t } : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : unanswered.has(slot.call) ? { writing: true as const } : notBegun.has(slot.call) ? { waiting: true as const } : {}),
             ...(line
               ? {
-                  outcome: line.outcome,
+                  outcome: cutOff ? 'capped' : line.outcome,
                   ms: Math.max(0, line.t - startedAt),
                   endedAt: line.t,
                   ...(line.argv ? { argv: line.argv } : {}),

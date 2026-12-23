@@ -69,6 +69,43 @@ describe('a capped turn (#290)', () => {
     expect(end?.kind === 'settled' && 'capped' in end).toBe(false);
   });
 
+  it('leaves no call running that the cap cut off, or that came before the one it cut (#431)', () => {
+    const log = read('formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl');
+    const calls = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((n) => n.kind === 'tool');
+    const ended = calls(log).map((call) => [call.tool, call.outcome, call.running]);
+    expect(ended).toEqual([
+      ['bash', 'ran', false],
+      ['bash', 'ran', false],
+      ['bash', 'capped', false],
+      ['write', 'capped', false],
+    ]);
+    expect(calls(log)[3]).toMatchObject({ arguments: '{"path":"site/index.html","content":"<!doctype html>\\n<p>The first', args: {} });
+    // A log that an earlier drive wrote has no line for such a call. It ended with its answer.
+    const answer = log.find((l) => l.kind === 'response' && l.capped === true)!;
+    const older = calls(log.filter((l) => l.kind !== 'tool_call' || l.outcome === 'ran'));
+    expect(older.map((call) => [call.tool, call.outcome, call.running])).toEqual(ended);
+    expect(older[3]).toMatchObject({ endedAt: answer.t });
+    // One that a person cancelled is cancelled, whatever ended the answer before it.
+    const cancelled = log.map((l) => (l === answer ? { ...l, capped: undefined } : l) as LogLine);
+    expect(calls(cancelled)[3]).toMatchObject({ outcome: 'cancelled' });
+  });
+
+  it('draws a call once that came with no id, under the one that the drive gave it (#431)', () => {
+    const log = read('formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl');
+    const calls = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((n) => n.kind === 'tool');
+    expect(calls(log).slice(0, 2)).toMatchObject([
+      { args: { command: 'mkdir -p site' }, output: '', call: { request: 3, id: 'drive-3-0' } },
+      { args: { command: 'ls' }, output: 'site\n', call: { request: 3, id: 'drive-3-1' } },
+    ]);
+    // While the first runs, a warning that names it is its own, and the second waits.
+    const first = log.findIndex((l) => l.kind === 'tool_call');
+    const near = { kind: 'timeout.near', seq: 7, t: 35, request: 3, call: 'drive-3-0', timeout_ms: 1000 } as LogLine;
+    const [running, waiting] = calls([...log.slice(0, first), near]);
+    expect(running).toMatchObject({ running: true, nearTimeout: { timeoutMs: 1000, at: 35 } });
+    expect(waiting).toMatchObject({ running: false, waiting: true });
+    expect(waiting).not.toHaveProperty('nearTimeout');
+  });
+
   it('is not read from capped alone: a capped response on a turn settled final stays in the model’s context', () => {
     const nodes = nodesOf('formats/log/fixtures/valid/a-v2-capped-response.jsonl');
     expect(nodes.filter((n) => n.kind === 'user' || n.kind === 'assistant').map((n) => 'outOfContext' in n)).toEqual([false, false]);

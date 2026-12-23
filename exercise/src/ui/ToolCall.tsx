@@ -47,6 +47,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
   const outcome = node.outcome !== undefined ? callOutcomeOf(node.outcome) : undefined;
   const refused = node.outcome === 'refused';
   const policyFailed = node.outcome === 'command_failed';
+  const capped = node.outcome === 'capped';
   const script = call.text.split('\n');
   const output = node.output ?? '';
   // An `edit` is drawn as the lines it changed and a `write` as the file it made (FileWork.tsx); both read their arguments, not their result.
@@ -106,7 +107,13 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           {refused && node.refusal !== undefined ? ` · ${callRefusalOf(node.refusal).label}` : ''}
         </span>
       ),
-      title: refused ? 'the drive refused the call: it did not run' : policyFailed ? `it ran, and failed under its policy: ${node.policy ?? 'the log names none'}` : 'what became of the call',
+      title: refused
+        ? 'the drive refused the call: it did not run'
+        : policyFailed
+          ? `it ran, and failed under its policy: ${node.policy ?? 'the log names none'}`
+          : capped
+            ? 'the answer reached the most tokens that it may write, so the drive ran no call of it'
+            : 'what became of the call',
     };
   // An `edit` or `write` whose result is an error: the tool changed nothing, and its error is under the call.
   const failedChip = landed === 'failed' && {
@@ -157,7 +164,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           }
         : {})}
       live={node.running}
-      alarm={prompt ? 'warn' : refused || policyFailed ? alarmOf(outcome!.level) : landed === 'failed' || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
+      alarm={prompt ? 'warn' : refused || policyFailed || capped ? alarmOf(outcome!.level) : landed === 'failed' || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
       output={
         prompt ? (
           <span className="ex-elapsed" data-level="slow">
@@ -171,7 +178,9 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           'being written'
         ) : node.waiting ? (
           'waiting for the call before it'
-        ) : refused ? (
+        ) : capped && (node.tool === 'write' || node.tool === 'edit') ? (
+          'nothing was written'
+        ) : refused || capped ? (
           'did not run'
         ) : node.outcome === 'cancelled' || node.outcome === 'cut' ? (
           'cut off before it finished'

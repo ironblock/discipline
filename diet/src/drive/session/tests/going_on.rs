@@ -440,10 +440,47 @@ fn the_same(whole: &[Vec<Message>], sent: &[Vec<Message>], cut: &str) {
     assert_eq!(whole.len(), sent.len(), "{cut}");
 }
 
-/// A log stopped anywhere, between two lines or in the middle of one, leaves
-/// a conversation in which each call has its result, or says that nothing was
-/// asked in it; and a session goes on from it whose own log reads. It stops
-/// in a step of two calls, in the question before a rebuild, right after the
+/// `log`, whose recording is in `dir`, stopped after each of its lines and in
+/// the middle of each: how many of the places can be gone on from. Each leaves
+/// a conversation in which every call has its result, which `left` is shown,
+/// or says that nothing was asked in it; and a session goes on from it whose
+/// own log reads.
+fn stopped_anywhere(log: &[Logged], tree: &Path, dir: &Path, left: impl Fn(&Resume)) -> usize {
+    let text = text_of(log);
+    let mut stops: Vec<usize> = text.match_indices('\n').map(|(at, _)| at + 1).collect();
+    let halves: Vec<usize> = stops
+        .windows(2)
+        .map(|lines| usize::midpoint(lines[0], lines[1]))
+        .filter(|at| text.is_char_boundary(*at))
+        .collect();
+    stops.extend(halves);
+    let mut gone_on = 0;
+    for stop in stops {
+        let read = match read_as(&text[..stop], dir) {
+            Ok(read) => read,
+            Err(why) => {
+                assert!(why.contains("nothing was asked in it"), "at {stop}: {why}");
+                continue;
+            }
+        };
+        is_whole(&read.standing.messages);
+        left(&read);
+        let kept = scratch("stops-second");
+        let next = at_work(tree, &kept, vec![deltas(&["ok"])], Some(read));
+        reads_whole(&next);
+        next.ask("go on", None).expect("accepted");
+        let log = wait_until(&next, "the next turn", settled);
+        reads_whole(&next);
+        projects(&log, &kept);
+        is_whole(&next.shared.transport.sent()[0].messages);
+        tidy(&[&kept]);
+        gone_on += 1;
+    }
+    gone_on
+}
+
+/// A log stopped anywhere leaves a whole conversation. This one stops in a
+/// step of two calls, in the question before a rebuild, right after the
 /// rebuild, and in a tangent.
 #[test]
 fn a_log_that_stops_anywhere_leaves_a_whole_conversation() {
@@ -467,36 +504,97 @@ fn a_log_that_stops_anywhere_leaves_a_whole_conversation() {
     session.ask("and this?", None).expect("accepted");
     let log = wait_until(&session, "the second turn", settled);
     assert_eq!(rebuilds(&log).len(), 1);
-    let text = text_of(&log);
-    let mut stops: Vec<usize> = text.match_indices('\n').map(|(at, _)| at + 1).collect();
-    let halves: Vec<usize> = stops
-        .windows(2)
-        .map(|lines| usize::midpoint(lines[0], lines[1]))
-        .filter(|at| text.is_char_boundary(*at))
-        .collect();
-    stops.extend(halves);
-    let mut gone_on = 0;
-    for stop in stops {
-        let read = match read_as(&text[..stop], &dir) {
-            Ok(read) => read,
-            Err(why) => {
-                assert!(why.contains("nothing was asked in it"), "at {stop}: {why}");
-                continue;
-            }
-        };
-        is_whole(&read.standing.messages);
-        let kept = scratch("stops-second");
-        let next = at_work(&tree, &kept, vec![deltas(&["ok"])], Some(read));
-        reads_whole(&next);
-        next.ask("go on", None).expect("accepted");
-        let log = wait_until(&next, "the next turn", settled);
-        reads_whole(&next);
-        projects(&log, &kept);
-        is_whole(&next.shared.transport.sent()[0].messages);
-        tidy(&[&kept]);
-        gone_on += 1;
-    }
+    let gone_on = stopped_anywhere(&log, &tree, &dir, |_| {});
     assert!(gone_on > 40, "only {gone_on} places were gone on from");
+    tidy(&[&tree, &dir]);
+}
+
+/// A call as a server streams it that numbers it `index` and names it `id`,
+/// or gives it no id: `echo word`.
+fn echoes(index: u64, id: Option<&str>, word: &str) -> Step {
+    Step::ToolCall {
+        index,
+        id: id.map(str::to_owned),
+        name: Some("bash".to_owned()),
+        arguments: serde_json::json!({"command": format!("echo {word}")}).to_string(),
+    }
+}
+
+/// The calls of `messages`, by id.
+fn calls_in(messages: &[Message]) -> Vec<String> {
+    let calls = messages.iter().flat_map(|message| &message.tool_calls);
+    calls.map(|call| call.id.clone()).collect()
+}
+
+/// The same for a turn of calls that came with no id, or with one that a call
+/// has already, whose last answer the output cap ended inside a call (#431).
+/// A call that was running where the log stops goes on under the id that the
+/// drive had given it, and nothing goes on of the answer that was cut off.
+#[test]
+fn calls_with_no_id_and_an_answer_that_was_cut_off_go_on_from_anywhere() {
+    let (tree, dir) = (scratch("cut-off-tree"), scratch("cut-off-recording"));
+    let half = r#"{"file_path":"long.txt","content":"half"#;
+    let acts = vec![
+        vec![echoes(0, None, "one"), echoes(1, Some(""), "two")],
+        vec![echoes(0, Some("a"), "three"), echoes(1, Some("a"), "four")],
+        vec![
+            echoes(0, Some("a"), "five"),
+            Step::call(1, "b", "write", half),
+            Step::FinishReason("length".to_owned()),
+        ],
+    ];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("count", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    reads_whole(&session);
+    projects(&log, &dir);
+    let ran = calls_in(&session.trunk());
+    assert_eq!(ran.len(), 4, "the whole steps: {ran:?}");
+    assert!(!tree.join("long.txt").exists());
+    let gone_on = stopped_anywhere(&log, &tree, &dir, |read| {
+        let calls = calls_in(&read.standing.messages);
+        assert_eq!(calls, ran[..calls.len()], "as the session had them");
+    });
+    assert!(gone_on > 20, "only {gone_on} places were gone on from");
+    tidy(&[&tree, &dir]);
+}
+
+/// An answer that the output cap ended inside a call, and that was the first
+/// of its turn (#431): nothing of the turn stands in the conversation, and the
+/// message comes back, whether the log stops after the turn or between the
+/// answer and the turn's end.
+#[test]
+fn a_message_whose_first_answer_was_cut_off_inside_a_call_comes_back() {
+    let (tree, dir) = (scratch("first-cut-tree"), scratch("first-cut-recording"));
+    let acts = vec![vec![
+        echoes(0, Some("a"), "one"),
+        Step::call(1, "b", "write", "{\"file_path\":"),
+        Step::FinishReason("length".to_owned()),
+    ]];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("write it", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    reads_whole(&session);
+    let cut = seq_of(&log, |event| matches!(event, Event::Capped { .. }));
+    let stops = log
+        .iter()
+        .map(|logged| logged.seq)
+        .filter(|seq| *seq >= cut);
+    let after: Vec<u64> = stops.collect();
+    assert!(
+        after.len() > 4,
+        "the calls' lines and the turn's end: {log:#?}"
+    );
+    for stop in after {
+        let lines: Vec<Logged> = log.iter().filter(|l| l.seq <= stop).cloned().collect();
+        let read = read_as(&text_of(&lines), &dir).expect("it goes on");
+        assert_eq!(
+            (read.standing.gone, read.standing.cut_short),
+            (Some(1), false)
+        );
+        let back: Vec<&str> = read.returned.iter().map(|said| &*said.text).collect();
+        assert_eq!(back, ["write it"], "at {stop}");
+    }
     tidy(&[&tree, &dir]);
 }
 

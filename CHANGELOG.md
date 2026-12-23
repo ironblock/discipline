@@ -50,7 +50,7 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 
 ### Fixed
 
-- A message that the server refused does not come back when the context is rebuilt. Before, such a message could block the session for good. ([#1203](https://github.com/ironblock/discipline/pull/1203))
+- When the server refuses a message before the model has begun to work, that message does not come back at a rebuild of the context. Before, it could block the session for good. ([#1203](https://github.com/ironblock/discipline/pull/1203))
 
 ### Removed
 
@@ -62,3 +62,4 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 - A setting for the model's effort ([#1182](https://github.com/ironblock/discipline/issues/1182))
 - Undo ([#1180](https://github.com/ironblock/discipline/issues/1180))
 - Tools from MCP servers ([#1184](https://github.com/ironblock/discipline/issues/1184))
+- A way on when the server refuses a text in the middle of a turn. It can still block a session, and then only a new session helps. ([#1200](https://github.com/ironblock/discipline/issues/1200))

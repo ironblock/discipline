@@ -16,12 +16,12 @@
 //! ((f)), a free read run with git's configured programs off ((e)), and the
 //! digests an `npm` approval binds to (point 6), and a `pnpm` one (#482).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::client::shape::ToolDefinition;
+use crate::client::shape::{Message, ToolDefinition};
 use crate::client::vocabulary;
 use crate::digest::sha256_hex;
 use crate::formats::log;
@@ -464,9 +464,11 @@ pub fn bash_tool_before_its_description() -> ToolDefinition {
 pub struct Call {
     /// Its index in the response.
     pub index: u64,
-    /// Its id, as the first fragment carrying one said. Empty if none did.
+    /// Its id, as the first fragment carrying one said, or the one that the
+    /// drive gave it ([`Calls::into_calls`]).
     pub id: String,
-    /// The function's name, likewise.
+    /// The function's name, as the first fragment carrying one said. Empty if
+    /// none did.
     pub name: String,
     /// The arguments text, every fragment in order.
     pub arguments: String,
@@ -504,10 +506,33 @@ impl Calls {
         self.0.is_empty()
     }
 
-    /// The calls, by index.
+    /// The calls of the answer to `request`, by index, each under an id that no
+    /// call before it has, in `conversation` or in the answer. The server's own
+    /// stands where it is one. A call that came with none, or with one that a
+    /// call has already (#431), gets `drive-<request>-<index>`: a result says
+    /// which call it answers by the id alone. What the server sent stays on the
+    /// log's `delta` lines.
     #[must_use]
-    pub fn into_calls(self) -> Vec<Call> {
-        self.0.into_values().collect()
+    pub fn into_calls(self, request: u64, conversation: &[Message]) -> Vec<Call> {
+        let mut taken: BTreeSet<String> = conversation
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .map(|call| call.id.clone())
+            .collect();
+        let mut calls: Vec<Call> = self.0.into_values().collect();
+        for call in &mut calls {
+            if call.id.is_empty() || taken.contains(&call.id) {
+                let given = format!("drive-{request}-{}", call.index);
+                // The conversation may have come from another session, whose
+                // requests were numbered from the start too.
+                call.id = std::iter::once(given.clone())
+                    .chain((2..=u32::MAX).map(|n| format!("{given}-{n}")))
+                    .find(|id| !taken.contains(id))
+                    .unwrap_or(given);
+            }
+            taken.insert(call.id.clone());
+        }
+        calls
     }
 }
 
@@ -2612,6 +2637,7 @@ pub fn prompt_of(judged: &Judged, request: u64, turn: u32, call: &str, cwd: &str
 #[cfg(test)]
 pub(in crate::drive) mod tests {
     use super::*;
+    use crate::client::shape::{Role, ToolCall};
 
     /// `tool_surface` (#557): absent or `bash`, today's single tool;
     /// `standard`, `bash` and the standard set, with `read` as the read tool
@@ -2711,7 +2737,7 @@ pub(in crate::drive) mod tests {
         calls.piece(1, Some("b"), Some("bash"), "{}");
         calls.piece(0, None, None, "\"command\":\"ls\"}");
         assert_eq!(
-            calls.into_calls(),
+            calls.into_calls(9, &[]),
             [
                 Call {
                     index: 0,
@@ -2726,6 +2752,38 @@ pub(in crate::drive) mod tests {
                     arguments: "{}".to_owned()
                 },
             ]
+        );
+    }
+
+    /// The first call that comes with an id keeps it. One that comes with
+    /// none, or with one that a call in the conversation or before it in the
+    /// answer has, gets one of the drive's own, which is free too.
+    #[test]
+    fn a_call_with_no_id_or_with_one_that_is_taken_is_given_its_own() {
+        let ids = |sent: &[Option<&str>], conversation: &[Message]| -> Vec<String> {
+            let mut calls = Calls::default();
+            for (index, id) in (0..).zip(sent) {
+                calls.piece(index, *id, Some(BASH), "{}");
+            }
+            let calls = calls.into_calls(9, conversation);
+            calls.into_iter().map(|call| call.id).collect()
+        };
+        let sent = [None, Some("a"), Some(""), Some("a"), Some("b")];
+        assert_eq!(
+            ids(&sent, &[]),
+            ["drive-9-0", "a", "drive-9-2", "drive-9-3", "b"]
+        );
+        let mut said = Message::new(Role::Assistant, String::new());
+        said.tool_calls = ["b", "drive-9-0"]
+            .map(|id| ToolCall {
+                id: id.to_owned(),
+                name: BASH.to_owned(),
+                arguments: "{}".to_owned(),
+            })
+            .to_vec();
+        assert_eq!(
+            ids(&[None, Some("a"), Some("b")], &[said]),
+            ["drive-9-0-2", "a", "drive-9-2"]
         );
     }
 
