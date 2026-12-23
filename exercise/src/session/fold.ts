@@ -240,6 +240,8 @@ export interface ToolNode extends Provenance {
   readonly args: Readonly<Record<string, unknown>>;
   /** The assistant node that made the call (its request's `seq`): the model wrote it, as the end of that generation. */
   readonly after: string;
+  /** Which of that generation's calls it is, as the pieces that wrote it say. */
+  readonly index?: number;
   /** The call as the drive names it, once its line says how: its request's `seq` and its id, which is the one that the
    * server sent unless the drive gave it another (#431). */
   readonly call: { readonly request: number; readonly id: string } | undefined;
@@ -1573,6 +1575,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             arguments: text,
             args: objectOf(text),
             after: id(c.request),
+            ...(c.first?.tool_call ? { index: c.first.tool_call.index } : {}),
             call: named !== undefined ? { request: c.request, id: named } : undefined,
             startedAt,
             running: line === undefined && cutOff === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
@@ -1837,5 +1840,74 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     events: lines.length,
     unknown,
     receipt: { ...receiptOf(lines), liveEntries: memory.filter((m) => m.state === 'live').length },
+  };
+}
+
+/**
+ * LOG folded onto SESSION, which is what the first `session.events` lines of LOG fold into. It can be done where every line
+ * since then is a piece of an answer, or of a call, that is on the page already, and nearly every line that comes while a
+ * model works is one. Only the node that a piece goes into is new. Every other node is the very one that it was. Where a
+ * line says more than that there is nothing, and LOG is folded whole.
+ */
+function foldOnto(session: Session, log: readonly LogLine[]): Session | undefined {
+  const more = log.slice(session.events);
+  const last = more.at(-1);
+  if (!last) return session;
+  const era = session.eras.at(-1);
+  if (!era) return undefined;
+  const nodes = [...era.nodes];
+  const branches = new Map(session.branches);
+  let [onTrunk, beside] = [false, false];
+  const longer = <G extends Partial<Generation>>(g: G, piece: LineOf<'delta'>) =>
+    brand({ ...g, text: (g.text ?? '') + (piece.text ?? ''), reasoning: (g.reasoning ?? '') + (piece.reasoning ?? ''), lastActivityAt: piece.t });
+  for (const line of more) {
+    if (line.kind !== 'delta') return undefined;
+    const answer = nodes.findLast((n) => n.kind === 'assistant' && n.id === String(line.request));
+    if (answer?.kind === 'assistant') {
+      if (answer.progress !== 'streaming') return undefined;
+      const piece = line.tool_call;
+      if (piece) {
+        const call = nodes.findLast((n): n is Folded<ToolNode> => n.kind === 'tool' && n.after === answer.id && n.index === piece.index);
+        // The piece that begins a call, and one that brings its name or its id, say more than its arguments.
+        if (!call?.writing || (piece.name !== undefined && call.tool === '') || (piece.id !== undefined && !call.call?.id)) return undefined;
+        const text = call.arguments + piece.arguments;
+        nodes[nodes.indexOf(call)] = brand<ToolNode>({ ...call, arguments: text, args: objectOf(text) });
+      }
+      nodes[nodes.indexOf(answer)] = longer<AssistantNode>(answer, line);
+      onTrunk = true;
+      continue;
+    }
+    // A side call is folded from its request's line. What it calls itself is no node.
+    const [at, off = []] = [...branches].find(([, off]) => off.some((b) => b.from.includes(line.request))) ?? [];
+    const side = off.find((b) => b.from.includes(line.request));
+    if (at === undefined || side?.progress !== 'streaming') return undefined;
+    branches.set(at, off.map((b) => (b === side ? longer<BranchNode>(b, line) : b)));
+    beside = true;
+  }
+  // A side call that runs counts on in the receipt, to the last line there is.
+  const counting = last.t < session.now || [...branches.values()].flat().some((b) => b.outcome === undefined);
+  return {
+    ...session,
+    ...(onTrunk ? { eras: [...session.eras.slice(0, -1), { ...era, nodes }] } : {}),
+    ...(beside ? { branches } : {}),
+    ...(counting ? { receipt: { ...receiptOf(log.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
+    now: last.t,
+    events: log.length,
+  };
+}
+
+/**
+ * A fold for a log that grows. Called with the log as it is each time, it gives what `fold` gives, and a piece of an answer
+ * costs it the same however long the log is (`folding.test.ts` holds the two to one session). A log that does not go on from
+ * the one before is folded whole.
+ */
+export function folding(): (log: readonly LogLine[]) => Session {
+  let before: { readonly session: Session; readonly last: LogLine | undefined } | undefined;
+  return (log) => {
+    // A log only grows. Where the line that was its last is still in its place, this is the same log.
+    const goesOn = before?.last !== undefined && log[before.session.events - 1] === before.last;
+    const session = (goesOn ? foldOnto(before!.session, log) : undefined) ?? fold(log);
+    before = { session, last: log.at(-1) };
+    return session;
   };
 }
