@@ -124,6 +124,41 @@ describe('the scrub', () => {
     expect(residue(after)).toEqual([]);
   });
 
+  it('finds a path that a stream delivered in pieces, and leaves every delta where it was', () => {
+    const home = ['', 'Users', 'a-person', 'runs', '7'].join('/');
+    const delta = (seq: number, fields: object) => ({ seq, t: seq, kind: 'delta', request: 0, ...fields });
+    const call = (seq: number, index: number, text: string) => delta(seq, { tool_call: { index, arguments: text } });
+    const cut = [home.slice(0, 5), home.slice(5, 12), home.slice(12)];
+    const log = [
+      START,
+      delta(1, { reasoning: `It is in ${cut[0]!}` }),
+      delta(2, { reasoning: cut[1] }),
+      // Two calls written at the same time are two streams, each with its own path.
+      call(3, 0, `{"path":"${cut[0]!}`),
+      call(4, 1, `{"path":"${home}/b"}`),
+      call(5, 0, `${cut[1]!}${cut[2]!}/a"}`),
+      delta(6, { reasoning: `${cut[2]!}/work, and in ${home}.` }),
+      { seq: 7, t: 7, kind: 'response', to_request: 0, reasoning: `It is in ${home}/work, and in ${home}.` },
+    ] as unknown as LogLine[];
+    const after = scrub(log, { [home]: '/work' }) as unknown as { seq: number; reasoning?: string; tool_call?: { index: number; arguments: string } }[];
+    expect(after.map((line) => line.seq)).toEqual(log.map((line) => line.seq));
+    const thought = after.slice(0, 7).map((line) => line.reasoning ?? '');
+    expect(thought.join('')).toBe('It is in /work/work, and in /work.');
+    expect(thought.join('')).toBe(after.at(-1)!.reasoning);
+    // What it becomes is in the delta that the path began in.
+    expect(thought.slice(1, 3)).toEqual(['It is in /work', '']);
+    const calls = (index: number) => after.flatMap((line) => (line.tool_call?.index === index ? [line.tool_call.arguments] : [])).join('');
+    expect([calls(0), calls(1)]).toEqual(['{"path":"/work/a"}', '{"path":"/work/b"}']);
+  });
+
+  it('counts the ids that a program prints, and what else the caller looks for', () => {
+    const id = ['0123abcd', '4567', '89ab', 'cdef', '0123456789ab'].join('-');
+    const line = { seq: 1, t: 1, kind: 'tool_call', stdout: `pid=4242 socket=browser-${id}.sock\nat noon\n`, stderr: `(node:51706) pid: 4242 ${id}` };
+    const [after] = scrub([line] as unknown as LogLine[], {}, [[/at (noon)/g, (match) => `past ${match[1]!}`]]) as unknown as (typeof line)[];
+    expect(after!.stdout).toBe('pid=1 socket=browser-id_1.sock\npast noon\n');
+    expect(after!.stderr).toBe('(node:2) pid: 1 id_1');
+  });
+
   it('finds what the caller names, such as this machine’s user and host', () => {
     expect(residue('ran as a-user on a-host', ['a-user', 'a-host'])).toEqual(['a-user', 'a-host']);
   });
