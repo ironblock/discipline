@@ -1475,10 +1475,9 @@ fn round_trip(
     (before_lines, said)
 }
 
-/// A scenario in `dir` in which the operator wraps a result while the turn
-/// runs, clears another one, and runs a command of their own. `replies` are
-/// the model's.
-fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
+/// The scenario of `lines` in `dir`, under the gestures' regimen, in a folder
+/// that holds `notes.md`.
+fn beside_a_note(dir: &Path, name: &str, lines: &[&str]) -> PathBuf {
     let root = root();
     std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
     let header = serde_json::json!({
@@ -1486,8 +1485,16 @@ fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
         "regimen": root.join("diet/scenarios/gestures.toml"),
         "head": root.join("diet/drive/heads/floor.md"),
         "seed": {"notes.md": "notes.md"},
-    })
-    .to_string();
+    });
+    let path = dir.join(format!("{name}.jsonl"));
+    std::fs::write(&path, format!("{header}\n{}\n", lines.join("\n"))).expect("the scenario");
+    path
+}
+
+/// A scenario in `dir` in which the operator wraps a result while the turn
+/// runs, clears another one, and runs a command of their own. `replies` are
+/// the model's.
+fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
     let steps = [
         r#"{"step":"ask","text":"Read both.","wait":false}"#,
         r#"{"step":"wrap","call":"call-1","from":{"call":"call-1"},"span":"a note","after_requests":2}"#,
@@ -1503,17 +1510,14 @@ fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
         r#"{"expect":"shell.ended","where":{"outcome":"exited","shown~":"mine"}}"#,
         r#"{"expect":"notice","where":{"turn":"3","text~":"echo mine"}}"#,
     ];
-    let lines = [&[header.as_str()], replies, &steps[..]].concat();
-    let path = dir.join(format!("{name}.jsonl"));
-    std::fs::write(&path, lines.join("\n") + "\n").expect("the scenario");
-    path
+    beside_a_note(dir, name, &[replies, &steps[..]].concat())
 }
 
 /// The replies of [`wrapping`]'s model: it makes two calls, and is held at
 /// its second request, so that the wrap comes while the turn runs.
 const BOTH: [&str; 5] = [
     r#"{"reply":{"when":"Read both","text":"Reading.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
-    r#"{"reply":{"when":"a note","text":"And the other.","delay_ms":1500,"calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo two notes\"}"}]}}"#,
+    r#"{"reply":{"when":"a note","text":"And the other.","delay_ms":4000,"calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo two notes\"}"}]}}"#,
     r#"{"reply":{"when":"two notes","text":"Both are read."}}"#,
     r#"{"reply":{"when":"And now?","text":"Done."}}"#,
     r#"{"reply":{"when":"Is that all?","text":"It is."}}"#,
@@ -1540,6 +1544,29 @@ fn an_operator_script_makes_each_wrap_again_where_it_was_made() {
         ]),
         "{said}"
     );
+}
+
+/// #1035: a wrap's `after_requests` counts from the ask that began the turn,
+/// whatever the operator does before it: here they run a command of their own
+/// after the first request. The wrap comes at the second, and the third
+/// carries it, in the same turn.
+#[test]
+fn a_wraps_requests_are_counted_from_its_turns_ask() {
+    let dir = scratch("wrap-counts");
+    let steps = [
+        r#"{"step":"ask","text":"Read both.","wait":false}"#,
+        r#"{"step":"wait","until":"tool_call","where":{"id":"call-1"}}"#,
+        r#"{"step":"shell","command":"echo mine"}"#,
+        r#"{"step":"wrap","call":"call-1","after_requests":2}"#,
+        r#"{"step":"wait","until":"idle"}"#,
+        r#"{"step":"ask","text":"And now?"}"#,
+        r#"{"step":"end"}"#,
+        r#"{"expect":"wrapped","where":{"turn":"1"}}"#,
+    ];
+    let scenario = beside_a_note(&dir, "counts", &[&BOTH[..], &steps[..]].concat());
+    let (code, said) = run(&scenario, &dir.join("out"));
+    assert_eq!(code, Some(0), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #1035: a script played against a model that goes another way still runs

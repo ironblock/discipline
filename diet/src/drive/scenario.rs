@@ -2289,15 +2289,15 @@ impl Driver {
     }
 
     /// Wait until the turn that runs has sent `requests` trunk requests, each
-    /// a line after `mark`, or is over. A prompt that waits on the operator
+    /// a line after `asked`, or is over. A prompt that waits on the operator
     /// is answered as [`Self::settle`] answers it.
     fn turn_sent(
         &self,
-        (requests, mark): (u64, u64),
+        (requests, asked): (u64, u64),
         (approvals, patience): (Option<&str>, std::time::Duration),
     ) -> Result<(), Failure> {
         let give_up = std::time::Instant::now() + patience;
-        let (mut sent, mut after) = (0, mark);
+        let (mut sent, mut after) = (0, asked);
         while sent < requests {
             // A wait for a line does not end with the turn, so each is short.
             let state = self.get(&format!("/wait?until=request&after={after}&timeout=1"))?;
@@ -2652,6 +2652,8 @@ pub fn drive_from(
             .map_err(|why| Failure(format!("the resumed turn: {why}")))?;
     }
     let mut mark = driver.last_seq()?;
+    // Where the last ask came: a turn's requests are counted from there.
+    let mut asked = mark;
     let mut tangent: Option<&str> = None;
     let mut before: Option<String> = None;
     for (at, step) in scenario.steps.iter().enumerate().skip(from) {
@@ -2685,6 +2687,7 @@ pub fn drive_from(
                     .ask((text, *scoping, attach, task.as_deref()), idle.as_ref())
                     .map_err(failed)?;
                 mark = driver.last_seq().map_err(failed)?;
+                asked = mark;
                 if *wait {
                     driver
                         .asked(&ask, refused.as_deref(), (approvals, scenario.patience(at)))
@@ -2794,7 +2797,7 @@ pub fn drive_from(
             } => {
                 if let Some(requests) = after_requests {
                     driver
-                        .turn_sent((*requests, mark), (approvals, scenario.patience(at)))
+                        .turn_sent((*requests, asked), (approvals, scenario.patience(at)))
                         .map_err(failed)?;
                 }
                 let again = scenario.plays_a_run_again();
