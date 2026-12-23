@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fn, mocked, userEvent, waitFor, within } from 'storybook/test';
 
 import { snapshot } from '../drive/canned.ts';
 import type { LogLine } from '../drive/log.ts';
@@ -7,6 +7,8 @@ import { SCENE_PNG, SCENE_SHA256, SCREENSHOT } from '../drive/screenshot.ts';
 import served from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { nativeShell } from '../drive/shell.ts';
 import type { KeptSession, Shell } from '../drive/shell.ts';
+import { oldSession } from '../session/old.ts';
+import { SessionView } from '../ui/SessionView.tsx';
 import { ShellPages } from '../ui/ShellPages.tsx';
 import { contrast } from './contrast.ts';
 
@@ -20,15 +22,20 @@ const session = (hours: number, ask: string | null, over: Partial<KeptSession> =
   model: 'my-model',
   turns: ask === null ? 0 : 12,
   ask,
+  from: null,
+  whyNot: null,
   running: false,
   ...over,
 });
+
+/** Why one of them cannot be gone on with. */
+const GONE = 'Its project folder /projects/build-tools is not there.';
 
 const KEPT: readonly KeptSession[] = [
   session(1, 'Write the release notes for this version, from the commits since the last tag', { running: true, turns: 2 }),
   session(26, 'Fix the parser for an empty line'),
   session(27, null),
-  session(80, 'Why does the build take four minutes on the runner? Find what it spends them on and say what could go, with the numbers beside each step that you looked at', { folder: '/projects/build-tools', model: 'my-other-model', turns: 1 }),
+  session(80, 'Why does the build take four minutes on the runner? Find what it spends them on and say what could go, with the numbers beside each step that you looked at', { folder: '/projects/build-tools', model: 'my-other-model', turns: 1, whyNot: GONE }),
   session(24 * 40, 'Move the settings page to the new form fields'),
 ];
 
@@ -41,6 +48,8 @@ const shellWith = (sessions: readonly KeptSession[] | Promise<readonly KeptSessi
   ...nativeShell({}),
   sessions: fn(async () => sessions),
   read: fn(async () => {}),
+  goOn: fn(async () => true),
+  readEarlier: fn(async () => {}),
   showFolder: fn(async () => {}),
   goBack: fn(async () => {}),
   oldLog: fn(async () => bytes(served)),
@@ -70,7 +79,7 @@ export const Full: Story = {
     await expect(await page.findByText('4 sessions')).toBeVisible();
     await expect(asks(canvasElement)).toEqual(KEPT.flatMap((kept) => (kept.ask === null ? [] : [kept.ask])));
     // One in which nothing was asked is left out, and the page says so.
-    await expect(page.getByText('Sessions in which nothing was asked are not listed.')).toBeVisible();
+    await expect(page.getByText(/Sessions in which nothing was asked are not listed\.$/)).toBeVisible();
     const entries = [...canvasElement.querySelectorAll<HTMLElement>('.ex-sessions__entry')];
     await expect(entries.map((entry) => entry.querySelector('.ex-sessions__facts')?.textContent)).toEqual([
       expect.stringMatching(/^running now · my-app · .+ at .+ · my-model · 2 turns$/),
@@ -78,6 +87,9 @@ export const Full: Story = {
       expect.stringMatching(/^build-tools · .+ at .+ · my-other-model · 1 turn$/),
       expect.stringMatching(/^my-app · .+ at .+ · my-model · 12 turns$/),
     ]);
+    // What cannot be gone on with says why, in place of the button. What runs is not gone on with.
+    await expect(entries.map((entry) => within(entry).queryByRole('button', { name: 'Go on' }) !== null)).toEqual([false, true, false, true]);
+    await expect(within(entries[2]!).getByText(`It cannot go on. ${GONE}`)).toBeVisible();
     for (const words of canvasElement.querySelectorAll('.ex-sessions__ask, .ex-sessions__facts, .ex-sessions__facts strong, .ex-sessions__count')) await expect(contrast(words)).toBeGreaterThan(4.5);
     await userEvent.click(page.getByRole('button', { name: /^Fix the parser/ }));
     await expect(args.shell.read).toHaveBeenCalledWith('session-26');
@@ -89,6 +101,42 @@ export const Full: Story = {
     await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
     await expect(args.shell.goBack).toHaveBeenCalledTimes(2);
     await expect(args.shell.read).toHaveBeenCalledOnce();
+  },
+};
+
+export const GoOn: Story = {
+  name: 'Go on: a new session starts from an old one, and one start at a time',
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await userEvent.click((await page.findAllByRole('button', { name: 'Go on' }))[0]!);
+    await expect(args.shell.goOn).toHaveBeenCalledWith('session-26');
+    for (const button of page.getAllByRole('button', { name: 'Go on' })) await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(page.getAllByRole('button', { name: 'Go on' })[1]!);
+    await expect(args.shell.goOn).toHaveBeenCalledOnce();
+  },
+};
+
+export const GoOnNot: Story = {
+  name: 'Go on: the person kept the turn that runs, and then the shell says why it starts nothing',
+  args: { shell: shellWith(KEPT, { goOn: fn(async () => Promise.reject(GONE)) }) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    mocked(args.shell.goOn).mockImplementationOnce(async () => false);
+    const goOn = async () => userEvent.click((await page.findAllByRole('button', { name: 'Go on' }))[0]!);
+    await goOn();
+    await waitFor(async () => expect(page.getAllByRole('button', { name: 'Go on' })[0]).toHaveAttribute('aria-disabled', 'false'));
+    await expect(page.queryByRole('alert')).toBeNull();
+    await goOn();
+    await expect((await page.findByRole('alert')).textContent).toBe(GONE);
+    await expect(page.getAllByRole('button', { name: 'Go on' })[0]).toHaveAttribute('aria-disabled', 'false');
+  },
+};
+
+export const OnePieceOfWork: Story = {
+  name: 'a session that goes on from another names it',
+  args: { shell: shellWith([session(2, 'Now add the tests for it', { from: KEPT[1]!.began, turns: 15 }), ...KEPT.slice(1)]) },
+  play: async ({ canvasElement }) => {
+    await expect(await within(canvasElement).findByText('It goes on from “Fix the parser for an empty line”.')).toBeVisible();
   },
 };
 
@@ -148,7 +196,7 @@ export const NotListed: Story = {
 };
 
 /** The page of an old session, which the shell opened from the list. A day ago to the minute is yesterday at any hour. */
-const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 24 * HOUR } as const;
+const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 24 * HOUR, whyNot: null, back: 'list' } as const;
 
 export const Old: Story = {
   name: 'an old session, to read: a bar says so, and leads back to the list',
@@ -168,6 +216,59 @@ export const Old: Story = {
     await expect(canvasElement.querySelector('.ex-header')!.getBoundingClientRect().top).toBeCloseTo(bar.getBoundingClientRect().bottom, 0);
     await userEvent.click(page.getByRole('button', { name: 'Back to the list' }));
     await expect(args.shell.goBack).toHaveBeenCalledOnce();
+  },
+};
+
+export const OldGoOn: Story = {
+  name: 'an old session is gone on with from its own page, and the shell may say why not',
+  args: { page: OLD, shell: shellWith([], { goOn: fn(async () => Promise.reject(GONE)) }) },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'Go on' }));
+    // The page names no session: the shell knows which one it shows.
+    await expect(args.shell.goOn).toHaveBeenCalledWith(null);
+    await expect((await page.findByRole('alert')).textContent).toBe(GONE);
+    await expect(page.getByRole('button', { name: 'Go on' })).toHaveAttribute('aria-disabled', 'false');
+  },
+};
+
+export const OldStuck: Story = {
+  name: 'an old session that cannot be gone on with is there to read, and says why',
+  args: { page: { ...OLD, whyNot: GONE, back: 'page' } },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk [data-tone="user"]')).toHaveLength(4));
+    await expect(canvasElement.querySelector('.ex-old__bar p')?.textContent).toMatch(/\. It cannot go on\. Its project folder \/projects\/build-tools is not there\.$/);
+    await expect(page.queryByRole('button', { name: 'Go on' })).toBeNull();
+    // It was not opened from the list.
+    await expect(page.getByRole('button', { name: 'Back' })).toBeVisible();
+  },
+};
+
+export const FailedToGoOn: Story = {
+  name: 'a start that could not go on: why, and the old session, still there to read',
+  args: { page: { kind: 'failed', why: 'The end of its log does not read.', again: true, earlier: true } },
+  play: async ({ canvasElement, args }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Read the old session' }));
+    await expect(args.shell.readEarlier).toHaveBeenCalledOnce();
+  },
+};
+
+/** The served session, as one that goes on from a session of twelve turns. */
+const GOES_ON = served.replace('"kind":"session.start"', `"kind":"session.start","resumed_from":{"opened":${Date.now() - 50 * HOUR},"turns":12}`);
+const readEarlier = fn(async () => Promise.reject('The earlier session is not among the ones that are kept.'));
+
+export const GoesOnFrom: Story = {
+  name: 'a session that goes on from an earlier one says so, and leads to it',
+  render: () => <SessionView session={oldSession(bytes(GOES_ON)).session} surface={{ curtain: true, gaps: false }} onReadEarlier={readEarlier} />,
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const note = canvasElement.querySelector<HTMLElement>('.ex-trunk > .ex-goes-on')!;
+    await expect(note.querySelector('p')?.textContent).toMatch(/^This session goes on from an earlier one, which began .+ at .+ and had 12 turns\. The model has what was said there\. This page shows what came after it\.$/);
+    await expect(contrast(note)).toBeGreaterThan(4.5);
+    await userEvent.click(page.getByRole('button', { name: 'Read the earlier session' }));
+    await expect(readEarlier).toHaveBeenCalled();
+    await expect((await page.findByRole('alert')).textContent).toBe('The earlier session is not among the ones that are kept.');
   },
 };
 

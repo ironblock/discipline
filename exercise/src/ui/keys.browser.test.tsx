@@ -260,14 +260,11 @@ test('a session whose first ask is turn 13 is drawn whole, in the trunk and in t
   await expect.poll(() => document.querySelectorAll('.ex-mm__picture > *').length).toBe(drawn);
 });
 
-test('what an earlier session gave back goes in the box once, with its picture, and the next ask names it', async () => {
+/** A page's composer, as often as it is shown, over what an earlier session gave back, a picture among it: what it posts. */
+async function goingOn() {
   const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const digest = await sha256(bytes);
   const file = { path: `files/${digest}`, sha256: digest, media_type: 'image/png', bytes: bytes.length };
-  const back = [
-    { steer: 3, text: 'Make it look like this.', given: { session: 7, files: [file] } },
-    { steer: 4, text: 'Use pnpm.', given: { session: 7, files: [] } },
-  ];
   sessionStorage.clear();
   const sent: Command[] = [];
   const post = async (command: Command) => (sent.push(command), { ok: true as const });
@@ -282,7 +279,15 @@ test('what an earlier session gave back goes in the box once, with its picture, 
         </FilesContext.Provider>,
       ),
     );
-  const box = page.getByRole('textbox', { name: 'your ask' });
+  return { sent, show, digest, file, box: page.getByRole('textbox', { name: 'your ask' }) };
+}
+
+test('what an earlier session gave back goes in the box once, with its picture, and the next ask names it', async () => {
+  const { sent, show, digest, file, box } = await goingOn();
+  const back = [
+    { steer: 3, text: 'Make it look like this.', given: { session: 7, files: [file] } },
+    { steer: 4, text: 'Use pnpm.', given: { session: 7, files: [] } },
+  ];
   // The log says so a line at a time.
   await show('a page', back.slice(0, 1));
   await expect.element(box).toHaveValue('Make it look like this.');
@@ -296,6 +301,31 @@ test('what an earlier session gave back goes in the box once, with its picture, 
   await userEvent.fill(box, 'Something else.');
   await show('the page again', back);
   await expect.element(box).toHaveValue('Something else.');
+});
+
+test('gone on with again, an earlier session does not double its message, and over a draft the page says which part it is', async () => {
+  const { show, file, box } = await goingOn();
+  const back = (session: number) => [{ steer: 3, text: 'Make it look like this.', given: { session, files: [file] } }];
+  const line = () => document.querySelector('.ex-composer__state')?.textContent;
+  await show('gone on with', back(7));
+  await expect.element(box).toHaveValue('Make it look like this.');
+  // The box keeps its draft from one session's page to the next, and its pictures do not.
+  await show('gone on with again', back(8));
+  await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+  await expect.element(box).toHaveValue('Make it look like this.');
+  expect(line()).toBe('your turn');
+  // Another draft stays, under the message.
+  await userEvent.fill(box, 'Use pnpm.');
+  await show('and again', back(9));
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  const which = ' · the first part is a message that the earlier session never sent';
+  await expect.poll(line).toBe(`your turn${which}`);
+  await show('and once more', back(10));
+  await settle();
+  await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
+  expect(line()).toBe(`your turn${which}`);
+  await userEvent.fill(box, 'Use pnpm.');
+  await expect.poll(line).toBe('your turn');
 });
 
 test('the Enter that picks a word from an input method sends nothing, as WebKit sends it too', async () => {

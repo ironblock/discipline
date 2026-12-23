@@ -38,6 +38,7 @@ export function App({
   base = '',
   web,
   script = SPECIMEN,
+  onReadEarlier,
 }: {
   readonly speed?: number;
   readonly recording?: SessionName;
@@ -46,6 +47,8 @@ export function App({
   readonly base?: string;
   readonly web?: Web;
   readonly script?: readonly Beat[];
+  /** Opens the session that this one goes on from, to read: the desktop app's. */
+  readonly onReadEarlier?: () => Promise<void>;
 }) {
   const transport = useMemo(
     () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(SESSIONS[recording], { speed }) : new CannedTransport(script, { speed })),
@@ -96,6 +99,7 @@ export function App({
       link={link.link}
       {...(link.why !== undefined ? { linkWhy: link.why } : {})}
       {...((transport as DriveTransport).reconnect ? { onReconnect: () => (transport as DriveTransport).reconnect?.() } : {})}
+      {...(onReadEarlier ? { onReadEarlier } : {})}
       surface={surface}
       onSurface={setSurface}
       follow

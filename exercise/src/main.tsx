@@ -57,7 +57,7 @@ async function mount(): Promise<void> {
   // The native shell holds the drive's credential and hands it over here, never in a URL (#719, `drive/credential.ts`);
   // in a browser there is none, and Vite's proxy presents it. A shell that will not hand it over is said so (the app audit).
   const credential = drive ? await shellCredential() : {};
-  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false });
+  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false, earlier: false });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
 
   createRoot(root!).render(
@@ -65,7 +65,8 @@ async function mount(): Promise<void> {
       <Preferred overrides={overrides}>
         {/* The macOS shell's overlay title bar: the traffic lights' edge it measured (`?titlebar=`); none in a browser. */}
         <Titlebar.Provider value={titlebarInset(window.location.search)}>
-          <App speed={speed} drive={drive} base={base} {...(web ? { web } : {})} {...(recording ? { recording } : {})} />
+          {/* A shell that holds the credential keeps the session, and the one that it goes on from. */}
+          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(recording ? { recording } : {})} />
         </Titlebar.Provider>
       </Preferred>
     </StrictMode>,

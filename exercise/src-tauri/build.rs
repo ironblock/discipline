@@ -15,8 +15,10 @@ fn main() {
             "list_sessions",
             "read_session",
             "show_session",
+            "go_on",
             "old_log",
             "old_file",
+            "read_earlier",
         ]),
     ))
     .expect("the shell's build script");

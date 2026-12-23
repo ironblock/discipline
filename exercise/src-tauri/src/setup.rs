@@ -111,14 +111,24 @@ impl Setup {
 
     /// `serve`'s arguments for this setup: the model server's key from KEY when
     /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
-    /// the log and the record in SESSION. It names no regimen and no head:
+    /// the log and the record in SESSION. RESUME is the log of the session that
+    /// this one goes on from, when it goes on from one. Such a session is given
+    /// only what belongs to it: a setting that is meant for a new session would
+    /// beat what the earlier one had. It names no regimen and no head:
     /// `diet-drive` has its own of both.
-    pub fn serve_args(&self, key: Option<&Path>, origin: &str, session: &Path) -> Vec<String> {
+    pub fn serve_args(
+        &self,
+        key: Option<&Path>,
+        origin: &str,
+        session: &Path,
+        resume: Option<&Path>,
+    ) -> Vec<String> {
         let path = |path: &Path| path.to_string_lossy().into_owned();
         let key = key.map(path);
         let window = self.context_window.map(|tokens| tokens.to_string());
         let log = path(&session.join("session.log"));
         let record = path(&session.join("session.record.jsonl"));
+        let resume = resume.map(path);
         let mut args = vec!["serve", "--endpoint", &self.endpoint];
         if let Some(key) = &key {
             args.extend(["--key-file", key]);
@@ -132,6 +142,9 @@ impl Setup {
         }
         args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
         args.extend(["--log", &log, "--record", &record]);
+        if let Some(resume) = &resume {
+            args.extend(["--resume", resume]);
+        }
         args.into_iter().map(str::to_owned).collect()
     }
 }
@@ -340,6 +353,7 @@ mod tests {
             Some(Path::new("/config/endpoint.key")),
             "tauri://localhost",
             Path::new("/data/sessions/one"),
+            None,
         );
         assert_eq!(
             args,
@@ -370,10 +384,55 @@ mod tests {
             context_window: None,
             ..setup()
         };
-        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"));
+        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"), None);
         for absent in ["--key-file", "--context-window", "--header-file"] {
             assert!(!args.iter().any(|arg| arg == absent), "{absent}");
         }
+    }
+
+    /// All that a session is given that goes on from another. What the settings hold
+    /// for a new session alone is not among it: a flag would beat what the earlier
+    /// session had.
+    #[test]
+    fn a_session_that_goes_on_is_given_only_what_belongs_to_it() {
+        let earlier = Path::new("/data/sessions/one/session.log");
+        let going_on = |setup: &Setup| {
+            let session = Path::new("/data/sessions/two");
+            setup.serve_args(None, "tauri://localhost", session, Some(earlier))
+        };
+        assert_eq!(
+            going_on(&setup()),
+            [
+                "serve",
+                "--endpoint",
+                "http://localhost:8000/v1",
+                "--model",
+                "my-model",
+                "--worktree",
+                "/projects/my app",
+                "--context-window",
+                "131072",
+                "--auth-stdin",
+                "--allow-origin",
+                "tauri://localhost",
+                "--port",
+                "0",
+                "--log",
+                "/data/sessions/two/session.log",
+                "--record",
+                "/data/sessions/two/session.record.jsonl",
+                "--resume",
+                "/data/sessions/one/session.log",
+            ]
+        );
+        // Nobody typed a context window: none is named, so `serve` takes at least
+        // the one that the conversation had.
+        let untyped = Setup {
+            context_window: None,
+            ..setup()
+        };
+        let window = |arg: &String| arg == "--context-window";
+        assert!(!going_on(&untyped).iter().any(window));
     }
 
     /// A gateway's headers: written into settings.json by hand, given to `serve`
@@ -387,7 +446,7 @@ mod tests {
             "header_file": "/config/headers",
         });
         let kept = Setup::read(&by_hand).expect("a setup");
-        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"));
+        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"), None);
         assert!(
             args.windows(2)
                 .any(|two| two == ["--header-file", "/config/headers"])
@@ -435,7 +494,8 @@ mod tests {
 
     #[test]
     fn the_page_is_told_what_diet_drive_printed_or_a_sentence() {
-        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
+        let listed =
+            r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
         assert_eq!(
             models_answer(listed.as_bytes())["models"][0]["id"],
             "my-model"
