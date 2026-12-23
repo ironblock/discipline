@@ -4000,6 +4000,80 @@ fn a_drive_server_refuses_a_block_of_mcp_servers_that_it_cannot_start() {
     assert!(why.contains("--mcp") && why.contains("--worktree"), "{why}");
 }
 
+/// `diet-drive mcp-tools`: its line and exit code, for a block whose servers
+/// start or do not, for a text that is no JSON, and for no file. It says of a
+/// server what a session's log says, since it starts it as a session does, and
+/// it leaves none running.
+#[test]
+fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line() {
+    let desk = Desk::new();
+    let tree = desk.tree.0.to_string_lossy().into_owned();
+    let tried = |block: &str, text: &str| {
+        let args = ["mcp-tools", "--mcp", block, "--worktree", &tree].map(str::to_owned);
+        let mut child = desk
+            .command(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("diet-drive runs");
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let _ = stdin.write_all(text.as_bytes());
+        drop(stdin);
+        let out = child.wait_with_output().expect("it ends");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(said.lines().count(), 1, "one line: {said:?}");
+        let line: Value = serde_json::from_str(&said).expect("JSON");
+        (out.status.code(), line)
+    };
+    let heard = desk.kept.at("heard");
+    let given = json!({"NOTES_KEY": "sk-a-key-of-theirs", "HEARD": heard});
+    let block = mcp_block(
+        &desk,
+        &json!({"notes": mcp_stand_in(&[], &given), "broken": mcp_stand_in(&["broken"], &given)}),
+    );
+    let (code, line) = tried(&block, "");
+    assert_eq!((code, &line["ok"]), (Some(0), &json!(true)), "{line}");
+    let servers = line["servers"].as_array().expect("the servers");
+    assert_eq!(servers.len(), 2, "{line}");
+    assert_eq!(servers[1]["program"], "stand-in[hidden]");
+    assert!(!line.to_string().contains("sk-a-key"), "{line}");
+    logged_once(&heard, |lines| {
+        lines.iter().any(|line| line["method"] == "the end")
+    });
+    // The desktop app writes what is in no file yet to its stdin.
+    let text = std::fs::read_to_string(&block).expect("the block");
+    let (_, piped) = tried("/dev/stdin", &text);
+    assert_eq!(piped["servers"][1], servers[1]);
+
+    let (code, line) = tried("/dev/stdin", "{\"notes\": {\"command\": \"x\",}}");
+    let why = "The text is no JSON. It breaks at line 1, column 27: nothing stands after a comma.";
+    assert_eq!(code, Some(1), "{line}");
+    assert_eq!(line, json!({"ok": false, "error": why, "at": 26}));
+    let (code, line) = tried(&desk.kept.at("none.json"), "");
+    assert_eq!((code, &line["ok"]), (Some(1), &json!(false)), "{line}");
+    let why = line["error"].as_str().expect("why");
+    assert!(why.contains("cannot be read") && line.get("at").is_none());
+    let usage = desk.command(&["mcp-tools".to_owned()]).output();
+    assert_eq!(usage.expect("it runs").status.code(), Some(2));
+
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(Vec::new());
+    let (log, _) = kept_in(&desk, "1");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--mcp", &block, "--log", &log]);
+    let logged = logged(&log)[0]["mcp_servers"].clone();
+    drop(session);
+    assert_eq!(logged[1], servers[1]);
+    // The one that says all that it was given was given the same.
+    let given = |server: &Value| {
+        let said = server["said"].as_str().expect("its last lines");
+        said.split(" in ").next().map(str::to_owned)
+    };
+    assert_eq!(given(&logged[0]), given(&servers[0]));
+}
+
 /// The last step that a regimen allows calls no MCP server either.
 #[test]
 fn a_drive_servers_last_step_calls_no_mcp_server() {

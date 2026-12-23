@@ -84,6 +84,9 @@ const MCP: &str = "mcp";
 /// What `serve` runs an MCP server under (#1184), for itself alone.
 const MCP_GUARD: &str = "mcp-guard";
 
+/// The subcommand that starts the MCP servers of a block, to list their tools.
+const MCP_TOOLS: &str = "mcp-tools";
+
 /// The first-run check (#717).
 const CHECK: &str = "check";
 
@@ -1569,7 +1572,8 @@ fn serve(args: &[String]) -> ExitCode {
     // the session's own requests carry (#1182).
     let own = unregistered
         .then(|| own_server::Own::new(transport.clone(), declared_window, earlier_window.last));
-    let servers = match started_mcp_servers(&mcp_servers, tools.as_ref()) {
+    let project = tools.as_ref().map(|tools| tools.worktree.as_path());
+    let servers = match started_mcp_servers(&mcp_servers, project) {
         Ok(servers) => servers,
         Err(why) => return fail(EXIT_HALT, &why),
     };
@@ -3292,20 +3296,24 @@ fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
 fn mcp_servers_in(path: &str) -> Result<Vec<diet::drive::mcp_servers::Named>, String> {
     let written =
         std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
-    diet::drive::mcp_servers::named(&written)
-        .map_err(|why| format!("The MCP servers in {path} cannot be started. {why}"))
+    diet::drive::mcp_servers::named(&written).map_err(|unread| {
+        format!(
+            "The MCP servers in {path} cannot be started. {}",
+            unread.why
+        )
+    })
 }
 
-/// The servers that `named` names, started for the project folder, where `tools`
-/// run. Each is started under this program, which ends it with the session
+/// The servers that `named` names, started for the project folder `project`.
+/// Each is started under this program, which ends it when it is let go of
 /// ([`diet::drive::mcp_link::guard`]).
 fn started_mcp_servers(
     named: &[diet::drive::mcp_servers::Named],
-    tools: Option<&Tools>,
+    project: Option<&std::path::Path>,
 ) -> Result<diet::drive::mcp_servers::Servers, String> {
-    let Some(tools) = tools.filter(|_| !named.is_empty()) else {
+    if named.is_empty() {
         return Ok(diet::drive::mcp_servers::Servers::default());
-    };
+    }
     let exe = std::env::current_exe()
         .map_err(|why| format!("cannot find this program to start an MCP server: {why}"))?;
     let guard = || {
@@ -3315,7 +3323,7 @@ fn started_mcp_servers(
     };
     let empty = isolation::policy::own_tmpdir("diet-mcp")
         .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
-    let folders = (tools.worktree.as_path(), empty.as_path());
+    let folders = (project.unwrap_or(&empty), empty.as_path());
     Ok(diet::drive::mcp_servers::Servers::start(
         named, &guard, folders,
     ))
@@ -3439,7 +3447,10 @@ fn scrubbed(args: &[String]) -> ExitCode {
             .position(|arg| arg == flag)
             .and_then(|at| args.get(at + 1))
     };
-    let regimen = if args
+    let regimen = if args.first().is_some_and(|first| first == MCP_TOOLS) {
+        // A server has the environment here that a person's session gives it.
+        Some(own_server::BUILT_IN.into())
+    } else if args
         .first()
         .is_some_and(|first| first == SERVE || first == CHECK)
     {
@@ -3526,6 +3537,8 @@ fn usage() -> String {
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
     out.push_str("       (MCP over stdio, driving a running serve; `diet-drive mcp --help`)\n");
+    out.push_str("       diet-drive mcp-tools --mcp FILE [--worktree DIR]\n");
+    out.push_str("       (the tools that MCP servers offer; `diet-drive mcp-tools --help`)\n");
     out.push_str("       diet-drive scenario FILE --out DIR [--endpoint URL --model NAME\n");
     out.push_str(
         "           [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble] [--dry-run]\n",
@@ -4677,6 +4690,72 @@ fn models_at(
     own_server::models(&transport)
 }
 
+fn mcp_tools_usage() -> String {
+    String::from(
+        "usage: diet-drive mcp-tools --mcp FILE [--worktree DIR]\n\
+         The tools of the MCP servers that FILE names, as one JSON line. It starts each\n\
+         server as `diet-drive serve --mcp FILE` does, lists its tools and ends it:\n\
+         {\"ok\": true, \"servers\": [{\"name\": \"notes\", \"program\": \"notes-mcp\",\n\
+         \"program_version\": \"1.2.3\", \"tools\": [\"mcp__notes__find\"],\n\
+         \"tools_tokens\": 412, \"tools_sha256\": ...}]}, `tools_tokens` being about how many\n\
+         tokens the tools add to every request. A server that did not start has `failed`\n\
+         in their place, which says why, and `said`, the last lines that it wrote to its\n\
+         standard error. A `cwd` in FILE counts from DIR, the project folder. When FILE\n\
+         names no servers it exits 1 and prints {\"ok\": false, \"error\": WHY}, with `at`\n\
+         when it is no JSON: how many UTF-16 units of it stand before the place where it\n\
+         breaks.\n",
+    )
+}
+
+/// `diet-drive mcp-tools`: what the MCP servers of a block offer (#1184), as
+/// one JSON line, which the desktop shell's setup page shows.
+fn mcp_tools(args: &[String]) -> ExitCode {
+    let (mut file, mut worktree) = (None, None);
+    for flag in args.chunks(2) {
+        match flag {
+            [name, value] if name == "--mcp" => file = Some(value),
+            [name, value] if name == "--worktree" => worktree = Some(std::path::Path::new(value)),
+            _ => {
+                eprint!("{}", mcp_tools_usage());
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprint!("{}", mcp_tools_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let read = match std::fs::read_to_string(file) {
+        Ok(text) => diet::drive::mcp_servers::named(&text),
+        Err(why) => Err(format!("{file} cannot be read: {why}.").into()),
+    };
+    let named = match read {
+        Ok(named) => named,
+        Err(diet::drive::mcp_servers::Unread { why, at }) => {
+            let mut line = BTreeMap::from([
+                ("ok".to_owned(), Value::Boolean(false)),
+                ("error".to_owned(), Value::String(why)),
+            ]);
+            let at = at.and_then(|at| i64::try_from(at).ok());
+            line.extend(at.map(|at| ("at".to_owned(), Value::Integer(at))));
+            return printed(line, EXIT_INPUT);
+        }
+    };
+    let servers = match started_mcp_servers(&named, worktree) {
+        Ok(servers) => servers.logged(),
+        Err(why) => return fail(EXIT_HALT, &why),
+    };
+    let servers = servers
+        .iter()
+        .map(diet::formats::log::mcp_server_value)
+        .collect();
+    let line = BTreeMap::from([
+        ("ok".to_owned(), Value::Boolean(true)),
+        ("servers".to_owned(), Value::Array(servers)),
+    ]);
+    printed(line, 0)
+}
+
 fn check_usage() -> String {
     String::from(
         "usage: diet-drive check --profile NAME [--config FILE]\n\
@@ -4895,7 +4974,7 @@ fn levers(args: &[String]) -> ExitCode {
     }
 }
 
-/// `serve`, `replay` or `check`, run, when `args` names one.
+/// `serve`, `replay`, `check` or `mcp-tools`, run, when `args` names one.
 fn subcommand(args: &[String]) -> Option<ExitCode> {
     if args.first().map(String::as_str) == Some(SERVE) {
         if asks_for_help(&args[1..]) {
@@ -4913,6 +4992,13 @@ fn subcommand(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::SUCCESS);
         }
         return Some(check(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some(MCP_TOOLS) {
+        if asks_for_help(&args[1..]) {
+            print!("{}", mcp_tools_usage());
+            return Some(ExitCode::SUCCESS);
+        }
+        return Some(mcp_tools(&args[1..]));
     }
     None
 }
@@ -5263,18 +5349,17 @@ fn census(one: &diet::drive::Uncaptured) -> Value {
 /// Structured on the failure path too, because a caller that has to parse an
 /// error message is a caller that has re-implemented the format.
 fn fail(code: u8, why: &str) -> ExitCode {
+    let line = [
+        ("ok".to_owned(), Value::Boolean(false)),
+        ("error".to_owned(), Value::String(why.to_owned())),
+    ];
+    printed(line.into_iter().collect(), code)
+}
+
+/// Print `line` as one line of JSON, and return `code`.
+fn printed(line: BTreeMap<String, Value>, code: u8) -> ExitCode {
     let mut out = String::new();
-    json::render(
-        &Value::Object(
-            [
-                ("ok".to_owned(), Value::Boolean(false)),
-                ("error".to_owned(), Value::String(why.to_owned())),
-            ]
-            .into_iter()
-            .collect(),
-        ),
-        &mut out,
-    );
+    json::render(&Value::Object(line), &mut out);
     // Never a panicking print: a reader that closed stdout must not stop the
     // caller from exiting with its code (the log's writer above all).
     let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{out}\n").as_bytes());

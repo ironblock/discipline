@@ -102,24 +102,54 @@ impl fmt::Debug for Named {
     }
 }
 
-/// The servers that `text` names, by their names in order. One that it says is
+/// Why a text names no servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    /// A sentence for the operator, which shows nothing of the text but a
+    /// server's name. It names no flag, since the desktop app shows it to a
+    /// person who gives none.
+    pub why: String,
+    /// Where the text stops being JSON, when it is none: how many UTF-16 units
+    /// stand before that, as a web page counts them.
+    pub at: Option<usize>,
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Self { why, at: None }
+    }
+}
+
+/// The servers that `text` names, by their names in order. It is the block that
+/// the page of a server gives, or what stands inside it, as some pages give it:
+/// without `mcpServers`, or without the braces around it. One that it says is
 /// off (`disabled`, or `enabled: false`) is left out, and a key that this
 /// program has no use for is passed over, since other clients take more.
 ///
 /// # Errors
 ///
-/// A sentence for the operator, which shows nothing of the block but a
-/// server's name. It names no flag, since the desktop app shows it to a person
-/// who gives none.
-pub fn named(text: &str) -> Result<Vec<Named>, String> {
+/// [`Unread`].
+pub fn named(text: &str) -> Result<Vec<Named>, Unread> {
+    let bare = text.trim_start().starts_with('"');
+    let whole = if bare {
+        format!("{{{}}}", text.trim_end().trim_end_matches(','))
+    } else {
+        text.to_owned()
+    };
     let read: Value =
-        serde_json::from_str(text).map_err(|why| format!("The text is no JSON: {why}."))?;
-    let Some(servers) = read["mcpServers"].as_object() else {
-        return Err(
+        serde_json::from_str(&whole).map_err(|why| broken(text, (&whole, bare), &why))?;
+    // VS Code has the servers under a name of its own.
+    let block = ["mcpServers", "servers"].map(|name| read.get(name));
+    let block = block.into_iter().flatten().next();
+    let servers = block.unwrap_or(&read).as_object();
+    let servers =
+        servers.filter(|servers| block.is_some() || servers.values().all(Value::is_object));
+    let Some(servers) = servers else {
+        return Err(Unread::from(
             "The text is not the block that the page of an MCP server gives, which begins with \
              {\"mcpServers\": {\"NAME\": {\"command\": …}}}."
                 .to_owned(),
-        );
+        ));
     };
     let off = |server: &Value| server["disabled"] == true || server["enabled"] == false;
     let on = servers.iter().filter(|(_, server)| !off(server));
@@ -128,6 +158,40 @@ pub fn named(text: &str) -> Result<Vec<Named>, String> {
         .collect::<Result<Vec<_>, _>>()?;
     servers.sort_by(|one, other| one.name.cmp(&other.name));
     Ok(servers)
+}
+
+/// Where `text` stops being JSON, and `why`, which was said of the `whole`:
+/// `text` itself, or, when it was `bare`, `text` in braces.
+fn broken(text: &str, (whole, bare): (&str, bool), why: &serde_json::Error) -> Unread {
+    let lines = whole
+        .split_inclusive('\n')
+        .take(why.line().saturating_sub(1));
+    let at = lines.map(str::len).sum::<usize>() + why.column().saturating_sub(1);
+    let at = if why.is_eof() {
+        text.len()
+    } else {
+        at.saturating_sub(usize::from(bare)).min(text.len())
+    };
+    let at = (0..=at).rev().find(|at| text.is_char_boundary(*at));
+    let before = &text[..at.unwrap_or_default()];
+    let line = before.split('\n').count();
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |line| line.chars().count())
+        + 1;
+    let said = why.to_string();
+    let said = match said.split(" at line ").next().unwrap_or_default() {
+        _ if why.is_eof() => "it ends too early",
+        "trailing comma" => "nothing stands after a comma",
+        "key must be a string" => "a name in straight double quotes is missing",
+        "expected value" => "a value is missing, or a text has no straight double quotes",
+        said => said,
+    };
+    Unread {
+        why: format!("The text is no JSON. It breaks at line {line}, column {column}: {said}."),
+        at: Some(before.encode_utf16().count()),
+    }
 }
 
 /// The server `name` of a block, or what is wrong with it.
@@ -976,6 +1040,80 @@ mod tests {
         assert_eq!(named(r#"{"mcpServers": {}}"#), Ok(Vec::new()));
     }
 
+    /// Some pages give what stands inside the block, and VS Code gives it under
+    /// a name of its own.
+    #[test]
+    fn a_block_is_read_as_it_is_meant() {
+        let whole = named(r#"{"mcpServers": {"notes": {"command": "notes"}}}"#).expect("a block");
+        for text in [
+            r#"{"notes": {"command": "notes"}}"#,
+            r#"{"servers": {"notes": {"command": "notes"}}, "inputs": []}"#,
+            r#""notes": {"command": "notes"}"#,
+            "\n  \"notes\": {\n    \"command\": \"notes\"\n  },\n",
+        ] {
+            assert_eq!(named(text).as_ref(), Ok(&whole), "{text}");
+        }
+    }
+
+    /// A text that is not quite JSON says where it breaks, in words that a
+    /// person who pasted it can use, and for the page to mark the place.
+    #[test]
+    fn a_text_that_is_no_json_says_where_it_breaks() {
+        for (text, (line, column), says, from) in [
+            (
+                "{\n  \"mcpServers\": {\n    \"é\": {\"command\": \"x\",}\n  }\n}",
+                (3, 26),
+                "nothing stands after a comma",
+                "}\n  }\n}",
+            ),
+            (
+                "{\"notes\": {\"command\": \"x\"\n  \"args\": []}}",
+                (2, 3),
+                "expected `,` or `}`",
+                "\"args\": []}}",
+            ),
+            (
+                "{\u{201c}notes\u{201d}: {}}",
+                (1, 2),
+                "a name in straight double quotes is missing",
+                "\u{201c}notes\u{201d}: {}}",
+            ),
+            (
+                "{\"notes\": {\"command\": x}}",
+                (1, 23),
+                "a value is missing, or a text has no straight double quotes",
+                "x}}",
+            ),
+            (
+                "{\"mcpServers\": {\n  \"notes\": {\"command\": \"x\"}",
+                (2, 28),
+                "it ends too early",
+                "",
+            ),
+            // One without braces is counted as the person sees it.
+            (
+                "\"notes\": {\"command\": \"x\",}",
+                (1, 26),
+                "nothing stands after a comma",
+                "}",
+            ),
+            (
+                "\"notes\": {\"command\": \"x\"",
+                (1, 25),
+                "it ends too early",
+                "",
+            ),
+        ] {
+            let Unread { why, at } = named(text).expect_err(text);
+            assert_eq!(
+                why,
+                format!("The text is no JSON. It breaks at line {line}, column {column}: {says}.")
+            );
+            let units: Vec<u16> = text.encode_utf16().skip(at.expect("a place")).collect();
+            assert_eq!(String::from_utf16_lossy(&units), from, "{text}");
+        }
+    }
+
     /// What is no such block is refused in a sentence, which shows nothing of
     /// it but the name of a server.
     #[test]
@@ -987,9 +1125,10 @@ mod tests {
                 "The text is no JSON",
             ),
             (
-                format!("{{\"notes\": {{\"command\": \"{key}\"}}}}"),
+                format!("{{\"command\": \"{key}\", \"args\": []}}"),
                 "begins with",
             ),
+            (format!("{{\"mcpServers\": [\"{key}\"]}}"), "begins with"),
             (format!("[\"{key}\"]"), "begins with"),
             (one_with("url", &json!(key)), "`npx mcp-remote URL`"),
             (
@@ -1014,7 +1153,7 @@ mod tests {
                 "has a `cwd` that is no text",
             ),
         ] {
-            let why = named(&text).expect_err(&text);
+            let why = named(&text).expect_err(&text).why;
             assert!(why.contains(says), "{says}: {why}");
             assert!(!why.contains(key), "{why}");
         }

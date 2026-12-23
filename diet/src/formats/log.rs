@@ -11575,7 +11575,8 @@ fn phase_move_value(moved: &PhaseMove) -> Value {
 }
 
 /// An MCP server as the start's `mcp_servers` writes it.
-fn mcp_server_value(server: &McpServer) -> Value {
+#[must_use]
+pub fn mcp_server_value(server: &McpServer) -> Value {
     let text = |value: &str| Value::String(value.to_owned());
     let mut entry = BTreeMap::from([("name".to_owned(), text(&server.name))]);
     let said = [
