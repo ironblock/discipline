@@ -741,8 +741,10 @@ impl<S: Streaming + 'static> Serving<S> {
                 } else {
                     (self.render)(logged)
                 };
+                // One letter at a time: a search for both looks at every letter
+                // here, which takes a debug build long on a long line.
                 debug_assert!(
-                    !data.contains(['\n', '\r']),
+                    !data.contains('\n') && !data.contains('\r'),
                     "a renderer broke an event across lines: {data:?}"
                 );
                 let _ = write!(out, "id: {}-{}\ndata: {data}\n\n", self.opened, logged.seq);
@@ -2509,6 +2511,14 @@ mod tests {
     }
 
     fn serve(canned: Canned, config: Config) -> (Arc<Session<Canned>>, Server) {
+        serve_rendered(canned, config, render)
+    }
+
+    fn serve_rendered(
+        canned: Canned,
+        config: Config,
+        render: Render,
+    ) -> (Arc<Session<Canned>>, Server) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let session = Arc::new(Session::open(canned, template()));
         let server = Server::start(listener, Arc::clone(&session), config, render)
@@ -4302,9 +4312,11 @@ mod tests {
             write_timeout: Duration::from_millis(200),
             ..quick()
         };
-        let big = "x".repeat(64 * 1024);
-        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta(big.clone())).collect();
-        let (session, server) = serve(Canned::new([pieces]), config);
+        // Long lines fill the socket. They are not rendered from long events,
+        // which would take longer than the rest of this.
+        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta("x".to_owned())).collect();
+        let (session, server) =
+            serve_rendered(Canned::new([pieces]), config, |_| "x".repeat(64 * 1024));
         // Asks for the stream, then never reads a byte of it.
         let _stalled = Client::send(&server, &events_request(&server, "", ""));
         eventually("the reader to connect", || server.connections() == 1);
