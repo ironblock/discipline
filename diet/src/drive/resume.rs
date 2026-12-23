@@ -301,7 +301,6 @@ pub(super) fn left(
         opened,
         model,
         resumed_from,
-        worktree_start_sha256,
         cwd,
         levers,
         ..
@@ -371,10 +370,7 @@ pub(super) fn left(
         effort: log::effort_at_the_end(lines).map(str::to_owned),
         undelivered,
         recorded: recorded(lines),
-        worktree_at_start: worktree_start_sha256
-            .as_deref()
-            .and_then(kept)
-            .and_then(|text| serde_json::from_str(&text).ok()),
+        worktree_at_start: worktree_at_start(lines, recording),
         cwd: cwd.clone(),
         beside: Beside {
             said,
@@ -555,6 +551,22 @@ fn last_refill(lines: &[log::Line], before: &Beside) -> (u32, Option<String>) {
         _ => None,
     });
     own.unwrap_or_else(|| (before.meditated_at, before.refilled_in.clone()))
+}
+
+/// The worktree's files when the conversation of `lines` began, by path to
+/// digest, as the first line names them.
+pub(super) fn worktree_at_start(
+    lines: &[log::Line],
+    recording: &Path,
+) -> Option<BTreeMap<String, String>> {
+    let Event::SessionStart {
+        worktree_start_sha256: Some(sha256),
+        ..
+    } = &lines.first()?.event
+    else {
+        return None;
+    };
+    serde_json::from_str(&kept_text(recording, sha256)?).ok()
 }
 
 /// The text kept as `sha256` in `recording`, when it is there and is those

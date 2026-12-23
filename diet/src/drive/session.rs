@@ -3567,6 +3567,17 @@ impl State {
         Some(sha256)
     }
 
+    /// Count what changed in the worktree from `files`, the ones that it held
+    /// when the conversation began, in a session before this one: for this
+    /// session's refills, and for a session that goes on from it. The sha256 of
+    /// that list, kept beside the log, for the start to name.
+    fn count_changes_from(&mut self, files: Option<BTreeMap<String, String>>) -> Option<String> {
+        self.worktree_at_start.as_ref()?;
+        self.worktree_earlier = Some(files?);
+        self.kept_at_start.clear();
+        self.keep_worktree_start()
+    }
+
     /// Give the operator back what they said in another session that this one
     /// does not hold: a line for each, its files kept beside the log.
     fn gives_back(&mut self, returned: Vec<super::resume::Returned>) {
@@ -4250,6 +4261,9 @@ pub struct Carry {
     /// What the operator said that neither the trunk nor what rode after it
     /// holds, for the surface to put in the box.
     pub returned: Vec<super::resume::Returned>,
+    /// The worktree's files when the conversation began, by path to digest, as
+    /// the first session's log lists them.
+    pub worktree_at_start: Option<BTreeMap<String, String>>,
 }
 
 /// An interactive session on one trunk.
@@ -4558,6 +4572,9 @@ impl<S: Streaming + 'static> Session<S> {
                     ));
                 }
             }
+            // The refill that the trunk begins with names the files that had
+            // changed by then, and this session's next one takes its place.
+            let counted_from = state.count_changes_from(carry.worktree_at_start);
             // The head sent is the carried trunk's, so the start names the
             // nonce it carries, not the one this session drew (#969).
             let carried_nonce = carry
@@ -4635,11 +4652,15 @@ impl<S: Streaming + 'static> Session<S> {
                         head_nonce,
                         phases,
                         phase_document,
+                        worktree_start_sha256,
                         ..
                     },
                 ..
             }) = state.log.first_mut()
             {
+                if counted_from.is_some() {
+                    *worktree_start_sha256 = counted_from;
+                }
                 *carried_from = Some(Box::new(log::CarriedFrom {
                     beside_sha256,
                     ..carry.from
@@ -4778,15 +4799,8 @@ impl<S: Streaming + 'static> Session<S> {
             let the_same = theirs
                 .zip(here.as_deref())
                 .is_some_and(|(theirs, here)| same_cwd(&theirs, here));
-            let mut counted_from = None;
-            if let Some(files) = other
-                .worktree_at_start
-                .filter(|_| the_same && state.worktree_at_start.is_some())
-            {
-                state.kept_at_start.clear();
-                state.worktree_earlier = Some(files);
-                counted_from = state.keep_worktree_start();
-            }
+            let counted_from =
+                state.count_changes_from(other.worktree_at_start.filter(|_| the_same));
             state.trunk_tokens = None;
             let floor = trunk_now(&state, template);
             state.meditation_floor = floor;
@@ -45853,6 +45867,7 @@ pub(in crate::drive) mod tests {
                 recorded_cwd: None,
                 beside: crate::drive::resume::Beside::default(),
                 returned: Vec::new(),
+                worktree_at_start: None,
             })
             .expect("it carries");
         let state = session.shared.lock();
@@ -45920,6 +45935,7 @@ pub(in crate::drive) mod tests {
                     recorded_cwd: None,
                     beside: crate::drive::resume::Beside::default(),
                     returned: Vec::new(),
+                    worktree_at_start: None,
                 })
                 .expect("it carries")
         };
@@ -46954,6 +46970,7 @@ pub(in crate::drive) mod tests {
             recorded_cwd: None,
             beside: crate::drive::resume::Beside::default(),
             returned: Vec::new(),
+            worktree_at_start: None,
         })
         .expect("it carries");
         assert_eq!(
@@ -47128,6 +47145,7 @@ pub(in crate::drive) mod tests {
             recorded_cwd: None,
             beside: crate::drive::resume::Beside::default(),
             returned: Vec::new(),
+            worktree_at_start: None,
         };
         let (interview, shape) = capturing_under(in_the_starter_library_at("orient"));
         let Err(refused) = Session::open_with(
@@ -47209,6 +47227,7 @@ pub(in crate::drive) mod tests {
             recorded_cwd: None,
             beside: crate::drive::resume::Beside::default(),
             returned: Vec::new(),
+            worktree_at_start: None,
         })
         .expect("it carries");
         assert_eq!(
@@ -47743,6 +47762,7 @@ pub(in crate::drive) mod tests {
             recorded_cwd: None,
             beside: crate::drive::resume::Beside::default(),
             returned: Vec::new(),
+            worktree_at_start: None,
         }
     }
 

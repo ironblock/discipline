@@ -163,6 +163,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         recorded_cwd,
         beside,
         returned,
+        worktree_at_start: super::resume::worktree_at_start(&lines, recording),
     })
 }
 
@@ -775,6 +776,7 @@ mod tests {
             recorded_cwd: None,
             beside: Beside::default(),
             returned: Vec::new(),
+            worktree_at_start: None,
         }
     }
 

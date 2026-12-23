@@ -2021,6 +2021,49 @@ fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
     tidy(&[&tree, &dir, &second, &third]);
 }
 
+/// A carried session's rebuild takes the place of the one that it started from,
+/// which named the files that had changed by then. So it names them itself
+/// (#1209), and so does a session that goes on from there.
+#[test]
+fn a_carried_session_lists_the_files_that_had_changed_before_the_carry() {
+    let tree = scratch("files-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("files-{name}")));
+    std::fs::write(tree.join("notes.md"), "a note\n").expect("a file");
+    let makes = |name: &str| {
+        let touched = vec![bash("call-1", &format!("touch {name}")), measured(1_000)];
+        vec![touched, says("Made.", 1_100), deltas(&[ROWS])]
+    };
+    let refill = |session: &Session<Canned>| {
+        session.declare_meditation(None).expect("declared");
+        wait_until(session, "the rebuild", meditated);
+        session.trunk()[1].content.clone()
+    };
+    let first = at_work(&tree, &dirs[0], makes("first.txt"), None);
+    asked(&first, "make it");
+    assert!(refill(&first).contains("started: first.txt (new).\n"));
+    let carry = carry_from(&first, &dirs[0], None);
+    let next = carried_at_work((&tree, &dirs[1]), makes("second.txt"), carry);
+    asked(&next, "and another");
+    let refilled = refill(&next);
+    assert!(
+        refilled.contains(
+            "\n\nYou changed these files since the session started: second.txt (new).\n\n\
+             These files had changed before the session started: first.txt (new).\n\n"
+        ),
+        "{refilled}"
+    );
+    projects(&next.events_from(0), &dirs[1]);
+    let from = left_by(&next, &dirs[1]);
+    let last = at_work(&tree, &dirs[2], vec![deltas(&["NONE"])], Some(from));
+    let refilled = refill(&last);
+    assert!(
+        refilled.contains("before the session started: first.txt (new), second.txt (new)."),
+        "{refilled}"
+    );
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
 /// A session that was started in another folder meanwhile, and asked nothing,
 /// has that folder's files on its start. They are nothing that this one's
 /// folder had, so a rebuild here does not say that they are gone.
