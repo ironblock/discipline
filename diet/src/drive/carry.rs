@@ -112,7 +112,9 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
             .map_err(|why| format!("{}: {why}", log.display()))?,
         None => None,
     };
-    let followed = ride.as_ref().map(|ride| ride.answered);
+    let followed = ride
+        .as_ref()
+        .map(|ride| (ride.joined.clone(), ride.answered));
     let (mut riding, riding_files, riding_prompt, riding_steps) = ride.map_or_else(
         || (Vec::new(), Vec::new(), None, 0),
         |ride| (ride.messages, ride.files, ride.prompt, ride.steps),
@@ -131,7 +133,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
     // what the operator had cleared does too.
     let before = &lines[..lines.partition_point(|line| line.seq < seq)];
     let as_kept = trunk.clone();
-    let ride = followed.map(|followed| (&mut riding, followed));
+    let ride = followed.map(|(joined, followed)| (&mut riding, joined, followed));
     let (beside, returned) = super::resume::carried(before, recording, &mut trunk, ride);
     let variant_sha256 = (trunk != as_kept).then(|| {
         let sent = crate::client::shape::messages_json(&trunk);

@@ -21,8 +21,8 @@ export type FileAnswer =
   /** The source could not be asked: why, as it says. */
   | { readonly kind: 'unreachable'; readonly why: string };
 
-/** Where a page gets a file's bytes by digest. */
-export type FileSource = (sha256: string) => Promise<FileAnswer>;
+/** Where a page gets a file's bytes by digest. The signal ends a read that nobody waits for any more. */
+export type FileSource = (sha256: string, signal?: AbortSignal) => Promise<FileAnswer>;
 
 /** A file, read and checked: what the surface draws. */
 export type Checked =
@@ -39,8 +39,8 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 /** REF's bytes from SOURCE, checked against its digest. */
-export async function read(ref: FileRef, source: FileSource): Promise<Checked> {
-  const answer = await source(ref.sha256);
+export async function read(ref: Pick<FileRef, 'sha256'>, source: FileSource, signal?: AbortSignal): Promise<Checked> {
+  const answer = await source(ref.sha256, signal);
   if (answer.kind !== 'bytes') return answer;
   const got = await sha256(answer.bytes);
   return got === ref.sha256.toLowerCase() ? { kind: 'shown', bytes: answer.bytes } : { kind: 'mismatch', got };

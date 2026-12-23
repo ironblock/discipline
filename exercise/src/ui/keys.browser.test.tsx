@@ -7,7 +7,7 @@ import { page, userEvent } from 'vitest/browser';
 
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
-import { sha256 } from '../drive/files.ts';
+import { type FileSource, sha256 } from '../drive/files.ts';
 import type { LogLine } from '../drive/log.ts';
 import { respelled } from '../drive/spelling.ts';
 import type { Command } from '../drive/transport.ts';
@@ -272,11 +272,12 @@ async function goingOn() {
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
+  const holds: FileSource = async (sha256) => (sha256 === digest ? { kind: 'bytes', bytes } : { kind: 'not-found' });
   const show = (key: string, returned: readonly Returned[]) =>
     act(async () =>
       root!.render(
         detailed(
-          <FilesContext.Provider value={async () => ({ kind: 'bytes', bytes })}>
+          <FilesContext.Provider value={holds}>
             <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
           </FilesContext.Provider>,
         ),
@@ -306,13 +307,33 @@ test('what an earlier session gave back goes in the box once, with its picture, 
   await expect.element(box).toHaveValue('Something else.');
 });
 
+test('a picture that came back without words is in the box on every page, and one whose file is gone is named there', async () => {
+  const { sent, show, digest, file, box } = await goingOn();
+  const gone = { ...file, path: `files/${'a'.repeat(64)}`, sha256: 'a'.repeat(64) };
+  const back = [{ steer: 3, text: '', given: { session: 7, files: [file, gone] } }];
+  const named = () => [...document.querySelectorAll('.ex-composer__unshown li')].map((line) => [line.textContent, line.getAttribute('title')]);
+  // The page is loaded again before anything is said, and the box had no words to keep.
+  for (const key of ['a page', 'the page again']) {
+    await show(key, back);
+    await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+    await expect.poll(named).toEqual([['A picture is missing here, because its file is gone. Attach it again if the model needs it.', `there was a picture here, and its file is missing: ${gone.sha256}`]]);
+    expect(document.querySelector('.ex-composer__state')?.textContent).toBe('your turn · the picture is from the earlier session, and the model does not have it');
+  }
+  await expect.element(box).toHaveValue('');
+  await userEvent.fill(box, 'Like this.');
+  await userEvent.click(box);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Like this.', files: [digest] }]);
+  await expect.poll(named).toEqual([]);
+});
+
 test('gone on with again, an earlier session does not double its message, and over a draft the page says which part it is', async () => {
   const { show, file, box } = await goingOn();
   const back = (session: number) => [{ steer: 3, text: 'Make it look like this.', given: { session, files: [file] } }];
   const line = () => document.querySelector('.ex-composer__state')?.textContent;
   await show('gone on with', back(7));
   await expect.element(box).toHaveValue('Make it look like this.');
-  // The box keeps its draft from one session's page to the next, and its pictures do not.
+  // The box keeps its draft from one session's page to the next.
   await show('gone on with again', back(8));
   await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
   await expect.element(box).toHaveValue('Make it look like this.');
@@ -327,7 +348,10 @@ test('gone on with again, an earlier session does not double its message, and ov
   await settle();
   await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
   expect(line()).toBe(`your turn${which}`);
+  // Its words taken out, its picture is there still.
   await userEvent.fill(box, 'Use pnpm.');
+  await expect.poll(line).toBe('your turn · the picture is from the earlier session, and the model does not have it');
+  await userEvent.click(page.getByRole('button', { name: 'remove returned image' }));
   await expect.poll(line).toBe('your turn');
 });
 
