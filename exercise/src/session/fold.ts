@@ -314,6 +314,8 @@ export interface SettledNode extends Provenance {
   readonly reason: SettleReason;
   /** It settled `failed` because its answer hit the output cap: the pair is the record of a capped turn (#290, ruled 5969297103). */
   readonly capped?: true;
+  /** How many outputs of the earlier session, which this page does not show, left the conversation with it: the server refused them (log v58, #1214). */
+  readonly earlierOutputs?: number;
   readonly endedAt: number;
 }
 
@@ -370,8 +372,10 @@ export interface ShellNode extends Provenance {
   readonly files?: readonly FileRef[];
   /** The message that told the model of it, by its node's id. */
   readonly told?: string;
-  /** The message that would have, and that the server would not take: no later one tells of it. With neither, the next one will. */
+  /** The message that would have, and that the server would not take: no later one tells of it. */
   readonly refused?: string;
+  /** The message that did, in a tangent that is closed: the model does not have it any more, and no later one tells of it. With none of the three, the next one will. */
+  readonly rolledBack?: string;
   readonly ms?: number;
   readonly endedAt?: number;
 }
@@ -591,7 +595,7 @@ export interface PhaseDocument {
  * What the operator said that came back unsent, by its line. They said it while a turn ran, and took it back, or the turn
  * was cut short (log v53). Or they said it in the session this one goes on from, whose conversation does not hold it (log
  * v55): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
- * they have said something in this session, since what they sent is it, or is what they made of it.
+ * they have said something in this session after it came, since what they sent is it, or is what they made of it.
  */
 export interface Returned {
   readonly steer: number;
@@ -940,7 +944,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // What the operator said while a turn ran (v53): every message by its `steer` line, and those still held.
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
-  const returned: Returned[] = [];
+  let returned: Returned[] = [];
+  /** They said something here, so what an earlier session gave back is what they sent, or is what they made of it. */
+  const saidHere = () => {
+    returned = returned.filter((back) => back.given === undefined);
+  };
+  // How many outputs of the earlier session the turn that ends takes out of the conversation.
+  let earlierOutputs = 0;
   // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
@@ -971,7 +981,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
     | { kind: 'shell'; shell: number }
-    | { kind: 'settled'; line: LineOf<'turn.settled'> }
+    | { kind: 'settled'; line: LineOf<'turn.settled'>; earlierOutputs?: number }
     | { kind: 'model'; line: LineOf<'model.changed'> }
     | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
   const system = start.head.find((m) => m.role === 'system');
@@ -1055,6 +1065,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.to === 'ended') queuedFork = undefined;
         break;
       case 'steer':
+        saidHere();
         steers.set(e.seq, e);
         waiting.set(e.seq, e);
         break;
@@ -1096,7 +1107,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
+      case 'earlier.left_out':
+        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: [] } });
+        earlierOutputs = e.outputs;
+        break;
       case 'ask':
+        // A cut turn that goes on by itself (#1151) is nothing that they said here.
+        if (e.resumed_meditation_seq === undefined) saidHere();
         asks.set(e.turn, e);
         if (e.steer !== undefined) waiting.delete(e.steer);
         joined = undefined;
@@ -1202,7 +1219,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         notTaken = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
-        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
+        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e, ...(earlierOutputs > 0 ? { earlierOutputs } : {}) });
+        earlierOutputs = 0;
         break;
       case 'fork':
         if (e.at !== undefined) forkCutAt.set(e.seq, e.at);
@@ -1586,8 +1604,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const last = steps.at(-1);
         const cutOff = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response?.capped === true;
         const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined && !cutOff(seq);
+        // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209).
+        const rode = start.version >= 58 && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
-        const stepped = steps.slice(0, -1).some(answered);
+        const stepped = rode || steps.slice(0, -1).some(answered);
         // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
         // model had said when the cancel came.
         const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
@@ -1730,8 +1750,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         }
         case 'shell': {
           const { line, end, told } = shells.get(slot.shell)!;
-          // A message that the model never took told it nothing.
-          const lost = told !== undefined && (told.refused || ['failed', 'timeout', 'cancelled'].includes(outOf(told.turn) ?? ''));
+          // A message that the model never took told it nothing, and one in a closed tangent is not known any more.
+          const out = told && (told.refused ? 'refused' : outOf(told.turn));
           return brand<ShellNode>({
             kind: 'shell',
             id: id(line.seq),
@@ -1753,8 +1773,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
                 }
               : {}),
-            ...(told && !lost ? { told: id(told.message) } : {}),
-            ...(told?.refused ? { refused: id(told.message) } : {}),
+            ...(told && out === undefined ? { told: id(told.message) } : {}),
+            ...(told && out === 'refused' ? { refused: id(told.message) } : {}),
+            ...(told && out === 'rolled-back' ? { rolledBack: id(told.message) } : {}),
             ...provenance(line, end),
           });
         }
@@ -1765,6 +1786,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             turn: slot.line.turn,
             reason: slot.line.reason,
             ...(slot.line.reason === 'failed' && cappedTurns.has(slot.line.turn) ? { capped: true as const } : {}),
+            ...(slot.earlierOutputs !== undefined ? { earlierOutputs: slot.earlierOutputs } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
@@ -1941,7 +1963,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
-    returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
+    returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
     gaps,
     opened: start.opened,

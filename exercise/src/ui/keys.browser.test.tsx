@@ -318,7 +318,7 @@ test('gone on with again, an earlier session does not double its message, and ov
   await userEvent.fill(box, 'Use pnpm.');
   await show('and again', back(9));
   await expect.element(box).toHaveValue('Make it look like this.\n\nUse pnpm.');
-  const which = ' · the first part is a message that got no answer in the earlier session';
+  const which = ' · the first part is from the earlier session, and the model does not have it';
   await expect.poll(line).toBe(`your turn${which}`);
   await show('and once more', back(10));
   await settle();

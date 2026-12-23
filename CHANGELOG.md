@@ -24,6 +24,9 @@ This file says what changed in each version for a person who uses it, newest fir
 - When the server's limit cuts off an answer in the middle of a tool call, the turn goes on. The model is told to write a long file in parts. Before, the turn failed, and a long file could never be written. ([#1205](https://github.com/ironblock/discipline/issues/1205))
 - When the model answers the question before a rebuild with the question's own example, the session keeps no note of it. ([#20](https://github.com/ironblock/discipline/issues/20))
 - The mark on a wrapped output counts what the server really reads again. Before, it also counted the long output that the wrap had taken away. ([#1035](https://github.com/ironblock/discipline/issues/1035))
+- When you clear or wrap an output, that holds after you close a tangent. Before, the close could bring the whole output back, and you could not go on with that session later. ([#1214](https://github.com/ironblock/discipline/issues/1214))
+- When you go on with an old session, the model keeps every output that the server had taken before, also when the server refuses your first message. When the server refuses the next message too, the last output of the old session leaves the conversation, and the page says so. Another server may refuse that output for good, and then no message would get through. ([#1214](https://github.com/ironblock/discipline/issues/1214))
+- A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
 
 ## [0.4.0] - 2026-12-22
 
