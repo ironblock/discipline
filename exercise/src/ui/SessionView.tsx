@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { Link } from '../drive/transport.ts';
 import type { AssistantNode, BranchNode, Folded, Session, ToolNode, TrunkNode } from '../session/fold.ts';
@@ -291,7 +291,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     ),
   );
   const texts = new Map(session.memory.filter((e) => e.state === 'live').map((e) => [e.id, e.text] as const));
-  const moment: GestureMoment = {
+  // Every block that offers a gesture reads this, and is drawn again when it changes. A piece of an answer changes nothing in
+  // it, and leaves working memory the very one that it was. Any other line makes both anew (`folding`).
+  const moment = useMemo<GestureMoment>(() => ({
     awaiting: session.state === 'awaiting',
     queueing: session.state === 'turn',
     ...(waiting ? { queued: waiting.question } : {}),
@@ -299,7 +301,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     wrappable: (call) => results.get(call)?.wrapped !== true,
     resultOf: (call) => results.get(call)?.name,
     entryText: (id) => texts.get(id),
-  };
+  }), [session.memory, session.state, waiting]);
   // A side call is mounted with the block it came off.
   const laneBranches = (slot: number) =>
     trunkOrder.flatMap((id) => (shown.has(id) ? (session.branches.get(id) ?? []).filter((b) => b.slot === slot) : []));
@@ -555,7 +557,6 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     <SurfaceContext.Provider value={surface}>
     <ApprovalContext.Provider value={approving}>
     <FilesContext.Provider value={files}>
-      <ClockContext.Provider value={now}>
       <TargetContext.Provider value={target}>
       {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
       <GestureContext.Provider value={composer?.tangents && composer.dispatch ? composer.dispatch : undefined}>
@@ -625,10 +626,10 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                         ref={meditationRef(era.index)}
                         style={curtain ? { paddingTop: meditationPad.get(era.index) ?? 0 } : undefined}
                       >
-                        <Meditation node={era.meditation} />
+                        <SteadyMeditation node={era.meditation} />
                       </div>
                     ) : null}
-                    <SystemMessage node={era.system} />
+                    <SteadySystem node={era.system} />
                     {era.index === 0 && era.nodes.length === 0 && session.state === 'awaiting' ? (
                       <p className="ex-hint">
                         Your turn. Ask for something, and the answer lands here.
@@ -649,7 +650,10 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                           data-hot={hot.nodes.has(node.id) ? '' : undefined}
                           data-kind={node.kind}
                         >
-                          <TrunkBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
+                          {/* Only a node that has not finished is given the clock, so that no other is drawn again as it goes. */}
+                          <ClockContext.Provider value={node.endedAt === undefined ? now : STOPPED}>
+                            <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
+                          </ClockContext.Provider>
                           {!curtain && branches.length > 0 ? (
                             <button
                               type="button"
@@ -676,7 +680,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                                       else inlines.current.delete(b.id);
                                     }}
                                   >
-                                    <Branch node={b} open />
+                                    <ClockContext.Provider value={b.outcome === undefined ? now : STOPPED}>
+                                      <SteadyBranch node={b} open />
+                                    </ClockContext.Provider>
                                   </div>
                                 ))
                             : null}
@@ -713,6 +719,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     <BranchCell
                       key={branch.id}
                       branch={branch}
+                      now={now}
                       placement={placed.get(branch.id)}
                       cellRef={cellRef(branch.id)}
                       evicted={(eraOf.get(branch.at) ?? lastEra) < lastEra}
@@ -819,7 +826,6 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
       </GestureMomentContext.Provider>
       </GestureContext.Provider>
       </TargetContext.Provider>
-      </ClockContext.Provider>
     </FilesContext.Provider>
     </ApprovalContext.Provider>
     </SurfaceContext.Provider>
@@ -858,8 +864,29 @@ function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readon
   }
 }
 
+/** The clock of a node that has finished. It stands still, since nothing in the node counts on. */
+const STOPPED = 0;
+
+/** Whether NODE's block reads the same nodes of its era in WAS and in IS: a message its calls, and a call its message and the calls beside it. */
+function sameBeside(node: TrunkNode, was: readonly TrunkNode[], is: readonly TrunkNode[]): boolean {
+  const message = node.kind === 'tool' ? node.after : node.id;
+  const reads = (other: TrunkNode) => (other.kind === 'tool' ? other.after : other.id) === message;
+  return was === is || (was.length === is.length && was.every((other, i) => other === is[i] || !reads(other)));
+}
+
+/** A block of the trunk, drawn again only when something that it draws has changed. */
+const SteadyBlock = memo(TrunkBlock, (before, after) =>
+  (Object.keys({ ...before, ...after }) as (keyof typeof after)[]).every((prop) => (prop === 'era' ? sameBeside(after.node, before.era, after.era) : Object.is(before[prop], after[prop]))),
+);
+
+/** And so a side call, an era's system prompt, and the meditation that it began with. */
+const SteadyBranch = memo(Branch);
+const SteadySystem = memo(SystemMessage);
+const SteadyMeditation = memo(Meditation);
+
 function BranchCell({
   branch,
+  now,
   placement,
   cellRef,
   evicted,
@@ -870,6 +897,8 @@ function BranchCell({
   onOpen,
 }: {
   readonly branch: Folded<BranchNode>;
+  /** The session's clock. */
+  readonly now: number;
   readonly placement: Placement | undefined;
   readonly cellRef: (el: HTMLElement | null) => void;
   /** Its trunk node was evicted at a later meditation. */
@@ -900,7 +929,13 @@ function BranchCell({
       {placement && !wired ? (
         <Cable reach={placement.reach} drop={drop} top={ENTER - drop} live={branch.outcome === undefined && !pending} pending={pending} hot={hot} point={branch.id} />
       ) : null}
-      {condensed ? <BranchBar node={branch} {...(onOpen ? { onOpen } : {})} /> : <Branch node={branch} open={open} />}
+      {condensed ? (
+        <BranchBar node={branch} {...(onOpen ? { onOpen } : {})} />
+      ) : (
+        <ClockContext.Provider value={branch.outcome === undefined ? now : STOPPED}>
+          <SteadyBranch node={branch} open={open} />
+        </ClockContext.Provider>
+      )}
     </div>
   );
 }

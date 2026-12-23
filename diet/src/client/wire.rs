@@ -166,7 +166,7 @@ struct Written<'a> {
 
 /// How every request's head is written.
 const CANONICAL: Written<'static> = Written {
-    thinking: Some("reasoning_content"),
+    thinking: Some(super::shape::REASONING_CONTENT),
     owed: false,
     joined: false,
     images: true,
@@ -551,11 +551,9 @@ pub fn read(dialect: &Dialect, text: &str) -> Result<Reply, WireError> {
             .as_deref()
             .and_then(|path| at(&root, path))
             .and_then(as_text),
-        reasoning: dialect
-            .reasoning
-            .as_deref()
-            .and_then(|path| at(&root, path))
-            .and_then(as_text),
+        reasoning: at(&root, "choices.0.message")
+            .and_then(|message| Dialect::reasoning_in(dialect.reasoning, message))
+            .map(|(_, reasoning)| reasoning.to_owned()),
         timings: dialect
             .timings
             .as_deref()
@@ -804,7 +802,7 @@ mod tests {
         );
     }
 
-    /// Reasoning is read from the path the dialect declares, and from nowhere
+    /// Reasoning is read from the field the dialect declares, and from nowhere
     /// else.
     ///
     /// The three answers are different facts: the field was there and said
@@ -813,7 +811,7 @@ mod tests {
     /// second would pass on any server whose reasoning field this client
     /// cannot find.
     #[test]
-    fn reasoning_is_read_from_the_declared_path_and_absence_is_not_silence() {
+    fn reasoning_is_read_from_the_declared_field_and_absence_is_not_silence() {
         let reply = concat!(
             "{\"choices\":[{\"message\":{\"content\":\"ok\",",
             "\"reasoning_content\":\"weighing it up\"},\"finish_reason\":\"stop\"}]}"
@@ -835,7 +833,7 @@ mod tests {
         );
 
         let undeclared = Dialect {
-            reasoning: None,
+            reasoning: &[],
             ..Dialect::llama_cpp()
         };
         assert_eq!(
@@ -860,6 +858,33 @@ mod tests {
                 .reasoning,
             None
         );
+
+        // SGLang's, as its documents show a whole reply
+        // (docs/basic_usage/deepseek_v3.md at `5169df70f`), with thinking and
+        // text where that one has `null`.
+        let sglang = concat!(
+            "{\"id\":\"6501ef8e2d874006bf555bc80cddc7c5\",\"object\":\"chat.completion\",",
+            "\"created\":1745993638,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":",
+            "{\"role\":\"assistant\",\"content\":\"391\",\"reasoning_content\":\"Compute 17*23\",",
+            "\"tool_calls\":null},\"logprobs\":null,\"finish_reason\":\"stop\",",
+            "\"matched_stop\":null}],\"usage\":{\"prompt_tokens\":116,\"total_tokens\":138,",
+            "\"completion_tokens\":22,\"prompt_tokens_details\":null}}"
+        );
+        let named = Dialect::named("sglang").expect("a dialect");
+        let read_out = read(&named, sglang).expect("a reply");
+        assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        assert_eq!(read_out.text.as_deref(), Some("391"));
+        assert_eq!(read_out.prompt_tokens, Some(116));
+        assert_eq!(
+            read(&Dialect::vllm(), sglang).expect("a reply").reasoning,
+            None
+        );
+
+        // Nobody registered the server, so it can be either.
+        for reply in [vllm, sglang] {
+            let read_out = read(&Dialect::openai_compatible(), reply).expect("a reply");
+            assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        }
     }
 
     #[test]

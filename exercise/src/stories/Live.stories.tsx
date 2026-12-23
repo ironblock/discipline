@@ -41,6 +41,7 @@ import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-w
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
+import { RECORDINGS } from '../drive/recordings.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
 import { Composer } from '../ui/Composer.tsx';
@@ -1163,15 +1164,15 @@ export const ServedForkAtAStep: Story = {
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
     const slow = { timeout: 5_000 };
     await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
-    const pinned = await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    const pinned = await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow);
     // What it sends is shown beside its name.
     await expect(pinned.textContent).toContain('Pause.');
     posted.length = 0;
     // A card opens to its whole ask, and sends from its own button (the app audit's page walk, F4).
     await userEvent.click(pinned);
-    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, ask: 'GOTCHAS' }]), slow);
-    await waitFor(async () => expect(page.queryByRole('button', { name: 'Fork at step 7 asking GOTCHAS' })).toBeNull(), slow);
+    await userEvent.click(await page.findByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }, slow));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, ask: 'TURN_BOUNDARY' }]), slow);
+    await waitFor(async () => expect(page.queryByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' })).toBeNull(), slow);
     await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
     await userEvent.type(await page.findByRole('textbox', { name: 'Your own question at step 7' }, slow), 'Why two tables?');
     posted.length = 0;
@@ -1779,7 +1780,7 @@ export const ServedCommandRefusedInATurn: Story = {
 /** A recording has no project to list, and takes no command. */
 export const ReplayListsNothing: Story = {
   name: 'a replay: @ and / list nothing',
-  args: { recording: 'first-drive', speed: 100_000 },
+  args: { recording: RECORDINGS['first-drive'], speed: 100_000 },
   play: async ({ canvasElement }) => {
     const box = await typeInBox(canvasElement, '/');
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -2090,12 +2091,12 @@ export const AuditForkRefusalResetsOnOpen: Story = {
     const slow = { timeout: 5_000 };
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
     await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
-    await userEvent.click(await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow));
-    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
+    await userEvent.click(await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow));
+    await userEvent.click(await page.findByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }, slow));
     await page.findByRole('alert', undefined, slow);
     await userEvent.click(page.getByRole('button', { name: 'cancel' }));
     await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
-    await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow);
     await expect(page.queryByRole('alert')).toBeNull();
   },
 };

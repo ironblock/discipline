@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { CannedTransport } from './drive/canned.ts';
 import { HttpTransport } from './drive/http.ts';
@@ -6,8 +6,7 @@ import { notices, shellNotify } from './drive/notices.ts';
 import type { Waits } from './drive/notices.ts';
 import type { Web } from './drive/http.ts';
 import { ReplayTransport } from './drive/recorded.ts';
-import { SESSIONS } from './drive/sessions.ts';
-import type { SessionName } from './drive/sessions.ts';
+import type { Recording } from './drive/recorded.ts';
 import { SPECIMEN } from './drive/specimen.ts';
 import type { Beat } from './drive/specimen.ts';
 import type { Command, Decision, DriveTransport, Link, Prompt } from './drive/transport.ts';
@@ -41,7 +40,7 @@ export function App({
   onReadEarlier,
 }: {
   readonly speed?: number;
-  readonly recording?: SessionName;
+  readonly recording?: Recording;
   readonly drive?: boolean;
   /** Where the drive's routes join (#716): '' for relative to the page, or a named drive's base URL (`drive/base.ts`). */
   readonly base?: string;
@@ -51,7 +50,7 @@ export function App({
   readonly onReadEarlier?: () => Promise<void>;
 }) {
   const transport = useMemo(
-    () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(SESSIONS[recording], { speed }) : new CannedTransport(script, { speed })),
+    () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(recording, { speed }) : new CannedTransport(script, { speed })),
     [speed, recording, drive, base, web, script],
   );
   useEffect(() => () => transport.close(), [transport]);
@@ -71,6 +70,10 @@ export function App({
     else if (ack.refused === 'in-flight' || ack.refused === 'busy') gap.refused();
     return ack;
   };
+  // One function for as long as the page lives. Every block that offers a gesture reads it, and is drawn again when it changes.
+  const latest = useRef(dispatch);
+  latest.current = dispatch;
+  const steady = useCallback((command: Command) => latest.current(command), []);
   const [waiting, setWaiting] = useState<Prompt | undefined>(undefined);
   useEffect(() => (transport as DriveTransport).watchPrompt?.(setWaiting), [transport]);
   // What waits on the operator, told by the native shell as it begins (#1049); in a browser nothing is sent.
@@ -81,7 +84,7 @@ export function App({
     for (const notice of notices(waits.current, now)) void shellNotify(notice).catch(() => undefined);
     waits.current = now;
   }, [drive, waiting, session.held, session.proposal]);
-  const decide = (call: string, scope: Decision) => transport.dispatch({ kind: 'approve', call, scope });
+  const approving = useMemo(() => ({ waiting, decide: (call: string, scope: Decision) => transport.dispatch({ kind: 'approve', call, scope }) }), [waiting, transport]);
   const [link, setLink] = useState<{ readonly link: Link; readonly why?: string }>({ link: 'live' });
   useEffect(() => (transport as DriveTransport).watchLink?.((next, why) => setLink(why === undefined ? { link: next } : { link: next, why })), [transport]);
   const [surface, setSurface] = useState<Surface>({ curtain: true, gaps: false });
@@ -111,11 +114,11 @@ export function App({
       follow
       {...(transport.file ? { files: transport.file } : {})}
       {...(picking ? { picking } : {})}
-      approving={{ waiting, decide }}
+      approving={approving}
       composer={{
         // The canned script's phases; under `?drive`, the moves the logged phase graph allows from where the session is (#563).
         phases: drive ? session.phaseMoves : PHASES,
-        dispatch,
+        dispatch: steady,
         // Tangents are the served drive's (#608): the canned script plays none.
         tangents: drive === true,
         ...(uploader ? { upload: (bytes: Uint8Array) => uploader.call(transport, bytes) } : {}),
@@ -125,7 +128,7 @@ export function App({
           ? // A drive the page was pointed at -- `?drive=<url>`, or a meta -- is named, so the operator sees where it talks (#733).
             `driving: diet's session${base !== '' ? ` at ${base}` : ''}, over HTTP`
           : recording
-          ? `replaying: ${SESSIONS[recording].title}`
+          ? `replaying: ${recording.title}`
           : session.state === 'awaiting'
             ? expects
               ? EXPECTS[expects]
