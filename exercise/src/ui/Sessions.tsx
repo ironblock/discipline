@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react';
 
 import { sentenceOf } from '../drive/shell.ts';
 import type { KeptSession, Shell } from '../drive/shell.ts';
+import { GO_ON, useGoOn } from './goOn.ts';
 import { factsOf, holds } from './sessions.ts';
 import './sessions.css';
 
@@ -10,9 +11,9 @@ import './sessions.css';
 const FIND_KEY = 'exercise.sessions.find';
 
 /**
- * The kept sessions, newest first. A person finds one by typing words that stand in it, and opens it to read. The one
- * that runs now is marked, and opening it goes back to it, as Cancel does. Back FROM a session, the person is where they
- * were in the list.
+ * The kept sessions, newest first. A person finds one by typing words that stand in it, opens it to read, or goes on with
+ * it in a new session. The one that runs now is marked, and opening it goes back to it, as Cancel does. Back FROM a
+ * session, the person is where they were in the list.
  */
 export function Sessions({ from, shell }: { readonly from: string | null; readonly shell: Shell }) {
   const [listed, setListed] = useState<readonly KeptSession[]>();
@@ -22,6 +23,7 @@ export function Sessions({ from, shell }: { readonly from: string | null; readon
   const [now] = useState(() => Date.now());
   const list = useRef<HTMLUListElement>(null);
   const said = (asked: Promise<void>) => void asked.catch((why: unknown) => setWhy(sentenceOf(why)));
+  const { starting, goOn } = useGoOn(shell, setWhy);
 
   useEffect(() => {
     let gone = false;
@@ -86,11 +88,25 @@ export function Sessions({ from, shell }: { readonly from: string | null; readon
       {shown.length > 0 ? (
         <ul className="ex-sessions__list" ref={list}>
           {shown.map((session) => (
-            <Entry key={session.id} session={session} now={now} onOpen={() => open(session)} onShowFolder={() => said(shell.showFolder(session.id))} />
+            <Entry
+              key={session.id}
+              session={session}
+              earlier={session.from === null ? undefined : listed?.find((kept) => kept.began === session.from)}
+              now={now}
+              starting={starting}
+              onOpen={() => open(session)}
+              onGoOn={() => goOn(session.id)}
+              onShowFolder={() => said(shell.showFolder(session.id))}
+            />
           ))}
         </ul>
       ) : null}
-      {listed !== undefined && kept.length < listed.length ? <p className="ex-sessions__count">Sessions in which nothing was asked are not listed.</p> : null}
+      {listed !== undefined && kept.length > 0 ? (
+        <p className="ex-sessions__count">
+          <strong>Go on</strong> {GO_ON}
+          {kept.length < listed.length ? ' Sessions in which nothing was asked are not listed.' : null}
+        </p>
+      ) : null}
       <div className="ex-shell__actions">
         <button type="button" onClick={() => said(shell.goBack())}>
           Cancel
@@ -100,8 +116,27 @@ export function Sessions({ from, shell }: { readonly from: string | null; readon
   );
 }
 
-/** One session: its first words, which open it, with what else is known of it under them. */
-function Entry({ session, now, onOpen, onShowFolder }: { readonly session: KeptSession; readonly now: number; readonly onOpen: () => void; readonly onShowFolder: () => void }) {
+/**
+ * One session: its first words, which open it, with what else is known of it under them. One that goes on from an EARLIER
+ * one names it, since the two are one piece of work.
+ */
+function Entry({
+  session,
+  earlier,
+  now,
+  starting,
+  onOpen,
+  onGoOn,
+  onShowFolder,
+}: {
+  readonly session: KeptSession;
+  readonly earlier: KeptSession | undefined;
+  readonly now: number;
+  readonly starting: boolean;
+  readonly onOpen: () => void;
+  readonly onGoOn: () => void;
+  readonly onShowFolder: () => void;
+}) {
   const words = `ex-session-${session.id}`;
   return (
     <li className="ex-sessions__entry" data-running={session.running ? '' : undefined}>
@@ -113,7 +148,14 @@ function Entry({ session, now, onOpen, onShowFolder }: { readonly session: KeptS
           {session.running ? <strong>running now · </strong> : null}
           {factsOf(session, now).join(' · ')}
         </span>
+        {earlier?.ask != null ? <span className="ex-sessions__facts">It goes on from “{earlier.ask}”.</span> : null}
+        {session.whyNot !== null && !session.running ? <span className="ex-sessions__facts">It cannot go on. {session.whyNot}</span> : null}
       </button>
+      {session.whyNot === null && !session.running ? (
+        <button type="button" aria-describedby={words} aria-disabled={starting} onClick={onGoOn}>
+          Go on
+        </button>
+      ) : null}
       <button type="button" aria-describedby={words} onClick={onShowFolder}>
         Show in Finder
       </button>

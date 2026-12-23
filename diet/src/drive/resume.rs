@@ -258,8 +258,8 @@ impl Beside {
 /// # Errors
 ///
 /// A sentence for the operator: the log cannot be read, nothing was asked in
-/// it, or this build cannot rebuild its conversation, with the last refill in
-/// it to start from instead when it kept one.
+/// it, or this build cannot rebuild its conversation. It names no flag, since
+/// the desktop app shows it to a person who gives none.
 pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
     let shown = path.display();
     let bytes = std::fs::read(path).map_err(|why| format!("{shown} cannot be read: {why}."))?;
@@ -274,18 +274,8 @@ pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let read = left(&lines, recording, regime).map_err(|why| {
-        let instead = super::carry::read(path, &[]).map_or_else(
-            |_| String::new(),
-            |_| {
-                format!(
-                    " What it had at its last rebuild of the context can go on: start with \
-                     --carry {shown} in place of --resume."
-                )
-            },
-        );
-        format!("This session cannot go on from where {shown} stops: {why}.{instead}")
-    })?;
+    let read = left(&lines, recording, regime)
+        .map_err(|why| format!("This session cannot go on from where {shown} stops: {why}."))?;
     Ok(Resume {
         log_sha256: crate::digest::sha256_hex(&bytes),
         ..read

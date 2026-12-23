@@ -1457,7 +1457,8 @@ fn a_held_rebuild_does_not_hold_the_session_that_goes_on() {
 
 /// A log that an older version wrote goes on like this one's. One whose
 /// conversation does not come out as its requests carried it is refused in a
-/// sentence, with its last rebuild as the way out.
+/// sentence. It names no flag, also when the log kept a rebuild that `--carry`
+/// starts from: the desktop app shows the sentence, and has no flags.
 #[test]
 fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
     let (tree, dir) = (scratch("older-tree"), scratch("older-recording"));
@@ -1493,13 +1494,8 @@ fn an_older_log_goes_on_and_one_that_does_not_rebuild_says_so() {
         )),
         "{why}"
     );
-    assert!(
-        why.ends_with(&format!(
-            " What it had at its last rebuild of the context can go on: start with --carry \
-             {log} in place of --resume."
-        )),
-        "{why}"
-    );
+    assert!(crate::drive::carry::read(&dir.join("session.log"), &[]).is_ok());
+    assert!(!why.contains("--"), "{why}");
     tidy(&[&tree, &dir]);
 }
 

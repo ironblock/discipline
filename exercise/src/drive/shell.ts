@@ -61,6 +61,10 @@ export interface KeptSession {
   readonly turns: number;
   /** The first words of its first ask; null when nothing was asked. */
   readonly ask: string | null;
+  /** When the session began that this one goes on from; null when it goes on from none. */
+  readonly from: number | null;
+  /** Why no session can go on from it, as a sentence; null when one can. */
+  readonly whyNot: string | null;
   /** It is the session that runs now. */
   readonly running: boolean;
 }
@@ -82,6 +86,13 @@ export interface Shell {
   readonly read: (id: string) => Promise<void>;
   /** Open its folder in the Finder. */
   readonly showFolder: (id: string) => Promise<void>;
+  /**
+   * Start a session that goes on from one of them, by its `id`, or, with null, from the old session that the window
+   * shows. False when the person would rather not lose the turn that runs.
+   */
+  readonly goOn: (id: string | null) => Promise<boolean>;
+  /** Open the session that the one on this page goes on from, to read. The page names none. */
+  readonly readEarlier: () => Promise<void>;
   /** The log of the old session that the window shows, and a picture of it by its digest. The page names no session. */
   readonly oldLog: () => Promise<ArrayBuffer>;
   readonly oldFile: (sha256: string) => Promise<ArrayBuffer>;
@@ -105,6 +116,8 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     sessions: () => ask('list_sessions'),
     read: (id) => ask('read_session', { id }),
     showFolder: (id) => ask('show_session', { id }),
+    goOn: (id) => ask('go_on', { id }),
+    readEarlier: () => ask('read_earlier'),
     oldLog: () => ask('old_log'),
     oldFile: (sha256) => ask('old_file', { sha256 }),
   };

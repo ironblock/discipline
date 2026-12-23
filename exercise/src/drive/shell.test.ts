@@ -17,6 +17,9 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     await shell.sessions();
     await shell.read('2026-01-31_09-15-00_my-app');
     await shell.showFolder('2026-01-31_09-15-00_my-app');
+    await shell.goOn('2026-01-31_09-15-00_my-app');
+    await shell.goOn(null);
+    await shell.readEarlier();
     await shell.oldLog();
     await shell.oldFile('a-digest');
     expect(asked).toEqual([
@@ -30,6 +33,9 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
       ['list_sessions'],
       ['read_session', { id: '2026-01-31_09-15-00_my-app' }],
       ['show_session', { id: '2026-01-31_09-15-00_my-app' }],
+      ['go_on', { id: '2026-01-31_09-15-00_my-app' }],
+      ['go_on', { id: null }],
+      ['read_earlier'],
       ['old_log'],
       ['old_file', { sha256: 'a-digest' }],
     ]);
