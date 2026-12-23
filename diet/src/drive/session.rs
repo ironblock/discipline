@@ -863,6 +863,9 @@ pub enum Event {
         /// The operator refilled it over the changes it was held for
         /// (#150's gate): `Some(true)`, or `None`.
         refilled_anyway: Option<bool>,
+        /// Nothing that came from the session before went along but working
+        /// memory (#1223): `true`, or `None`.
+        earlier_left_out: Option<bool>,
         /// It refilled from an empty working memory, carrying nothing
         /// (`meditation_empty = "refill"`, #942): `Some(true)`, or `None`.
         empty: Option<bool>,
@@ -3946,6 +3949,45 @@ impl State {
         }
     }
 
+    /// Whether the server refuses something further back in what this session had
+    /// from the one before (#1223): it has answered nothing here, and it refused
+    /// what a second message or a later one sent, with nothing at the end left
+    /// that could leave ([`Self::withhold`]). A refill that the operator asks for
+    /// then carries working memory alone, once.
+    fn refuses_the_earlier(&self) -> bool {
+        // One that was stopped in its first turn left nothing but the notes,
+        // unless it had begun with a refill that came along.
+        let goes_on = match self.log.first().map(|logged| &logged.event) {
+            Some(Event::Started {
+                carried_from,
+                resumed_from,
+                ..
+            }) => {
+                let resumed = resumed_from.as_ref();
+                let came_along = resumed.is_some_and(|from| from.turns > 0 || from.refilled);
+                came_along || carried_from.is_some()
+            }
+            _ => false,
+        };
+        let (mut refused, mut left, mut further_back) = (0, None, false);
+        for logged in self.log.iter().filter(|_| goes_on) {
+            match &logged.event {
+                Event::EarlierLeftOut { turn, .. } => left = Some(*turn),
+                Event::TurnSettled { turn, .. } if self.not_taken(*turn) => {
+                    refused += 1;
+                    further_back |= refused > 1 && left != Some(*turn);
+                }
+                Event::Meditated {
+                    earlier_left_out: Some(true),
+                    ..
+                } => return false,
+                _ if self.answer_to(logged).is_some() => return false,
+                _ => {}
+            }
+        }
+        further_back
+    }
+
     /// The turn that ends takes `outputs` results and what the operator `said`
     /// along, which this session had from the one before. Their pictures are
     /// kept beside the log, as an ask's are.
@@ -5654,7 +5696,9 @@ impl<S: Streaming + 'static> Session<S> {
     /// the head, with the working object rendered after it
     /// ([`crate::meditation::render::refill`]) -- and the next ask is sent on it.
     /// No turn of the old trunk is carried. Its [`Event::Meditated`] records the
-    /// head's digest either side, the render, and what was carried.
+    /// head's digest either side, the render, and what was carried. Where the
+    /// server refuses something of the session before, nothing of that is
+    /// carried but working memory (#1223).
     ///
     /// Not yet: the audit (the dogma's operator ask, whose answer grammar is
     /// unwritten), so nothing is ratified; and the pre-warm, so the next ask
@@ -7379,14 +7423,17 @@ impl<S: Streaming + 'static> Session<S> {
         // tail would not keep, nor a running turn. All they said in a running
         // turn rides after a refill made under it, and tells the model of the
         // pins it told it of.
-        let turns = state
+        let mut turns = state
             .trunk
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
+        let mut said = state.said();
+        if state.refuses_the_earlier() {
+            (turns, said) = (&[], Vec::new());
+        }
         let tail_tokens = tail_between_turns(&self.shared.template, &state, interview);
         let kept = super::refused::tail(turns, tail_tokens, state.unheard_here(false));
         let mut after = kept.to_vec();
-        let said = state.said();
         if state.settlement == Settlement::Turn {
             let running = said.iter().filter(|(turn, _)| *turn == state.turns);
             after.extend(running.map(|(_, text)| Message::new(Role::User, *text)));
@@ -8382,6 +8429,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             unaddressed,
             newest_turn_tokens,
             refilled_anyway,
+            earlier_left_out,
             empty,
             trunk_sha256,
             object_sha256,
@@ -8435,6 +8483,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             unaddressed: unaddressed.clone(),
             newest_turn_tokens: *newest_turn_tokens,
             refilled_anyway: *refilled_anyway,
+            earlier_left_out: *earlier_left_out,
             empty: *empty,
             trunk_sha256: trunk_sha256.clone(),
             object_sha256: object_sha256.clone(),
@@ -11753,11 +11802,25 @@ fn refilled(
     // regimen's budget as the window holds it, kept after the refill as they
     // sat on the trunk. Under a running turn the budget is the one its steps
     // were split by.
-    let tail_tokens = held_tail.unwrap_or_else(|| tail_between_turns(template, state, interview));
-    let turns = state
+    let mut tail_tokens =
+        held_tail.unwrap_or_else(|| tail_between_turns(template, state, interview));
+    let mut turns = state
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
         .unwrap_or_default();
+    // Where the server refuses something of the session before, none of it goes
+    // along, and no refill lists what was said there (#1223). The operator asks
+    // for that, alone or with a move to another phase.
+    let asked_for = matches!(
+        reason,
+        crate::meditation::Reason::Operator | crate::meditation::Reason::Phase
+    );
+    let alone = asked_for && state.refuses_the_earlier();
+    if alone {
+        (tail_tokens, turns) = (0, &[]);
+        state.said_before.clear();
+        state.joined.clear();
+    }
     // A running turn's steps it drops (#813) are compacted with the turns
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
@@ -11964,6 +12027,7 @@ fn refilled(
         unaddressed,
         newest_turn_tokens,
         refilled_anyway: None,
+        earlier_left_out: alone.then_some(true),
         empty: (native.is_none() && carried_entries == 0).then_some(true),
         trunk_sha256,
         object_sha256,
@@ -23295,6 +23359,7 @@ pub(in crate::drive) mod tests {
                 phase_document: None,
                 newest_turn_tokens: None,
                 refilled_anyway: None,
+                earlier_left_out: None,
                 empty: None,
                 carry: log::MeditationCarry::Render,
                 summary_tokens: None,
@@ -24033,6 +24098,7 @@ pub(in crate::drive) mod tests {
                 phase_document: None,
                 newest_turn_tokens: None,
                 refilled_anyway: None,
+                earlier_left_out: None,
                 empty: None,
                 carry: Some(log::MeditationCarry::Render),
                 summary_tokens: None,
@@ -49958,6 +50024,7 @@ pub(in crate::drive) mod tests {
                 phase_document: None,
                 newest_turn_tokens: None,
                 refilled_anyway: None,
+                earlier_left_out: None,
                 empty: None,
                 carry: Some(log::MeditationCarry::Render),
                 summary_tokens: None,

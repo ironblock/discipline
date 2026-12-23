@@ -2504,6 +2504,19 @@ fn with_picture(text: &str, picture: &attach::Upload) -> resume::Returned {
     }
 }
 
+/// Of each rebuild of `session`, whether it left out all that the session had
+/// from the one before but the notes, as its log says it.
+fn notes_alone(session: &Session<Canned>) -> Vec<bool> {
+    let log = session.events_from(0).into_iter();
+    let rebuilds = log.filter_map(|logged| match logged.event {
+        Event::Meditated {
+            earlier_left_out, ..
+        } => Some(earlier_left_out == Some(true)),
+        _ => None,
+    });
+    rebuilds.collect()
+}
+
 /// What `session` lists at a rebuild of what the operator said.
 fn listed(session: &Session<Canned>) -> Vec<String> {
     let state = session.shared.lock();
@@ -3607,6 +3620,252 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
             assert_eq!(back, Some((said[0].to_owned(), vec![picture.file.clone()])));
             assert_eq!(kept(&dirs[2]).as_deref(), Some(&**picture.bytes));
         }
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// Another server may refuse for good a text that the first one had answered, and
+/// that stands further back (#1223): the output of a command, or a message. The
+/// server does not say which it is. So once it has refused two messages, a rebuild
+/// that the operator asks for carries the notes alone, and the next message is
+/// answered. The preview shows them that before. No later rebuild lists what was
+/// said before, nor does one of the session that goes on from here.
+#[test]
+fn a_session_goes_on_when_a_new_server_refuses_a_text_further_back() {
+    let tree = scratch("further-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("further-{name}")));
+    let answer = || deltas(&["Yes."]);
+    let text_in = |sent: &RequestShape, at: usize| sent.messages[at].content.clone();
+    // It goes on from that session's end, from its rebuild, or from a session
+    // that was carried from there and whose only message had no answer.
+    for (carries, between) in [(false, false), (true, false), (true, true)] {
+        let acts = vec![reads(&tree, 1, 2_000), says("One.", 2_500), deltas(&[ROWS])];
+        let first = at_work(&tree, &dirs[0], acts, None);
+        first.pin("the port is 5182").expect("pinned");
+        asked(&first, "look");
+        // The rebuild asks for the model's own notes first.
+        let acts = vec![
+            refuses(400),
+            refuses(403),
+            answer(),
+            deltas(&[ROWS]),
+            answer(),
+        ];
+        let next = if carries {
+            first.declare_meditation(None).expect("declared");
+            wait_until(&first, "the rebuild", meditated);
+            let carry = carry_from(&first, &dirs[0], None);
+            if between {
+                let busy = vec![refuses(503)];
+                let carried = carried_at_work((&tree, &dirs[2]), busy, carry);
+                asked(&carried, "busy");
+                let from = left_by(&carried, &dirs[2]);
+                assert_eq!(from.turns, 0, "it counts its own turns");
+                at_work(&tree, &dirs[1], acts, Some(from))
+            } else {
+                carried_at_work((&tree, &dirs[1]), acts, carry)
+            }
+        } else {
+            at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])))
+        };
+        for said in ["not this", "nor this"] {
+            let sent = asked(&next, said);
+            assert_eq!(holding(&sent, "marker_of_log_1"), 1);
+            assert_eq!(left_out_here(&next), []);
+        }
+        let Some(Value::Object(preview)) = next.refill_preview() else {
+            panic!("there is a preview");
+        };
+        let sent = rebuilt_and_asked(&next, "go on");
+        assert_eq!(
+            preview.get("refill"),
+            Some(&Value::String(text_in(&sent, 1)))
+        );
+        assert_eq!(
+            sent.messages.len(),
+            3,
+            "the head, the notes and the message"
+        );
+        for (text, there) in [("marker_of_log_1", 0), ("look", 0), ("the port is 5182", 1)] {
+            assert_eq!(holding(&sent, text), there, "{text}");
+        }
+        assert_eq!(notes_alone(&next), [true]);
+        // Its line says that no tail was to be kept: it is the total refill.
+        let total =
+            |logged: &Logged| matches!(logged.event, Event::Meditated { tail_tokens: 0, .. });
+        let alone = next.events_from(0).into_iter().rfind(total);
+        rebuilt_and_asked(&next, "and here?");
+        assert_eq!(notes_alone(&next), [true, false]);
+        let said = ["go on", "and here?"];
+        assert_eq!(listed(&next), said);
+        reads_whole(&next);
+        projects(&next.events_from(0), &dirs[1]);
+        assert_eq!(
+            said_and_returned(&left_by(&next, &dirs[1])),
+            (said.to_vec(), vec![])
+        );
+        let at = alone.expect("the rebuild").seq;
+        for (at, said) in [(None, &said[..1]), (Some(at), &[])] {
+            let carry = carry_from(&next, &dirs[1], at);
+            let last = carried_at_work((&tree, &dirs[2]), Vec::new(), carry);
+            assert_eq!(listed(&last), said);
+        }
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// A rebuild carries what it always does as long as the next message may be
+/// answered: after one refusal, after an answer here, and where the end of the
+/// earlier session has only just left. So it does in a session of its own, and
+/// once the notes went alone. With no notes there is nothing to go on from.
+#[test]
+fn a_rebuild_carries_the_notes_alone_only_where_nothing_else_leads_on() {
+    let tree = scratch("only-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("only-{name}")));
+    let answer = || deltas(&["Yes."]);
+    let no = || refuses(400);
+    let busy = || refuses(503);
+    // Whether the earlier session ends with an output, how the messages go
+    // before a first rebuild, and whether that one and a second one, after one
+    // more refusal, carry the notes alone.
+    for (output_last, then, alone) in [
+        (false, vec![no()], [false, true]),
+        (false, vec![no(), busy()], [false, true]),
+        (false, vec![no(), busy(), no()], [true, false]),
+        (false, vec![no(), answer(), no(), no()], [false, false]),
+        (true, vec![no(), no()], [false, true]),
+        (true, vec![no(), no(), no()], [true, false]),
+    ] {
+        let end = if output_last { cut_short() } else { answer() };
+        let first = stepped((&tree, &dirs[0]), vec![end], |_| {});
+        let from = left_by(&first, &dirs[0]);
+        // Nothing of a session whose only message had no answer came along.
+        let failed = at_work(&tree, &dirs[0], vec![busy()], None);
+        asked(&failed, "look");
+        let nothing = left_by(&failed, &dirs[0]);
+        for from in [Some(from), Some(nothing), None] {
+            let goes_on = from.as_ref().is_some_and(|from| from.turns > 0);
+            let acts = [then.clone(), vec![no(), answer()]].concat();
+            let next = at_work(&tree, &dirs[1], acts, from);
+            for _ in &then {
+                asked(&next, "not this");
+            }
+            assert_eq!(
+                next.declare_meditation(None),
+                Err(Rejected::Refused(Refusal::NothingToMeditate))
+            );
+            next.pin("the port is 5182").expect("pinned");
+            rebuilt_and_asked(&next, "nor this");
+            let sent = rebuilt_and_asked(&next, "go on");
+            assert_eq!(notes_alone(&next), alone.map(|alone| alone && goes_on));
+            assert_eq!(
+                holding(&sent, "look") > 0,
+                goes_on && alone == [false, false]
+            );
+            reads_whole(&next);
+            projects(&next.events_from(0), &dirs[1]);
+        }
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// A turn that was cut short in the earlier session and went on here is left out
+/// then as well, though its message has a line in this log.
+#[test]
+fn a_cut_turn_is_in_no_list_once_the_notes_went_alone() {
+    let (dir, second) = (scratch("listed-1"), scratch("listed-2"));
+    let (log, at) = cut_with_words(&dir, false);
+    let path = dir.join("session.log");
+    std::fs::write(&path, text_of(&log)).expect("the log");
+    let carry = crate::drive::carry::read_at(&path, &[], Some(log[at].seq)).expect("a carry");
+    let no = || refuses(400);
+    let acts = vec![no(), no(), no(), deltas(&["Yes."])];
+    let served = crate::meditation::policy::Served::default();
+    let next = windowed(acts, 100_000, served).with_carry(carry);
+    let next = next.expect("it is carried");
+    next.keep_recording_in(second.clone());
+    next.pin("the port is 5182").expect("pinned");
+    next.resume().expect("the cut turn resumes");
+    wait_until(&next, "the refusal", settled);
+    asked(&next, "not this");
+    asked(&next, "nor this");
+    assert_eq!(listed(&next), ["build it"]);
+    let sent = rebuilt_and_asked(&next, "go on");
+    assert_eq!(
+        sent.messages.len(),
+        3,
+        "the head, the notes and the message"
+    );
+    assert_eq!(listed(&next), ["go on"]);
+    assert_eq!(said_and_returned(&left_by(&next, &second)).0, ["go on"]);
+    reads_whole(&next);
+    projects(&next.events_from(0), &second);
+    tidy(&[&dir, &second]);
+}
+
+/// The earlier session left a tangent open. Its close goes back to where the
+/// tangent began, and that end had words behind an output. They stay behind too
+/// where the notes go alone, and the log says the same.
+#[test]
+fn the_notes_go_alone_after_a_tangents_close_too() {
+    let tree = scratch("aside-alone-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("aside-alone-{name}")));
+    let answer = || deltas(&["Yes."]);
+    let first = stepped((&tree, &dirs[0]), vec![cut_short(), answer()], |session| {
+        let _ = held(session, "see that?");
+    });
+    first.pin("the port is 5182").expect("pinned");
+    first.open_tangent("t/1").expect("opened");
+    asked(&first, "an aside");
+    let acts = vec![refuses(400), refuses(400), answer()];
+    let next = at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])));
+    asked(&next, "not this");
+    asked(&next, "nor this");
+    next.close_tangent(&BTreeMap::new()).expect("closed");
+    assert_eq!(listed(&next), ["look", "see that?"]);
+    let sent = rebuilt_and_asked(&next, "go on");
+    assert_eq!(notes_alone(&next), [true]);
+    assert_eq!(
+        sent.messages.len(),
+        3,
+        "the head, the notes and the message"
+    );
+    assert_eq!(listed(&next), ["go on"]);
+    reads_whole(&next);
+    projects(&next.events_from(0), &dirs[1]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// The operator asks for a rebuild with the notes alone, by itself or with a move
+/// to another phase. One that fires without them keeps to its own rules there.
+#[test]
+fn only_a_rebuild_that_is_asked_for_carries_the_notes_alone() {
+    use crate::meditation::Reason;
+    let tree = scratch("asked-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("asked-{name}")));
+    let first = at_work(&tree, &dirs[0], vec![deltas(&["Yes."])], None);
+    first.pin("the port is 5182").expect("pinned");
+    asked(&first, "look");
+    for (reason, alone) in [
+        (Reason::Operator, true),
+        (Reason::Phase, true),
+        (Reason::Budget, false),
+        (Reason::Cadence, false),
+        (Reason::Window, false),
+    ] {
+        let from = Some(left_by(&first, &dirs[0]));
+        let next = at_work(&tree, &dirs[1], vec![refuses(400), refuses(400)], from);
+        asked(&next, "not this");
+        asked(&next, "nor this");
+        let mut state = next.shared.lock();
+        refill_trunk(&next.shared.template, &mut state, (reason, None), None);
+        drop(state);
+        assert_eq!(notes_alone(&next), [alone], "{reason:?}");
+        projects(&next.events_from(0), &dirs[1]);
     }
     tidy(&[&tree]);
     tidy(&dirs.iter().collect::<Vec<_>>());

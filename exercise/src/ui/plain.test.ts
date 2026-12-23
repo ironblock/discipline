@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-its-notes-alone.jsonl?raw';
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
@@ -8,7 +9,7 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, picturesGiven, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -264,6 +265,11 @@ describe('what a rebuild of the context left the model', () => {
     expect(kept({ carried_turns: 0 })).toEqual([LESS]);
   });
 
+  it('is its notes alone, where the server kept refusing what came from an earlier session', () => {
+    const session = fold(fromNotes.trimEnd().split('\n').map((line) => JSON.parse(line) as LogLine));
+    expect(roomMade(session, 1)).toBe('The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.');
+  });
+
   it('says that the model moved on to another phase, and never that it has all of a session that goes on from another', () => {
     const phase = { from: 'plan', to: 'build' };
     expect(said(turn(new Day()).refills({ reason: 'phase', phase, carried_entries: 1, carried_turns: 1 }))).toEqual([`The model moved on to build. ${WHOLE}`]);
@@ -308,6 +314,14 @@ describe('what a person must know, as a sentence', () => {
   it('is there for the pictures that an earlier session gave back', () => {
     for (const count of [1, 2]) isSentence(picturesGiven(count));
     for (const gone of [true, false]) isSentence(noPicture(gone));
+  });
+
+  it('is there where the server keeps refusing what came from an earlier session', () => {
+    for (const notes of [0, 1, 5, undefined]) isSentence(keepsRefusing(notes));
+    expect(keepsRefusing(5)).toContain('/refill lets the model go on from its 5 notes alone');
+    // The log of a carried session does not tell them.
+    expect(keepsRefusing(undefined)).toContain('/refill lets the model go on from its notes alone');
+    expect(keepsRefusing(0)).toContain('a new session is the way on');
   });
 
   it('is there for each way that a command of the person’s own ends, and for whether the model knows of it', () => {
@@ -378,6 +392,18 @@ describe('the next step after a turn that ended short', () => {
     expect(next(flag(3).fails('server', 'out of memory').ends('failed'))).toMatchObject(goesOn);
     expect(next(flag(3).ends('max_steps'))).toMatchObject(goesOn);
     expect(next(new Day().asks('Go on.').step({ says: 'It was', ends: { finish_reason: 'length' } }).ends())).toMatchObject(goesOn);
+  });
+
+  it('is to go on from the notes alone, where the server keeps refusing what came from an earlier session, until that is done', () => {
+    const lines = fromNotes.trimEnd().split('\n').map((line) => JSON.parse(line) as LogLine);
+    const at = (upto: number, notes = true) => nextOf(fold(lines.slice(0, upto).filter((line) => notes || line.kind !== 'patch')));
+    expect(at(9)).toMatchObject({ label: 'Ask again' });
+    expect(at(15)).toMatchObject({ label: 'Go on from the notes', command: { kind: 'meditation' } });
+    expect(at(15, false)).toMatchObject({ label: 'Ask again' });
+    const { resumed_from: from, ...begun } = lines[0] as LogLine & { readonly resumed_from: object };
+    expect(nextOf(fold([{ ...begun, carried_from: from } as unknown as LogLine, ...lines.slice(1, 15).filter((line) => line.kind !== 'patch')]))).toMatchObject({ label: 'Go on from the notes' });
+    expect(at(16)).toMatchObject({ label: 'Ask again', ask: { text: 'And now?' } });
+    expect(at(lines.length)).toBeUndefined();
   });
 
   it('is to make room, where the conversation is too long, until that is done', () => {

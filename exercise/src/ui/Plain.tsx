@@ -12,7 +12,7 @@ import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -258,10 +258,14 @@ function Thought({ text, live }: { readonly text: string; readonly live: boolean
   );
 }
 
-/** A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost with it. */
+/**
+ * A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost
+ * with it, or that the server may refuse something further back there: with the notes that would be left.
+ */
 function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: AssistantNode | undefined }) {
   const said = node.capped || above?.failure !== undefined;
-  if (said && node.earlierOutputs === undefined) return null;
+  const { earlierOutputs, refusesEarlier } = node;
+  if (said && earlierOutputs === undefined && refusesEarlier === undefined) return null;
   return (
     <div id={node.id} data-id={node.id}>
       {said ? null : (
@@ -269,12 +273,40 @@ function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readon
           {endedBecause(node)}
         </p>
       )}
-      {node.earlierOutputs === undefined ? null : (
+      {earlierOutputs === undefined ? null : (
         <p className="ex-mark" data-lost="" role="note">
-          {earlierGone(node.earlierOutputs)}
+          {earlierGone(earlierOutputs)}
         </p>
       )}
+      {refusesEarlier === undefined ? null : (
+        <>
+          <p className="ex-mark" role="note">
+            {keepsRefusing(refusesEarlier.notes?.length)}
+          </p>
+          {refusesEarlier.notes?.length ? <Notes notes={refusesEarlier.notes} /> : null}
+        </>
+      )}
     </div>
+  );
+}
+
+/** The NOTES that the model would go on from, in one line that opens. */
+function Notes({ notes }: { readonly notes: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Arrow />
+        <span>{notes.length === 1 ? 'The note' : `The ${notes.length} notes`} that the model would go on from</span>
+      </button>
+      {open ? (
+        <div className="ex-under">
+          {notes.map((note, i) => (
+            <pre key={i}>{note}</pre>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 

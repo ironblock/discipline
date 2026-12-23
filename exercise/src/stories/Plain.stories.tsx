@@ -10,6 +10,7 @@ import cutOff from '../../../diet/formats/log/fixtures/valid/an-answer-cut-off-i
 import cutOffAndOn from '../../../diet/formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl?raw';
 import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
 import earlierRefused from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-without-the-end-of-the-one-before.jsonl?raw';
+import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-its-notes-alone.jsonl?raw';
 import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
 import held from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-the-operator-then-refilled-anyway.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
@@ -760,6 +761,50 @@ export const EarlierEndRefused: Story = {
     await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('see that?');
     await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This is from the earlier session, and the model does not have it.');
     await expect(within(canvasElement).getByRole('button', { name: 'Ask again' })).toBeVisible();
+    await plainly(canvasElement);
+  },
+};
+
+/** Another server refuses something that stands further back in the earlier session, and does not say what. The way on is a button, and the notes that the model would have can be read first. */
+export const KeepsRefusing: Story = {
+  name: 'the server keeps refusing something from the earlier session, and the model can go on from its notes',
+  args: { session: told(fromNotes, 15), onReadEarlier: async () => undefined },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(page.getByText(/^The server keeps refusing\./).textContent).toBe(
+      'The server keeps refusing. It may refuse something from the earlier session. /refill lets the model go on from its 2 notes alone, without that session. You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and /refill does not help.',
+    );
+    const notes = page.getByRole('button', { name: 'The 2 notes that the model would go on from' });
+    await userEvent.click(notes);
+    await expect([...canvasElement.querySelectorAll('.ex-under > pre')].map((note) => note.textContent)).toEqual(['The port is 5182.', 'found = the parser drops a trailing comma\nsee = none\nthen = none']);
+    await plainly(canvasElement);
+    sent.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Go on from the notes' }));
+    await expect(sent).toEqual([{ kind: 'meditation' }]);
+  },
+};
+
+/** With no notes there is nothing to go on from. */
+export const KeepsRefusingWithoutNotes: Story = {
+  name: 'the server keeps refusing something from the earlier session, and the model has no notes',
+  args: { session: () => fold(linesOf(fromNotes).slice(0, 15).filter((line) => line.kind !== 'patch')), onReadEarlier: async () => undefined },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(page.getByText(/^The server keeps refusing\./).textContent).toContain('The model has no notes to go on from without it, so a new session is the way on.');
+    await expect(page.queryByRole('button', { name: 'Go on from the notes' })).toBeNull();
+    await expect(page.getByRole('button', { name: 'Ask again' })).toBeVisible();
+    await plainly(canvasElement);
+  },
+};
+
+export const FromTheNotesAlone: Story = {
+  name: 'the model goes on from its notes alone',
+  args: { session: told(fromNotes), onReadEarlier: async () => undefined },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-between')].map((el) => el.textContent)).toEqual([
+      'The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.',
+    ]);
+    await expect(within(canvasElement).queryByText(/^The server keeps refusing/)).toBeNull();
     await plainly(canvasElement);
   },
 };

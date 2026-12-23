@@ -285,6 +285,7 @@ export function linesOf(changes: readonly Change[]): { readonly added: number; r
 export function roomMade(session: Pick<Session, 'eras' | 'goesOnFrom'>, era: number): string {
   const made = session.eras[era]?.meditation;
   const moved = made?.phase && made.phase.from !== made.phase.to ? `The model moved on to ${made.phase.to}. ` : '';
+  if (made?.notesAlone) return `${moved}The model goes on from its notes alone, because the server kept refusing. It has nothing else of the earlier session. You can still read that session, and you can go on with it again.`;
   if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all of this conversation.`;
   // The notes are what working memory holds, or a summary that the model wrote. There may be neither.
   return made?.summary || (made?.carried?.entries ?? 0) > 0
@@ -389,6 +390,19 @@ export function earlierGone(outputs: number): string {
   return `The model no longer has the last ${last} of the earlier session, because the server refused ${them}. Your next message goes without ${them}.`;
 }
 
+/**
+ * What is said where the server keeps refusing in a session that goes on from an earlier one, and has answered nothing in it
+ * (#1223): that it may be something from there, the way on with that many NOTES, and what else it can be. Both pages say it
+ * in these words. A log may not tell how many notes there are.
+ */
+export function keepsRefusing(notes: number | undefined): string {
+  const [on, way] =
+    notes === 0
+      ? ['The model has no notes to go on from without it, so a new session is the way on.', 'a new session']
+      : [`/refill lets the model go on from its ${notes === undefined ? 'notes' : notes === 1 ? 'one note' : `${notes} notes`} alone, without that session.`, '/refill'];
+  return `The server keeps refusing. It may refuse something from the earlier session. ${on} You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and ${way} does not help.`;
+}
+
 /** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
 export function underAnswer(node: Pick<AssistantNode, 'stop' | 'capped' | 'failure' | 'text' | 'outOfContext'>): { readonly says: string; readonly lost: boolean } | undefined {
   const stopped = node.failure ? undefined : stoppedBecause(node);
@@ -440,6 +454,8 @@ export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefin
   const own = nodes.filter((node) => 'turn' in node && node.turn === ask.turn);
   const last = own.findLast((node): node is Folded<AssistantNode> => node.kind === 'assistant');
   const settled = own.findLast((node): node is Folded<SettledNode> => node.kind === 'settled');
+  if (settled?.refusesEarlier && settled.refusesEarlier.notes?.length !== 0)
+    return { label: 'Go on from the notes', title: 'The model goes on from its notes alone, without the earlier session. Then ask again', command: { kind: 'meditation' } };
   if (last?.failure?.reason === 'context_overflow' && !session.eras.slice(session.eras.findIndex((era) => era.nodes.includes(last)) + 1).some((era) => era.meditation))
     return { label: 'Make room', title: 'The model goes on from notes on the older messages. Then ask again', command: { kind: 'meditation' } };
   // A turn that ended by itself has no mark at its end. An answer may be cut off where one has none.

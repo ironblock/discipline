@@ -283,11 +283,15 @@
 //! refuse for good what another one had answered. So an end that had an answer
 //! goes at the second refusal in a row, and one that had none at the first. The
 //! key, the line, and an `ask.returned` in a carried session are refused in an
-//! older log. A file that comes back is named even where the earlier recording
-//! has no copy of it, so that the surface can say so. For a reader of earlier
-//! logs: a carried session's next refill kept the one before it as a turn, a
-//! tangent's close brought back the result as it was before its wrap, and an
-//! `ask.returned` line left out a file that had no copy.
+//! older log. A server may also refuse what stands further back. After the
+//! second refusal in a row with no answer, a refill that the operator asks for
+//! carries working memory alone (#1223). Its `meditation` line says
+//! `earlier_left_out`, and no later refill lists what was said before it. A file
+//! that comes back is named even where the earlier recording has no copy of it,
+//! so that the surface can say so. For a reader of earlier logs: a carried
+//! session's next refill kept the one before it as a turn, a tangent's close
+//! brought back the result as it was before its wrap, and an `ask.returned` line
+//! left out a file that had no copy.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -717,6 +721,10 @@ const CHANGED_EFFORT: i64 = 57;
 /// The version in which a carried session names what stood beside its
 /// conversation (#1209), and a wrap holds after a tangent's close (#1214).
 pub(crate) const BESIDE_A_CARRY: i64 = 58;
+
+/// Why a line that leaves out what an earlier session had is refused in a
+/// session that goes on from none.
+const EARLIER_OF_NONE: &str = "left out of an earlier session, and this one goes on from none";
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -3043,6 +3051,11 @@ pub enum Event {
         /// It refilled from an empty working memory, carrying nothing (v23,
         /// #942, `meditation_empty = "refill"`): `true`, or absent.
         empty: Option<bool>,
+        /// Nothing that came from an earlier session went along but working
+        /// memory, and no later refill lists what was said before this one (v58,
+        /// #1223): `true`, or absent. The operator asked for it when the server
+        /// had answered nothing in this session and kept refusing.
+        earlier_left_out: Option<bool>,
         /// The refilled trunk, exactly as sent, kept in the recording by its
         /// sha256 (v24, #948): what a session carried from it starts from.
         trunk_sha256: Option<String>,
@@ -4941,10 +4954,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 ..
             } => {
                 let faults = [
-                    (
-                        resumed.is_none() && !carried,
-                        "left out of an earlier session, and this one goes on from none",
-                    ),
+                    (resumed.is_none() && !carried, EARLIER_OF_NONE),
                     (
                         state != State::Turn || *turn != turns,
                         "left out of an earlier session, with a turn that does not run",
@@ -5388,8 +5398,14 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 }
             }
             Event::Meditation {
-                at_turn, reason, ..
+                at_turn,
+                reason,
+                earlier_left_out,
+                ..
             } => {
+                if earlier_left_out.is_some() && resumed.is_none() && !carried {
+                    return Err(at(index, EARLIER_OF_NONE.to_owned()));
+                }
                 meditation_at(
                     *at_turn,
                     (*reason, declared),
@@ -6760,6 +6776,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             newest_turn_tokens: fields.optional_count("newest_turn_tokens")?,
             refilled_anyway: fields.optional_flag("refilled_anyway")?,
             empty: fields.optional_flag("empty")?,
+            earlier_left_out: fields.optional_flag("earlier_left_out")?,
             trunk_sha256: match object.get("trunk_sha256") {
                 None => None,
                 Some(_) => Some(fields.digest("trunk_sha256")?),
@@ -9467,6 +9484,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("newest_turn_tokens", Count),
                 may_v7("refilled_anyway", Holds::Flag),
                 may_v23("empty", Holds::Flag),
+                may_beside("earlier_left_out", Holds::Flag),
                 may_v24("trunk_sha256", Holds::Digest),
                 may_v24("object_sha256", Holds::Digest),
                 may_v24("restored_files", Holds::Strings),
@@ -11049,6 +11067,7 @@ fn to_value(line: &Line) -> Value {
             newest_turn_tokens,
             refilled_anyway,
             empty,
+            earlier_left_out,
             trunk_sha256,
             object_sha256,
             restored_files,
@@ -11186,6 +11205,9 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(anyway) = refilled_anyway {
                 put("refilled_anyway", Value::Boolean(*anyway));
+            }
+            if let Some(left_out) = earlier_left_out {
+                put("earlier_left_out", Value::Boolean(*left_out));
             }
             if let Some(carry) = carry {
                 put("carry", text(carry.tag()));

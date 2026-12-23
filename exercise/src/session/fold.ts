@@ -318,6 +318,13 @@ export interface SettledNode extends Provenance {
   readonly capped?: true;
   /** How many outputs of the earlier session, which this page does not show, left the conversation with it: the server refused them (log v58, #1214). */
   readonly earlierOutputs?: number;
+  /**
+   * The server keeps refusing, and it may be something that came from the earlier session (#1223): the notes that a rebuild
+   * which the person asks for now would leave the model, and nothing else of that session. On the last such turn alone,
+   * until the server answers, that rebuild is made or the session is over. The log of a carried session does not tell the
+   * notes that came along, so `notes` is not there.
+   */
+  readonly refusesEarlier?: { readonly notes?: readonly string[] };
   readonly endedAt: number;
 }
 
@@ -467,6 +474,8 @@ export interface MeditationNode extends Provenance {
   readonly refilledAnyway?: true;
   /** The background commands still running at this meditation (log v7, #614), as the refill listed them after its summary. */
   readonly background?: readonly BackgroundListed[];
+  /** The model was left its notes alone, because the server kept refusing what came from the earlier session (log v58, #1223). */
+  readonly notesAlone?: true;
 }
 
 /** A meditation's reconcile, as the log carries it (#150, DoD 4). */
@@ -624,7 +633,7 @@ export interface Session {
   /** What the operator said that came back unsent. */
   readonly returned: readonly Returned[];
   /** The session that this one goes on from (its start line's `resumed_from`), when there is one: when that opened, and the turns it had. */
-  readonly goesOnFrom?: { readonly opened: number; readonly turns: number };
+  readonly goesOnFrom?: { readonly opened: number; readonly turns: number; /** The model has its notes alone of that one now (#1223). */ readonly notesAlone?: true };
   /** The project folder, as the start line names it. */
   readonly folder?: string;
   /** Every idle gap the log carries. */
@@ -957,6 +966,20 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   };
   // How many outputs of the earlier session the turn that ends takes out of the conversation.
   let earlierOutputs = 0;
+  // The server may refuse for good what stands further back in what came from an earlier session (#1223). It may be so as
+  // long as it has answered nothing here, and the model has more of that session than its notes. The last turn that says
+  // so is the second that it refused or a later one, and nothing left with it. `diet` tells it the same way
+  // (`refuses_the_earlier`).
+  let mayRefuseEarlier = (start.resumed_from?.turns ?? 0) > 0 || start.resumed_from?.refilled === true || start.carried_from !== undefined;
+  let refusedTurns = 0;
+  let earlierLeft = false;
+  let refusesEarlierAt: number | undefined;
+  // The last turn before the model was left its notes alone: nothing of a turn up to it is in the conversation any more.
+  let notesAloneAfter = 0;
+  const refusesNoMore = () => {
+    mayRefuseEarlier = false;
+    refusesEarlierAt = undefined;
+  };
   // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
@@ -1068,7 +1091,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       }
       case 'settlement':
         settledTo = e.to;
-        if (e.to === 'ended') queuedFork = undefined;
+        if (e.to === 'ended') {
+          queuedFork = undefined;
+          refusesNoMore();
+        }
         break;
       case 'steer':
         saidHere();
@@ -1116,6 +1142,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'earlier.left_out':
         if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: e.files ?? [] } });
         earlierOutputs = e.outputs;
+        earlierLeft = true;
         break;
       case 'ask':
         // A cut turn that goes on by itself (#1151) is nothing that they said here.
@@ -1177,7 +1204,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'response': {
         const g = generations.get(e.to_request);
         if (g) g.response = e;
-        if (g?.request.lane === 'trunk') since = nothing();
+        if (g?.request.lane === 'trunk') {
+          since = nothing();
+          refusesNoMore();
+        }
         if (g && e.capped && g.request.lane === 'trunk' && g.request.turn !== undefined) cappedTurns.add(g.request.turn);
         break;
       }
@@ -1185,7 +1215,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const g = generations.get(e.request);
         if (g) g.cancelled = e;
         // It had begun its answer, so the server took what the request held.
-        if (g?.request.lane === 'trunk' && e.partial !== '') since = nothing();
+        if (g?.request.lane === 'trunk' && e.partial !== '') {
+          since = nothing();
+          refusesNoMore();
+        }
         break;
       }
       case 'request.failed': {
@@ -1221,8 +1254,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           // Before log v56 a turn kept the rest of it.
           if (start.version >= 56) for (const seq of [...since.said, ...since.calls.map((call) => call.seq)]) leftOut.add(seq);
           since = nothing();
+          refusedTurns += 1;
+          if (mayRefuseEarlier && refusedTurns > 1 && !earlierLeft) refusesEarlierAt = e.seq;
         }
         notTaken = false;
+        earlierLeft = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
         if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e, ...(earlierOutputs > 0 ? { earlierOutputs } : {}) });
@@ -1472,6 +1508,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       case 'meditation': {
         held = undefined;
+        if (e.earlier_left_out) {
+          refusesNoMore();
+          notesAloneAfter = e.at_turn;
+        }
         if (e.phase) {
           phase = e.phase.to;
           answered = stillSaid(answered, e.phase.to);
@@ -1610,8 +1650,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const last = steps.at(-1);
         const cutOff = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response?.capped === true;
         const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined && !cutOff(seq);
-        // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209).
-        const rode = start.version >= 58 && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
+        // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209), as long as more
+        // than the notes does (#1223).
+        const rode = start.version >= 58 && turn! > notesAloneAfter && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
         const stepped = rode || steps.slice(0, -1).some(answered);
         // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
@@ -1794,6 +1835,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             reason: slot.line.reason,
             ...(slot.line.reason === 'failed' && cappedTurns.has(slot.line.turn) ? { capped: true as const } : {}),
             ...(slot.earlierOutputs !== undefined ? { earlierOutputs: slot.earlierOutputs } : {}),
+            ...(slot.line.seq === refusesEarlierAt && !over ? { refusesEarlier: start.carried_from ? {} : { notes: [...entries.values()].filter((entry) => entry.state === 'live').map((entry) => entry.text) } } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
@@ -1850,6 +1892,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           ...(meditationLine.unaddressed !== undefined && meditationLine.unaddressed.length > 0 ? { unaddressed: meditationLine.unaddressed } : {}),
           ...(meditationLine.background !== undefined ? { background: backgroundListed(meditationLine.background) } : {}),
           ...(meditationLine.refilled_anyway ? { refilledAnyway: true as const } : {}),
+          ...(meditationLine.earlier_left_out ? { notesAlone: true as const } : {}),
           ...(raw.reconcile ? { reconcile: raw.reconcile } : {}),
           ...(meditationLine.newest_turn_tokens !== undefined && meditationLine.tail_tokens !== undefined
             ? { zeroTurns: { newest: meditationLine.newest_turn_tokens, budget: meditationLine.tail_tokens } }
@@ -1972,7 +2015,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned,
-    ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
+    ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns, ...(notesAloneAfter > 0 ? { notesAlone: true as const } : {}) } } : {}),
     ...(start.cwd !== undefined ? { folder: start.cwd } : {}),
     gaps,
     opened: start.opened,
