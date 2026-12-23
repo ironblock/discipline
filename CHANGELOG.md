@@ -4,6 +4,14 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Added
+
+- **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+
+### Fixed
+
+- The output of a command, and a message that you send while the model works, no longer block the session when the server refuses them. The page marks what the model does not have. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+
 ## [0.4.0] - 2026-12-22
 
 This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 14 or newer. Until now it was tried on macOS 26 alone.

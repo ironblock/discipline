@@ -1677,15 +1677,24 @@ export const ServedCommandRefused: Story = {
   },
 };
 
-/** `?drive`: the same of a command that went with what was said in a turn. The turn's finished steps stay, and so does what
- * went with its ask. */
+/** `?drive`: the same of a command that went with what was said in a turn. The turn's finished step stays, and so does what
+ * went with its ask. What was said goes too, and so does the output of that step (#1200). */
 export const ServedCommandRefusedInATurn: Story = {
   name: '?drive: a command says when the server refused what was said with it in a turn',
-  args: { drive: true, web: serving(refusedCommand) },
+  args: { drive: true, web: posting(commandedTo(41, refusedCommand)) },
   play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
     const of = (id: string) => { const { text, link } = toldOf(canvasElement, id); return [text, link]; };
     await expect(of('25')).toEqual(['not told: the server refused the message with it', '#27']);
+    const out = (id: string) => canvasElement.querySelector(`[id="${id}"] .ex-context-out`)?.textContent;
+    await expect([out('19'), out('27')]).toEqual([undefined, "not in the model's context"]);
+    await expect(canvasElement.querySelector('[id="27"] [title^="the server refused the request"]')).not.toBeNull();
+    const left = [...canvasElement.querySelectorAll('[data-tone="tool"] .ex-pruned')].map((line) => line.textContent);
+    await expect(left).toEqual(["not in the model's context · the server refused the request that held this output"]);
+    // No span can take the place of what is not there.
+    const offers = [...canvasElement.querySelectorAll('[data-tone="tool"] button')].map((button) => button.textContent);
+    await expect(offers).toContain('fork');
+    await expect(offers).not.toContain('wrap');
     await expect(of('10')).toEqual(['sent with your message', '#19']);
   },
 };

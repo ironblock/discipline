@@ -105,7 +105,7 @@ It's primarily a library, but exists primarily to apply a `regimen` - a fixed co
 - **A turn that had taken steps** stays, without what its last request alone held. That is what the operator said since the last step, with its notes, and that step's results. In place of each result the conversation holds a line: `This output is left out: the model server refused the request that held it. What the call did still stands.`
 - **A call keeps its arguments,** since the model has to know what it did. When it is those that the server refuses, it refuses every later message until a refill drops the turn.
 - **A refill** lists nothing that was refused.
-- **What the operator said comes back to the box** in a session that goes on from this one's end, when it was refused last.
+- **Nothing that the operator said is lost without a word.** The page marks it as out of the model's context, and so it marks the output. A session that goes on from this one's end gives back to the box what was refused last.
 
 **The operator runs a command of their own** (log v56). `{"kind":"shell","command":"<command>"}` runs it in the project folder as the model's own `bash` call runs: in the same sandbox, with the same environment, output cap and default timeout. Nothing asks to approve it, since the operator typed it. It has no input to read.
 - **Its answer** is `{"shell":<seq>}`, its `shell` line. It may run while a turn runs, and several may run at once. A `shell.ended` line says how it ended, its exit code, and what it printed as the model is told it. A blank one is refused `empty`, and a session with no project folder refuses each one `no-commands`.

@@ -283,7 +283,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const results = new Map(
     (session.eras.at(-1)?.nodes ?? []).flatMap((n) =>
       n.kind === 'tool' && n.logged
-        ? [[n.logged.seq, { name: `call ${n.call?.id ?? n.id}'s result (${callOf(n.tool, n.args).text.split('\n')[0]})`, wrapped: n.wrapped !== undefined || n.wrapWaiting === true }] as const]
+        ? [[n.logged.seq, { name: `call ${n.call?.id ?? n.id}'s result (${callOf(n.tool, n.args).text.split('\n')[0]})`, wrapped: n.wrapped !== undefined || n.wrapWaiting === true || n.leftOut === true }] as const]
         : [],
     ),
   );

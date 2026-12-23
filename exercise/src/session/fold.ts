@@ -59,7 +59,8 @@ export interface UserNode extends Provenance {
    * Not in what the model reads from here on (#289): its turn failed or timed out before any step finished, or was
    * cancelled before anything was said -- a failed or timed-out turn keeps its ask and every finished step on the trunk
    * and loses only its last request (#541); a cancelled one keeps its ask, its steps and what it had said (#575). The fact
-   * is the log's `turn.settled`, and this is its word. A capped turn is `failed` (#290).
+   * is the log's `turn.settled`, and this is its word. A capped turn is `failed` (#290). `refused` is of a message that
+   * joined a turn: the server refused the request that alone held it, and the turn stays without it (log v56, #1200).
    */
   readonly outOfContext?: OffTrunk;
   /**
@@ -100,8 +101,8 @@ export interface Waiting extends Provenance {
 
 export type Progress = 'prefill' | 'streaming' | 'done' | 'cancelled' | 'failed';
 
-/** The settle words that leave a turn off the trunk. */
-export type OffTrunk = 'cancelled' | 'failed' | 'timeout' | 'rolled-back';
+/** What leaves a turn, or a message that joined one, off the trunk: the settle words that do, or one of the page's own. */
+export type OffTrunk = 'cancelled' | 'failed' | 'timeout' | 'rolled-back' | 'refused';
 
 /**
  * Why a generation stopped: the response's `finish_reason` as llama.cpp spells it, `cancelled` for a stopped call, or
@@ -282,6 +283,8 @@ export interface ToolNode extends Provenance {
   readonly wrapped?: { readonly text: string; readonly turn: number; readonly bytesBefore: number; readonly bytesAfter: number; readonly tailTokens: number };
   /** The operator's wrap of it, accepted and not yet carried by a trunk request (log v35's `wrap.accepted`, #1030). */
   readonly wrapWaiting?: true;
+  /** The server refused the request that alone held its result, and a line stands in the result's place (log v56, #1200). */
+  readonly leftOut?: true;
   /** A phase proposal the operator ruled on (#651): the choice, and the phase it proposed. */
   readonly ruled?: { readonly choice: string; readonly to: string };
   /** Running, it is near its timeout (log v7's `timeout.near`, #613): its timeout, and when the warning came. */
@@ -893,10 +896,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const joinedNotices = new Map<number, string[]>();
   // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
   const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
-  // Those told since the trunk's last answer, whose notes no answered request has carried; and whether the request that
-  // carries them came back as one that the server would not take, now or again (`not_taken` in `diet/src/formats/log.rs`).
-  let carried: number[] = [];
+  // What came since the trunk's last answer, which no answered request has carried, each by its line: the messages that
+  // joined the turn, the calls that ran, and the commands that were told of. And whether the request that carries them came
+  // back as one that the server would not take, now or again (`not_taken` in `diet/src/formats/log.rs`).
+  const nothing = () => ({ said: [] as number[], calls: [] as number[], shells: [] as number[] });
+  let since = nothing();
   let notTaken = false;
+  // The messages and the calls that `diet` then leaves out of the conversation, though their turn stays in it.
+  const leftOut = new Set<number>();
   const toldWith = new Map<number, number[]>();
 
   type Slot =
@@ -993,6 +1000,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'steered':
         waiting.delete(e.steer);
         joined = e.steer;
+        since.said.push(e.steer);
         era().slots.push({ kind: 'user', turn: e.turn, steer: e.steer });
         break;
       case 'steer.returned': {
@@ -1064,7 +1072,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'response': {
         const g = generations.get(e.to_request);
         if (g) g.response = e;
-        if (g?.request.lane === 'trunk') carried = [];
+        if (g?.request.lane === 'trunk') since = nothing();
         if (g && e.capped && g.request.lane === 'trunk' && g.request.turn !== undefined) cappedTurns.add(g.request.turn);
         break;
       }
@@ -1080,6 +1088,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       }
       case 'tool_call': {
+        since.calls.push(e.seq);
         const streamed = [...calls.values()].find((c) => c.request === e.request && c.id === e.id && !c.line);
         if (streamed) streamed.line = e;
         else {
@@ -1093,9 +1102,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         settles.set(e.seq, e);
         if (e.reason === 'cancelled' || e.reason === 'failed' || e.reason === 'timeout') offTrunk.set(e.turn, e.reason as OffTrunk);
         lastSettled = e.seq;
-        // The turn's last request came to nothing: what it alone told, the model does not know.
-        if (notTaken) for (const shell of carried) shells.get(shell)!.told!.refused = true;
-        [carried, notTaken] = [[], false];
+        // The turn's last request came to nothing: what it alone held, the model does not know.
+        if (notTaken) for (const shell of since.shells) shells.get(shell)!.told!.refused = true;
+        // Before log v56 a turn kept the rest of it.
+        if (notTaken && start.version >= 56) for (const seq of [...since.said, ...since.calls]) leftOut.add(seq);
+        [since, notTaken] = [nothing(), false];
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
         if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
@@ -1213,7 +1224,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           const shell = shells.get(e.shell);
           if (message === undefined || !shell) break;
           shell.told = { message, turn: e.turn };
-          carried.push(e.shell);
+          since.shells.push(e.shell);
           toldWith.set(message, [...(toldWith.get(message) ?? []), e.shell]);
         } else if (joined !== undefined) joinedNotices.set(joined, [...(joinedNotices.get(joined) ?? []), e.text]);
         else notices.set(e.turn, [...(notices.get(e.turn) ?? []), e.text]);
@@ -1477,7 +1488,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       switch (slot.kind) {
         case 'user': {
           const said = slot.steer !== undefined ? steers.get(slot.steer) : undefined;
-          if (said)
+          if (said) {
+            const out = outOf(slot.turn) ?? (leftOut.has(said.seq) ? 'refused' : undefined);
             return brand<UserNode>({
               kind: 'user',
               id: id(said.seq),
@@ -1486,12 +1498,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
               logged: { seq: said.seq, text: said.text },
               endedAt: said.t,
               steered: true,
-              ...(outOf(slot.turn) ? { outOfContext: outOf(slot.turn)! } : {}),
+              ...(out ? { outOfContext: out } : {}),
               ...(said.files && said.files.length > 0 ? { files: said.files } : {}),
               ...(joinedNotices.has(said.seq) ? { noticed: joinedNotices.get(said.seq)!.join('\n\n') } : {}),
               ...ranWith(said.seq),
               ...provenance(said),
             });
+          }
           const ask = asks.get(slot.turn)!;
           const firstSeq = firstRequestOfTurn.get(slot.turn);
           const first = firstSeq !== undefined ? generations.get(firstSeq) : undefined;
@@ -1574,6 +1587,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(rulings.has(slot.call) ? { ruled: { choice: rulings.get(slot.call)!.choice, to: rulings.get(slot.call)!.to } } : {}),
                   ...(line.reason !== undefined ? { refusal: line.reason } : {}),
                   ...(() => {
+                    // What was left out took a wrap's span with it.
+                    if (leftOut.has(line.seq)) return { leftOut: true as const };
                     const wrap = wraps.get(line.seq);
                     if (wrap) return { wrapped: { text: wrap.text, turn: wrap.turn, bytesBefore: wrap.bytes_before, bytesAfter: wrap.bytes_after, tailTokens: wrap.tail_tokens } };
                     return wrapsAccepted.has(line.seq) ? { wrapWaiting: true as const } : {};
