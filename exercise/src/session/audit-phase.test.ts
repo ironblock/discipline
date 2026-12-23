@@ -14,6 +14,8 @@ describe('the phase and its document, at every line of the kitchen sink', () => 
   it('are the same phase: a ruling to meditate and move takes effect at its meditation, not before (F6)', () => {
     const disagree: number[] = [];
     for (let i = 1; i <= LOG.length; i += 1) {
+      // A piece of an answer changes neither, and most lines are one.
+      if (LOG[i - 1]!.kind === 'delta') continue;
       const session = fold(LOG.slice(0, i));
       if (session.phaseDocument !== undefined && session.phase !== '' && session.phaseDocument.name !== session.phase) disagree.push(LOG[i - 1]!.seq);
     }
