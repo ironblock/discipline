@@ -1128,6 +1128,22 @@ export const ServedNamedDrive: Story = {
   },
 };
 
+/** `?drive`: the drive that the page came from has nothing to say of itself, nor has the desktop app's own. */
+export const ServedOwnDrive: Story = {
+  name: '?drive: the page’s own drive is not named, and nor is the desktop app’s',
+  args: { drive: true, web: serving(answeredTurn) },
+  render: (args) => (
+    <>
+      <App {...args} />
+      <App {...args} base="http://127.0.0.1:7802/" onReadEarlier={async () => undefined} />
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk [data-tone="user"]')).toHaveLength(2));
+    await expect(canvasElement.querySelector('.ex-composer__hint')).toBeNull();
+  },
+};
+
 /** `?drive` (#759): an operator by keyboard or an agent -- each action named with its target, Return submits, the edit
  * field opens on the entry's text, all of it selected, so typing replaces it. */
 export const ServedOperableByName: Story = {
@@ -1636,7 +1652,8 @@ export const ServedCommandList: Story = {
       expect(offered(canvasElement)).toEqual([
         '/commit Commit what is staged',
         '/team/review from the project · Review a file for the team',
-        '/refill rebuilds the context from working memory and the newest turns, as the refill button does',
+        '/refill makes room: the model goes on from notes on the older messages',
+        '/pin and a fact, for the model to keep',
       ]),
     );
     const list = canvasElement.querySelector('.ex-choices')!;

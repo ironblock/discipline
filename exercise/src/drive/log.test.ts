@@ -618,6 +618,17 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(kept.eras.find((era) => era.meditation)?.meditation?.zeroTurns).toBeUndefined();
   });
 
+  it('folds the project’s folder that a session began in, and nothing where its start names none', () => {
+    expect(fold(logOf('a-session-that-goes-on-from-anothers-end.jsonl')).folder).toBe('~/projects/my-app');
+    expect(fold(logOf('a-v7-call-its-timeout-ended.jsonl')).folder).toBeUndefined();
+  });
+
+  it('folds after how long a call was stopped, where its timeout ended it', () => {
+    const stopped = (name: string) => fold(logOf(name)).eras.flatMap((era) => era.nodes.flatMap((node) => (node.kind === 'tool' ? [node.timedOutMs] : [])));
+    expect(stopped('a-v7-call-its-timeout-ended.jsonl')).toEqual([20_000]);
+    expect(stopped('a-v7-seam-that-carried-tool-outputs.jsonl').every((ms) => ms === undefined)).toBe(true);
+  });
+
   it('folds the steps of a running turn that a refill kept, and how many of them it kept collapsed', () => {
     const stepsOf = (name: string) => fold(logOf(name)).eras.find((era) => era.meditation)?.meditation?.steps;
     expect(stepsOf('a-v51-refill-that-keeps-a-step-collapsed.jsonl')).toEqual({ kept: 2, collapsed: 1 });

@@ -1,5 +1,5 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent, ReactNode, Ref } from 'react';
 import { flushSync } from 'react-dom';
 
 import { read } from '../drive/files.ts';
@@ -10,19 +10,31 @@ import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
+import { asSentence } from './plain.ts';
+import { useKeptFocus } from './keptFocus.ts';
+import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
+import { usePlain } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
 import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.ts';
-import { headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
+import { allGiven, headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
-import { composes, sends } from './typing.ts';
+import { CONFIRM_AFTER_MS, composes, sends } from './typing.ts';
 import { useCompletion } from './useCompletion.ts';
 import { useSlash } from './useSlash.ts';
+import type { Meant } from './useSlash.ts';
 import './panel.css';
 import './composer.css';
 
+/** What a page can do with the box from outside it. */
+export interface Box {
+  /** Put a message in the box, ahead of what stands there, with the pictures that were sent with it. */
+  readonly put: (text: string, files: readonly FileRef[]) => void;
+}
+
 export interface ComposerProps {
+  readonly ref?: Ref<Box>;
   readonly state: SessionState;
   /** The connection to the drive. While it is down the draft is kept and nothing can be sent. */
   readonly link?: Link;
@@ -62,12 +74,18 @@ export interface ComposerProps {
   readonly noMeditation?: string;
   /** A meditation held for the operator (#150's gate): the changes its reconcile left unaddressed, each with its entry's text. */
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
+  /** A command waits for the person's answer: what they say meanwhile reaches the model after that. */
+  readonly asks?: boolean;
+  /** A recording plays here, which takes no message: the plain page draws no box for it. */
+  readonly playing?: boolean;
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
   /** Whether anything follows the turn of a message that is marked as the scope answer. Where nothing does, the mark is not offered. */
   readonly scopes?: boolean;
   /** What came back unsent: this page's, and what the session this one goes on from gave back, go in the box. */
   readonly returned?: readonly Returned[];
+  /** The model and the level of effort, which stand in the box of the plain page. */
+  readonly model?: ReactNode;
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -97,6 +115,22 @@ const SHELL_LINE = 'a command for the shell · enter runs it in the project fold
 
 /** The same line while a file's name is being completed in such a command. */
 const SHELL_LIST_LINE = 'tab takes the path · enter runs the command · esc closes the list';
+
+/** What the state line says of a text that names a command, or is one's text and not yet sent. */
+const STATED: Readonly<Record<Meant['does'], (name: string) => string>> = {
+  sends: (name) => `the text of /${name} · enter sends it`,
+  puts: (name) => `enter puts the text of /${name} in the box`,
+  refills: () => 'enter refills',
+  pins: () => 'enter pins it for the model to keep',
+};
+
+/** The same, as the plain page says it. */
+const PLAINLY: Readonly<Record<Meant['does'], (name: string) => string>> = {
+  sends: (name) => `This is the text of /${name}. Enter sends it.`,
+  puts: (name) => `Enter puts the text of /${name} in the box.`,
+  refills: () => 'Enter makes room: the model goes on from notes on the older messages.',
+  pins: () => 'Enter pins this, and the model keeps it.',
+};
 
 /** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
 const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
@@ -129,10 +163,9 @@ function storeDraft(draft: string): void {
 /** How long an armed cancel waits for its second Esc before it lets go. */
 const CANCEL_ARMED_MS = 3_000;
 
-/** How long the question "end the session?" shows before a press answers it. */
-const CONFIRM_AFTER_MS = 500;
-
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', scopes = true, returned = NONE_RETURNED }: ComposerProps) {
+export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model }: ComposerProps) {
+  // The plain page draws the same box in fewer words.
+  const { plain } = usePlain();
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -195,6 +228,8 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   const head = useRef('');
   // The draft outlives the page, and its pictures do not. So each page puts them in, by the line that gave them back.
   const pictured = useRef(new Set<string>());
+  // What the plain page says of the box until the person writes on: why a text stands in it, or what became of one.
+  const [note, setNote] = useState<string>();
   useEffect(() => {
     for (const { steer, given } of returned) {
       const line = `${given?.session}/${steer}`;
@@ -212,12 +247,14 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (missing.length > 0) {
       head.current = joined([before, ...missing]);
       setDraft(joined([head.current, rest]));
+      if (back.some(({ given }) => !given)) setNote('This came back, because the model had not read it.');
     }
     const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
     if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
   }, [returned, sent]);
   // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
-  const headed = headedByGiven(draft, returned.flatMap(({ text, given }) => (given ? [text] : [])));
+  const given = returned.flatMap(({ text, given }) => (given ? [text] : []));
+  const headed = headedByGiven(draft, given);
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -238,6 +275,13 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       setClosing(false);
       setRulings({});
     }
+  };
+
+  /** The person says yes to the model's own proposal. The model waits for a message, so it gets the one that a yes means. */
+  const moveOn = async (call: string) => {
+    if (!dispatch) return;
+    const ack = await dispatch({ kind: 'ratify-phase', call, choice: noMeditation === undefined ? 'meditation' : 'keep' });
+    answer(ack.ok ? await dispatch({ kind: 'steer', text: 'Go on.' }) : ack);
   };
 
   // Whenever the operator can type: an upload does not depend on what the session is doing (`POST /files`).
@@ -292,13 +336,18 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     run({ kind: 'end' });
   };
 
-  const typeable = state !== 'ended' && state !== 'connecting';
+  // The plain page takes what is typed before the session is there, also when it cannot connect, and keeps it.
+  const typeable = state !== 'ended' && (plain || state !== 'connecting');
   // A command for the shell, which the served drive runs in the project folder, whatever the session is doing.
   const shell = tangents && dispatch !== undefined && isCommand(draft);
-  const runnable = shell && typeable && link === 'live' && draft.slice(1).trim() !== '';
+  const runnable = shell && typeable && state !== 'connecting' && link === 'live' && draft.slice(1).trim() !== '';
   // The drive took what the box held, and what was typed while it was out stays. The box is drawn at once: a letter that
   // came before a later drawing would be read off a box that still held the rest, and bring it back.
-  const taken = () => flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
+  const taken = () =>
+    flushSync(() => {
+      setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
+      setNote(undefined);
+    });
   const runInShell = async () => {
     if (!dispatch || !runnable || sending.current) return;
     sending.current = true;
@@ -365,14 +414,15 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (field.style.height === height.current) field.style.height = height.current = '';
     if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
     setHides(holdsMore(field));
-  }, [draft]);
+    // Each of the two pages has a field of its own.
+  }, [draft, plain]);
   useEffect(() => {
     const field = input.current;
     if (!field) return;
     const watch = new ResizeObserver(() => setHides(holdsMore(field)));
     watch.observe(field);
     return () => watch.disconnect();
-  }, []);
+  }, [plain]);
   const slash = useSlash({
     read: slashCommands,
     put: (text) => {
@@ -385,6 +435,17 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       if (!idle) return answer({ ok: false, refused: 'in-flight' });
       setDraft('');
       refill();
+    },
+    pin: async (text) => {
+      if (!dispatch) return;
+      sending.current = true;
+      const ack = await dispatch({ kind: 'pin', text }).finally(() => {
+        sending.current = false;
+      });
+      answer(ack);
+      if (!ack.ok) return;
+      taken();
+      setNote('It is pinned. The model gets it with your next message, and keeps it.');
     },
     refuse: (why) => setRefusal(`not taken: ${why}`),
   });
@@ -410,11 +471,23 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     enterTakes: !shell,
   });
   const listId = useId();
+  useImperativeHandle(ref, () => ({
+    put: (text, files) => {
+      if (!inBox(box.current, text)) setDraft(asMessage([text, box.current].filter((part) => part.trim() !== '').join('\n\n')));
+      for (const file of files) void shown(file);
+      focus.bring();
+    },
+  }));
+  const focus = useKeptFocus(input, plain && typeable);
+  // The plain page opens with the cursor in its box, unless the person is somewhere else on it.
+  useEffect(() => {
+    if (plain && typeable && document.activeElement === document.body) input.current?.focus({ preventScroll: true });
+  }, [typeable]);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (list.key(e) || !sends(e)) return;
-    // A held Enter repeats: the press that took a path sends nothing after it.
-    if (e.repeat) return e.preventDefault();
+    // A held Enter repeats: the press that took a path sends nothing after it. Nor does the second press of a button.
+    if (e.repeat || focus.justBrought()) return e.preventDefault();
     void send(e);
   };
 
@@ -472,6 +545,138 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     document.addEventListener('keydown', slash);
     return () => document.removeEventListener('keydown', slash);
   }, []);
+
+  /** What the text field is on either page. */
+  const field = {
+    ref: input,
+    value: draft,
+    onChange: (e: ChangeEvent<HTMLTextAreaElement>) => {
+      setDraft(e.target.value);
+      setNote(undefined);
+      // Why something else was not taken must not hide that Enter runs this.
+      if (isCommand(e.target.value)) setRefusal(undefined);
+      list.typed();
+    },
+    onSelect: list.moved,
+    onBlur: list.left,
+    onKeyDown: onKey,
+    onPaste,
+    // Once the session is over, what was typed can still be read and copied from the plain page.
+    ...(plain ? { readOnly: !typeable } : { disabled: !typeable }),
+    'aria-label': shell ? 'your command for the shell' : 'your ask',
+    // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
+    ...(list.choices.length > 0
+      ? { role: 'combobox', 'aria-expanded': true, 'aria-haspopup': 'listbox' as const, 'aria-autocomplete': 'list' as const, 'aria-controls': listId, 'aria-activedescendant': `${listId}-${list.active}` }
+      : {}),
+  };
+  /** The operator's screenshot (#372): picked, pasted or dropped, sent to the drive now, named by the ask. */
+  const picking = (
+    <input
+      ref={picker}
+      type="file"
+      accept="image/png"
+      multiple
+      hidden
+      aria-label="attach a PNG"
+      onChange={(e) => {
+        const files = [...(e.target.files ?? [])];
+        e.target.value = '';
+        void attach(files);
+      }}
+    />
+  );
+
+  const command = slash.onEnter(draft);
+  if (plain) {
+    const words = () => {
+      if (state === 'ended') return 'This session has ended. You can still copy what you typed.';
+      if (link !== 'live') return draft.trim() === '' ? undefined : 'What you typed is kept.';
+      if (cancelling) return 'Press Esc again to stop.';
+      if (list.found && list.choices.length > 0) return shell ? 'Tab takes the path. Enter runs the command. Esc closes the list.' : 'Enter takes it. Esc closes the list.';
+      if (refusal !== undefined) return asSentence(refusal);
+      if (shell) return 'Enter runs this in the project folder.';
+      if (command) return PLAINLY[command.does](command.name);
+      if (note !== undefined) return note;
+      if (headed) return 'The first part is from the earlier session, and the model does not have it.';
+      return allGiven(draft, given) ? 'This is from the earlier session, and the model does not have it.' : undefined;
+    };
+    return (
+      <form
+        className="ex-box"
+        onSubmit={send}
+        onDragOver={(e) => attachable && e.dataTransfer.types.includes('Files') && e.preventDefault()}
+        onDrop={onDrop}
+        data-state={state}
+        data-shell={shell || undefined}
+      >
+        {held && dispatch ? <HeldQuestion unaddressed={held.unaddressed} idle={idle} onAnyway={() => run({ kind: 'refill-anyway' })} /> : null}
+        {proposal && dispatch ? <PhaseQuestion to={proposal.to} reason={proposal.reason} idle={idle} onYes={() => void moveOn(proposal.call)} onNotYet={() => run({ kind: 'ratify-phase', call: proposal.call, choice: 'stay' })} /> : null}
+        {tangents && open ? (
+          <TangentOpen
+            id={open.id}
+            entries={open.entries}
+            rulings={rulings}
+            onRule={(entry, ruling) => setRulings((now) => ({ ...now, [entry]: ruling }))}
+            closing={closing}
+            onClosing={setClosing}
+            idle={idle && dispatch !== undefined}
+            onEnd={() => void closeTangent()}
+          />
+        ) : null}
+        {playing || (state === 'ended' && draft === '') ? (
+          <p className="ex-between">
+            <span>{playing ? 'This is a recording. It plays by itself.' : 'This session has ended.'}</span>
+          </p>
+        ) : (
+          <div className="ex-box__field">
+            {attached.length > 0 ? (
+              <ul className="ex-box__files" aria-label="goes with your message">
+                {attached.map((a) => (
+                  <li key={a.sha256} data-sha256={a.sha256}>
+                    <img src={a.url} alt={a.name} />
+                    <button type="button" aria-label={`remove ${a.name}`} title={`remove ${a.name}`} onClick={() => detach([a.sha256])}>
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
+            <textarea
+              {...field}
+              className="ex-box__input"
+              // While a question waits, the drive holds a message until that is answered, and takes none before a rebuild that waits.
+              placeholder={held ? 'Answer the question first' : asks && steering ? 'The model gets what you say here after your answer' : steering ? 'Say something while it works' : state === 'turn' ? '' : 'Ask for something'}
+              rows={1}
+            />
+            <div className="ex-box__bar">
+              {upload ? (
+                <>
+                  {picking}
+                  <Round field={input} type="button" shape="attach" label="Attach a picture" title="Attach a PNG picture: or paste or drop one here" disabled={!attachable} onClick={() => picker.current?.click()} />
+                </>
+              ) : null}
+              <span className="ex-box__says" role="status">
+                {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
+              </span>
+              {model}
+              {/* Each of the two has a place of its own, also while it is away. In one place they would change under the pointer,
+                  and whoever clicks twice, fast or slowly, would stop what they just sent, or send again what they just stopped. */}
+              <span className="ex-box__stop" {...press(undefined, input)}>{state === 'turn' ? <Round field={input} type="button" shape="stop" label="Stop" title="Stop the model: or press Esc twice" disabled={!dispatch} onClick={() => run({ kind: 'cancel' })} /> : null}</span>
+              <Round
+                field={input}
+                type="submit"
+                shape="send"
+                label={shell ? 'Run' : 'Send'}
+                title={shell ? 'Run it in the project folder' : uploading > 0 ? 'The picture is still on its way' : steering ? 'Send: the model gets it after the step that it is on' : 'Send'}
+                disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
+              />
+            </div>
+          </div>
+        )}
+      </form>
+    );
+  }
 
   return (
     <form
@@ -570,29 +775,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         </ul>
       ) : null}
       {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
-      <textarea
-        ref={input}
-        className="ex-composer__input"
-        value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          // Why something else was not taken must not hide that Enter runs this.
-          if (isCommand(e.target.value)) setRefusal(undefined);
-          list.typed();
-        }}
-        onSelect={list.moved}
-        onBlur={list.left}
-        onKeyDown={onKey}
-        onPaste={onPaste}
-        placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
-        disabled={!typeable}
-        rows={2}
-        aria-label={shell ? 'your command for the shell' : 'your ask'}
-        // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
-        {...(list.choices.length > 0
-          ? { role: 'combobox', 'aria-expanded': true, 'aria-haspopup': 'listbox', 'aria-autocomplete': 'list', 'aria-controls': listId, 'aria-activedescendant': `${listId}-${list.active}` }
-          : {})}
-      />
+      <textarea {...field} className="ex-composer__input" placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''} rows={2} />
       <div className="ex-composer__bar">
         <span className="ex-composer__state" role="status">
           {link === 'reconnecting'
@@ -605,7 +788,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
                   ? shell
                     ? SHELL_LIST_LINE
                     : list.found.keys
-                  : (refusal ?? (shell ? SHELL_LINE : slash.says(draft)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+                  : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
           {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
@@ -662,20 +845,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         ) : null}
         {upload ? (
           <>
-            {/* The operator's screenshot (#372): picked, pasted or dropped, sent to the drive now, named by the ask. */}
-            <input
-              ref={picker}
-              type="file"
-              accept="image/png"
-              multiple
-              hidden
-              aria-label="attach a PNG"
-              onChange={(e) => {
-                const files = [...(e.target.files ?? [])];
-                e.target.value = '';
-                void attach(files);
-              }}
-            />
+            {picking}
             <button type="button" className="ex-composer__attach" disabled={!attachable} title="attach a PNG: or paste or drop one here" onClick={() => picker.current?.click()}>
               attach
             </button>

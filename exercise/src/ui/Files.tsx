@@ -32,7 +32,7 @@ export function FileResults({ files, label = 'the files it wrote' }: { readonly 
   );
 }
 
-type Reading = { readonly kind: 'reading' } | { readonly kind: 'unreadable' } | { readonly kind: 'unopened' } | Checked;
+export type Reading = { readonly kind: 'reading' } | { readonly kind: 'unreadable' } | { readonly kind: 'unopened' } | Checked;
 
 /** What the surface says of a file it does not draw: the word, and the digest where the digest is the point. */
 export function said(reading: Exclude<Reading, { readonly kind: 'shown' }>, file: FileRef): string {
@@ -54,7 +54,8 @@ export function said(reading: Exclude<Reading, { readonly kind: 'shown' }>, file
   }
 }
 
-function CheckedImage({ file }: { readonly file: FileRef }) {
+/** An image's bytes, read from the session's files and checked against its digest: the address to draw it from once they are, and what is known until then. UNOPENED is for the picture to say that it is none. */
+export function useImage(file: FileRef): { readonly reading: Reading; readonly url: string | undefined; readonly unopened: () => void } {
   const source = useContext(FilesContext);
   const [reading, setReading] = useState<Reading>(source ? { kind: 'reading' } : { kind: 'unreadable' });
   const [url, setUrl] = useState<string | undefined>(undefined);
@@ -77,7 +78,12 @@ function CheckedImage({ file }: { readonly file: FileRef }) {
       setUrl(undefined);
     };
   }, [file, source]);
-  if (reading.kind === 'shown' && url) return <img className="ex-file__image" src={url} alt={file.path} data-sha256={file.sha256} onError={() => setReading({ kind: 'unopened' })} />;
+  return { reading, url, unopened: () => setReading({ kind: 'unopened' }) };
+}
+
+function CheckedImage({ file }: { readonly file: FileRef }) {
+  const { reading, url, unopened } = useImage(file);
+  if (reading.kind === 'shown' && url) return <img className="ex-file__image" src={url} alt={file.path} data-sha256={file.sha256} onError={unopened} />;
   return (
     <span className="ex-file__unshown" data-reading={reading.kind} role={reading.kind === 'not-found' || reading.kind === 'mismatch' ? 'alert' : undefined}>
       {reading.kind === 'shown' ? 'reading…' : said(reading, file)}

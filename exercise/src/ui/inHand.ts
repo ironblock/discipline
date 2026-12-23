@@ -79,13 +79,23 @@ export function inBox(draft: string, text: string): boolean {
   return written(text).some((lines) => `\n${draft}\n`.includes(`\n${lines}\n`));
 }
 
-/** Whether DRAFT begins with a message that was GIVEN back, and holds something else under it. */
-export function headedByGiven(draft: string, given: readonly string[]): boolean {
+/** What DRAFT holds under the messages at its head that were GIVEN back. */
+function underGiven(draft: string, given: readonly string[]): string {
   const messages = given.filter((text) => text.trim() !== '').flatMap(written);
   const under = (text: string): string => {
     const first = messages.find((lines) => `${text}\n`.startsWith(`${lines}\n`));
     return first === undefined ? text : under(text.slice(first.length).replace(/^\n+/, ''));
   };
-  const rest = under(draft);
+  return under(draft);
+}
+
+/** Whether DRAFT begins with a message that was GIVEN back, and holds something else under it. */
+export function headedByGiven(draft: string, given: readonly string[]): boolean {
+  const rest = underGiven(draft, given);
   return rest !== draft && rest.trim() !== '';
+}
+
+/** Whether DRAFT is what was GIVEN back, and nothing else. */
+export function allGiven(draft: string, given: readonly string[]): boolean {
+  return draft.trim() !== '' && underGiven(draft, given).trim() === '';
 }

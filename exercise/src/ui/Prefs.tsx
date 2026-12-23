@@ -22,6 +22,12 @@ export function usePrefs(): Prefs {
   return useContext(PrefsContext).prefs;
 }
 
+/** Whether a session's page is the plain one, and how to open its details or close them. */
+export function usePlain(): { readonly plain: boolean; readonly onDetails?: (open: boolean) => void } {
+  const { prefs, onPrefs } = useContext(PrefsContext);
+  return { plain: prefs.details === 'off', ...(onPrefs ? { onDetails: (open: boolean) => onPrefs({ ...prefs, details: open ? 'on' : 'off' }) } : {}) };
+}
+
 /**
  * The page root, drawn as the person prefers: its theme and mode, and
  * whether things move (`data-motion`), each following the system where
@@ -52,8 +58,10 @@ export function Preferred({
   const onPrefs = (next: Prefs) => {
     setPrefs(next);
     if (!remember) return;
+    // What the address set for this visit is no choice of the person's: what they changed is kept, over what was.
+    const changed = Object.fromEntries((Object.keys(PREFS) as PrefName[]).filter((name) => next[name] !== prefs[name]).map((name) => [name, next[name]]));
     try {
-      localStorage.setItem(STORED, JSON.stringify(next));
+      localStorage.setItem(STORED, JSON.stringify({ ...readPrefs(stored(STORED) ?? stored(STORED_BEFORE)), ...changed }));
     } catch {
       // Storage refused (a private window): the preferences last as long as the page.
     }

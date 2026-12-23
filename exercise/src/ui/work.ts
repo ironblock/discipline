@@ -12,7 +12,7 @@
  * that did not happen.
  */
 
-import type { Session, ToolNode } from '../session/fold.ts';
+import type { Folded, Session, ToolNode, TrunkNode } from '../session/fold.ts';
 import { diffLines, tally } from './diff.ts';
 
 /** The path an `edit`, `write` or `read` call names: `edit` takes `file_path` (or `path`, when they agree). */
@@ -100,18 +100,23 @@ export interface Change {
   readonly replaceAll: boolean;
   /** The node id of the last call that changed it: where the list goes to. */
   readonly last: string;
+  /** The calls that changed it, in order. */
+  readonly calls: readonly Folded<ToolNode>[];
 }
 
 /**
- * What an edit's strings come to, kept by the strings: the header folds the list again on every event of a session, and
- * the same calls come back each time. Few calls repeat, so the memory is held to a few hundred.
+ * How many edits have their count kept: more than a session has. Were it fewer, a longer session would find none of its own
+ * there. Its edits are counted in one order each time, and the store would be emptied before it came round.
  */
+const KEPT = 20_000;
+
+/** What an edit's strings come to, kept by the strings: the list is made again on every event of a session, and the same calls come back each time. */
 const counted = new Map<string, Map<string, { readonly added: number; readonly removed: number }>>();
 
 function tallyOf(before: string, after: string): { readonly added: number; readonly removed: number } {
   let row = counted.get(before);
   if (!row) {
-    if (counted.size > 300) counted.clear();
+    if (counted.size > KEPT) counted.clear();
     counted.set(before, (row = new Map()));
   }
   let found = row.get(after);
@@ -129,29 +134,33 @@ function linesIn(text: string): number {
  * A call that failed, was refused, or has no result changed nothing the list can say.
  */
 export function changesOf(session: Pick<Session, 'eras'>): Change[] {
+  return changesIn(session.eras.flatMap((era) => era.nodes));
+}
+
+/** The same, of NODES: a session's, a turn's, or one call. Each place that names changed files asks here. */
+export function changesIn(nodes: readonly TrunkNode[]): Change[] {
   const by = new Map<string, Change>();
-  for (const era of session.eras) {
-    for (const node of era.nodes) {
-      if (node.kind !== 'tool' || (node.tool !== 'edit' && node.tool !== 'write') || landing(node) !== 'landed') continue;
-      const edit = node.tool === 'edit' ? editOf(node.args) : undefined;
-      const write = node.tool === 'write' ? writeOf(node.args) : undefined;
-      const named = edit ?? write;
-      if (!named) continue;
-      const path = samePath(named.path, node.cwd);
-      const earlier = by.get(path);
-      const counts = edit ? tallyOf(edit.before, edit.after) : { added: linesIn(write!.content), removed: 0 };
-      const replaced = write !== undefined && overwrote(node.output) === true;
-      by.delete(path);
-      by.set(path, {
-        path,
-        edits: (earlier?.edits ?? 0) + 1,
-        added: (earlier?.added ?? 0) + counts.added,
-        removed: (earlier?.removed ?? 0) + counts.removed,
-        overwritten: (earlier?.overwritten ?? false) || replaced,
-        replaceAll: (earlier?.replaceAll ?? false) || edit?.replaceAll === true,
-        last: node.id,
-      });
-    }
+  for (const node of nodes) {
+    if (node.kind !== 'tool' || (node.tool !== 'edit' && node.tool !== 'write') || landing(node) !== 'landed') continue;
+    const edit = node.tool === 'edit' ? editOf(node.args) : undefined;
+    const write = node.tool === 'write' ? writeOf(node.args) : undefined;
+    const named = edit ?? write;
+    if (!named) continue;
+    const path = samePath(named.path, node.cwd);
+    const earlier = by.get(path);
+    const counts = edit ? tallyOf(edit.before, edit.after) : { added: linesIn(write!.content), removed: 0 };
+    const replaced = write !== undefined && overwrote(node.output) === true;
+    by.delete(path);
+    by.set(path, {
+      path,
+      edits: (earlier?.edits ?? 0) + 1,
+      added: (earlier?.added ?? 0) + counts.added,
+      removed: (earlier?.removed ?? 0) + counts.removed,
+      overwritten: (earlier?.overwritten ?? false) || replaced,
+      replaceAll: (earlier?.replaceAll ?? false) || edit?.replaceAll === true,
+      last: node.id,
+      calls: [...(earlier?.calls ?? []), node],
+    });
   }
   return [...by.values()].reverse();
 }
