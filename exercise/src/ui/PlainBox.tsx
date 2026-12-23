@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { MouseEvent, ReactNode, RefObject } from 'react';
 
 import type { Disposition } from '../drive/transport.ts';
+import { count } from './format.ts';
 import { Segments } from './Segments.tsx';
 import { CONFIRM_AFTER_MS } from './typing.ts';
 
@@ -93,6 +94,40 @@ export function HeldQuestion({ unaddressed, idle, onAnyway }: { readonly unaddre
         ))}
       </ul>
       <p>You can also change them again behind Details, and then type /refill.</p>
+    </Question>
+  );
+}
+
+/** How many files a question names. */
+const NAMED = 5;
+
+/**
+ * Whether to take the last turn back, though these files changed while a command of it ran: the person may have saved one of
+ * them then, and nobody can tell. OUT: they said yes, and the drive is at it.
+ */
+export function UndoQuestion({ paths, more, out, onYes, onNo }: { readonly paths: readonly string[]; readonly more: number; readonly out: boolean; readonly onYes: () => void; readonly onNo: () => void }) {
+  const [file, one] = paths.length + more === 1 ? ['This file', 'it'] : ['These files', 'one of them'];
+  const others = Math.max(0, paths.length - NAMED) + more;
+  return (
+    <Question
+      title="Take the last turn back?"
+      label="take the last turn back"
+      opened
+      answers={[
+        { says: out ? 'Taking it back…' : 'Take it back', disabled: out, onPick: onYes },
+        { says: 'Leave it', apart: true, disabled: out, onPick: onNo },
+      ]}
+    >
+      <p>{file} changed while a command ran:</p>
+      <ul>
+        {paths.slice(0, NAMED).map((path) => (
+          <li key={path}>
+            <code>{path}</code>
+          </li>
+        ))}
+        {others > 0 ? <li>{`and ${count(others)} more`}</li> : null}
+      </ul>
+      <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
     </Question>
   );
 }

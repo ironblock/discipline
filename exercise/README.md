@@ -193,12 +193,20 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   has nothing of the turn, and each file that it changed is as it was before.
   What the person had said is in the box again, so that they can change it and
   send it. Another undo takes the turn before that. The page keeps a line
-  where the turn stood, which opens to what they had said and to what became
-  of the files. Under that line stands each file that is not as it was
-  before, with the reason: the person changed it since, for example, or git
-  ignores it. While the model works, nothing is taken back, and the box says
-  to stop it first. A press on `Undo` counts from half a second after the
-  button came, since it comes under the turn before as soon as one is gone.
+  where the turn stood, which opens to what they had said, to what became of
+  the files, and to the folder that holds what the turn had written. Under
+  that line stands each file that is not as it was before, with the reason:
+  the person changed it since, for example, or git ignores it. While the
+  model works, nothing is taken back, and the box says to stop it first. A
+  press on `Undo` counts from half a second after the button came, since it
+  comes under the turn before as soon as one is gone.
+  - **Where files changed while a command ran, it asks first,** and names
+    them. The person may have saved one of them then, and nobody can tell.
+    Where the model wrote every file with an edit, it does not ask.
+  - **The first command or edit of a session can wait** for the first copy of
+    the project's files, which takes seconds in a large project. After one
+    second the page says so. After twenty it goes on, and then the files of
+    that turn cannot go back.
 - **The files that a turn changed** are the ones that the log names once the
   turn is over, whoever wrote them: an edit or a command. Each opens to its
   changed lines. While a turn runs, and in a log from before v59, only the

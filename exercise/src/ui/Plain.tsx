@@ -228,6 +228,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
             ) : null}
           </p>
           <Paths says="As before the turn:" paths={node.back} more={node.backMore} />
+          {node.keptIn !== undefined ? <Paths says="What the turn had written is in this folder:" paths={[node.keptIn]} more={0} /> : null}
           {node.left.length > STAYS_SHOWN ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => `${path}, because ${staysBecause(why)}`)} more={node.leftMore} /> : null}
         </div>
       ) : null}
@@ -692,7 +693,7 @@ function Undo({ onUndo }: { readonly onUndo: () => Promise<void> }) {
   };
   return (
     <button type="button" className="ex-push" data-bare="" disabled={out} title="Takes back your last message, and what the model did after it. The files that it changed go back too." {...press(() => void takes())}>
-      Undo
+      {out ? 'Undoing…' : 'Undo'}
     </button>
   );
 }

@@ -1470,7 +1470,7 @@ export const ServedChangeOfModel: Story = {
 
 const TAKING_BACK = changing(takenBack, 'turn.undone');
 
-/** `?drive` (#1180): the last turn, taken back from the box of the page with its details. The line of the turn is there too. */
+/** `?drive` (#1180): the last turn, taken back from the box of the page with its details. It asks first, since a command ran. The line of the turn is there too. */
 export const ServedUndo: Story = {
   name: '?drive: the last turn is taken back, with the details open',
   args: { drive: true, web: TAKING_BACK.web },
@@ -1481,6 +1481,11 @@ export const ServedUndo: Story = {
     await page.findByText('It is open.', {}, slow);
     const box = page.getByRole<HTMLTextAreaElement>('textbox', { name: 'your ask' });
     await userEvent.type(box, '/undo{Enter}');
+    const asks = within(await page.findByRole('alertdialog', { name: 'take the last turn back' }, slow));
+    await expect(asks.getAllByRole('listitem').map((file) => file.textContent)).toEqual(['docs/page.md', 'and 12 more']);
+    // An answer counts from half a second on, once the question could be read.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.click(asks.getByRole('button', { name: 'Take it back' }));
     await waitFor(async () => expect(posted).toEqual([{ kind: 'undo', turn: 2 }]), slow);
     await waitFor(async () => expect(box.value).toBe('Now open the page.'), slow);
     await waitFor(async () => expect(canvasElement.querySelector('.ex-undone > .ex-line')?.textContent).toBe('You took backNow open the page.13 files are as before'), slow);

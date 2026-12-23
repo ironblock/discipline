@@ -191,6 +191,23 @@ export const WritingAFile: Story = {
   },
 };
 
+/** The first copy of a large project's files takes seconds, and the first command waits for it. The page says why. */
+export const Copying: Story = {
+  name: 'at work: the project’s files are copied first',
+  args: {
+    session: () => {
+      const day = new Day().asks('Run the tests.').step({ calls: [{ name: 'bash', args: { command: 'npm test' } }] });
+      day.put({ kind: 'files.awaited', request: day.log.findLast((line) => line.kind === 'request')!.seq, call: 'call-1' }, 1_000);
+      return day.session();
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toMatch(/^Copies the project’s files first, so that this turn can be taken back/);
+    await expect(line(canvasElement, 'npm test').textContent).toMatch(/^Waits to run/);
+    await plainly(canvasElement);
+  },
+};
+
 /** After a long turn: what was done, a line each, and which files it changed, with what went in and out of each. */
 export const AtRest: Story = {
   name: 'at rest after a long turn: what it did, and the files that it changed',
@@ -242,6 +259,31 @@ export const CanBeUndone: Story = {
   },
 };
 
+/** Nobody can tell who wrote a file while a command ran. So where one did, the person is asked before the turn is taken back. */
+export const AsksBeforeUndo: Story = {
+  name: 'the person takes back a turn in which a command changed files',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Format every file.')
+        .step({ calls: [{ name: 'bash', args: { command: 'npm run format' }, gave: '' }] })
+        .step({ says: 'They are formatted.' })
+        .ends()
+        .changes(['src/cli.ts', 'src/index.ts', 'src/report.ts'].map((path) => ({ path, added: 4, removed: 4, by_command: true })))
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    sent.length = 0;
+    await read();
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
+    const asks = within(canvasElement).getByRole('alertdialog', { name: 'take the last turn back' });
+    await expect(within(asks).getAllByRole('listitem').map((file) => file.textContent)).toEqual(['src/cli.ts', 'src/index.ts', 'src/report.ts']);
+    await expect(asks.textContent).toContain('If you saved something in one of them then, that goes back too.');
+    await expect(sent).toEqual([]);
+    await plainly(canvasElement);
+  },
+};
+
 /** A turn that the person took back is one line, which opens. What is not as it was before the turn is said under it unopened. */
 export const TakenBack: Story = {
   name: 'a turn that was taken back, and the files that stay as they are',
@@ -254,7 +296,7 @@ export const TakenBack: Story = {
         .asks('Now run it on port 5190, and\nput that in the settings.')
         .step({ says: 'It runs there.' })
         .ends()
-        .undoes({ back: ['src/main.rs', 'src/port.rs'], left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
+        .undoes({ back: ['src/main.rs', 'src/port.rs'], kept_in: '~/sessions/2026-01-03_tally/undone-1790000000000-9', left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
         .session(),
   },
   play: async ({ canvasElement }) => {
@@ -271,7 +313,7 @@ export const TakenBack: Story = {
     await plainly(canvasElement);
     await userEvent.click(back);
     await expect(back.nextElementSibling?.textContent).toContain('put that in the settings.');
-    await expect(back.nextElementSibling?.textContent).toContain('As before the turn:src/main.rssrc/port.rs');
+    await expect(back.nextElementSibling?.textContent).toContain('As before the turn:src/main.rssrc/port.rsWhat the turn had written is in this folder:~/sessions/2026-01-03_tally/undone-1790000000000-9');
     await plainly(canvasElement);
   },
 };

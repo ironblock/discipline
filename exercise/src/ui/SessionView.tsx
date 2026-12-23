@@ -885,6 +885,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                     ? { noMeditation: 'working memory holds nothing yet' }
                     : {})}
                 nearTimeout={session.eras.at(-1)?.nodes.some((n) => n.kind === 'tool' && n.running && n.tool === 'bash' && n.nearTimeout !== undefined) ?? false}
+                copying={session.eras.at(-1)?.nodes.some((n) => n.kind === 'tool' && n.running && n.copying) ?? false}
                 playing={playing}
                 {...composer}
               />

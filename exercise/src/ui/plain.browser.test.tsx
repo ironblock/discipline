@@ -450,11 +450,10 @@ const undoButton = () => page.getByRole('button', { name: 'Undo', exact: true })
 const turnOf = (day: Day, asks: string) => day.asks(asks).step({ says: 'Done.' }).ends();
 
 test('Undo under the last turn takes it back: the words are in the box, to be changed and sent, and a line says what became of the files', async () => {
-  const day = turnOf(turnOf(new Day(), 'Add a flag.'), 'Now rename it.').changes([{ path: 'a.ts', added: 1, removed: 1 }, { path: 'b.ts', added: 2, removed: 0 }]);
+  const day = turnOf(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 5, removed: 0 }]), 'Now rename it.').changes([{ path: 'a.ts', added: 1, removed: 1 }, { path: 'b.ts', added: 2, removed: 0 }]);
   const { sent } = await live(day, alsoUndoes(day, { back: ['a.ts', 'b.ts'], left: [{ path: '.env', why: 'ignored' }] }));
   // It stands beside the files of that turn, under it and under no other.
-  const row = document.querySelector('.ex-came__row')!;
-  expect([document.querySelectorAll('.ex-came').length, row.textContent]).toEqual([1, 'Changed 2 files+3 −13 lines added, 1 lines taken outUndo']);
+  expect([...document.querySelectorAll('.ex-came__row')].map((row) => row.textContent)).toEqual(['Changed 1 file+5 5 lines added, 0 lines taken out', 'Changed 2 files+3 −13 lines added, 1 lines taken outUndo']);
   await settle(CONFIRM_AFTER_MS);
   await userEvent.click(undoButton());
   await expect.element(field()).toHaveValue('Now rename it.');
@@ -468,7 +467,7 @@ test('Undo under the last turn takes it back: the words are in the box, to be ch
   await userEvent.keyboard('{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'ask', text: 'Now rename it. To --json.' }]);
   // The model works now, and there is nothing to press.
-  await expect.poll(() => document.querySelector('.ex-came')).toBeNull();
+  await expect.element(undoButton()).not.toBeInTheDocument();
 });
 
 test('another undo takes the turn before that, and its words take the place of the later ones, unless the person changed those', async () => {
@@ -503,6 +502,73 @@ test('a second press on Undo, fast or slow, takes no second turn before a person
   expect(sent).toEqual([{ kind: 'undo', turn: 2 }]);
   await userEvent.click(undoButton());
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'undo', turn: 1 });
+});
+
+test('where files changed while a command ran, an undo asks once, names them, and waits for a yes; a no leaves everything', async () => {
+  const day = turnOf(new Day(), 'Format it.');
+  day.changes([{ path: 'a.ts', added: 1, removed: 1 }, ...Array.from({ length: 7 }, (_, i) => ({ path: `b-${i}.ts`, added: 1, removed: 0, by_command: true }))], { more: 2 });
+  const sent: Command[] = [];
+  let answers: (ack: Ack) => void = () => {};
+  const composer = { phases: PHASES, tangents: true, slashCommands: async () => ({ commands: [], left_out: [] }), dispatch: (command: Command) => (sent.push(command), new Promise<Ack>((resolve) => (answers = resolve))) };
+  const at = () => session(day.log, { composer });
+  await at();
+  const question = page.getByRole('alertdialog', { name: 'take the last turn back' });
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(question).toBeVisible();
+  expect([...document.querySelectorAll('.ex-question li')].map((file) => file.textContent)).toEqual(['b-0.ts', 'b-1.ts', 'b-2.ts', 'b-3.ts', 'b-4.ts', 'and 4 more']);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(page.getByRole('button', { name: 'Leave it' }));
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(field()).toHaveFocus();
+  // The command asks the same, and the keyboard is at the question then. After a no it is out of the box.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.keyboard('/undo{Enter}');
+  await expect.element(question).toBeVisible();
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.keyboard('{Tab}{Enter}');
+  await expect.element(field()).toHaveValue('');
+  // A question that another turn has made pointless goes, and does not come back.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(question).toBeVisible();
+  day.asks('Go on.');
+  await at();
+  await expect.element(question).not.toBeInTheDocument();
+  day.step({ says: 'Done.' }).ends().undoes();
+  await at();
+  await expect.element(undoButton()).toBeVisible();
+  await expect.element(question).not.toBeInTheDocument();
+  expect(sent).toEqual([]);
+  // A yes takes it back, and until the drive has answered the question says that it is at work.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(page.getByRole('button', { name: 'Take it back' }));
+  await expect.element(page.getByRole('button', { name: 'Taking it back…' })).toBeDisabled();
+  expect(says()).toBe('Taking it back…');
+  day.undoes({ kept_in: '~/logs/undone-1-1' });
+  await at();
+  await expect.element(question).toBeVisible();
+  answers({ ok: true });
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(field()).toHaveValue('Format it.');
+  expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+  await userEvent.click(page.getByRole('button', { name: /^You took back/ }).first());
+  await expect.element(page.getByText('~/logs/undone-1-1')).toBeVisible();
+});
+
+test('Undo says that it is at work until the drive has answered, and why it was not taken', async () => {
+  let answers: (ack: Ack) => void = () => {};
+  const dispatch = () => new Promise<Ack>((resolve) => (answers = resolve));
+  await session(turnOf(new Day(), 'Add a flag.').changes([{ path: 'a.ts', added: 1, removed: 1 }]).log, { composer: { phases: PHASES, tangents: true, dispatch } });
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  await expect.element(page.getByRole('button', { name: 'Undoing…' })).toBeDisabled();
+  expect(says()).toBe('Taking it back…');
+  answers({ ok: false, refused: 'in-flight' });
+  await expect.element(undoButton()).toBeEnabled();
+  await expect.poll(says).toMatch(/^Not taken: /);
 });
 
 test('/undo does what the button does, and the box says why it does not', async () => {

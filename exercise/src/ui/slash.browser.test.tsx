@@ -9,6 +9,7 @@ import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
 import { detailed } from './detailed.tsx';
+import type { Undoable } from './plain.ts';
 
 /** The slash commands of the ask box under the browser's own keys and focus. */
 
@@ -25,7 +26,7 @@ const OWN: readonly SlashCommand[] = [
 ];
 
 /** The box of a driven session in STATE, whose person has COMMANDS: what it posts, and how often the files were read. */
-async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>, ack: (command: Command) => Ack = () => ({ ok: true })) {
+async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>, ack: (command: Command) => Ack = () => ({ ok: true }), undo?: Undoable) {
   sessionStorage.clear();
   sessionStorage.setItem('exercise.composer.draft', draft);
   const sent: Command[] = [];
@@ -35,7 +36,7 @@ async function mount(commands: readonly SlashCommand[] = OWN, state: SessionStat
   document.body.append(host);
   root = createRoot(host);
   const files = async () => ((reads.count += 1), answer ? answer() : { commands, left_out });
-  await act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} />)));
+  await act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} {...(undo ? { undo } : {})} />)));
   await userEvent.click(page.getByLabelText('your ask'));
   return { sent, reads };
 }
@@ -205,6 +206,24 @@ test('/undo is refused while a turn runs, with the way out, and where there is n
   await userEvent.keyboard('/undo{Enter}');
   await expect.poll(says).toBe('not taken: there is no turn of this session to take back');
   expect(sent).toEqual([]);
+});
+
+test('/undo asks at the box where a command changed files, and after a no the keyboard is in the box', async () => {
+  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, undefined, { turn: 2, text: 'Format it.', files: [], last: 't/9', byCommand: ['a.ts'], more: 0 });
+  await userEvent.keyboard('/undo{Enter}');
+  const question = page.getByRole('alertdialog', { name: 'take the last turn back' });
+  await expect.element(question).toBeVisible();
+  await read();
+  await userEvent.click(page.getByRole('button', { name: 'Leave it' }));
+  await expect.element(question).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('your ask')).toHaveFocus();
+  expect([sent, value()]).toEqual([[], '']);
+  await read();
+  await userEvent.keyboard('/undo{Enter}');
+  await read();
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'undo', turn: 2 }]);
+  await expect.poll(value).toBe('Format it.');
 });
 
 test('while a turn runs, /refill is refused as the button is, and a person’s own command still puts its text in the box', async () => {

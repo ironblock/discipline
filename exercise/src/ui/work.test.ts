@@ -129,6 +129,7 @@ describe('the files that the log names of a turn', () => {
     expect(of('a.ts')).toMatchObject({ added: 1, removed: 0, edits: 1, last: 't/1', kept: ['lines-1'] });
     expect(of('.env')).toMatchObject({ added: 2, removed: 1, edits: 1, last: 't/2' });
     expect(of('.env')).not.toHaveProperty('kept');
+    expect(of('.env')).not.toHaveProperty('uncounted');
     expect(of('made.ts')).toMatchObject({ became: 'new', added: 40, edits: 0, last: 't/3', calls: [] });
     expect(of('logo.png')).toMatchObject({ uncounted: true });
     expect(of('old.ts')).toMatchObject({ became: 'gone', removed: 7 });
