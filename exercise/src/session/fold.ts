@@ -314,6 +314,8 @@ export interface SettledNode extends Provenance {
   readonly reason: SettleReason;
   /** It settled `failed` because its answer hit the output cap: the pair is the record of a capped turn (#290, ruled 5969297103). */
   readonly capped?: true;
+  /** How many outputs of the earlier session, which this page does not show, left the conversation with it: the server refused them (log v58, #1214). */
+  readonly earlierOutputs?: number;
   readonly endedAt: number;
 }
 
@@ -593,7 +595,7 @@ export interface PhaseDocument {
  * What the operator said that came back unsent, by its line. They said it while a turn ran, and took it back, or the turn
  * was cut short (log v53). Or they said it in the session this one goes on from, whose conversation does not hold it (log
  * v55): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
- * they have said something in this session, since what they sent is it, or is what they made of it.
+ * they have said something in this session after it came, since what they sent is it, or is what they made of it.
  */
 export interface Returned {
   readonly steer: number;
@@ -939,6 +941,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const saidHere = () => {
     returned = returned.filter((back) => back.given === undefined);
   };
+  // How many outputs of the earlier session the turn that ends takes out of the conversation.
+  let earlierOutputs = 0;
   // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
@@ -969,7 +973,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
     | { kind: 'shell'; shell: number }
-    | { kind: 'settled'; line: LineOf<'turn.settled'> }
+    | { kind: 'settled'; line: LineOf<'turn.settled'>; earlierOutputs?: number }
     | { kind: 'model'; line: LineOf<'model.changed'> }
     | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
   const system = start.head.find((m) => m.role === 'system');
@@ -1095,6 +1099,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
+      case 'earlier.left_out':
+        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: [] } });
+        earlierOutputs = e.outputs;
+        break;
       case 'ask':
         // A cut turn that goes on by itself (#1151) is nothing that they said here.
         if (e.resumed_meditation_seq === undefined) saidHere();
@@ -1203,7 +1211,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         notTaken = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
-        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
+        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e, ...(earlierOutputs > 0 ? { earlierOutputs } : {}) });
+        earlierOutputs = 0;
         break;
       case 'fork':
         if (e.at !== undefined) forkCutAt.set(e.seq, e.at);
@@ -1769,6 +1778,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             turn: slot.line.turn,
             reason: slot.line.reason,
             ...(slot.line.reason === 'failed' && cappedTurns.has(slot.line.turn) ? { capped: true as const } : {}),
+            ...(slot.earlierOutputs !== undefined ? { earlierOutputs: slot.earlierOutputs } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });

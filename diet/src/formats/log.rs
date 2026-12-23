@@ -276,8 +276,14 @@
 //! which `variant_sha256` then names, and an `ask.returned` line gives it back.
 //! The session's next refill takes the place of the one that it started from.
 //! And a `wrapped` result is wrapped as well in the conversation that an open
-//! tangent's close goes back to (#1214). The key, and an `ask.returned` in a
-//! carried session, are refused in an older log. For a reader of earlier logs:
+//! tangent's close goes back to (#1214). An `earlier.left_out` line says what
+//! had come with the conversation and left it in this session: how many
+//! `outputs` of its last calls gave way to a line, and what the operator had
+//! `said` with them, which comes back to them. A server may refuse for good
+//! what another one had answered. So an end that had an answer goes at the
+//! second refusal in a row, and one that had none at the first. The key, the
+//! line, and an `ask.returned` in a carried session are refused in an older
+//! log. For a reader of earlier logs:
 //! a carried session's next refill kept the one before it as a turn, and a
 //! tangent's close brought back the result as it was before its wrap.
 //!
@@ -796,6 +802,9 @@ vocabulary! {
         /// Something the operator said in the session this one goes on from,
         /// which the conversation does not hold (v55).
         AskReturned => "ask.returned",
+        /// Something that came from an earlier session is left out of the
+        /// conversation from here on (v58, #1214).
+        EarlierLeftOut => "earlier.left_out",
         /// A command the operator runs in the project folder, as it starts.
         Shell => "shell",
         /// The operator's command ended.
@@ -2735,6 +2744,19 @@ pub enum Event {
         text: String,
         /// The files they attached to it, as an ask's.
         files: Option<Vec<RecordedFile>>,
+    },
+    /// Something at the end of the conversation that came from an earlier
+    /// session is left out of it from here on (v58, #1214). The server refused
+    /// what held it, and has answered nothing in this session. Or it had come
+    /// with a turn that went on here (#1151) and that left nothing.
+    EarlierLeftOut {
+        /// The turn that ends with it.
+        turn: u32,
+        /// How many results of calls gave way to a line.
+        outputs: u64,
+        /// What the operator had said, which comes back to them, in the order
+        /// they said it. Absent when it was nothing.
+        said: Option<Vec<String>>,
     },
     /// A command the operator runs in the project folder, as the model's own
     /// `bash` runs: it starts.
@@ -4906,6 +4928,29 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 };
                 return Err(at(index, why));
             }
+            Event::EarlierLeftOut {
+                turn,
+                outputs,
+                said,
+            } => {
+                let faults = [
+                    (
+                        resumed.is_none() && !carried,
+                        "left out of an earlier session, and this one goes on from none",
+                    ),
+                    (
+                        state != State::Turn || *turn != turns,
+                        "left out of an earlier session, with a turn that does not run",
+                    ),
+                    (
+                        *outputs == 0 && said.is_none(),
+                        "left out of an earlier session, and it was nothing",
+                    ),
+                ];
+                if let Some((_, why)) = faults.into_iter().find(|(is, _)| *is) {
+                    return Err(at(index, why.to_owned()));
+                }
+            }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
             }
@@ -6546,6 +6591,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         Kind::AskReturned => Event::AskReturned {
             text: fields.string("text")?,
             files: fields.optional_files("files")?,
+        },
+        Kind::EarlierLeftOut => Event::EarlierLeftOut {
+            turn: fields.turn("turn")?,
+            outputs: fields.count("outputs")?,
+            said: fields.optional_strings("said")?,
         },
         Kind::Shell => Event::Shell {
             command: match fields.string("command")? {
@@ -8623,6 +8673,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::ModelChanged => CHANGED_MODEL,
         Kind::EffortChanged => CHANGED_EFFORT,
         Kind::AskReturned => RESUMED_IN,
+        Kind::EarlierLeftOut => BESIDE_A_CARRY,
         Kind::Shell | Kind::ShellEnded => SHELL,
         _ => 0,
     }
@@ -9238,6 +9289,14 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             const F: &[Field] = &[
                 must_resumed("text", Text),
                 may_resumed("files", Holds::Files),
+            ];
+            F
+        }
+        Kind::EarlierLeftOut => {
+            const F: &[Field] = &[
+                must("turn", Count),
+                must("outputs", Count),
+                may("said", Holds::Strings),
             ];
             F
         }
@@ -10815,6 +10874,21 @@ fn to_value(line: &Line) -> Value {
                 put("files", files_value(files));
             }
             Kind::AskReturned
+        }
+        Event::EarlierLeftOut {
+            turn,
+            outputs,
+            said,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("outputs", count(*outputs));
+            if let Some(said) = said {
+                put(
+                    "said",
+                    Value::Array(said.iter().map(|one| text(one)).collect()),
+                );
+            }
+            Kind::EarlierLeftOut
         }
         Event::Shell {
             command,
@@ -15275,7 +15349,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),

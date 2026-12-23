@@ -2463,6 +2463,21 @@ fn given_back(session: &Session<Canned>) -> Vec<String> {
     back.collect()
 }
 
+/// What `session` had from the one before and left out here, as its log says
+/// it: with which turn, how many outputs, and what the operator had said.
+fn left_out_here(session: &Session<Canned>) -> Vec<(u32, u64, Vec<String>)> {
+    let log = session.events_from(0).into_iter();
+    let left = log.filter_map(|logged| match logged.event {
+        Event::EarlierLeftOut {
+            turn,
+            outputs,
+            said,
+        } => Some((turn, outputs, said)),
+        _ => None,
+    });
+    left.collect()
+}
+
 /// What `session` lists at a rebuild of what the operator said.
 fn listed(session: &Session<Canned>) -> Vec<String> {
     let state = session.shared.lock();
@@ -2511,7 +2526,17 @@ fn as_before_v58(
     let start: serde_json::Value =
         serde_json::from_str(text.lines().next().expect("a line")).expect("JSON");
     let [newest, older] = [log::VERSION, 57].map(|version| format!("\"version\":{version}"));
-    let mut text = text.replacen(&newest, &older, 1);
+    let text = text.replacen(&newest, &older, 1);
+    // Such a build said nothing of what left. A line of no weight stands there.
+    let lines = text.lines().map(|line| {
+        let read: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        if read["kind"] != "earlier.left_out" {
+            return format!("{line}\n");
+        }
+        let (seq, t, turn) = (&read["seq"], &read["t"], &read["turn"]);
+        format!("{{\"kind\":\"stop.asked\",\"seq\":{seq},\"t\":{t},\"turn\":{turn}}}\n")
+    });
+    let mut text: String = lines.collect();
     if let Some(sha256) = start["resumed_from"]["beside_sha256"].as_str() {
         let kept = std::fs::read(dir.join("files").join(sha256)).expect("it is kept");
         let mut beside: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
@@ -2696,7 +2721,7 @@ fn a_carried_session_gives_back_the_message_of_a_turn_that_its_rebuild_cut() {
 /// the session that goes on with it fails (#1209), as the steps of any turn do:
 /// they ran in the session before. Its log says the same, so another session
 /// goes on from there. A turn that had taken no step leaves nothing, and no
-/// rebuild lists it.
+/// rebuild lists it. What was said in it comes back to the operator.
 #[test]
 fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
     for steps in [true, false] {
@@ -2704,6 +2729,11 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         let mut riding = vec![Message::new(Role::User, "look")];
         if steps {
             riding.extend(ridden_step("call-0"));
+        } else {
+            riding.push(Message {
+                steered: true,
+                ..Message::new(Role::User, "and here")
+            });
         }
         let summary = Message::new(Role::User, "what the summary holds");
         let trunk = vec![Message::new(Role::System, HEAD), summary];
@@ -2717,7 +2747,11 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         session.keep_recording_in(dir.clone());
         session.resume().expect("the cut turn resumes");
         wait_until(&session, "the failure", settled);
+        // The page has the ask, and what was said after it comes back.
+        let said = (!steps).then(|| (1, 0, vec!["and here".to_owned()]));
+        assert_eq!(left_out_here(&session), Vec::from_iter(said));
         let sent = asked(&session, "go on");
+        assert_eq!(holding(&sent, "and here"), 0);
         assert_eq!(holding(&sent, "look"), usize::from(steps));
         let ran = result_in(&sent.messages, "call-0");
         assert_eq!(ran.as_deref(), steps.then_some("ran"));
@@ -2860,6 +2894,94 @@ fn a_carried_session_goes_on_without_the_end_of_a_cut_turn_that_had_no_answer() 
         projects(&next.events_from(0), &second);
         reads_whole(&next);
     }
+    tidy(&[&dir, &second]);
+}
+
+/// A rebuild may keep nothing but what the operator had said last. Where a
+/// server had taken that, it goes at the second refusal in a row all the same,
+/// and comes back to them (#1214). The rebuild may be one of the session that
+/// goes on. Its server has taken nothing yet, so the words stand behind the
+/// summary and not in it, where nothing could take them out.
+#[test]
+fn words_alone_behind_a_rebuild_go_at_the_second_refusal_in_a_row() {
+    let tree = scratch("alone-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("alone-{name}")));
+    let build = |acts: Vec<Vec<Step>>| {
+        let served = crate::meditation::policy::Served {
+            tail_tokens: 0,
+            collapsed_tokens: 0,
+            ..crate::meditation::policy::Served::default()
+        };
+        windowed_tools(&tree, acts, served)
+    };
+    let refill = |session: &Session<Canned>| {
+        session.declare_meditation(None).expect("declared");
+        wait_until(session, "the rebuild", meditated);
+        let trunk = session.trunk();
+        let words: Vec<&str> = trunk[2..].iter().map(|said| &*said.content).collect();
+        assert_eq!(words, ["see that?"]);
+    };
+    for here in [false, true] {
+        let gate = Gate::new();
+        let step = vec![Step::Hold(gate.clone()), bash("ran", "touch made.txt")];
+        let end = if here { cut_short() } else { refuses(503) };
+        let first = build(vec![step, end, cut_short()]);
+        first.keep_recording_in(dirs[0].clone());
+        first.pin("the port is 5182").expect("pinned");
+        first.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        let _ = held(&first, "see that?");
+        gate.open();
+        wait_until(&first, "the turn", settled);
+        if !here {
+            refill(&first);
+            asked(&first, "go on");
+        }
+        let acts = vec![refuses(400), refuses(400), deltas(&["Yes."])];
+        let next = build(acts).going_on_from(left_by(&first, &dirs[0]));
+        let next = next.expect("it goes on");
+        next.keep_recording_in(dirs[1].clone());
+        if here {
+            refill(&next);
+        }
+        for (said, holds) in [("one", 1), ("two", 1), ("three", 0)] {
+            assert_eq!(holding(&asked(&next, said), "see that?"), holds, "{said}");
+            reads_whole(&next);
+        }
+        let said = vec!["see that?".to_owned()];
+        assert_eq!(left_out_here(&next), [(3, 0, said)]);
+        projects(&next.events_from(0), &dirs[1]);
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// Where there was an answer, that end goes at the second refusal in a row, as
+/// the one of a conversation does (#1214), with what was said there.
+#[test]
+fn the_end_of_a_cut_turn_goes_at_the_second_refusal_in_a_row() {
+    let (dir, second) = (scratch("second-1"), scratch("second-2"));
+    let (log, at) = cut_with_words(&dir, false);
+    let path = dir.join("session.log");
+    std::fs::write(&path, text_of(&log)).expect("the log");
+    let carry = crate::drive::carry::read_at(&path, &[], Some(log[at].seq)).expect("a carry");
+    let acts = vec![refuses(400), refuses(400), deltas(&["Yes."])];
+    let served = crate::meditation::policy::Served::default();
+    let next = windowed(acts, 100_000, served).with_carry(carry);
+    let next = next.expect("it is carried");
+    next.keep_recording_in(second.clone());
+    next.resume().expect("the cut turn resumes");
+    wait_until(&next, "the refusal", settled);
+    assert_eq!(left_out_here(&next), []);
+    assert_eq!(holding(&asked(&next, "not this"), "see that?"), 1);
+    let said = vec!["see that?".to_owned()];
+    assert_eq!(left_out_here(&next), [(2, 1, said)]);
+    let sent = asked(&next, "go on");
+    assert_eq!(holding(&sent, "see that?"), 0);
+    assert_eq!(holding(&sent, crate::drive::refused::LEFT_OUT), 1);
+    assert_eq!(listed(&next), ["build it", "go on"]);
+    reads_whole(&next);
+    projects(&next.events_from(0), &second);
     tidy(&[&dir, &second]);
 }
 
@@ -3165,12 +3287,20 @@ fn an_older_log_rebuilds_as_its_session_went_on() {
                 let _ = held(session, "see that?");
             }
         });
-        let acts = vec![refuses(400), deltas(&["Yes."])];
+        let acts = vec![refuses(400), refuses(400), deltas(&["Yes."])];
         let from = left_by(&first, &dirs[0]);
         let next = at_work(&tree, &dirs[1], acts, Some(from));
-        asked(&next, "not this");
+        let began_with = asked(&next, "not this").messages;
+        asked(&next, "nor this");
         asked(&next, "go on");
-        let older = as_before_v58((&next, &dirs[1]), |_, _| ());
+        // It kept such words, and the output before them, at every refusal.
+        let older = as_before_v58((&next, &dirs[1]), |at, sent| {
+            if words && at == 2 {
+                let ask = sent.messages.pop().expect("the message");
+                sent.messages = began_with[..began_with.len() - 1].to_vec();
+                sent.messages.push(ask);
+            }
+        });
         assert_eq!(unrebuilt(&older, &dirs[1]), Vec::<u64>::new(), "{words}");
     }
     let short = || vec![deltas(&["Yes."]), deltas(&[ROWS]), deltas(&["Yes."])];
@@ -3193,27 +3323,91 @@ fn an_older_log_rebuilds_as_its_session_went_on() {
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
-/// The output of a step stays where the server had taken it (#1214), though
-/// nothing was said after it, and the server refuses the first message of the
-/// session that goes on. So it does in the session after that.
+/// The output of a step stays where a server had taken it (#1214), though
+/// nothing was said after it, and the server of the session that goes on
+/// refuses its first message. At the second refusal in a row it goes, and the
+/// log says so. This server may refuse it for good, and no text may block a
+/// session. The two may come in two sessions. Where this server answers in
+/// between, it has taken the output too.
 #[test]
-fn an_output_that_the_server_had_taken_stays_when_it_refuses_the_first_message() {
+fn an_output_that_the_server_had_taken_goes_at_the_second_refusal_in_a_row() {
     let tree = scratch("output-tree");
     let dirs = ["1", "2", "3"].map(|name| scratch(&format!("output-{name}")));
-    let mut before = stepped((&tree, &dirs[0]), vec![cut_short()], |_| {});
-    for (from, dir) in dirs.iter().zip(&dirs[1..]) {
+    let (no, yes) = (|| refuses(400), || deltas(&["Yes."]));
+    let nothing = Vec::<String>::new;
+    let first = stepped((&tree, &dirs[0]), vec![cut_short()], |_| {});
+    let goes_on = |acts: Vec<Vec<Step>>, holds: &[bool], (from, dir): (&Session<Canned>, usize)| {
+        let next = at_work(&tree, &dirs[dir], acts, Some(left_by(from, &dirs[dir - 1])));
+        for (at, holds) in holds.iter().enumerate() {
+            let sent = asked(&next, "go on");
+            let output = result_in(&sent.messages, "call-1").expect("the step");
+            assert_eq!(output.contains("marker_of_log_1"), *holds, "{at}: {output}");
+            reads_whole(&next);
+        }
+        projects(&next.events_from(0), &dirs[dir]);
+        next
+    };
+    let acts = vec![no(), no(), no(), yes()];
+    let next = goes_on(acts, &[true, true, false, false], (&first, 1));
+    assert_eq!(left_out_here(&next), [(3, 1, nothing())]);
+    let acts = vec![no(), yes(), no(), no(), yes()];
+    let next = goes_on(acts, &[true; 5], (&first, 1));
+    assert_eq!(left_out_here(&next), []);
+    let next = goes_on(vec![no()], &[true], (&first, 1));
+    assert_eq!(left_out_here(&next), []);
+    let last = goes_on(vec![no(), yes()], &[true, false], (&next, 2));
+    assert_eq!(left_out_here(&last), [(2, 1, nothing())]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// What the operator had said after such an output goes with it, and comes back
+/// to them (#1214): the log of this session holds no other line of it, and its
+/// page nothing. No rebuild lists it any more. A session that goes on from here
+/// gives it back as well, after the first refusal already. That holds where
+/// this one goes on from an end, and from a rebuild.
+#[test]
+fn what_was_said_after_an_output_that_goes_comes_back_to_the_operator() {
+    let tree = scratch("behind-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("behind-{name}")));
+    for carries in [false, true] {
+        let first = stepped((&tree, &dirs[0]), vec![cut_short()], |session| {
+            let _ = held(session, "see that?");
+        });
         let acts = vec![refuses(400), refuses(400), deltas(&["Yes."])];
-        let next = at_work(&tree, dir, acts, Some(left_by(&before, from)));
-        asked(&next, "not this");
-        let sent = asked(&next, "nor this");
-        let output = result_in(&sent.messages, "call-1").expect("the step");
-        assert!(output.contains("marker_of_log_1"), "{output}");
-        projects(&next.events_from(0), dir);
-        before = next;
+        let next = if carries {
+            first.pin("the port is 5182").expect("pinned");
+            first.declare_meditation(None).expect("declared");
+            wait_until(&first, "the rebuild", meditated);
+            carried_at_work((&tree, &dirs[1]), acts, carry_from(&first, &dirs[0], None))
+        } else {
+            at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])))
+        };
+        assert_eq!(given_back(&next), Vec::<String>::new());
+        let back = |last: &'static str| (vec!["look"], vec!["see that?", last]);
+        for said in ["not this", "nor this"] {
+            assert_eq!(left_out_here(&next), []);
+            assert_eq!(holding(&asked(&next, said), "see that?"), 1);
+            reads_whole(&next);
+            assert_eq!(said_and_returned(&left_by(&next, &dirs[1])), back(said));
+        }
+        let turn = if carries { 2 } else { 3 };
+        let said = vec!["see that?".to_owned()];
+        assert_eq!(left_out_here(&next), [(turn, 1, said)]);
+        // A log that stops right before it says so gives the same back.
+        let log = next.events_from(0);
+        let left = |logged: &Logged| matches!(logged.event, Event::EarlierLeftOut { .. });
+        let at = log.iter().position(left).expect("its line");
+        let read = read_as(&text_of(&log[..at]), &dirs[1]).expect("it reads");
+        assert_eq!(said_and_returned(&read), back("nor this"));
+        let sent = asked(&next, "go on");
+        assert_eq!(holding(&sent, "see that?"), 0);
+        let output = result_in(&sent.messages, "call-1");
+        assert_eq!(output.as_deref(), Some(crate::drive::refused::LEFT_OUT));
+        assert_eq!(listed(&next), ["look", "go on"]);
+        reads_whole(&next);
+        projects(&next.events_from(0), &dirs[1]);
     }
-    let sent = asked(&before, "go on");
-    let output = result_in(&sent.messages, "call-1").expect("the step");
-    assert!(output.contains("marker_of_log_1"), "{output}");
     tidy(&[&tree]);
     tidy(&dirs.iter().collect::<Vec<_>>());
 }

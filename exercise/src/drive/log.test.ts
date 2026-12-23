@@ -495,6 +495,20 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(texts(goesOn, { seq: 3, t: 15, kind: 'steer', turn: 1, text: 'Use pnpm.' })).toEqual([]);
   });
 
+  it('says which turn took the end of the earlier session out of the conversation, and gives back what was said there (v58, #1214)', () => {
+    const log = logOf('a-session-that-goes-on-without-the-end-of-the-one-before.jsonl');
+    const upTo = (seq: number) => fold(log.filter((line) => line.seq <= seq));
+    const ends = (session: ReturnType<typeof fold>) => session.eras[0]!.nodes.flatMap((n) => (n.kind === 'settled' ? [[n.turn, n.earlierOutputs]] : []));
+    expect(ends(upTo(5))).toEqual([[2, undefined]]);
+    expect(upTo(5).returned).toEqual([]);
+    expect(ends(upTo(12))).toEqual([[2, undefined], [3, 1]]);
+    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [] } }]);
+    expect(upTo(14).returned).toEqual([]);
+    expect([...fold(log).unknown.keys()]).toEqual([]);
+    const carried = fold(logOf('a-carried-session-that-goes-on-without-two-outputs.jsonl'));
+    expect([ends(carried), carried.returned]).toEqual([[[1, 2]], []]);
+  });
+
   it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
     const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
     expect([...session.unknown.keys()]).toEqual([]);

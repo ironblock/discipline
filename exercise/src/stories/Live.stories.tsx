@@ -39,6 +39,7 @@ import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-m
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
+import leftOut from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-without-the-end-of-the-one-before.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1773,6 +1774,20 @@ export const ServedCommandToldInATangent: Story = {
     await expect([text, link]).toEqual(['not known any more: the message with it was in a closed tangent', '#4']);
     await expect(contrast(said!)).toBeGreaterThanOrEqual(4.5);
     await expect(canvasElement.querySelector('[id="4"] .ex-context-out')?.textContent).toBe("not in the model's context");
+  },
+};
+
+/** `?drive`: a session goes on with another server, which refuses twice in a row. The end of the earlier session leaves the
+ * conversation then. The page does not show it, so the turn's end says so, and what was said there is in the box (#1214). */
+export const ServedEarlierEndRefused: Story = {
+  name: '?drive: a turn says that it took the end of the earlier session out of the conversation',
+  args: { drive: true, web: posting(commandedTo(13, leftOut)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-turnend')).toHaveLength(2), { timeout: 5_000 });
+    const notes = [...canvasElement.querySelectorAll<HTMLElement>('.ex-turnend__earlier')];
+    await expect(notes.map((note) => note.textContent)).toEqual(['The model no longer has the last output of the earlier session, because the server refused it. Your next message goes without it.']);
+    await expect(contrast(notes[0]!)).toBeGreaterThanOrEqual(4.5);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-composer textarea')).toHaveValue('see that?'));
   },
 };
 

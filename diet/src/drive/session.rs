@@ -1199,6 +1199,18 @@ pub enum Event {
         /// The question the fork will ask.
         question: String,
     },
+    /// What came from the session before is left out of the conversation from
+    /// here on (#1214): `outputs` results of its last calls gave way to a line,
+    /// and what the operator had `said` comes back to them. Written as an
+    /// `earlier.left_out` line.
+    EarlierLeftOut {
+        /// The turn that ends with it.
+        turn: u32,
+        /// How many results.
+        outputs: u64,
+        /// What they had said, in the order they said it.
+        said: Vec<String>,
+    },
     /// Something the operator said in the session this one goes on from,
     /// which the conversation does not hold: the surface puts it back in the
     /// box ([`Session::going_on_from`]).
@@ -2858,7 +2870,7 @@ struct State {
     said_before: Vec<(u32, String)>,
     /// Whether an answered request had held the end of the conversation that
     /// this session started with ([`super::refused`]), or of the turn that it
-    /// resumes; none where it started with nothing.
+    /// resumes; none where it started with nothing. It holds for one refusal.
     answered_before: Option<bool>,
     /// What tells the model that the session goes on from another's end, due
     /// with the operator's words until the conversation holds it
@@ -3814,10 +3826,29 @@ impl State {
         if !ran.is_empty() {
             self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
+        } else if self.resumed().is_some() && !self.joined.contains(&self.turns) {
+            // The turn leaves nothing. The page has its ask, and not what the
+            // operator had said in it before it went on here.
+            let said = std::mem::take(&mut self.rode);
+            self.earlier_leaves(0, said);
         }
         if self.not_taken(self.turns) {
             self.withhold();
         }
+    }
+
+    /// What rode into the latest turn from the session before (#1151), where
+    /// that turn is one that goes on.
+    fn resumed(&self) -> Option<&log::Resumed> {
+        let asked = self
+            .log
+            .iter()
+            .rev()
+            .find_map(|logged| match &logged.event {
+                Event::Asked { resumed, .. } => Some(resumed.as_ref()),
+                _ => None,
+            });
+        asked.flatten()
     }
 
     /// What stays in the conversation of `ran`, the messages of the latest turn,
@@ -3856,10 +3887,7 @@ impl State {
                 }
             )
         };
-        let rode = self.log.iter().rev().find(asked);
-        let rode = rode.is_some_and(|logged| {
-            matches!(&logged.event, Event::Asked { resumed: Some(rode), .. } if rode.turn_steps_kept > 0)
-        });
+        let rode = self.resumed().is_some_and(|rode| rode.turn_steps_kept > 0);
         let turn = self.log.iter().rev().take_while(|logged| !asked(logged));
         let mut turn = turn.skip_while(|logged| !last(logged));
         rode || turn.any(|logged| matches!(logged.event, Event::Called { .. }))
@@ -3875,9 +3903,12 @@ impl State {
     /// Take out of the conversation what no answered request has held
     /// ([`super::refused::withhold`]), and out of the one that a tangent's
     /// close goes back to, where they end alike. No command is told of again
-    /// whose output went with it.
+    /// whose output went with it. What came from the session before is logged
+    /// ([`Event::EarlierLeftOut`]), since this log holds no line of it.
     fn withhold(&mut self) {
         let unheard = self.unheard();
+        // What had an answer there stays at the first refusal alone (#1214).
+        self.answered_before = Some(false);
         if unheard == 0 {
             return;
         }
@@ -3887,32 +3918,83 @@ impl State {
         {
             super::refused::withhold(fork_point, unheard);
         }
+        let end = self.trunk.iter().rev().take(unheard);
+        let outputs = end.filter(|message| {
+            message.role == Role::Tool && message.content != super::refused::LEFT_OUT
+        });
+        let outputs = outputs.count() as u64;
         let said = super::refused::withhold(&mut self.trunk, unheard);
+        self.resumed_at = self.resumed_at.min(self.trunk.len());
         self.shells.refused(self.turns, &said);
+        let here = self
+            .log
+            .iter()
+            .any(|logged| self.answer_to(logged).is_some());
+        if !here {
+            // It was the last that they had said before, or in the resumed turn.
+            for _ in &said {
+                if self.rode.pop().is_none() {
+                    self.said_before.pop();
+                }
+            }
+            let said = said.into_iter().map(|message| message.content);
+            self.earlier_leaves(outputs, said.collect());
+        }
+    }
+
+    /// The turn that ends takes `outputs` results and what the operator `said`
+    /// along, which this session had from the one before.
+    fn earlier_leaves(&mut self, outputs: u64, said: Vec<String>) {
+        if outputs > 0 || !said.is_empty() {
+            self.push(Event::EarlierLeftOut {
+                turn: self.turns,
+                outputs,
+                said,
+            });
+        }
+    }
+
+    /// The trunk request that `logged` is the server's answer to, if it is one:
+    /// one that was cut off is, and so is what it had said when a cancel came.
+    fn answer_to(&self, logged: &Logged) -> Option<u64> {
+        let request = match &logged.event {
+            Event::Cancelled { partial, .. } if partial.is_empty() => return None,
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+            | Event::Cancelled { request, .. } => *request,
+            _ => return None,
+        };
+        let sent = self.log.get(usize::try_from(request).ok()?)?;
+        let trunk = matches!(
+            sent.event,
+            Event::Requested {
+                lane: Lane::Trunk,
+                ..
+            }
+        );
+        trunk.then_some(request)
     }
 
     /// How many messages at the end of the conversation no answered request has
     /// held ([`super::refused::unheard`]).
     fn unheard(&self) -> usize {
-        let trunk = |request: u64| {
-            let request = usize::try_from(request).ok();
-            let sent = request.and_then(|request| self.log.get(request));
-            sent.is_some_and(|logged| {
-                matches!(
-                    logged.event,
-                    Event::Requested {
-                        lane: Lane::Trunk,
-                        ..
-                    }
-                )
-            })
-        };
+        self.unheard_here(self.answered_before == Some(true))
+    }
+
+    /// The same, where an answer in the session `before` counts or does not. A
+    /// refill counts none. It keeps what the operator said of that behind its
+    /// own message, where a refusal can still take it out (#1214).
+    fn unheard_here(&self, before: bool) -> usize {
         let calls = super::refused::last_calls(&self.trunk);
         // Read back to the server's last answer: which request was answered with
         // these calls, and how often anything was said since that joined the
         // conversation. A refused turn's end took out what was said before it.
         let (mut asked, mut said, mut refused) = (BTreeSet::new(), 0, false);
         for logged in self.log.iter().rev() {
+            if let Some(request) = self.answer_to(logged) {
+                return super::refused::unheard(&self.trunk, asked.contains(&request), said);
+            }
             match &logged.event {
                 Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => {
                     asked.insert(line.request);
@@ -3921,21 +4003,11 @@ impl State {
                 Event::Steered { turn, .. } if self.joined.contains(turn) => {
                     said += usize::from(!refused);
                 }
-                Event::Cancelled { partial, .. } if partial.is_empty() => {}
-                Event::Answered { request, .. }
-                | Event::Called { request, .. }
-                | Event::Capped { request, .. }
-                | Event::Cancelled { request, .. }
-                    if trunk(*request) =>
-                {
-                    return super::refused::unheard(&self.trunk, asked.contains(request), said);
-                }
                 _ => {}
             }
         }
         // It has answered nothing in this session.
-        let made = !(calls.is_empty() || self.answered_before == Some(true));
-        super::refused::unheard(&self.trunk, made, said)
+        super::refused::unheard(&self.trunk, !before, said)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -7296,7 +7368,7 @@ impl<S: Streaming + 'static> Session<S> {
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
         let tail_tokens = tail_between_turns(&self.shared.template, &state, interview);
-        let kept = super::refused::tail(turns, tail_tokens, state.unheard());
+        let kept = super::refused::tail(turns, tail_tokens, state.unheard_here(false));
         let mut after = kept.to_vec();
         let said = state.said();
         if state.settlement == Settlement::Turn {
@@ -8152,6 +8224,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
                 .as_ref()
                 .map(|(_, said)| said.clone())
                 .filter(|said| !said.is_empty()),
+        },
+        Event::EarlierLeftOut {
+            turn,
+            outputs,
+            said,
+        } => log::Event::EarlierLeftOut {
+            turn: *turn,
+            outputs: *outputs,
+            said: (!said.is_empty()).then(|| said.clone()),
         },
         Event::AskReturned { text, files } => log::Event::AskReturned {
             text: text.clone(),
@@ -11657,7 +11738,7 @@ fn refilled(
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
     // rides on and names their calls, then the results.
-    let kept = super::refused::tail(turns, tail_tokens, state.unheard()).to_vec();
+    let kept = super::refused::tail(turns, tail_tokens, state.unheard_here(false)).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let after = [&kept, riding].concat();
     // The render, under the regimen's budget when it declares one (#565).
@@ -15126,7 +15207,7 @@ fn window_split(
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if super::refused::tail(turns, budgets.0, state.unheard()).len() == turns.len()
+    if super::refused::tail(turns, budgets.0, state.unheard_here(false)).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -23495,6 +23576,14 @@ pub(in crate::drive) mod tests {
             text: "build it".to_owned(),
             files: Vec::new(),
         });
+        // And what this one had of it, which its server refused.
+        for said in [Vec::new(), vec!["see that?".to_owned()]] {
+            events.push(Event::EarlierLeftOut {
+                turn: 2,
+                outputs: 1,
+                said,
+            });
+        }
         events.push(Event::ShellStarted {
             command: "npm test".to_owned(),
             cwd: "~/projects/my-app".to_owned(),
@@ -23581,12 +23670,13 @@ pub(in crate::drive) mod tests {
                 Event::ModelChanged { .. } => 61,
                 Event::EffortChanged { .. } => 62,
                 Event::AskReturned { .. } => 63,
+                Event::EarlierLeftOut { .. } => 67,
                 Event::ShellStarted { .. } => 64,
                 Event::ShellEnded { .. } => 65,
                 Event::ShellTold { .. } => 66,
             });
         }
-        assert_eq!(kinds.len(), 65, "a variant has no sample");
+        assert_eq!(kinds.len(), 66, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -24221,6 +24311,13 @@ pub(in crate::drive) mod tests {
             text: "build it".to_owned(),
             files: None,
         });
+        for said in [None, Some(vec!["see that?".to_owned()])] {
+            lines.push(log::Event::EarlierLeftOut {
+                turn: 2,
+                outputs: 1,
+                said,
+            });
+        }
         lines.push(log::Event::Shell {
             command: "npm test".to_owned(),
             cwd: "~/projects/my-app".to_owned(),

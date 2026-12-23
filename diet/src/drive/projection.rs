@@ -891,10 +891,10 @@ pub fn standing(
     let (gone, cut_short) = walk.last_turn(lines);
     // What the server refused last would be refused again, whatever its log's
     // version made of it.
-    if let Some(turn) = walk.asks.keys().next_back().copied() {
-        walk.leave_out(turn);
-    }
-    let (unheard, answered) = walk.unsaid();
+    let last = walk.asks.keys().next_back().copied();
+    let mut unheard = last.map_or_else(Vec::new, |turn| walk.leave_out(turn));
+    let (said, answered) = walk.unsaid();
+    unheard.extend(said);
     if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
         return Err(why);
     }
@@ -2021,6 +2021,7 @@ impl<'a> Walk<'a> {
             // and what the session it goes on from gave back.
             | Line::SteerReturned { .. }
             | Line::AskReturned { .. }
+            | Line::EarlierLeftOut { .. }
             // A command of theirs, which no call of the model's made.
             | Line::Shell { .. }
             | Line::ShellEnded { .. }
@@ -2460,9 +2461,11 @@ impl<'a> Walk<'a> {
             .trunk
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
-        // Before log v56 it kept whole turns alone.
+        // Before log v56 it kept whole turns alone. From v58 on it does not
+        // count an answer in the session before.
+        let before = |taken: &u64| *taken == 0 && self.version >= log::BESIDE_A_CARRY;
         let unheard = if self.version >= 56 {
-            self.unheard()
+            self.unheard_since(self.taken.filter(|taken| !before(taken)))
         } else {
             0
         };
@@ -3235,20 +3238,29 @@ impl<'a> Walk<'a> {
 
     /// Turn `turn` is over, or its log stops. Where the server would not take
     /// its last request, what may be why leaves the conversation, as the
-    /// session takes it out ([`super::refused`]).
-    fn leave_out(&mut self, turn: u32) {
-        if !self.not_taken.contains(&turn) {
-            return;
+    /// session takes it out ([`super::refused`]). What is given back is what the
+    /// operator had said of that in a session before.
+    fn leave_out(&mut self, turn: u32) -> Vec<Message> {
+        if !self.not_taken.remove(&turn) {
+            return Vec::new();
         }
         let unheard = self.unheard();
-        self.said_since.clear();
+        let since = std::mem::take(&mut self.said_since).into_iter();
+        let here = since.filter(|turn| self.kept.contains(turn)).count();
         let calls = super::refused::last_calls(&self.trunk);
         if let Some(before) = self.tangent_trunk.as_mut()
             && super::refused::last_calls(before) == calls
         {
             super::refused::withhold(before, unheard);
         }
-        super::refused::withhold(&mut self.trunk, unheard);
+        let mut said = super::refused::withhold(&mut self.trunk, unheard);
+        said.truncate(said.len().saturating_sub(here));
+        // What had an answer in the session before stays at the first refusal
+        // alone, from log v58 on.
+        if self.version >= log::BESIDE_A_CARRY && self.taken == Some(0) {
+            self.taken = None;
+        }
+        said
     }
 
     /// What the operator said at the end of the conversation that no answered
@@ -3271,14 +3283,21 @@ impl<'a> Walk<'a> {
     /// How many messages at the end of the conversation no answered request has
     /// held ([`super::refused::unheard`]).
     fn unheard(&self) -> usize {
+        self.unheard_since(self.taken)
+    }
+
+    /// The same, where `taken` is the last request that was answered.
+    fn unheard_since(&self, taken: Option<u64>) -> usize {
         let calls = super::refused::last_calls(&self.trunk);
-        let made = self.taken.is_none_or(|taken| {
+        let made = taken.is_none_or(|taken| {
             let mut calls = calls.iter();
             calls.any(|call| self.asked_for.contains(&(taken, (*call).to_owned())))
         });
         let joined = self.said_since.iter();
         let said = joined.filter(|turn| self.kept.contains(turn)).count();
-        super::refused::unheard(&self.trunk, made && !calls.is_empty(), said)
+        // Before log v58 what was said behind a refill alone was not counted.
+        let made = made && (self.version >= log::BESIDE_A_CARRY || !calls.is_empty());
+        super::refused::unheard(&self.trunk, made, said)
     }
 
     /// A fork's settling: the record's fork row carries no outcome, so a

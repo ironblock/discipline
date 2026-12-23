@@ -652,6 +652,18 @@ impl Words {
             Event::AskReturned { text, files } => {
                 self.given_back.push(with(text, files.as_ref()));
             }
+            Event::EarlierLeftOut {
+                said: Some(said), ..
+            } => {
+                // It was the last that they had said, unless its turn left nothing.
+                let held = self.said.len().saturating_sub(said.len());
+                if self.said[held..].iter().map(|(_, text)| text).eq(said) {
+                    self.said.truncate(held);
+                    self.unheard = self.unheard.min(held);
+                }
+                let said = said.iter().map(|text| with(text, None));
+                self.given_back.extend(said);
+            }
             Event::Ask {
                 turn,
                 text,
@@ -759,11 +771,13 @@ impl Words {
     }
 
     /// The log stops, and its conversation is `standing`. What no answered
-    /// request has held at its end comes back to them, refused or not. A
-    /// session that was carried before log v58 may have begun with it, and
-    /// holds no line of it.
+    /// request has held at its end comes back to them, refused or not. The
+    /// session may have begun with it, and holds no line of it then: one that
+    /// was carried before log v58, or one whose server has refused a request
+    /// that held it.
     fn stopped(&mut self, standing: &Standing) {
         let began_with = standing.unheard.len().saturating_sub(self.joined.len());
+        self.unheard = self.unheard.saturating_sub(began_with);
         let began_with = standing.unheard[..began_with].iter();
         self.without_a_line(began_with.map(|message| message.content.clone()));
         if self.refused || !standing.unheard.is_empty() {
