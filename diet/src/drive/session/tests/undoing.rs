@@ -374,6 +374,13 @@ fn there(at: &Path) {
     }
 }
 
+/// What a command runs to wait until the test has made the file `at`. It ends by
+/// itself after some minutes, so a test that fails leaves nothing that runs on.
+fn waits_for(at: &Path) -> String {
+    let at = at.display();
+    format!("for n in $(seq 12000); do [ -e '{at}' ] && break; sleep 0.01; done")
+}
+
 /// The last turn of `session`, by the lines that hold.
 fn last_turn<S: Streaming + 'static>(session: &Session<S>) -> Option<u32> {
     let state = session.shared.lock();
@@ -913,9 +920,9 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
         |arguments: &str| format!("git -c user.name=a -c user.email=a@example.com {arguments}");
     let (runs, go) = (dir.join("runs"), dir.join("go"));
     let call = format!(
-        "touch '{}'; until [ -e '{}' ]; do sleep 0.01; done; echo two >> notes.md; {}",
+        "touch '{}'; {}; echo two >> notes.md; {}",
         runs.display(),
-        go.display(),
+        waits_for(&go),
         git("commit -qam two")
     );
     let run = serde_json::json!({ "command": call }).to_string();
@@ -944,10 +951,7 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
     session.keep_copies();
     let enough = dir.join("enough");
     let server = session.shell("sleep 600").expect("it runs");
-    let early = format!(
-        "until [ -e '{}' ]; do sleep 0.01; done; echo mine > early.txt",
-        enough.display()
-    );
+    let early = format!("{}; echo mine > early.txt", waits_for(&enough));
     let early = session.shell(&early).expect("it runs");
     session.ask("two lines, please", None).expect("accepted");
     there(&runs);
@@ -1190,11 +1194,12 @@ fn a_program_goes_with_the_turn_that_started_it() {
     let (shape, mut tools, interview) = fitted((&tree, &dir));
     tools.background = true;
     let server = serde_json::json!({"command": "sleep 601", "is_background": true}).to_string();
+    let late = format!("{}; echo over", waits_for(Path::new("go")));
     let wrote = Gate::new();
     let session = Session::open_with(
         Canned::new([
             [
-                starts("call-1", "until [ -e go ]; do sleep 0.01; done; echo over"),
+                starts("call-1", &late),
                 vec![Step::call(1, "call-0", "bash", &server)],
             ]
             .concat(),
