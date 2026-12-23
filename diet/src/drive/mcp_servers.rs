@@ -1279,6 +1279,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A session lets go of its servers as it ends, and not only as `serve`
+    /// does: a long record is written in between. Nothing is logged after the
+    /// end.
+    #[test]
+    fn a_session_ends_its_servers_as_it_ends() {
+        use crate::client::stream::Canned;
+        use crate::drive::session::tests::{deltas, template, wait_until};
+        use crate::drive::session::{Event, Session, Settlement};
+        let folder = folder("end");
+        let notes = folder.join("notes");
+        let servers = json!({"notes": stand_in(&[], &[("HEARD", &notes.to_string_lossy())])});
+        let servers = started(&servers, &folder, LONG);
+        let session = Session::open(Canned::new([deltas(&["hi"])]), template())
+            .with_mcp_servers(servers, None);
+        session.end(None).expect("ended");
+        heard(&notes, "the end");
+        let ended = |log: &[crate::drive::session::Logged]| {
+            matches!(log.last(), Some(last) if matches!(last.event,
+                Event::Settled { to: Settlement::Ended, .. }))
+        };
+        wait_until(&session, "the end", ended);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(ended(&session.events_from(0)));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// Each way not to start has its sentence, with what the server says of it
     /// and without its key. One that has no tools starts.
     #[test]

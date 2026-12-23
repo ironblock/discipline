@@ -81,6 +81,9 @@ const REPLAY: &str = "replay";
 /// The subcommand that serves MCP over a running `serve` (#758).
 const MCP: &str = "mcp";
 
+/// What `serve` runs an MCP server under (#1184), for itself alone.
+const MCP_GUARD: &str = "mcp-guard";
+
 /// The first-run check (#717).
 const CHECK: &str = "check";
 
@@ -214,7 +217,16 @@ fn own_server_usage(out: &mut String) {
     out.push_str("server refuses costs a request or two, and the session goes on without it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
-    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
+    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n");
+    out.push_str("--mcp names a file with the block that the page of an MCP server gives,\n");
+    out.push_str(
+        "{\"mcpServers\": {\"NAME\": {\"command\": ..., \"args\": [...], \"env\": {...}}}}.\n",
+    );
+    out.push_str("The session starts each server that the block names, and the model can call\n");
+    out.push_str("its tools. A server runs outside the sandbox, with your own rights, and it\n");
+    out.push_str("ends with the session. No file of the project starts one, and none starts in\n");
+    out.push_str("--worktree unless its block names a `cwd`, which counts from there. The block\n");
+    out.push_str("may hold keys, so none of it is logged, and no command reads the file.\n\n");
 }
 
 fn serve_usage() -> String {
@@ -222,7 +234,7 @@ fn serve_usage() -> String {
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
          \x20                       [--header-file FILE] [--context-window N] [--effort LEVEL]\n\
-         \x20                       [--resume LOG] [any flag below]\n\
+         \x20                       [--mcp FILE] [--resume LOG] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -331,6 +343,9 @@ struct ServeArgs {
     /// `--header-file`: header lines for every request to the endpoint, as
     /// secret as the key.
     header_file: Option<String>,
+    /// `--mcp`: the MCP servers that the session starts (#1184), as secret as
+    /// the key.
+    mcp_file: Option<String>,
     auth_file: Option<String>,
     /// The credential read from standard input at start (#1047), in place
     /// of `auth_file`: no file holds it.
@@ -476,6 +491,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut head = None;
     let mut key_file = None;
     let mut header_file = None;
+    let mut mcp_file = None;
     let mut auth_file = None;
     let mut regimen_file = None;
     let mut log_file = None;
@@ -525,6 +541,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--header-file" {
             header_file = Some(value.clone());
+            true
+        } else if flag == "--mcp" {
+            mcp_file = Some(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -648,6 +667,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         head,
         key_file,
         header_file,
+        mcp_file,
         auth_file,
         auth_stdin,
         regimen_file: if built_in {
@@ -735,6 +755,7 @@ fn serve(args: &[String]) -> ExitCode {
         head,
         key_file,
         header_file,
+        mcp_file,
         auth_file,
         auth_stdin,
         regimen_file,
@@ -1187,13 +1208,24 @@ fn serve(args: &[String]) -> ExitCode {
             (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
         ),
         (
-            [key_file.as_deref(), header_file.as_deref()],
+            [
+                ("--key-file", key_file.as_deref()),
+                ("--header-file", header_file.as_deref()),
+                ("--mcp", mcp_file.as_deref()),
+            ],
             auth_file.as_deref(),
             auth_stdin,
         ),
     ) {
         Ok(tools) => tools,
         Err((code, why)) => return fail(code, &why),
+    };
+    // The MCP servers that the operator named (#1184), read before anything
+    // starts.
+    let mcp_servers = match mcp_file.as_deref().map(mcp_servers_in).transpose() {
+        Ok(Some(_)) if tools.is_none() => return fail(EXIT_USAGE, MCP_NEEDS_A_WORKTREE),
+        Ok(servers) => servers.unwrap_or_default(),
+        Err(why) => return fail(EXIT_INPUT, &why),
     };
     let runs_commands = tools.is_some();
     // What an ask's named PNGs are checked against and copied to (#372):
@@ -1531,6 +1563,10 @@ fn serve(args: &[String]) -> ExitCode {
     // the session's own requests carry (#1182).
     let own = unregistered
         .then(|| own_server::Own::new(transport.clone(), declared_window, earlier_window.last));
+    let servers = match started_mcp_servers(&mcp_servers, tools.as_ref()) {
+        Ok(servers) => servers,
+        Err(why) => return fail(EXIT_HALT, &why),
+    };
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1542,6 +1578,7 @@ fn serve(args: &[String]) -> ExitCode {
             (carry, going_on),
             phase_tool_description,
             answer_tools,
+            servers,
         ),
         (
             claim,
@@ -1765,6 +1802,10 @@ fn keep_log(
 const RECORD_NEEDS_A_REGIMEN: &str =
     "--record needs --regimen: a record's `start` names the regime it ran under";
 
+/// Why `--mcp` in a session that offers no tools is a usage refusal.
+const MCP_NEEDS_A_WORKTREE: &str = "--mcp adds to a session's own tools, and this session has none: name a --worktree, and no \
+     regimen or one that runs commands";
+
 /// The files `--log` and `--record` name, opened before anything binds and
 /// emptied only later, each with whether it held anything; the record's with
 /// its path.
@@ -1802,6 +1843,7 @@ type ServedStart = (
     (Option<session::Carry>, Option<diet::drive::resume::Resume>),
     Option<(String, String)>,
     Vec<(diet::drive::answer::AnswerTool, String)>,
+    diet::drive::mcp_servers::Servers,
 );
 
 /// `serve`'s session, declaring what serves it in the log's `session.start`
@@ -1810,7 +1852,16 @@ type ServedStart = (
 fn served_session(
     transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
-    (tools, run, rehearse_as, head_nonce, begins, phase_tool_description, answer_tools): ServedStart,
+    (
+        tools,
+        run,
+        rehearse_as,
+        head_nonce,
+        begins,
+        phase_tool_description,
+        answer_tools,
+        servers,
+    ): ServedStart,
     declared: session::Declared,
 ) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
@@ -1840,6 +1891,8 @@ fn served_session(
         diet::drive::answer::declare(&mut shape, tool)
             .map_err(|why| format!("--answer-tool: {why}"))?;
     }
+    // The tools of the MCP servers (#1184) after all of these.
+    shape.tools.extend(servers.definitions());
     let session = Session::open_declaring(
         transport,
         shape,
@@ -1880,11 +1933,13 @@ fn served_session(
         .fold(session, |session, (tool, sha256)| {
             session.with_answer_tool(tool, &sha256)
         });
+    let before = begins.1.as_ref().map(|other| other.mcp_servers.clone());
     let session = match begins {
         (Some(carry), _) => session.with_carry(carry)?,
         (None, Some(other)) => session.going_on_from(other)?,
         (None, None) => session,
     };
+    let session = session.with_mcp_servers(servers, before.as_deref());
     Ok(std::sync::Arc::new(session))
 }
 
@@ -2212,6 +2267,9 @@ fn operator_deny(
         .map_err(|why| format!("{why}; serve does not start with the deny list half applied"))
 }
 
+/// A flag that names a file of secrets, and the file, when it is given.
+type SecretFile<'a> = (&'a str, Option<&'a str>);
+
 /// What `serve` runs the model's calls under, when the regimen at
 /// `regimen` runs commands -- it declares `allowed_commands`, the pre-seeded
 /// session set (#298 point 8). Everything is checked and opened before any
@@ -2225,7 +2283,7 @@ fn operator_deny(
 fn serving_tools(
     regimen: Option<&str>,
     (worktree, (sockets, secrets, operator)): (Option<&str>, RunConfinement<'_>),
-    ([key_file, header_file], auth_file, auth_stdin): ([Option<&str>; 2], Option<&str>, bool),
+    (secret_files, auth_file, auth_stdin): ([SecretFile<'_>; 3], Option<&str>, bool),
 ) -> Result<Option<Tools>, (u8, String)> {
     let no_commands = |path: &str| {
         Err((
@@ -2345,7 +2403,7 @@ fn serving_tools(
             },
         )?;
     }
-    for (flag, file) in [("--key-file", key_file), ("--header-file", header_file)] {
+    for (flag, file) in secret_files {
         let Some(file) = file else { continue };
         isolation::declared::add_credential(&mut policy, std::path::Path::new(file))
             .map_err(|path| (EXIT_INPUT, declared_open((flag, file), &path)))?;
@@ -3221,6 +3279,40 @@ fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
     let proxy =
         diet::client::proxy::Proxy::of(transport.endpoint(), |name| std::env::var(name).ok())?;
     Ok(transport.compatible().with_proxy(proxy))
+}
+
+/// The MCP servers that a FILE names (#1184), as secret as the key: a refusal
+/// names the file and a server, never what else the file holds.
+fn mcp_servers_in(path: &str) -> Result<Vec<diet::drive::mcp_servers::Named>, String> {
+    let written =
+        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    diet::drive::mcp_servers::named(&written)
+        .map_err(|why| format!("The MCP servers in {path} cannot be started. {why}"))
+}
+
+/// The servers that `named` names, started for the project folder, where `tools`
+/// run. Each is started under this program, which ends it with the session
+/// ([`diet::drive::mcp_link::guard`]).
+fn started_mcp_servers(
+    named: &[diet::drive::mcp_servers::Named],
+    tools: Option<&Tools>,
+) -> Result<diet::drive::mcp_servers::Servers, String> {
+    let Some(tools) = tools.filter(|_| !named.is_empty()) else {
+        return Ok(diet::drive::mcp_servers::Servers::default());
+    };
+    let exe = std::env::current_exe()
+        .map_err(|why| format!("cannot find this program to start an MCP server: {why}"))?;
+    let guard = || {
+        let mut guard = std::process::Command::new(&exe);
+        guard.arg(MCP_GUARD);
+        guard
+    };
+    let empty = isolation::policy::own_tmpdir("diet-mcp")
+        .map_err(|why| format!("no folder could be made for the MCP servers: {why}"))?;
+    let folders = (tools.worktree.as_path(), empty.as_path());
+    Ok(diet::drive::mcp_servers::Servers::start(
+        named, &guard, folders,
+    ))
 }
 
 /// The headers every request to the endpoint carries, from a FILE, as
@@ -4825,6 +4917,7 @@ fn served_batch(id: &str) -> Option<usize> {
     diet::drive::regimen::served_batch(id)
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     // FIRST, before any thread: a sandboxed command can read this process's
     // environment and argv (`KERN_PROCARGS2`), so the drive re-executes
@@ -4842,9 +4935,12 @@ fn main() -> ExitCode {
         }
         return mcp(&args[1..]);
     }
+    // Nor is what a server of a session runs under (#1184): its environment is
+    // the one that the server is given.
     // Nor does the scenario runner: the serve it starts re-executes itself,
     // and the assembler it hands to runs with the environment it was given.
     match args.first().map(String::as_str) {
+        Some(MCP_GUARD) => return ExitCode::from(diet::drive::mcp_link::guard(&args[1..])),
         Some(SCENARIO) => return scenario(&args[1..]),
         Some(LEVERS) => return levers(&args[1..]),
         Some(MODELS) => return models(&args[1..]),

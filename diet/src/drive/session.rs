@@ -471,6 +471,9 @@ pub enum Event {
         /// The worktree's files as they stood when the conversation began,
         /// kept in the recording by this sha256 ([`super::carry::digests`]).
         worktree_start_sha256: Option<String>,
+        /// The MCP servers it was started with
+        /// ([`Session::with_mcp_servers`]).
+        mcp_servers: Vec<log::McpServer>,
     },
     /// An ask was accepted, and a turn begins on it.
     Asked {
@@ -984,6 +987,8 @@ pub enum Event {
         /// Its output, kept in the recording by digest.
         files: Vec<log::RecordedFile>,
     },
+    /// An MCP server stopped while the session ran (#1184).
+    McpEnded(super::mcp_servers::Gone),
     /// A command that the operator runs in the project folder started
     /// ([`Session::shell`]).
     ShellStarted {
@@ -2742,6 +2747,15 @@ pub struct Logged {
     pub event: Event,
 }
 
+/// A session's hold on its MCP servers: they end with it.
+struct McpServers(Arc<super::mcp_servers::Servers>);
+
+impl Drop for McpServers {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 /// The call in flight, and what its events must name.
 struct Flight {
     turn: u32,
@@ -2786,6 +2800,12 @@ struct State {
     /// The supplied tools the session declared (#971), in order: a call to
     /// one is checked against its schema and shown its result.
     answers: Vec<super::answer::AnswerTool>,
+    /// The MCP servers whose tools the session declared (#1184), until it
+    /// ends; which of them have stopped; and about how many tokens the
+    /// definitions of all add to each request.
+    mcp: Option<McpServers>,
+    mcp_ended: BTreeSet<String>,
+    mcp_tokens: u64,
     /// The request never sent because the session's `max_api_requests` was
     /// reached (#555): every later ask is refused, and nothing more is sent.
     api_capped: Option<u64>,
@@ -3151,6 +3171,9 @@ impl State {
             reminder_due: None,
             blind: None,
             answers: Vec::new(),
+            mcp: None,
+            mcp_ended: BTreeSet::new(),
+            mcp_tokens: 0,
             api_capped: None,
             cache_written: None,
             phase_note_due: None,
@@ -3349,12 +3372,13 @@ impl State {
     /// sizes it (#588): the latest measured prompt plus the estimate of what
     /// was added since; with none to go on, or a prompt that shrank (a
     /// meditation), the whole estimate plus the session's pad
-    /// ([`ESTIMATE_PAD`], unless its start says another).
+    /// ([`ESTIMATE_PAD`], unless its start says another) and what the tools of
+    /// MCP servers add.
     fn prompt_of(&self, shape: &RequestShape) -> u64 {
         let estimate = estimate_of(shape);
         match self.measured_prompt {
             Some((measured, then)) if estimate >= then => measured + (estimate - then),
-            _ => estimate + self.estimate_pad,
+            _ => estimate + self.estimate_pad + self.mcp_tokens,
         }
     }
 
@@ -3924,6 +3948,7 @@ impl State {
             self.return_steers();
             self.stop_jobs();
             self.end_shells();
+            self.mcp = None;
         }
         let from = self.settlement;
         self.settlement = to;
@@ -4368,6 +4393,7 @@ impl<S: Streaming + 'static> Session<S> {
                 .map(|tools| tools.shown_roots.text(&tools.cwd)),
             resumed_from: None,
             worktree_start_sha256,
+            mcp_servers: Vec::new(),
         });
         Self::sharing(Shared {
             transport,
@@ -4937,6 +4963,50 @@ impl<S: Streaming + 'static> Session<S> {
         }
         state.answers.push(tool);
         drop(state);
+        self
+    }
+
+    /// This session, with the MCP `servers` (#1184) whose tools its requests
+    /// declare already, after every other
+    /// ([`super::mcp_servers::Servers::definitions`]). Its `session.start`
+    /// names each, and the definitions are kept beside its log. They end when
+    /// the session does. `before` has those of the session that this one goes
+    /// on from: where their tools were others, the first message says so.
+    #[must_use]
+    pub fn with_mcp_servers(
+        self,
+        servers: super::mcp_servers::Servers,
+        before: Option<&[log::McpServer]>,
+    ) -> Self {
+        let servers = Arc::new(servers);
+        let named = servers.logged();
+        let mut state = self.shared.lock();
+        let goes_on = state.trunk.len() > self.shared.template.messages.len();
+        if goes_on && before.is_some_and(|before| !super::mcp_servers::the_same(before, &named)) {
+            state.resumed_notes.push(OTHER_MCP_TOOLS.to_owned());
+        }
+        if let Some(Logged {
+            event: Event::Started { mcp_servers, .. },
+            ..
+        }) = state.log.first_mut()
+        {
+            *mcp_servers = named;
+        }
+        state.kept_at_start.extend(servers.kept());
+        state.mcp_tokens = servers.tokens();
+        state.mcp = Some(McpServers(Arc::clone(&servers)));
+        drop(state);
+        for at in 0..servers.count() {
+            let (session, servers) = (Arc::downgrade(&self.shared), Arc::clone(&servers));
+            let _ = std::thread::Builder::new()
+                .name("diet-mcp-ended".to_owned())
+                .spawn(move || {
+                    let gone = servers.until_gone(at);
+                    if let Some((session, gone)) = session.upgrade().zip(gone) {
+                        mcp_ended(&session, gone);
+                    }
+                });
+        }
         self
     }
 
@@ -7352,8 +7422,9 @@ pub fn line_of(logged: &Logged) -> log::Line {
             cwd,
             resumed_from,
             worktree_start_sha256,
+            mcp_servers,
         } => log::Event::SessionStart {
-            mcp_servers: None,
+            mcp_servers: Some(mcp_servers.clone()).filter(|servers| !servers.is_empty()),
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
             cwd: cwd.clone(),
@@ -7708,6 +7779,11 @@ pub fn line_of(logged: &Logged) -> log::Line {
             status: *status,
             exit: *exit,
             files: (!files.is_empty()).then(|| files.clone()),
+        },
+        Event::McpEnded(gone) => log::Event::McpEnded {
+            server: gone.server.clone(),
+            exit: gone.exit,
+            said: gone.said.clone(),
         },
         Event::ShellStarted {
             command,
@@ -10497,6 +10573,60 @@ fn shell_ended<S>(shared: &Shared<S>, (seq, command): (u64, &str), ended: super:
     shared.changed.notify_all();
 }
 
+/// A call to a tool of one of the MCP `servers`: its line, and its result under
+/// the session's cap.
+fn mcp_call<S>(
+    shared: &Shared<S>,
+    (tools, servers): (&Tools, &super::mcp_servers::Servers),
+    cancel: &Cancel,
+    (turn, request): (u32, u64),
+    call: &Call,
+) -> (ToolLine, Option<String>) {
+    use super::mcp_servers::Called;
+    let line = |outcome| ToolLine::of(request, turn, call, outcome);
+    let refused = |reason, why: String| {
+        let mut line = line(log::ToolOutcome::Refused);
+        line.reason = Some(reason);
+        (line, Some(why))
+    };
+    let called = servers.call(&call.name, &call.arguments, &|| cancel.is_asked());
+    // The end of its server is in the log before a call that tells of it.
+    if let Some(gone) = servers.stopped(&call.name) {
+        mcp_ended(shared, gone);
+    }
+    match called {
+        Some(Called::Shown(text, failed)) => {
+            let mut line = line(log::ToolOutcome::Ran);
+            line.failed = failed;
+            let shown = shown_capped(tools, &text, &mut line.files);
+            (line, Some(shown))
+        }
+        Some(Called::Stopped) => (
+            line(log::ToolOutcome::Cancelled),
+            Some(CANCELLED_CALL.to_owned()),
+        ),
+        Some(Called::Gone) => refused(
+            log::ToolRefusal::ServerGone,
+            "(the drive did not run this call: the MCP server that has this tool is gone.)\n"
+                .to_owned(),
+        ),
+        Some(Called::NotAnObject) | None => refused(
+            log::ToolRefusal::Unparsable,
+            "(the drive did not run this call: its arguments are not a JSON object.)\n".to_owned(),
+        ),
+    }
+}
+
+/// An MCP server is `gone`: the log says so once, while the session runs.
+fn mcp_ended<S>(shared: &Shared<S>, gone: super::mcp_servers::Gone) {
+    let mut state = shared.lock();
+    if state.mcp.is_some() && state.mcp_ended.insert(gone.server.clone()) {
+        state.push(Event::McpEnded(gone));
+    }
+    drop(state);
+    shared.changed.notify_all();
+}
+
 /// One call, to its line and what the model is shown of it (`None` when
 /// nothing goes back: an undeclared tool, the step limit, a stop).
 #[allow(clippy::too_many_lines)]
@@ -10558,6 +10688,18 @@ fn one_call<S: Streaming>(
             return (line, None);
         }
         return task_stop_call(shared, (turn, request), call);
+    }
+    // A tool of an MCP server (#1184): the server runs it, outside the
+    // sandbox, and no gate decides it.
+    let servers = shared.lock().mcp.as_ref().map(|held| Arc::clone(&held.0));
+    if declared
+        && let Some(servers) = servers.filter(|servers| servers.offer(&call.name))
+        && let Some(tools) = shared.tools.as_ref()
+    {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        return mcp_call(shared, (tools, &servers), cancel, (turn, request), call);
     }
     // A supplied tool (#971): checked against its schema and shown its
     // result. It runs nothing, so no gate, no confinement and no approval
@@ -15946,6 +16088,11 @@ pub fn resumed_note(cut_short: bool, left_running: bool) -> String {
     note.push('.');
     note
 }
+
+/// What tells it, with those words, that the tools of MCP servers are not the
+/// ones that the conversation was had with (#1184).
+const OTHER_MCP_TOOLS: &str = "The tools of MCP servers, whose names begin with `mcp__`, are not the same as in the \
+     earlier session. Only the ones that you have now can be called.";
 
 /// Whether a message of `sent` carries `note`.
 fn tells(sent: &[Message], note: &str) -> bool {
@@ -22669,6 +22816,7 @@ pub(in crate::drive) mod tests {
                 cwd: None,
                 resumed_from: None,
                 worktree_start_sha256: None,
+                mcp_servers: Vec::new(),
                 bash_timeout_ms: None,
                 shown_roots: None,
                 opened: 1_790_000_000_000,
@@ -23260,6 +23408,12 @@ pub(in crate::drive) mod tests {
             shell: 95,
             text: "The user ran it.".to_owned(),
         });
+        // An MCP server that stopped (#1184).
+        events.push(Event::McpEnded(crate::drive::mcp_servers::Gone {
+            server: "notes".to_owned(),
+            exit: Some(3),
+            said: Some("The disk is full.".to_owned()),
+        }));
         let mut kinds = std::collections::BTreeSet::new();
         for event in &events {
             kinds.insert(match event {
@@ -23328,9 +23482,10 @@ pub(in crate::drive) mod tests {
                 Event::ShellStarted { .. } => 64,
                 Event::ShellEnded { .. } => 65,
                 Event::ShellTold { .. } => 66,
+                Event::McpEnded(_) => 67,
             });
         }
-        assert_eq!(kinds.len(), 65, "a variant has no sample");
+        assert_eq!(kinds.len(), 66, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -23984,6 +24139,11 @@ pub(in crate::drive) mod tests {
             turn: 2,
             text: "The user ran it.".to_owned(),
             shell: Some(95),
+        });
+        lines.push(log::Event::McpEnded {
+            server: "notes".to_owned(),
+            exit: Some(3),
+            said: Some("The disk is full.".to_owned()),
         });
         lines
     }

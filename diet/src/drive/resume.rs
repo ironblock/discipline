@@ -69,6 +69,8 @@ pub struct Resume {
     /// The directory that the session's commands ran in, when it had tools and
     /// its log says so.
     pub cwd: Option<String>,
+    /// The MCP servers that it was started with (#1184).
+    pub mcp_servers: Vec<log::McpServer>,
     /// The log's sha256.
     pub log_sha256: String,
     /// When its session opened.
@@ -285,6 +287,7 @@ pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
 /// What `lines`, a log with its recording in `recording`, leave to go on
 /// from, but for the log's own digest; or why they leave nothing, in one
 /// clause.
+#[allow(clippy::too_many_lines)]
 pub(super) fn left(
     lines: &[log::Line],
     recording: &Path,
@@ -297,6 +300,7 @@ pub(super) fn left(
         worktree_start_sha256,
         cwd,
         levers,
+        mcp_servers,
         ..
     }) = lines.first().map(|line| &line.event)
     else {
@@ -368,6 +372,7 @@ pub(super) fn left(
             .and_then(kept)
             .and_then(|text| serde_json::from_str(&text).ok()),
         cwd: cwd.clone(),
+        mcp_servers: mcp_servers.clone().unwrap_or_default(),
         beside: Beside {
             said,
             changes: pending(lines, before.changes),
@@ -453,7 +458,7 @@ fn last_refill(lines: &[log::Line], before: &Beside) -> (u32, Option<String>) {
 
 /// The text kept as `sha256` in `recording`, when it is there and is those
 /// bytes.
-fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
+pub(super) fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
     let bytes = std::fs::read(recording.join("files").join(sha256)).ok()?;
     (crate::digest::sha256_hex(&bytes) == sha256)
         .then(|| String::from_utf8(bytes).ok())

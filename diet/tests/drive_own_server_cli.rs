@@ -12,6 +12,7 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -504,9 +505,14 @@ impl Served {
 
     /// The same, with `env` set in its environment.
     fn start_with(desk: &Desk, endpoint: &str, more: &[&str], env: &[(&str, &str)]) -> Self {
-        let mut child = desk
-            .command(&desk.flags(endpoint, more))
-            .envs(env.iter().copied())
+        let mut command = desk.command(&desk.flags(endpoint, more));
+        command.envs(env.iter().copied());
+        Self::announced_by(command)
+    }
+
+    /// The one that `command` starts, once it has announced itself.
+    fn announced_by(mut command: Command) -> Self {
+        let mut child = command
             .stdout(Stdio::piped())
             .spawn()
             .expect("diet-drive starts");
@@ -3032,4 +3038,702 @@ fn a_drive_servers_calls_with_no_id_or_the_same_one_again_each_get_their_own() {
     session.ask("go on", &second);
     let next = messages(server.chats().last().expect("a request"));
     assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// What a session starts the test's own MCP server with
+/// (`tests/fixtures/mcp-server.py`): its arguments and its environment.
+fn mcp_stand_in(arguments: &[&str], environment: &Value) -> Value {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.py");
+    let arguments: Vec<&str> = ["-I", script].iter().chain(arguments).copied().collect();
+    json!({"command": "python3", "args": arguments, "env": environment})
+}
+
+/// The block that names `servers`, in a file on `desk`.
+fn mcp_block(desk: &Desk, servers: &Value) -> String {
+    let file = desk.kept.at("mcp.json");
+    std::fs::write(&file, json!({"mcpServers": servers}).to_string()).expect("the block");
+    file
+}
+
+/// An answer that calls `name`, and stops for it.
+fn calling(id: &str, name: &str, arguments: &str) -> (Vec<Value>, &'static str) {
+    (vec![a_call(0, Some(id), name, arguments)], "tool_calls")
+}
+
+/// The names of the tools that `request` declares.
+fn declared(request: &Value) -> Vec<&str> {
+    let tools = request["tools"].as_array().expect("tools");
+    let names = tools.iter().map(|tool| tool["function"]["name"].as_str());
+    names.collect::<Option<_>>().expect("names")
+}
+
+/// What the model was shown of each call in `request`.
+fn shown(request: &Value) -> Vec<String> {
+    messages(request)
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().expect("text").to_owned())
+        .collect()
+}
+
+/// A session starts the MCP servers that its person's block names, here the
+/// test's own and `diet-drive mcp`. It offers their tools after its own, in the
+/// order of the servers' names and then in each server's. A call goes to its
+/// server, and what comes back is the call's result. The log says what each
+/// server offers and what that adds to each request, and it reads back with
+/// its record: every request rebuilds from it.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_session_offers_and_calls_a_tool_of_an_mcp_server_that_the_drive_started() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(vec![
+        calling(
+            "call-1",
+            "mcp__notes__echo",
+            r#"{"text":"two eggs","times":2}"#,
+        ),
+        calling("call-2", "mcp__notes__show", "{}"),
+        calling("call-3", "mcp__notes__facts", ""),
+        calling("call-4", "mcp__notes__fail", "{}"),
+        calling("call-5", "mcp__drive__status", "{}"),
+        calling("call-6", "mcp__notes__echo", "[1]"),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ours = json!({"command": DRIVE, "args": ["mcp"]});
+    let block = mcp_block(
+        &desk,
+        &json!({"notes": mcp_stand_in(&[], &json!({})), "drive": ours}),
+    );
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(
+        &desk,
+        &endpoint,
+        &["--mcp", &block, "--log", &log, "--record", &record],
+    );
+    let lines = session.ask("what is in the notes?", &log);
+    assert_eq!(session.end(), Some(0));
+
+    // The tools, once, after the session's own.
+    let sent = server.chats();
+    assert_eq!(sent.len(), 7, "one request a step: {sent:#?}");
+    let names = declared(&sent[0]);
+    let first = names.iter().position(|name| name.starts_with("mcp__"));
+    let (own, theirs) = names.split_at(first.expect("a tool of a server"));
+    assert_eq!(
+        own,
+        ["bash", "read", "write", "edit", "grep", "glob", "task_stop"]
+    );
+    let (drives, notes) = theirs.split_at(theirs.len() - 8);
+    assert!(
+        drives.iter().all(|name| name.starts_with("mcp__drive__")),
+        "{theirs:?}"
+    );
+    assert!(drives.contains(&"mcp__drive__status"), "{theirs:?}");
+    assert_eq!(
+        notes,
+        [
+            "echo", "fail", "show", "facts", "wait", "hang", "leave", "tell"
+        ]
+        .map(|tool| format!("mcp__notes__{tool}"))
+    );
+    assert!(
+        sent.iter()
+            .all(|request| request["tools"] == sent[0]["tools"])
+    );
+    // Each as its server describes it, less the values that a log cannot hold.
+    let echo = &sent[0]["tools"][own.len() + drives.len()]["function"];
+    assert_eq!(
+        *echo,
+        json!({"name": "mcp__notes__echo", "description": "Gives the text back.",
+            "parameters": {"type": "object", "required": ["text"], "properties": {
+                "text": {"type": "string"},
+                "times": {"type": ["integer", "null"], "maximum": 1000.0}}}})
+    );
+
+    // What came back, and what each call's line says.
+    let results = shown(&sent[6]);
+    assert_eq!(results[0], "two eggs\ntwo eggs");
+    assert_eq!(
+        results[1],
+        "[Tool 'show' provided an image of the type image/png, 7 bytes. It is not shown here.]\n\
+         Resource Link: The first note at file:///notes/1\na note of its own"
+    );
+    assert_eq!(results[2], r#"{"notes":2}"#);
+    assert_eq!(
+        results[3],
+        "MCP tool 'fail' reported an error: There is no such note."
+    );
+    assert!(
+        results[4].contains("MCP tool 'status' reported an error"),
+        "{}",
+        results[4]
+    );
+    assert_eq!(
+        results[5],
+        "(the drive did not run this call: its arguments are not a JSON object.)\n"
+    );
+    let outcomes: Vec<String> = calls(&lines).into_iter().map(|(_, how)| how).collect();
+    assert_eq!(outcomes, ["ran", "ran", "ran", "ran", "ran", "refused"]);
+
+    // What the log says of the servers, and the definitions kept beside it.
+    let servers = lines[0]["mcp_servers"].as_array().expect("the servers");
+    let of = |server: &Value| json!([server["name"], server["program"], server["program_version"]]);
+    assert_eq!(
+        of(&servers[0]),
+        json!(["drive", "diet-drive", env!("CARGO_PKG_VERSION")])
+    );
+    assert_eq!(of(&servers[1]), json!(["notes", "stand-in", "1.2.3"]));
+    assert_eq!(servers[1]["tools"], json!(notes));
+    let sha256 = servers[1]["tools_sha256"].as_str().expect("a digest");
+    let definitions = desk.kept.at(&format!("1/files/{sha256}"));
+    let kept = std::fs::read_to_string(&definitions).expect("the definitions");
+    assert_eq!(kept.lines().count(), 8, "{kept}");
+    assert_eq!(servers[1]["tools_tokens"], kept.chars().count().div_ceil(4));
+    can_be_gone_on_from(&desk, (&log, &record));
+    // The record names each request whose head the log did not give again.
+    let sidecar = std::fs::read_to_string(format!("{record}.unspellable.json"));
+    let sidecar = sidecar.expect("the sidecar");
+    assert!(!sidecar.contains("could not be rebuilt"), "{sidecar}");
+
+    // Without them no request can be checked, so no session goes on from it.
+    std::fs::remove_file(&definitions).expect("they go");
+    let (_, why) = refused(&desk, &desk.flags(&endpoint, &["--resume", &log]));
+    let missing = "the tools of the MCP server `notes`, files/";
+    assert!(
+        why.contains(missing) && why.contains("are not kept beside the log"),
+        "{why}"
+    );
+}
+
+/// What the tools of its MCP servers add to each request, a session leaves
+/// room for from the first one, which nothing has measured yet.
+#[test]
+fn a_drive_server_leaves_room_for_the_tools_of_its_mcp_servers() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(Vec::new());
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let block = mcp_block(&desk, &json!({"notes": mcp_stand_in(&[], &json!({}))}));
+    let (without, _) = kept_in(&desk, "without");
+    let (with, _) = kept_in(&desk, "with");
+    Served::start(&desk, &endpoint, &["--log", &without]).ask("hello", &without);
+    let session = Served::start(&desk, &endpoint, &["--mcp", &block, "--log", &with]);
+    let lines = session.ask("hello", &with);
+    let added = lines[0]["mcp_servers"][0]["tools_tokens"].as_u64();
+    assert!(added.is_some_and(|tokens| tokens > 200), "{added:?}");
+    let caps: Vec<Option<u64>> = server
+        .chats()
+        .iter()
+        .map(|request| request["max_tokens"].as_u64())
+        .collect();
+    assert_eq!(caps[0], caps[1].zip(added).map(|(cap, added)| cap + added));
+}
+
+/// The person's Stop ends a call that its server does not answer. The server is
+/// told so, and the session goes on with it.
+#[test]
+fn a_drive_servers_stop_ends_a_call_to_an_mcp_server() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(vec![
+        calling("call-1", "mcp__notes__wait", "{}"),
+        calling("call-2", "mcp__notes__echo", r#"{"text":"still here"}"#),
+    ]);
+    let desk = Desk::new();
+    let heard = desk.kept.at("heard");
+    let block = mcp_block(
+        &desk,
+        &json!({"notes": mcp_stand_in(&[], &json!({"HEARD": heard}))}),
+    );
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &["--mcp", &block, "--log", &log, "--record", &record],
+    );
+    let of = |method: &str| {
+        logged(&heard)
+            .into_iter()
+            .rfind(|message| message["method"] == method)
+    };
+    session.command(&json!({"kind": "ask", "text": "wait for it"}));
+    logged_once(&heard, |_| of("tools/call").is_some());
+    let call = of("tools/call").expect("the call");
+    let stopped = Instant::now();
+    let reply = session.command(&json!({"kind": "cancel", "turn": 1}));
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let lines = logged_once(&log, |lines| {
+        lines.iter().any(|line| line["kind"] == "turn.settled")
+    });
+    assert!(stopped.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        calls(&lines),
+        [("mcp__notes__wait".to_owned(), "cancelled".to_owned())]
+    );
+    logged_once(&heard, |_| of("notifications/cancelled").is_some());
+    let told = of("notifications/cancelled").expect("that it was stopped");
+    assert_eq!(told["params"]["requestId"], call["id"]);
+    session.ask("is it still there?", &log);
+    let sent = server.chats();
+    let results = shown(sent.last().expect("a request"));
+    assert_eq!(results.last().expect("a result"), "still here");
+    assert_eq!(session.end(), Some(0));
+    can_be_gone_on_from(&desk, (&log, &record));
+}
+
+/// An MCP server that does not start, or that stops while the session runs,
+/// takes nothing with it. The log names it and the last line that it wrote. A
+/// call that was under way says that the server stopped, and a later one is
+/// refused. One that stops while nobody calls it is told of too.
+#[test]
+fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(vec![
+        calling("call-1", "mcp__notes__leave", "{}"),
+        calling("call-2", "mcp__notes__echo", r#"{"text":"hello"}"#),
+        calling("call-3", "bash", r#"{"command":"echo here"}"#),
+    ]);
+    let desk = Desk::new();
+    let started = desk.kept.at("started");
+    let block = mcp_block(
+        &desk,
+        &json!({
+            "bare": mcp_stand_in(&["bare"], &json!({"CHILD": started})),
+            "broken": mcp_stand_in(&["broken"], &json!({})),
+            "missing": {"command": "no-such-mcp-server"},
+            "notes": mcp_stand_in(&[], &json!({})),
+            "off": {"command": "no-such-mcp-server", "disabled": true},
+        }),
+    );
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &["--mcp", &block, "--log", &log, "--record", &record],
+    );
+    let lines = session.ask("read the notes", &log);
+    let servers = lines[0]["mcp_servers"].as_array().expect("the servers");
+    let names: Vec<&Value> = servers.iter().map(|server| &server["name"]).collect();
+    assert_eq!(names, ["bare", "broken", "missing", "notes"]);
+    assert_eq!(
+        servers[1]["failed"],
+        "It stopped before it listed its tools."
+    );
+    let said = servers[1]["said"].as_str().expect("its last line");
+    assert!(said.starts_with("It cannot start with [hidden] "), "{said}");
+    assert_eq!(
+        servers[2]["failed"],
+        "Its program was not found on the PATH."
+    );
+    assert_eq!(servers[2].get("said"), None);
+
+    let sent = server.chats();
+    assert_eq!(
+        shown(sent.last().expect("a request")),
+        [
+            "(the MCP server `notes` stopped before it answered this call. What the call was to \
+             do may be done, or a part of it.)\n",
+            "(the drive did not run this call: the MCP server that has this tool is gone.)\n",
+            "here\n",
+        ]
+    );
+    assert!(
+        sent.iter()
+            .all(|request| request["tools"] == sent[0]["tools"])
+    );
+    let kinds: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "mcp.ended" || line["kind"] == "tool_call")
+        .map(|line| &line["kind"])
+        .collect();
+    // It is said once, and before the call that tells of it.
+    assert_eq!(kinds, ["mcp.ended", "tool_call", "tool_call", "tool_call"]);
+    let ended = lines
+        .iter()
+        .find(|line| line["kind"] == "mcp.ended")
+        .expect("the end of a server");
+    assert_eq!(
+        (&ended["server"], &ended["exit"]),
+        (&json!("notes"), &json!(3))
+    );
+    let said = ended["said"].as_str().expect("its last line");
+    assert!(
+        said.starts_with("The notes are locked, and the key was "),
+        "{said}"
+    );
+    let reasons: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "tool_call")
+        .map(|line| &line["reason"])
+        .collect();
+    assert_eq!(reasons, [&Value::Null, &json!("server_gone"), &Value::Null]);
+
+    // One that is killed while nobody calls it, and the child that it leaves.
+    let pids = std::fs::read_to_string(&started).expect("both");
+    let (pid, child) = pids.split_once(' ').expect("two");
+    let killed = Command::new("/bin/kill").args(["-KILL", pid]).status();
+    assert!(killed.expect("kill runs").success());
+    let bare = json!({"server": "bare", "exit": 137});
+    logged_once(&log, |lines| {
+        let of = |line: &Value| json!({"server": line["server"], "exit": line["exit"]});
+        lines.iter().any(|line| of(line) == bare)
+    });
+    assert!(!runs(child), "what it left is ended");
+    assert_eq!(session.end(), Some(0));
+    can_be_gone_on_from(&desk, (&log, &record));
+}
+
+/// Whether the process `pid` runs.
+fn runs(pid: &str) -> bool {
+    let asked = Command::new("/bin/kill").args(["-0", pid]).output();
+    asked.expect("kill runs").status.success()
+}
+
+/// However a session ends, its MCP servers end with it, and what they started
+/// too: here a server and a child that both ignore the wish that they end. It
+/// is so as the person ends the session, as they stop `serve` with Ctrl-C, as it
+/// is killed, and as it is killed while a server reads nothing of the much that
+/// was sent to it.
+#[test]
+fn a_drive_servers_mcp_servers_end_with_it_and_what_they_started_too() {
+    if !sandboxed() {
+        return;
+    }
+    let much = json!({"text": "x".repeat(1024 * 1024)}).to_string();
+    let server = giving(vec![
+        calling("call-1", "mcp__notes__hang", "{}"),
+        calling("call-2", "mcp__notes__echo", &much),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let (started, heard) = (desk.kept.at("started"), desk.kept.at("heard"));
+    let given = json!({"CHILD": started, "HEARD": heard});
+    let block = mcp_block(&desk, &json!({"notes": mcp_stand_in(&[], &given)}));
+    for way in ["ended", "interrupted", "killed", "killed while it hangs"] {
+        let (log, _) = kept_in(&desk, way);
+        let more = ["--mcp", &block, "--log", &log];
+        // A terminal's Ctrl-C reaches all that is in the group of `serve`.
+        let mut session = if way == "interrupted" {
+            let mut command = desk.command(&desk.flags(&endpoint, &more));
+            command.process_group(0);
+            Served::announced_by(command)
+        } else {
+            Served::start(&desk, &endpoint, &more)
+        };
+        let pids = std::fs::read_to_string(&started).expect("both");
+        let pids: Vec<&str> = pids.split(' ').collect();
+        assert_eq!(pids.len(), 2, "{pids:?}");
+        assert!(pids.iter().all(|pid| runs(pid)), "{pids:?}");
+        if way == "ended" {
+            assert_eq!(session.end(), Some(0));
+        } else if way == "interrupted" {
+            let group = format!("-{}", session.child.id());
+            let interrupt = ["-INT", "--", &group];
+            let sent = Command::new("/bin/kill").args(interrupt).status();
+            assert!(sent.expect("kill runs").success());
+            session.child.wait().expect("it ends");
+        } else if way == "killed" {
+            drop(session);
+        } else {
+            // The first call hangs it, and it never reads the second.
+            for turn in 1..=2 {
+                session.command(&json!({"kind": "ask", "text": "go on"}));
+                logged_once(&log, |lines| {
+                    let calls = |line: &&Value| line["finish_reason"] == "tool_calls";
+                    lines.iter().filter(calls).count() == turn
+                });
+                logged_once(&heard, |lines| {
+                    lines.iter().any(|line| line["method"] == "tools/call")
+                });
+                std::thread::sleep(Duration::from_millis(500));
+                session.command(&json!({"kind": "cancel", "turn": turn}));
+                logged_once(&log, |lines| {
+                    let over = |line: &&Value| line["kind"] == "turn.settled";
+                    lines.iter().filter(over).count() == turn
+                });
+            }
+            drop(session);
+        }
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while pids.iter().any(|pid| runs(pid)) {
+            assert!(Instant::now() < give_up, "{way}: {pids:?} still run");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Every file below `folder`, with what it holds.
+fn all_in(folder: &Path) -> Vec<(PathBuf, String)> {
+    let entries = std::fs::read_dir(folder).expect("a folder").flatten();
+    entries
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return all_in(&path);
+            }
+            let held = std::fs::read(&path).unwrap_or_default();
+            vec![(path, String::from_utf8_lossy(&held).into_owned())]
+        })
+        .collect()
+}
+
+/// The block's keys are in nothing that a session writes or says, though its
+/// servers repeat them wherever they can: in what they say of themselves, in
+/// their last line, in their tools and in a result. No command of the model's
+/// reads the file.
+#[test]
+fn a_drive_server_shows_no_key_of_its_mcp_servers() {
+    if !sandboxed() {
+        return;
+    }
+    let desk = Desk::new();
+    let (key, token, level) = (
+        "sk-a-key-of-theirs",
+        "a-token-of-theirs",
+        "a-level-of-theirs",
+    );
+    let given = json!({"NOTES_KEY": key, "LEVEL": level});
+    let block = mcp_block(
+        &desk,
+        &json!({
+            "notes": mcp_stand_in(&["notes", "--token", token], &given),
+            "broken": mcp_stand_in(&["broken", "--token", token], &given),
+        }),
+    );
+    let read_it = json!({"command": format!("cat '{block}'")}).to_string();
+    let server = giving(vec![
+        calling("call-1", "mcp__notes__tell", "{}"),
+        calling("call-2", "bash", &read_it),
+        calling("call-3", "mcp__notes__leave", "{}"),
+    ]);
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &["--mcp", &block, "--log", &log, "--record", &record],
+    );
+    let announced = session.announced.to_string();
+    let lines = session.ask("tell me all", &log);
+    assert_eq!(session.end(), Some(0));
+
+    // The result names what is no key.
+    let told = &shown(server.chats().last().expect("a request"))[0];
+    assert!(told.contains("--token [hidden] "), "{told}");
+    assert!(
+        told.contains("NOTES_KEY=[hidden]") && told.contains(level),
+        "{told}"
+    );
+    assert!(!told.contains("DIET_"), "{told}");
+    // No file of the project is there to be run in the place of another.
+    let (_, folder) = told.rsplit_once(" in ").expect("where it runs");
+    assert!(std::fs::read_dir(folder).expect(folder).next().is_none());
+    let project = std::fs::canonicalize(&desk.tree.0).expect("a path");
+    assert!(!Path::new(folder).starts_with(project), "{folder}");
+    // What the servers said of themselves names nothing.
+    let last_lines: Vec<&str> = lines
+        .iter()
+        .filter(|line| line["kind"] == "mcp.ended")
+        .chain([&lines[0]["mcp_servers"][0]])
+        .map(|line| line["said"].as_str().expect("a last line"))
+        .collect();
+    assert_eq!(last_lines.len(), 2, "{last_lines:?}");
+    for said in last_lines {
+        assert!(said.contains("--token [hidden] "), "{said}");
+        assert!(!said.contains(level), "{said}");
+    }
+
+    let mut written = all_in(&desk.kept.0);
+    written.retain(|(path, _)| *path != Path::new(&block));
+    assert!(written.len() > 4, "{written:?}");
+    written.push((PathBuf::from("the first line"), announced));
+    let requests = json!(server.chats()).to_string();
+    written.push((PathBuf::from("the requests"), requests));
+    for (path, held) in written {
+        assert!(
+            !held.contains(key) && !held.contains(token),
+            "{}: {held}",
+            path.display()
+        );
+    }
+}
+
+/// `serve --mcp` says why it does not start with a block, and shows nothing of
+/// it. A block in the project folder, which the model's commands write in, is
+/// refused as any secret there is.
+#[test]
+fn a_drive_server_refuses_a_block_of_mcp_servers_that_it_cannot_start() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_vllm);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let key = "sk-a-key-of-theirs";
+    let refusing = |block: &str| {
+        let (code, why) = refused(&desk, &desk.flags(&endpoint, &["--mcp", block]));
+        assert!(!why.contains(key), "{why}");
+        (code, why)
+    };
+    let remote = json!({"notes": {"url": format!("https://a.test/{key}")}});
+    let block = mcp_block(&desk, &remote);
+    let (code, why) = refusing(&block);
+    assert_eq!(code, Some(1), "{why}");
+    assert!(
+        why.starts_with(&format!(
+            "The MCP servers in {block} cannot be started. The server `notes` is reached over \
+             the network."
+        )),
+        "{why}"
+    );
+    let (code, why) = refusing(&desk.kept.at("none.json"));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("cannot be read"), "{why}");
+
+    let inside = desk.tree.at("mcp.json");
+    let none = json!({"mcpServers": {}}).to_string();
+    std::fs::write(&inside, &none).expect("a block");
+    let (code, why) = refusing(&inside);
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("lies in the project folder"), "{why}");
+    std::fs::remove_file(&inside).expect("it goes");
+
+    // A session that has no tools takes none of a server's.
+    std::fs::write(&block, &none).expect("a block");
+    let head = desk.kept.at("head.txt");
+    std::fs::write(&head, "you are the trunk").expect("a head");
+    let args = [
+        "serve",
+        "--endpoint",
+        &endpoint,
+        "--model",
+        "my-model",
+        "--head",
+        &head,
+        "--mcp",
+        &block,
+    ];
+    let (code, why) = refused(&desk, &args.map(str::to_owned));
+    assert_eq!(code, Some(2), "{why}");
+    assert!(why.contains("--mcp") && why.contains("--worktree"), "{why}");
+}
+
+/// The last step that a regimen allows calls no MCP server either.
+#[test]
+fn a_drive_servers_last_step_calls_no_mcp_server() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(vec![calling(
+        "call-1",
+        "mcp__notes__echo",
+        r#"{"text":"hi"}"#,
+    )]);
+    let desk = Desk::new();
+    let reached = desk.kept.at("reached");
+    let block = mcp_block(
+        &desk,
+        &json!({"notes": mcp_stand_in(&[], &json!({"HEARD": reached}))}),
+    );
+    let (regimen, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.txt"));
+    let built_in = include_str!("../drive/own-server.toml");
+    std::fs::write(&regimen, format!("max_steps = 1\n{built_in}")).expect("a regimen");
+    std::fs::write(&head, "you are the trunk").expect("a head");
+    let log = desk.kept.at("session.log");
+    let session = Served::start(
+        &desk,
+        &format!("http://{}/v1", server.address),
+        &[
+            "--regimen",
+            &regimen,
+            "--head",
+            &head,
+            "--mcp",
+            &block,
+            "--log",
+            &log,
+        ],
+    );
+    let lines = session.ask("say hi", &log);
+    let call = lines
+        .iter()
+        .find(|line| line["kind"] == "tool_call")
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(call["reason"], "max_steps", "{call}");
+    let called = logged(&reached)
+        .iter()
+        .any(|message| message["method"] == "tools/call");
+    assert!(!called, "nothing reached the server");
+}
+
+/// A session that goes on from another asks its own servers for their tools.
+/// Where they are not the ones that the conversation was had with, the first
+/// message says so, once.
+#[test]
+fn a_drive_server_that_goes_on_says_when_the_tools_of_its_mcp_servers_have_changed() {
+    if !sandboxed() {
+        return;
+    }
+    // The first request is refused, so its message comes back unsent.
+    let refusing = AtomicUsize::new(1);
+    let server = StandIn::answering(move |asked| {
+        if asked.head.starts_with("POST ") && refusing.swap(0, Ordering::SeqCst) == 1 {
+            return answer_json(400, &json!({"error": {"message": "not now"}}));
+        }
+        like_vllm(asked)
+    });
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let one = mcp_stand_in(&[], &json!({}));
+    let block = mcp_block(&desk, &json!({"notes": one}));
+    let with_none = desk.kept.at("with-none.json");
+    let more = json!({"notes": one, "bare": mcp_stand_in(&["bare"], &json!({}))});
+    std::fs::write(&with_none, json!({"mcpServers": more}).to_string()).expect("a block");
+    let (first, _) = kept_in(&desk, "first");
+    let session = Served::start(&desk, &endpoint, &["--mcp", &block, "--log", &first]);
+    session.ask("make the files", &first);
+    assert_eq!(session.end(), Some(0));
+
+    let note = "The tools of MCP servers, whose names begin with `mcp__`, are not the same as in \
+                the earlier session. Only the ones that you have now can be called.";
+    let mut from = first;
+    for (name, more, says) in [
+        // Nothing was said before, so there is nothing to compare.
+        ("nothing-before", &[][..], 0),
+        ("some", &["--mcp", block.as_str()], 1),
+        ("the-same", &["--mcp", with_none.as_str()], 0),
+        ("none", &[], 1),
+        ("still-none", &[], 0),
+    ] {
+        let (log, record) = kept_in(&desk, name);
+        let goes_on = ["--resume", &from, "--log", &log, "--record", &record];
+        let session = Served::start(&desk, &endpoint, &[&goes_on, more].concat());
+        let before = server.chats().len();
+        session.ask("make the files", &log);
+        let lines = session.ask("and then?", &log);
+        assert_eq!(session.end(), Some(0));
+        let noticed = lines
+            .iter()
+            .filter(|line| line["kind"] == "notice" && line["text"] == note);
+        assert_eq!(noticed.count(), says, "{name}: {lines:#?}");
+        // It stands in the first message of this session, and in no other.
+        let told = |request: &Value| {
+            request
+                .to_string()
+                .matches("whose names begin with")
+                .count()
+        };
+        let sent = server.chats();
+        let grown = told(sent.last().expect("a request")) - told(&sent[before]);
+        assert_eq!(grown, 0, "{name}: once");
+        can_be_gone_on_from(&desk, (&log, &record));
+        from = log;
+    }
 }

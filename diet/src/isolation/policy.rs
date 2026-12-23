@@ -184,6 +184,29 @@ pub struct Policy {
     pub run_secrets: Vec<String>,
 }
 
+/// A new directory of the drive's own, its name begun with `name`. Never the
+/// shared `/tmp`: it is under the drive's own temporary directory, named for
+/// this process and the moment, so concurrent sessions cannot see each other's
+/// files. Made owner-only. Returns its canonical path.
+///
+/// # Errors
+///
+/// When it cannot be made.
+pub fn own_tmpdir(name: &str) -> std::io::Result<std::path::PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let dir = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    std::fs::canonicalize(&dir)
+}
+
 impl Policy {
     /// A temporary directory of the session's own, made and named as its
     /// commands' `TMPDIR`, and added to what they may write.
@@ -191,27 +214,14 @@ impl Policy {
     /// The drive's own `TMPDIR` -- passed through by [`DEFAULT_ENVIRONMENT`]
     /// -- is outside every writable path, so `mktemp`, and any tool that
     /// writes where `TMPDIR` says, failed in the sandbox, and a model made
-    /// scratch directories in whatever it could write instead. Never the
-    /// shared `/tmp`: a directory under the drive's own temporary directory,
-    /// named for this process and the moment, so concurrent sessions cannot
-    /// see each other's files. Made owner-only. Returns its canonical path.
+    /// scratch directories in whatever it could write instead. Returns its
+    /// canonical path.
     ///
     /// # Errors
     ///
     /// When it cannot be made.
     pub fn session_tmpdir(&mut self) -> std::io::Result<std::path::PathBuf> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        let dir = std::env::temp_dir().join(format!("diet-session-{}-{nanos}", std::process::id()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(&dir)?;
-        let dir = std::fs::canonicalize(&dir)?;
+        let dir = own_tmpdir("diet-session")?;
         let named = dir.to_string_lossy().into_owned();
         self.writable.push(named.clone());
         self.tmpdir = Some(named);
