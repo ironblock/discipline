@@ -2001,7 +2001,7 @@ impl<'a> Walk<'a> {
 
     /// A tool call's row, `t/<seq>`, under the turn that made it. Named
     /// rather than written when that turn has no row (the record ties a call
-    /// to its turn) or its exit does not fit a row's; its arguments are named
+    /// to its turn), it names no tool, or its exit does not fit a row's; its arguments are named
     /// beside the row when they are not a JSON object, which `args` holds.
     #[allow(clippy::too_many_arguments)] // one row's fields, as the line holds them
     fn tool_call(
@@ -2024,6 +2024,17 @@ impl<'a> Walk<'a> {
                 "tool_call",
                 format!("a tool call of turn {turn}, which has no row"),
                 None,
+            );
+            return;
+        }
+        // The answer was cut off before it said which function it calls
+        // (#431), and a row names one.
+        if name.is_empty() {
+            self.name(
+                seq,
+                "tool_call",
+                "a tool call with no name: a row names the tool that was called".to_owned(),
+                Some(arguments.to_owned()),
             );
             return;
         }
@@ -2842,6 +2853,8 @@ impl<'a> Walk<'a> {
             return (None, false);
         };
         let (mut settled, mut unanswered, mut ran) = (false, false, false);
+        // The answers that their output cap ended: none of their calls ran.
+        let mut capped = BTreeSet::new();
         for line in lines {
             match line.event {
                 Line::TurnSettled { turn: of, reason } if of == turn => {
@@ -2853,7 +2866,16 @@ impl<'a> Walk<'a> {
                 }
                 // The conversation went back to before the turn.
                 Line::TangentClose { .. } => unanswered = false,
-                Line::ToolCall { turn: of, .. } => ran |= of == turn,
+                Line::Response {
+                    to_request,
+                    capped: Some(true),
+                    ..
+                } => {
+                    capped.insert(to_request);
+                }
+                Line::ToolCall {
+                    turn: of, request, ..
+                } => ran |= of == turn && !capped.contains(&request),
                 // No call of its waited for the operator: each ran as soon as
                 // the answer that made it was there.
                 Line::SessionStart {
@@ -2875,9 +2897,10 @@ impl<'a> Walk<'a> {
         if settled || !ran {
             return (Some(turn), false);
         }
+        let (sent, _) = self.request_messages(turn);
         if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
             // Each call's line is written before the next call begins.
-            let begun = streamed_calls(lines, step.request).into_iter();
+            let begun = streamed_calls(lines, step.request, &sent).into_iter();
             step.calls
                 .extend(begun.skip(step.calls.len()).map(|call| (call, None)));
             for (call, result) in &mut step.calls {
@@ -3173,8 +3196,9 @@ impl<'a> Walk<'a> {
 }
 
 /// The calls that `request`'s answer streamed, put together as the session
-/// puts them together, in the order it runs them.
-fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
+/// puts them together, in the order it runs them. `sent` is the conversation
+/// that they came in, which their ids are told apart from.
+fn streamed_calls(lines: &[log::Line], request: u64, sent: &[Message]) -> Vec<ToolCall> {
     let mut calls = super::tool_loop::Calls::default();
     for line in lines {
         let Line::Delta {
@@ -3195,7 +3219,7 @@ fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
         }
     }
     calls
-        .into_calls()
+        .into_calls(request, sent)
         .into_iter()
         .map(|call| ToolCall {
             id: call.id,
