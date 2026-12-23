@@ -41,6 +41,10 @@ pub struct Setup {
     /// (`--header-file`). The page has no field for it: a person writes it into
     /// settings.json by hand.
     pub header_file: Option<String>,
+    /// The MCP servers that this one start leaves out (`--mcp-without`), since
+    /// they were silent when they were tried. They are not kept: the next session
+    /// starts them again.
+    pub without: Vec<String>,
 }
 
 impl Setup {
@@ -54,6 +58,7 @@ impl Setup {
             context_window: serve.get("context_window").and_then(Value::as_u64),
             effort: text("effort"),
             header_file: text("header_file"),
+            without: Vec::new(),
         })
     }
 
@@ -105,6 +110,7 @@ impl Setup {
             model: model.to_owned(),
             context_window: window(context_window)?,
             effort: Some(effort.trim().to_owned()).filter(|level| !level.is_empty()),
+            without: Vec::new(),
         })
     }
 
@@ -138,6 +144,9 @@ impl Setup {
         }
         if let Some(mcp) = &mcp {
             args.extend(["--mcp", mcp]);
+            for name in &self.without {
+                args.extend(["--mcp-without", name]);
+            }
         }
         args.extend(["--model", &self.model, "--worktree", &self.folder]);
         if let Some(window) = &window {
@@ -430,6 +439,7 @@ mod tests {
             context_window: Some(131_072),
             effort: Some("low".to_owned()),
             header_file: None,
+            without: Vec::new(),
         }
     }
 
@@ -547,6 +557,15 @@ mod tests {
                 "/data/sessions/one/session.log",
             ]
         );
+        // One that is started without a server of the block.
+        let without = Setup {
+            without: vec!["notes".to_owned()],
+            ..setup()
+        };
+        let args = going_on(&without);
+        let at = args.iter().position(|arg| arg == "--mcp-without");
+        assert_eq!(at.map(|at| args[at + 1].as_str()), Some("notes"));
+        assert!(!without.settings().contains("notes"), "it is not kept");
         // Nobody typed a context window: none is named, so `serve` takes at least
         // the one that the conversation had.
         let untyped = Setup {

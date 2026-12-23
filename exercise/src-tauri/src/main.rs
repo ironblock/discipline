@@ -297,9 +297,12 @@ impl Now {
     /// What the app keeps of the last start, when that was from a setup. That of a
     /// session which goes on names the old one's project folder, and counts once the
     /// session runs: a start that is refused leaves the person's settings as they were.
-    fn kept(&self) -> Option<&Setup> {
+    /// The next start has the servers again that this one was made without.
+    fn kept(&self) -> Option<Setup> {
         let counts = self.started || self.going_on.is_none();
-        self.setup.as_ref().filter(|_| counts)
+        let setup = self.setup.clone().filter(|_| counts)?;
+        let without = Vec::new();
+        Some(Setup { without, ..setup })
     }
 
     /// START has come to a session. What is to be written into settings.json, when it
@@ -602,6 +605,10 @@ struct Held {
 /// app audit, finding 5).
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a start waits for the MCP servers of the session before it, once
+/// that is over. `diet-drive` gives them four seconds to end.
+const SERVERS_WAIT: Duration = Duration::from_secs(6);
+
 /// The `Authorization` value for the drive, when it asks for one: held once
 /// the drive's start has read it, after the window opened.
 struct Credential(Mutex<Option<String>>);
@@ -824,10 +831,11 @@ async fn start_session(
     context_window: String,
     effort: String,
     servers: Option<String>,
+    without: Option<Vec<String>>,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
-    let setup = Setup::entered(
+    let entered = Setup::entered(
         kept.as_ref(),
         folder,
         &endpoint,
@@ -835,6 +843,10 @@ async fn start_session(
         &context_window,
         &effort,
     )?;
+    let setup = Setup {
+        without: without.unwrap_or_default(),
+        ..entered
+    };
     spawn_blocking(move || {
         if !may_end(&app) {
             return Ok(false);
@@ -1031,7 +1043,7 @@ fn try_again(app: AppHandle) {
 /// What the setup page is filled in with: what the session was started from, or
 /// what settings.json holds when the session was started from something else.
 fn kept(app: &AppHandle) -> Option<Setup> {
-    let own = now(app).kept().cloned();
+    let own = now(app).kept();
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
@@ -1484,7 +1496,13 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let shell = app.state::<Shell>();
         let _handover = locked(&shell.handover);
         if let Some(held) = sidecar_held(app) {
+            let at = held.listening.clone();
+            let authorization = held.authorization.clone();
             quit(held, Instant::now() + QUIT_WAIT);
+            if let Some(at) = at {
+                let deadline = Instant::now() + SERVERS_WAIT;
+                until_servers_end(&at, authorization.as_deref(), deadline);
+            }
         }
         if now(app).start != mine {
             return Err("another session has taken this one's place".to_owned());
@@ -1976,6 +1994,23 @@ fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool 
     false
 }
 
+/// Wait until the MCP servers of the session at LISTENING have ended too, by
+/// DEADLINE at the latest. That session is over, and the next one may start the
+/// same servers, which may want the same port. When serve no longer listens, they
+/// have ended.
+fn until_servers_end(listening: &str, authorization: Option<&str>, deadline: Instant) {
+    let run = || state_of(listening, authorization).is_some_and(|state| servers_run(&state));
+    while Instant::now() < deadline && run() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether `GET /state` says that an MCP server of the session runs.
+fn servers_run(body: &str) -> bool {
+    let state = serde_json::from_str::<serde_json::Value>(body);
+    state.is_ok_and(|state| state["mcp_servers"].as_u64().is_some_and(|run| run > 0))
+}
+
 /// What the session at LISTENING says that it is doing (`GET /state`), when
 /// serve listens there.
 fn state_of(listening: &str, authorization: Option<&str>) -> Option<String> {
@@ -2105,7 +2140,7 @@ mod tests {
         Auth, Drive, Held, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page,
         Setup, Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive,
         locked, no_server, old_file, old_log, openable, page, profile_args, quit, remote,
-        running_turn, sessions, shell_page, show, status_of, stopped, turn_of,
+        running_turn, sessions, shell_page, show, status_of, stopped, turn_of, until_servers_end,
     };
 
     fn setup() -> Setup {
@@ -2116,6 +2151,7 @@ mod tests {
             context_window: None,
             effort: None,
             header_file: None,
+            without: Vec::new(),
         }
     }
 
@@ -2643,8 +2679,12 @@ mod tests {
     #[test]
     fn a_session_that_goes_on_moves_the_settings_once_it_runs() {
         let mut now = Now::default();
-        let mine = now.begin(Some(setup()), None);
-        assert_eq!(now.kept(), Some(&setup()));
+        let without_one = Setup {
+            without: vec!["notes".to_owned()],
+            ..setup()
+        };
+        let mine = now.begin(Some(without_one), None);
+        assert_eq!(now.kept(), Some(setup()), "the next one starts all servers");
         assert_eq!(
             now.has_started(mine),
             None,
@@ -2666,9 +2706,9 @@ mod tests {
         assert_eq!(now.has_started(refused), None, "an earlier start");
         assert_eq!(now.kept(), None);
         assert_eq!(now.has_started(start), Some(there.clone()));
-        assert_eq!(now.kept(), Some(&there));
+        assert_eq!(now.kept(), Some(there.clone()));
         now.fail(start, "it stopped", true);
-        assert_eq!(now.kept(), Some(&there));
+        assert_eq!(now.kept(), Some(there.clone()));
     }
 
     /// With a profile or a `drive` in settings.json there is a server, and still
@@ -2907,11 +2947,15 @@ mod tests {
         Instant::now() + Duration::from_millis(100)
     }
 
+    /// One that is not needed.
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
     /// serve may take an `end` before the session is over, and it refuses one
     /// after. It may also take longer than a request waits for its answer.
     #[test]
     fn a_session_is_over_when_it_says_so_and_not_when_it_takes_the_end() {
-        let later = || Instant::now() + Duration::from_secs(5);
         // Taken, and a call that waits for an answer is not stopped yet.
         let (at, _) = serve(&[TAKEN, RUNNING]);
         assert!(!end(&at, None, soon()));
@@ -2934,6 +2978,28 @@ mod tests {
         let (at, _) = serve(&[TAKEN]);
         assert!(end(&at, None, later()));
         assert!(end(&at, None, later()));
+    }
+
+    /// A start waits until the MCP servers of the session before it have ended: one
+    /// of the next session's may want the same port. It waits for no answer that
+    /// does not come, and not after its deadline.
+    #[test]
+    fn a_start_waits_until_the_servers_before_it_have_ended() {
+        const ONE: &str = "HTTP/1.1 200 OK\r\n\r\n{\"session\":\"ended\",\"mcp_servers\":1}";
+        const NONE: &str = "HTTP/1.1 200 OK\r\n\r\n{\"session\":\"ended\",\"mcp_servers\":0}";
+        for (answers, asks) in [
+            (&[ONE, ONE, NONE, ONE][..], 3),
+            (&[ENDED, ONE], 1),
+            (&[ONE], 1),
+        ] {
+            let (at, asked) = serve(answers);
+            until_servers_end(&at, None, later());
+            assert_eq!(asked.try_iter().count(), asks, "{answers:?}");
+        }
+        let (at, _) = serve(&[ONE, ONE, ONE, ONE, ONE]);
+        let began = Instant::now();
+        until_servers_end(&at, None, soon());
+        assert!(began.elapsed() < Duration::from_secs(4));
     }
 
     /// A sidecar whose session is AT, and which is `sh` with SCRIPT, FILE its `$0`.

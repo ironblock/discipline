@@ -4028,11 +4028,31 @@ fn runs(pid: &str) -> bool {
     asked.expect("kill runs").status.success()
 }
 
+/// The process ids that the stand-in wrote into the file `started`: its own, and
+/// its child's.
+fn pids(started: &str) -> Vec<String> {
+    let pids = std::fs::read_to_string(started).expect("both");
+    let pids: Vec<String> = pids.split(' ').map(str::to_owned).collect();
+    assert_eq!(pids.len(), 2, "{pids:?}");
+    pids
+}
+
+/// Fail unless none of `pids` runs any more after a second, which is less than
+/// those would have that ignore the wish that they end.
+fn gone(pids: &[String]) {
+    let give_up = Instant::now() + Duration::from_secs(1);
+    while pids.iter().any(|pid| runs(pid)) {
+        assert!(Instant::now() < give_up, "{pids:?} still run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// However a session ends, its MCP servers end with it, and what they started
 /// too: here a server and a child that both ignore the wish that they end. It
 /// is so as the person ends the session, as they stop `serve` with Ctrl-C, as it
 /// is killed, and as it is killed while a server reads nothing of the much that
-/// was sent to it.
+/// was sent to it. Where the person ends it, `serve` listens until they are
+/// gone, since the next session may start the same ones.
 #[test]
 fn a_drive_servers_mcp_servers_end_with_it_and_what_they_started_too() {
     if !sandboxed() {
@@ -4059,12 +4079,20 @@ fn a_drive_servers_mcp_servers_end_with_it_and_what_they_started_too() {
         } else {
             Served::start(&desk, &endpoint, &more)
         };
-        let pids = std::fs::read_to_string(&started).expect("both");
-        let pids: Vec<&str> = pids.split(' ').collect();
-        assert_eq!(pids.len(), 2, "{pids:?}");
+        let pids = pids(&started);
         assert!(pids.iter().all(|pid| runs(pid)), "{pids:?}");
         if way == "ended" {
-            assert_eq!(session.end(), Some(0));
+            assert_eq!(session.get("/state")["mcp_servers"], 1);
+            let ended = session.command(&json!({"kind": "end"}));
+            assert!(ended.starts_with("HTTP/1.1 200 "), "{ended}");
+            let state = session.get("/state");
+            assert_eq!(state["session"], "ended", "{state}");
+            assert_eq!(state["mcp_servers"], 1, "{state}");
+            while TcpStream::connect(session.address()).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            gone(&pids);
+            assert_eq!(session.child.wait().expect("it ends").code(), Some(0));
         } else if way == "interrupted" {
             let group = format!("-{}", session.child.id());
             let interrupt = ["-INT", "--", &group];
@@ -4259,8 +4287,8 @@ fn a_drive_server_refuses_a_block_of_mcp_servers_that_it_cannot_start() {
 
 /// `diet-drive mcp-tools`: its line and exit code, for a block whose servers
 /// start or do not, for a text that is no JSON, and for no file. It says of a
-/// server what a session's log says, since it starts it as a session does, and
-/// it leaves none running.
+/// server what a session's log says, since it starts it as a session does. None
+/// runs any more as it says so, since a session may start the same ones then.
 #[test]
 fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line() {
     let desk = Desk::new();
@@ -4297,6 +4325,14 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     logged_once(&heard, |lines| {
         lines.iter().any(|line| line["method"] == "the end")
     });
+    // One starts, the other does not, and both ignore the wish that they end.
+    let (starts, fails) = (desk.kept.at("starts"), desk.kept.at("fails"));
+    let stay = json!({"mcpServers": {
+        "starts": mcp_stand_in(&[], &json!({"CHILD": starts})),
+        "fails": mcp_stand_in(&["old"], &json!({"CHILD": fails})),
+    }});
+    assert_eq!(tried("/dev/stdin", &stay.to_string()).1["ok"], true);
+    gone(&[pids(&starts), pids(&fails)].concat());
     // The desktop app writes what is in no file yet to its stdin.
     let text = std::fs::read_to_string(&block).expect("the block");
     let (_, piped) = tried("/dev/stdin", &text);
@@ -4329,6 +4365,51 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
         said.split(" in ").next().map(str::to_owned)
     };
     assert_eq!(given(&logged[0]), given(&servers[0]));
+}
+
+/// A server that says nothing is named as late by a try, after the thirty seconds
+/// that it has. So a session can be started without it, and need not wait for it
+/// again. The log says so. A name that the block does not have is refused.
+#[test]
+fn a_drive_server_starts_without_an_mcp_server_that_was_silent() {
+    if !sandboxed() {
+        return;
+    }
+    let server = giving(Vec::new());
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let servers = json!({"mute": mcp_stand_in(&["silent"], &json!({})),
+        "notes": mcp_stand_in(&[], &json!({}))});
+    let block = mcp_block(&desk, &servers);
+    let tried = desk.command(&["mcp-tools", "--mcp", &block].map(str::to_owned));
+    let tried = { tried }.output().expect("diet-drive runs");
+    let line: Value = serde_json::from_slice(&tried.stdout).expect("JSON");
+    assert_eq!(line["late"], json!(["mute"]), "{line}");
+
+    let (log, _) = kept_in(&desk, "1");
+    let more = ["--mcp", &block, "--mcp-without", "mute", "--log", &log];
+    let began = Instant::now();
+    let session = Served::start(&desk, &endpoint, &more);
+    assert!(
+        began.elapsed() < Duration::from_secs(25),
+        "it was waited for"
+    );
+    let logged = logged(&log)[0]["mcp_servers"].clone();
+    let left_out = json!({"name": "mute", "failed": "The session was started without it."});
+    assert_eq!(logged[0], left_out);
+    assert_eq!(logged[1], line["servers"][1]);
+    drop(session);
+
+    let unknown = ["--mcp", &block, "--mcp-without", "web"];
+    let (code, why) = refused(&desk, &desk.flags(&endpoint, &unknown));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(
+        why.ends_with("No server there has the name `web`."),
+        "{why}"
+    );
+    let of_no_block = desk.flags(&endpoint, &["--mcp-without", "notes"]);
+    let usage = desk.command(&of_no_block).output().expect("it runs");
+    assert_eq!(usage.status.code(), Some(2));
 }
 
 /// The last step that a regimen allows calls no MCP server either.

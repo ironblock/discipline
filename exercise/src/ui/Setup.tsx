@@ -33,10 +33,24 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     return now.current.asked.state;
   };
 
-  /** Start the MCP servers in the fields once, and show where their text breaks when it is no JSON. */
+  /** The last try of the MCP servers, whether it is over or not. */
+  const lastTry = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * Start the MCP servers in the fields once, and show where their text breaks when it is no JSON. There is one try at
+   * a time, since two of the same server may want the same port. A second one of the same fields is the first.
+   */
   const tryServers = async (): Promise<Trying> => {
+    if (now.current.tried.state !== 'trying') lastTry.current = tryOnce(lastTry.current);
+    await lastTry.current;
+    return now.current.tried;
+  };
+  const tryOnce = async (before: Promise<unknown>) => {
     const ask = Symbol('try');
+    const wanted = () => now.current.tried.state === 'trying' && now.current.tried.ask === ask;
     happen({ kind: 'trying', ask });
+    await before;
+    // The fields may hold something else by now.
+    if (!wanted()) return;
     const said = await shell.tryServers(serversOf(now.current), now.current.contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
     happen({ kind: 'tried', ask, said });
     const { tried } = now.current;
@@ -45,7 +59,6 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       block.focus();
       block.setSelectionRange(tried.said.at, tried.said.at + 1);
     }
-    return tried;
   };
 
   useEffect(() => {

@@ -350,6 +350,33 @@ export const ServerFails: Story = {
   },
 };
 
+/** An MCP server says nothing at all: the session is started without it, and does not wait for it again. */
+export const ServerSilent: Story = {
+  name: 'MCP servers: one says nothing, and the session starts without it',
+  args: {
+    shell: shellWith(FILLED, LISTED, {
+      tryServers: fn(async (): Promise<Tried> => ({
+        ok: true,
+        servers: [
+          { name: 'notes', failed: 'It did not list its tools within 30 seconds.' },
+          { name: 'web', tools: ['mcp__web__fetch'], tools_tokens: 90 },
+        ],
+        late: ['notes'],
+        room: 9_100,
+      })),
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const page = within(canvasElement);
+    await page.findByRole('combobox', { name: 'Model' });
+    await paste(canvasElement, BLOCK);
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(await page.findByText('1 of 2 servers does not start.')).toBeVisible();
+    await userEvent.click(page.getByRole('button', { name: 'Start anyway' }));
+    await waitFor(async () => expect(args.shell.start).toHaveBeenCalledWith(expect.objectContaining({ servers: BLOCK, without: ['notes'] })));
+  },
+};
+
 export const ServerFailsInLight: Story = { ...ServerFails, name: 'MCP servers: one does not start, in light', globals: { mode: 'light' } };
 
 /** A block that is not quite JSON: the sentence says where it breaks, and the place is selected in the field. */

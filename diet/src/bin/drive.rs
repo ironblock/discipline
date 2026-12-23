@@ -230,7 +230,9 @@ fn own_server_usage(out: &mut String) {
     out.push_str("its tools. A server runs outside the sandbox, with your own rights, and it\n");
     out.push_str("ends with the session. No file of the project starts one, and none starts in\n");
     out.push_str("--worktree unless its block names a `cwd`, which counts from there. The block\n");
-    out.push_str("may hold keys, so none of it is logged, and no command reads the file.\n\n");
+    out.push_str("may hold keys, so none of it is logged, and no command reads the file.\n");
+    out.push_str("--mcp-without NAME starts the session without that server of the block, and\n");
+    out.push_str("the log says so.\n\n");
 }
 
 fn serve_usage() -> String {
@@ -238,7 +240,7 @@ fn serve_usage() -> String {
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
          \x20                       [--header-file FILE] [--context-window N] [--effort LEVEL]\n\
-         \x20                       [--mcp FILE] [--resume LOG] [any flag below]\n\
+         \x20                       [--mcp FILE [--mcp-without NAME]...] [--resume LOG] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -347,6 +349,8 @@ struct ServeArgs {
     /// `--header-file`: header lines for every request to the endpoint, as
     /// secret as the key.
     header_file: Option<String>,
+    /// `--mcp-without NAME`, each: a server of `--mcp` that it does not start.
+    mcp_without: Vec<String>,
     /// `--mcp`: the MCP servers that the session starts (#1184), as secret as
     /// the key.
     mcp_file: Option<String>,
@@ -496,6 +500,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut key_file = None;
     let mut header_file = None;
     let mut mcp_file = None;
+    let mut mcp_without = Vec::new();
     let mut auth_file = None;
     let mut regimen_file = None;
     let mut log_file = None;
@@ -548,6 +553,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             true
         } else if flag == "--mcp" {
             mcp_file = Some(value.clone());
+            true
+        } else if flag == "--mcp-without" {
+            mcp_without.push(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -662,7 +670,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     // Commands to run and no regimen to run them under: the built-in one,
     // whose head is built in too. Any other start names its own head.
     let built_in = regimen_file.is_none() && worktree.is_some();
-    if head.is_none() && !built_in {
+    let of_no_block = mcp_file.is_none() && !mcp_without.is_empty();
+    if head.is_none() && !built_in || of_no_block {
         return None;
     }
     Some(ServeArgs {
@@ -671,6 +680,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         head,
         key_file,
         header_file,
+        mcp_without,
         mcp_file,
         auth_file,
         auth_stdin,
@@ -759,6 +769,7 @@ fn serve(args: &[String]) -> ExitCode {
         head,
         key_file,
         header_file,
+        mcp_without,
         mcp_file,
         auth_file,
         auth_stdin,
@@ -1226,7 +1237,8 @@ fn serve(args: &[String]) -> ExitCode {
     };
     // The MCP servers that the operator named (#1184), read before anything
     // starts.
-    let mcp_servers = match mcp_file.as_deref().map(mcp_servers_in).transpose() {
+    let named = mcp_file.map(|file| mcp_servers_in(&file, &mcp_without));
+    let mcp_servers = match named.transpose() {
         Ok(Some(_)) if tools.is_none() => return fail(EXIT_USAGE, MCP_NEEDS_A_WORKTREE),
         Ok(servers) => servers.unwrap_or_default(),
         Err(why) => return fail(EXIT_INPUT, &why),
@@ -1745,6 +1757,8 @@ fn ended(session: &Session<HttpStream>, running: Running) -> ExitCode {
         }
     }
     session.end_commands();
+    // Before the listener closes, which says that all of the session is over.
+    session.until_mcp_servers_end();
     running.server.finish(std::time::Duration::from_secs(5));
     if record_refused {
         return ExitCode::from(EXIT_OUTPUT);
@@ -3330,15 +3344,16 @@ fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
 
 /// The MCP servers that a FILE names (#1184), as secret as the key: a refusal
 /// names the file and a server, never what else the file holds.
-fn mcp_servers_in(path: &str) -> Result<Vec<diet::drive::mcp_servers::Named>, String> {
+fn mcp_servers_in(
+    path: &str,
+    without: &[String],
+) -> Result<Vec<diet::drive::mcp_servers::Named>, String> {
     let written =
         std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
-    diet::drive::mcp_servers::named(&written).map_err(|unread| {
-        format!(
-            "The MCP servers in {path} cannot be started. {}",
-            unread.why
-        )
-    })
+    let named = diet::drive::mcp_servers::named(&written).map_err(|unread| unread.why);
+    named
+        .and_then(|named| diet::drive::mcp_servers::without(named, without))
+        .map_err(|why| format!("The MCP servers in {path} cannot be started. {why}"))
 }
 
 /// The servers that `named` names, started for the project folder `project`.
@@ -4737,7 +4752,8 @@ fn mcp_tools_usage() -> String {
          \"tools_tokens\": 412, \"tools_sha256\": ...}]}, `tools_tokens` being about how many\n\
          tokens the tools add to every request. A server that did not start has `failed`\n\
          in their place, which says why, and `said`, the last lines that it wrote to its\n\
-         standard error. A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
+         standard error. `late` names those that had not answered when their time was over.\n\
+         A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
          context window of the model in tokens, the line has `room`: about how many tokens\n\
          of tools it has room for beside the rest of a request. When the tools take more,\n\
          `crowded` says so, and `serve` starts no session with them. When FILE\n\
@@ -4793,6 +4809,8 @@ fn mcp_tools(args: &[String]) -> ExitCode {
         (Ok(servers), Ok(sizes)) => (servers, sizes),
         (Err(why), _) | (_, Err(why)) => return fail(EXIT_HALT, &why),
     };
+    servers.end();
+    servers.until_ended();
     let listed = servers.logged();
     let listed = listed
         .iter()
@@ -4802,6 +4820,11 @@ fn mcp_tools(args: &[String]) -> ExitCode {
         ("ok".to_owned(), Value::Boolean(true)),
         ("servers".to_owned(), Value::Array(listed)),
     ]);
+    let late = servers.late().map(|name| Value::String(name.to_owned()));
+    let late: Vec<Value> = late.collect();
+    if !late.is_empty() {
+        line.insert("late".to_owned(), Value::Array(late));
+    }
     if let Some((window, room)) = sizes {
         let tokens = i64::try_from(room).unwrap_or(i64::MAX);
         line.insert("room".to_owned(), Value::Integer(tokens));

@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
 import { nativeShell } from '../drive/shell.ts';
-import type { Entered, Models, Shell } from '../drive/shell.ts';
+import type { Entered, Models, Shell, Tried } from '../drive/shell.ts';
 import { ShellPages } from './ShellPages.tsx';
 
 /**
@@ -20,8 +20,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** The page at the first launch, on a stand-in for the shell whose server lists two models, and what it starts. */
-async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
+/** The page at the first launch, on a stand-in for the shell whose server lists two models, and what it starts. OVER is another answer of the shell's. */
+async function mount(listModels: Shell['listModels'], over: Partial<Shell> = {}): Promise<Entered[]> {
   const started: Entered[] = [];
   const shell: Shell = {
     ...nativeShell({}),
@@ -29,6 +29,7 @@ async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
+    ...over,
   };
   const host = document.createElement('div');
   document.body.append(host);
@@ -81,4 +82,42 @@ test('a list that comes while the person is elsewhere does not take the focus', 
   await act(async () => answer!(LISTED));
   await expect.poll(() => document.querySelector('select[name="model"]')).not.toBeNull();
   expect(focused()).toBe('ex-setup-key');
+});
+
+/** The page on what is kept, with a block of MCP servers in its field, and each try of them for the test to answer. */
+async function withServers(block: string): Promise<{ started: Entered[]; field: HTMLTextAreaElement; tries: { of: string | null; answer: (said: Tried) => void }[] }> {
+  const tries: { of: string | null; answer: (said: Tried) => void }[] = [];
+  const started = await mount(async () => LISTED, {
+    kept: async () => ({ folder: '~/projects/my-app', endpoint: 'http://localhost:8000/v1', model: 'my-model', contextWindow: null, effort: null, keyFor: null, servers: null, back: false, instead: null }),
+    tryServers: (of) => new Promise((resolve) => tries.push({ of, answer: resolve })),
+  });
+  await expect.poll(() => document.querySelector('select[name="model"]')).not.toBeNull();
+  const field = document.querySelector<HTMLTextAreaElement>('#ex-setup-servers')!;
+  await userEvent.fill(field, block);
+  return { started, field, tries };
+}
+const press = (name: string) => userEvent.click([...document.querySelectorAll('button')].find((button) => button.textContent === name)!);
+const STARTS: Tried = { ok: true, servers: [{ name: 'notes', tools: ['mcp__notes__find'], tools_tokens: 412 }] };
+
+test('two tries of the MCP servers never run at once, and a second one of the same servers is the first', async () => {
+  const block = (name: string) => `{"${name}": {"command": "${name}-mcp"}}`;
+  const { started, field, tries } = await withServers(block('notes'));
+  await press('Try the servers');
+  await press('Try the servers');
+  await press('Start session');
+  // One of another block waits until the first is over. It is never made when its block has gone by then.
+  for (const name of ['web', 'wiki']) {
+    await userEvent.fill(field, block(name));
+    await press('Try the servers');
+  }
+  await expect.poll(() => document.querySelector('#ex-setup-tried')?.textContent).toContain('Starting each server once…');
+  expect(tries.map(({ of }) => of)).toEqual([block('notes')]);
+  await act(async () => tries[0]!.answer(STARTS));
+  await expect.poll(() => tries.map(({ of }) => of)).toEqual([block('notes'), block('wiki')]);
+  // The first was of a block that is not there any more, so nothing is started with it.
+  expect(started).toEqual([]);
+  await press('Start session');
+  await act(async () => tries[1]!.answer(STARTS));
+  await expect.poll(() => started.length).toBe(1);
+  expect(tries.length).toBe(2);
 });

@@ -5048,6 +5048,7 @@ mod tests {
                 "session": "running",
                 "settlement": "awaiting",
                 "in_flight": {"forks": [], "audits": [], "queued": 0, "warming": false},
+                "mcp_servers": 0,
                 "meditation": {"state": "none"},
                 "last_seq": state["last_seq"],
                 "idle": true,

@@ -105,6 +105,8 @@ pub struct Named {
     arguments: Vec<String>,
     environment: BTreeMap<String, String>,
     folder: Option<String>,
+    /// The session is started without it ([`without`]).
+    left_out: bool,
 }
 
 /// Its name alone: the rest may hold keys.
@@ -197,7 +199,9 @@ fn broken(text: &str, (whole, bare): (&str, bool), why: &serde_json::Error) -> U
         _ if why.is_eof() => "it ends too early",
         "trailing comma" => "nothing stands after a comma",
         "key must be a string" => "a name in straight double quotes is missing",
-        "expected value" => "a value is missing, or a text has no straight double quotes",
+        "expected value" | "expected ident" => {
+            "a value is missing, or a text has no straight double quotes"
+        }
         "trailing characters" => "more stands after its end. One block holds every server",
         said => said,
     };
@@ -248,7 +252,24 @@ fn one(name: &str, server: &Value) -> Result<Named, String> {
         arguments: arguments.ok_or("has `args` that are no list of texts.")?,
         environment: environment.ok_or("has an `env` that is no object of texts.")?,
         folder: text("cwd")?,
+        left_out: false,
     })
+}
+
+/// The `servers` of a block, of which a session starts all but those that
+/// `left_out` names. The log says of each of those that it was left out.
+///
+/// # Errors
+///
+/// When the block has no server of such a name.
+pub fn without(mut servers: Vec<Named>, left_out: &[String]) -> Result<Vec<Named>, String> {
+    for name in left_out {
+        let server = servers.iter_mut().find(|server| server.name == *name);
+        server
+            .ok_or_else(|| format!("No server there has the name `{name}`."))?
+            .left_out = true;
+    }
+    Ok(servers)
 }
 
 /// The keys that a server was given, as it may repeat them ([`repeated`]).
@@ -505,7 +526,7 @@ struct Offered {
 #[derive(Debug)]
 struct Server {
     name: String,
-    /// To the server, when it runs.
+    /// To the server. One that did not start is let go of at once.
     link: Option<Link>,
     /// The name and the version that its program gives for itself.
     program: Option<String>,
@@ -514,6 +535,8 @@ struct Server {
     offers: Result<Vec<Offered>, String>,
     /// The last lines that it wrote to its standard error, when it did not.
     said: Option<String>,
+    /// It did not, and was still waited for when its time was over.
+    late: bool,
     keys: Keys,
 }
 
@@ -571,7 +594,12 @@ impl Servers {
             let begun: Vec<_> = named
                 .iter()
                 .map(|named| {
-                    let link = named.command(guard(), folders).and_then(|command| {
+                    let command = if named.left_out {
+                        Err("The session was started without it.".to_owned())
+                    } else {
+                        named.command(guard(), folders)
+                    };
+                    let link = command.and_then(|command| {
                         let failed = |why| format!("It could not be started: {why}.");
                         Link::open(command).map_err(failed)
                     });
@@ -800,15 +828,35 @@ impl Servers {
         server.link.as_ref()?.until_gone().then(|| server.stopped())
     }
 
-    /// Let go of every server: each ends, with what it started.
+    /// Let go of every server: each ends, with what it started
+    /// ([`Self::until_ended`]).
     pub fn end(&self) {
-        for link in self
-            .servers
-            .iter()
-            .filter_map(|server| server.link.as_ref())
-        {
-            link.let_go();
-        }
+        self.links().for_each(Link::let_go);
+    }
+
+    /// Wait until the servers that were let go of have ended. A session or a
+    /// try that starts the same ones next may need what they hold, such as a
+    /// port.
+    pub fn until_ended(&self) {
+        self.links().for_each(Link::until_ended);
+    }
+
+    /// How many of them have not ended.
+    #[must_use]
+    pub fn running(&self) -> usize {
+        self.links().filter(|link| !link.ended()).count()
+    }
+
+    fn links(&self) -> impl Iterator<Item = &Link> {
+        let links = self.servers.iter().map(|server| server.link.as_ref());
+        links.flatten()
+    }
+
+    /// The names of those that did not start and were still waited for when
+    /// their time was over. A session that starts them again waits again.
+    pub fn late(&self) -> impl Iterator<Item = &str> {
+        let late = self.servers.iter().filter(|server| server.late);
+        late.map(|server| server.name.as_str())
     }
 }
 
@@ -822,6 +870,7 @@ impl Server {
             program_version: None,
             offers: Err(why),
             said: None,
+            late: false,
             keys: named.keys(),
         }
     }
@@ -835,15 +884,15 @@ impl Server {
         };
         let mut server = Self::failed(named, String::new());
         match server.listed(&link, until, within) {
-            Ok(offers) => {
-                server.offers = Ok(offers);
-                server.link = Some(link);
-            }
+            Ok(offers) => server.offers = Ok(offers),
             Err(why) => {
+                server.late = Instant::now() >= until;
                 server.offers = Err(server.of_itself(&why));
                 server.said = server.last_words(&link);
+                link.let_go();
             }
         }
+        server.link = Some(link);
         server
     }
 
@@ -1333,6 +1382,12 @@ mod tests {
                 "more stands after its end. One block holds every server",
                 "{\"web\": {\"command\": \"y\"}}",
             ),
+            (
+                "npx -y notes-mcp",
+                (1, 2),
+                "a value is missing, or a text has no straight double quotes",
+                "px -y notes-mcp",
+            ),
             // One without braces is counted as the person sees it.
             (
                 "\"notes\": {\"command\": \"x\",}",
@@ -1710,9 +1765,9 @@ mod tests {
         }
     }
 
-    /// A server that does not list its tools in time does not start, and its
-    /// input ends. A call that is not answered in time is given up. The server
-    /// is told so, and answers the next one.
+    /// A server that does not list its tools in time does not start, is named as
+    /// late, and its input ends. A call that is not answered in time is given up.
+    /// The server is told so, and answers the next one.
     #[test]
     fn a_server_and_a_call_have_a_limit() {
         let folder = folder("limits");
@@ -1729,6 +1784,7 @@ mod tests {
             logged[1].offers,
             Err("It did not list its tools within 5 seconds.".to_owned())
         );
+        assert_eq!(servers.late().collect::<Vec<_>>(), ["slow"]);
         heard(&slow, "the end");
 
         let called = servers.call("mcp__notes__wait", "{}", &never);
@@ -1770,8 +1826,18 @@ mod tests {
         let servers = started(&servers, &folder, LONG);
         let session = Session::open(Canned::new([deltas(&["hi"])]), template())
             .with_mcp_servers(servers, None);
+        let running = |session: &Session<Canned>| {
+            let status = session.status();
+            let spelled::Value::Object(status) = status else {
+                panic!("{status:?}");
+            };
+            status["mcp_servers"].clone()
+        };
+        assert_eq!(running(&session), spelled::Value::Integer(1));
         session.end(None).expect("ended");
         heard(&notes, "the end");
+        session.until_mcp_servers_end();
+        assert_eq!(running(&session), spelled::Value::Integer(0));
         let ended = |log: &[crate::drive::session::Logged]| {
             matches!(log.last(), Some(last) if matches!(last.event,
                 Event::Settled { to: Settlement::Ended, .. }))
@@ -1783,7 +1849,8 @@ mod tests {
     }
 
     /// Each way not to start has its sentence, with what the server says of it
-    /// and without its key. One that has no tools starts.
+    /// and without its key. None of these is late. One that has no tools starts.
+    /// One that the operator leaves out is not started, and the log names it.
     #[test]
     fn a_server_that_does_not_start_says_why() {
         let folder = folder("ways");
@@ -1795,7 +1862,9 @@ mod tests {
             "old": stand_in(&["old"], &given),
             "refusing": stand_in(&["refusing"], &given),
         });
-        let logged = started(&servers, &folder, LONG).logged();
+        let begun = started(&servers, &folder, LONG);
+        assert_eq!(begun.late().next(), None);
+        let logged = begun.logged();
         let bare = logged[0].offers.as_ref().expect("it starts");
         assert_eq!((bare.names.len(), bare.tokens), (0, 0));
         assert_eq!(logged[0].program.as_deref(), Some("stand-in[hidden]"));
@@ -1822,6 +1891,27 @@ mod tests {
         );
         let said = logged[1].said.as_deref().unwrap_or_default();
         assert!(said.starts_with("It cannot start with broken "), "{said}");
+
+        let heard = folder.join("heard");
+        let servers = json!({
+            "bare": stand_in(&["bare"], &[("HEARD", &heard.to_string_lossy())]),
+            "broken": stand_in(&["broken"], &given),
+        });
+        let named = without(block(&servers), &["bare".to_owned()]).expect("one of them");
+        let guard = || Command::new("/usr/bin/env");
+        let logged = Servers::start(&named, &guard, (&folder, &folder)).logged();
+        let why = "The session was started without it.".to_owned();
+        assert_eq!(
+            (logged[0].name.as_str(), &logged[0].offers),
+            ("bare", &Err(why))
+        );
+        assert_eq!(logged[1].name, "broken");
+        assert!(!heard.exists(), "it was started");
+        let unknown = without(block(&servers), &["web".to_owned()]);
+        assert_eq!(
+            unknown,
+            Err("No server there has the name `web`.".to_owned())
+        );
         let _ = std::fs::remove_dir_all(folder);
     }
 

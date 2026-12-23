@@ -4116,7 +4116,9 @@ impl State {
             self.return_steers();
             self.stop_jobs();
             self.end_shells();
-            self.mcp = None;
+            if let Some(McpServers(servers)) = &self.mcp {
+                servers.end();
+            }
         }
         let from = self.settlement;
         self.settlement = to;
@@ -7089,6 +7091,15 @@ impl<S: Streaming + 'static> Session<S> {
         ))
     }
 
+    /// Wait until the session's MCP servers have ended, which they do once it
+    /// has ([`super::mcp_servers::Servers::until_ended`]).
+    pub fn until_mcp_servers_end(&self) {
+        let servers = self.shared.lock().mcp.as_ref().map(|mcp| mcp.0.clone());
+        if let Some(servers) = servers {
+            servers.until_ended();
+        }
+    }
+
     /// End what the session's commands left running: every process group a
     /// command led, under Seatbelt. Called once, at the end.
     pub fn end_commands(&self) {
@@ -7193,7 +7204,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// `corrections` not yet answered (#1050), by their `patch.refused`
     /// lines' `seq`; the operator's `queued_fork` waiting for the turn's
     /// next request boundary (N4), its `question` and `posted_at`; the last
-    /// `seq`; and whether it is `idle`: no turn running, nothing in
+    /// `seq`; how many of its `mcp_servers` have not ended (#1184); and
+    /// whether it is `idle`: no turn running, nothing in
     /// flight, nothing queued and no prompt waiting. And where the session
     /// is (#1037): its `phase`, the model's `proposal` awaiting a ruling --
     /// its `call`, `from` and `to` -- and the latest request's prompt as
@@ -7287,6 +7299,11 @@ impl<S: Streaming + 'static> Session<S> {
                     ("queued", number(state.queued.len() as u64)),
                     ("warming", Value::Boolean(state.warming.is_some())),
                 ]),
+            ),
+            // They end once the session has, which may take some seconds.
+            (
+                "mcp_servers",
+                number(state.mcp.as_ref().map_or(0, |mcp| mcp.0.running()) as u64),
             ),
             ("meditation", meditation),
             (

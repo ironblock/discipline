@@ -202,7 +202,8 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
  */
 export function entered(fields: Fields): Entered {
   const { endpoint, model, contextWindow, effort } = fields;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, servers: serversOf(fields) };
+  const late = fields.tried.state === 'tried' && fields.tried.said.ok ? fields.tried.said.late : undefined;
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, servers: serversOf(fields), ...(late ? { without: late } : {}) };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

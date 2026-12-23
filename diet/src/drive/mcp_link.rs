@@ -395,6 +395,21 @@ impl Link {
         self.ends.close();
         self.ends.hear(|heard| heard.let_go = true);
     }
+
+    /// Whether the server has ended, with what it started.
+    pub fn ended(&self) -> bool {
+        self.ends.heard().exit.is_some()
+    }
+
+    /// Wait until a server that was let go of has [ended](Self::ended). Its
+    /// [`guard`] sees to that within twice [`GRACE`], and on a machine with no
+    /// time to spare a little later.
+    pub fn until_ended(&self) {
+        let runs = |heard: &mut Heard| heard.exit.is_none();
+        let heard = self.ends.heard();
+        let ended = self.ends.changed.wait_timeout_while(heard, 5 * GRACE, runs);
+        drop(ended);
+    }
 }
 
 /// Each line of `from` without its end, until `from` ends. Of one longer than
@@ -429,8 +444,9 @@ fn lines(from: impl Read, longest: usize, mut each: impl FnMut(&[u8], bool)) {
 /// Run `command`, a server and its arguments, until it exits or this program's
 /// standard input ends. Then end what is left of it: the server has [`GRACE`]
 /// to end by itself, its whole process group is asked to end, and what is still
-/// there after [`GRACE`] more is killed. The code to exit with: the server's
-/// own, or 128 and the number of the signal that ended it.
+/// there after [`GRACE`] more is killed. It returns once none of them is there.
+/// The code to exit with: the server's own, or 128 and the number of the signal
+/// that ended it.
 #[cfg(unix)]
 #[must_use]
 pub fn guard(command: &[String]) -> u8 {
@@ -487,12 +503,13 @@ pub fn guard(command: &[String]) -> u8 {
         Ok(Some(code)) => Some(code),
         _ => told.recv_timeout(GRACE).ok().flatten(),
     };
-    signal("-TERM", group);
-    let until = Instant::now() + GRACE;
-    while signal("-0", group) && Instant::now() < until {
-        std::thread::sleep(LOOKS);
+    for end in ["-TERM", "-KILL"] {
+        signal(end, group);
+        let until = Instant::now() + GRACE;
+        while signal("-0", group) && Instant::now() < until {
+            std::thread::sleep(LOOKS);
+        }
     }
-    signal("-KILL", group);
     code.unwrap_or(1)
 }
 

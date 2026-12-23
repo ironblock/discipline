@@ -204,4 +204,13 @@ describe('the MCP servers', () => {
     expect(canStart(at({ ok: false, error: 'The text is no JSON.', at: 3 }))).toBe(false);
     expect(canStart(after([pasted]).tried)).toBe(false);
   });
+
+  it('let a session start without the ones that said nothing, which it would wait for again', () => {
+    const one: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It did not list its tools within 30 seconds.' }], late: ['notes'] };
+    const known = after([pasted, ...tried(one)]);
+    expect(entered(known).without).toEqual(['notes']);
+    // The block that is typed over it has none that is known.
+    expect(entered(after([{ kind: 'servers', servers: '{}' }], known))).not.toHaveProperty('without');
+    expect(entered(after([pasted, ...tried(STARTS)]))).not.toHaveProperty('without');
+  });
 });

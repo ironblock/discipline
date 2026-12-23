@@ -47,11 +47,12 @@ export type TriedServer =
 
 /**
  * What `diet-drive mcp-tools` printed: each server of the block, or one sentence that says why there is none, with
- * where the text stops being JSON, in UTF-16 units. With a context window it says how many tokens of tools that has
- * room for, and a sentence when these are more, with which no session starts.
+ * where the text stops being JSON, in UTF-16 units. `late` names the servers that had said nothing when their time was
+ * over. With a context window it says how many tokens of tools that has room for, and a sentence when these are more,
+ * with which no session starts.
  */
 export type Tried =
-  | { readonly ok: true; readonly servers: readonly TriedServer[]; readonly room?: number; readonly crowded?: string }
+  | { readonly ok: true; readonly servers: readonly TriedServer[]; readonly late?: readonly string[]; readonly room?: number; readonly crowded?: string }
   | { readonly ok: false; readonly error: string; readonly at?: number };
 
 /** What the setup page's fields hold. */
@@ -66,6 +67,8 @@ export interface Entered {
   readonly effort: string;
   /** The block of the MCP servers as it was pasted; null leaves the kept one as it is; '' says that there are none. */
   readonly servers: string | null;
+  /** The servers of that block which this session is started without: it would wait for each of them again. */
+  readonly without?: readonly string[];
 }
 
 /** A kept session, as the list shows it. */
