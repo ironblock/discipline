@@ -7,6 +7,7 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Added
 
 - **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
+- **`/pin` and a fact** in the ask box pins the fact, so that no rebuild loses it.
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - **Advice for a small context window.** The setup page and the list of levels say to try `low` effort first. ([#1192](https://github.com/ironblock/discipline/issues/1192))
 - **How often a setting works.** `diet-drive table` says for each arm how likely one run of three is right, and how likely all three are. ([#965](https://github.com/ironblock/discipline/issues/965))
@@ -14,6 +15,7 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ### Changed
 
+- **The page is plain.** It shows what you asked, what the model said, and one line for each thing that it did. A line opens to the output, or to the lines that changed. When something goes wrong, a button offers the next step. All that the page showed before is behind **Details**, and the app remembers whether you opened it.
 - A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. Neither is what you said in a tangent that you closed. The page marks each, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - The menu for a side question offers one question about the whole turn first. The older questions are under "more".
 
@@ -27,6 +29,8 @@ This file says what changed in each version for a person who uses it, newest fir
 - When you clear or wrap an output, that holds after you close a tangent. Before, the close could bring the whole output back, and you could not go on with that session later. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - When you go on with an old session, the model keeps every output that the server had taken before, also when the server refuses your first message. When the server refuses the next message too, the last output of the old session leaves the conversation, and the page says so. Another server may refuse that output for good, and then no message would get through. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
+- When you scroll up while the model writes, you stay there. Before, the page could take you back to its end: on a slow machine, and in the app after the PageUp key. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- The page stays fast in a session with more than 300 edits. Before, it counted the lines of every edit again each time the model wrote something. ([#1219](https://github.com/ironblock/discipline/pull/1219))
 - When you stop a command on a Mac, what the command was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running.
 - The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
 

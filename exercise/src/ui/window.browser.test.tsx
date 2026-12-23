@@ -8,6 +8,7 @@ import type { LogLine } from '../drive/log.ts';
 import type { Command } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
+import { detailed } from './detailed.tsx';
 import { SessionView } from './SessionView.tsx';
 
 /**
@@ -63,12 +64,14 @@ test('a three-hour session mounts under 5,000 DOM nodes, and a cancel click post
   const folded = fold(session());
   await act(async () =>
     root!.render(
-      <SessionView
-        session={folded}
-        surface={{ curtain: true, gaps: false }}
-        composer={{ phases: PHASES, dispatch: async (command) => (sent.push({ command, at: performance.now() }), { ok: true }) }}
-        follow
-      />,
+      detailed(
+        <SessionView
+          session={folded}
+          surface={{ curtain: true, gaps: false }}
+          composer={{ phases: PHASES, dispatch: async (command) => (sent.push({ command, at: performance.now() }), { ok: true }) }}
+          follow
+        />,
+      ),
     ),
   );
   const nodes = document.querySelectorAll('*').length;
@@ -109,7 +112,7 @@ test('a side question comes back beside the earlier block that it was asked at, 
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(<SessionView session={fold(over())} surface={{ curtain: true, gaps: false }} trunkShown={6} />));
+  await act(async () => root!.render(detailed(<SessionView session={fold(over())} surface={{ curtain: true, gaps: false }} trunkShown={6} />)));
   expect(document.querySelector('.ex-branch')).toBeNull();
   const earlier = () => document.querySelector<HTMLButtonElement>('.ex-trunk__earlier');
   while (earlier()) await act(async () => earlier()!.click());

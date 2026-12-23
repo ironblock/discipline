@@ -260,12 +260,13 @@ async function run(browser, url, name) {
   await cdp.send('Performance.enable');
   const report = { session: name };
 
-  await page.goto(`${url}?session=${name}&speed=${REPLAY_SPEED}`);
+  // The page that shows the details: what is heavy is there.
+  await page.goto(`${url}?session=${name}&details=on&speed=${REPLAY_SPEED}`);
   await page.waitForSelector('.ex-block');
   report.replay = await phase(page, cdp, () => page.waitForTimeout(REPLAY_MS), { profile: true });
 
   // The whole session, all at once, to scroll and point at.
-  await page.goto(`${url}?session=${name}&speed=100000`);
+  await page.goto(`${url}?session=${name}&details=on&speed=100000`);
   report.blocks = await settle(page);
   report.room = await page.evaluate(() => ({ room: document.querySelector('.ex-session')?.getAttribute('data-room'), drawer: document.querySelector('.ex-session')?.hasAttribute('data-drawer') }));
   for (const rate of THROTTLES) {

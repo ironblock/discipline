@@ -36,7 +36,8 @@ const preview: Preview = {
       },
     ]),
   ),
-  initialGlobals: { ...DEFAULT_PREFS, mode: 'dark' },
+  // The parts have their stories on the page that shows its details, where all of them are. The plain page has its own (`Session/Plain`).
+  initialGlobals: { ...DEFAULT_PREFS, mode: 'dark', details: 'on' },
   // A story stands alone: no draft another story typed is kept for it (the composer's, in session storage).
   beforeEach: () => {
     try {

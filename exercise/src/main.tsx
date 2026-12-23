@@ -11,7 +11,7 @@ import { shellPage } from './drive/shellPage.ts';
 import type { ShellPage } from './drive/shellPage.ts';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
-import { PREFS } from './ui/prefs.ts';
+import { visitOf } from './ui/prefs.ts';
 import { Preferred } from './ui/Prefs.tsx';
 import { ShellPages } from './ui/ShellPages.tsx';
 import { Titlebar, titlebarInset } from './ui/titlebar.ts';
@@ -28,7 +28,7 @@ const session = params.get('session');
 // built by `build:drive`), or by Vite's dev server through its proxy (`DIET_DRIVE`). `<meta name="diet-drive">`
 // (Tauri's, or anyone serving the page apart from serve) or `?drive=<url>` names another drive (#716).
 const { drive, base } = driveBase(document, window.location.search);
-const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, params.get(name)]));
+const overrides = visitOf(params);
 
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');

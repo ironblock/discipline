@@ -8,6 +8,7 @@ import type { Command, Paths } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
 
 /** The list at the ask box under the browser's own keys, focus and pointer. */
 
@@ -32,7 +33,7 @@ async function mount(state: SessionState = 'awaiting', paths: ((typed: string, s
   document.body.append(host);
   root = createRoot(host);
   const find = paths && ((typed: string, signal?: AbortSignal) => (asked.push(typed), paths(typed, signal)));
-  await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents paths={find} />));
+  await act(async () => root!.render(detailed(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents paths={find} />)));
   const box = page.getByLabelText('your ask');
   await userEvent.click(box);
   return { sent, asked, box };

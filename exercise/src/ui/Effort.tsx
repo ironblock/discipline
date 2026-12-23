@@ -1,6 +1,7 @@
 import type { Session } from '../session/fold.ts';
 import { ADVICE, DEFAULT_EFFORT, levels } from './levels.ts';
 import type { Picking } from './Models.tsx';
+import { usePlain } from './Prefs.tsx';
 import { Picker } from './Picker.tsx';
 
 /**
@@ -8,11 +9,12 @@ import { Picker } from './Picker.tsx';
  * that opens the levels where the page can ask for another, and a name everywhere else.
  */
 export function EffortLevel({ session, picking }: { readonly session: Pick<Session, 'effort' | 'state'>; readonly picking?: Picking }) {
+  const { plain } = usePlain();
   if (!session.effort) return null;
   const { level } = session.effort;
   const shown = (
     <>
-      <span className="ex-header__k">effort</span> {level ?? DEFAULT_EFFORT}
+      <span className="ex-header__k">effort</span> {level ?? (plain ? 'default' : DEFAULT_EFFORT)}
     </>
   );
   const change = picking?.effort;
