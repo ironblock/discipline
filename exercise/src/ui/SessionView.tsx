@@ -746,6 +746,8 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                 state={session.state}
                 returned={session.returned}
                 capturing={capturingOf(session)}
+                // The mark for a scope answer is offered where something follows it: the start row's `fork_warrant` names a scoping message, or its `interview_shadow` does.
+                scopes={session.levers.table === undefined || `${session.levers.table['fork_warrant']} ${session.levers.table['interview_shadow']}`.includes('scoping')}
                 link={link}
                 phase={session.phase}
                 tangent={{

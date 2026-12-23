@@ -51,7 +51,8 @@
 //!     (`oc:packages/core/src/session/compaction.ts:197,704-811`); Qwen Code
 //!     keeps none (`qc:…/chatCompressionService.ts:570-574`). The maintainer
 //!     ruled that the compaction depth lever (`meditation_tail_tokens`)
-//!     decides, as built, total by default.
+//!     decides, as built. That lever was total by default then, and keeps
+//!     15,000 by default now.
 //!
 //!   Qwen Code's plan-mode reminder and running-subagent list are not
 //!   carried: this harness has neither. The start line's `meditation_carry`

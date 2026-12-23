@@ -119,7 +119,7 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
           }
         : {})}
       stats={[
-        node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: its turn warrants the interview fork (#374)' },
+        node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: a session that asks side questions asks one after its turn (#374)' },
         node.steered && { value: 'sent while it worked', title: 'it joined the turn after what stands above it' },
         node.outOfContext && outOfContext(node.outOfContext),
       ]}

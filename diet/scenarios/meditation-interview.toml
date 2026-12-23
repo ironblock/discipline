@@ -16,6 +16,9 @@ approval = "none"
 approval_policy = "approvals are off: every command runs without a gate decision or a prompt"
 
 meditation_interview = "on"
+# Under a turn, only the turn's last step rides beside the interview's answer.
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 # A fork's output cap is the session's where that is under 8,192, so the
 # window's line is 37,615 less 13,000 (the 33,000 native reserve less the
 # 20,000 of a native summary's output, which nothing here writes), the ask

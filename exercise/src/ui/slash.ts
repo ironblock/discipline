@@ -10,7 +10,7 @@ import type { Choice, Found } from './completion.ts';
 /** The command that is built in. The page's own menu has no part in it: a new session and the settings are the app's. */
 export const REFILL = 'refill';
 
-const BUILT_IN: Choice = { name: `/${REFILL}`, about: 'rebuilds the context from working memory, as the refill button does' };
+const BUILT_IN: Choice = { name: `/${REFILL}`, about: 'rebuilds the context from working memory and the newest turns, as the refill button does' };
 
 /** Where the words typed after a command's name go. */
 const PLACE = /\$ARGUMENTS|\$([1-9])(?!\d)/g;
