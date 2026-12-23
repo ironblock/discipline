@@ -7,9 +7,12 @@
  * reads, side calls that answered as the agent, junk in working memory. The
  * OpenCode session ran no side calls: its are stitched on and say so.
  *
- * The recordings are read in `recordings.ts`. A recording carries no deltas (they were never recorded); `placed()`
+ * The recordings are read in `recordings.ts`. A migrated one carries no deltas (they were never recorded); `placed()`
  * synthesizes them the way the canned transport does, so a moment mid-answer
  * shows the answer mid-stream.
+ *
+ * A session of this harness needs no migration: its recording is the log that `diet-drive serve` wrote, with its deltas
+ * and its times (`real-session.ts`, `scripts/record-session.mjs`).
  */
 
 import type { FileSource } from './files.ts';
@@ -22,8 +25,9 @@ import type { Ack, DriveTransport } from './transport.ts';
 import { respelled } from './spelling.ts';
 
 /**
- * A session to replay: a recording migrated into the script's vocabulary (`events`, placed here), or an example a
- * scenario wrote (`log`, #798): `diet`'s own lines, already placed, on a clock that is ours (`timing`).
+ * A session to replay: a recording migrated into the script's vocabulary (`events`, placed here), or a log of `diet`'s
+ * own lines, already placed (`log`). An example that a scenario wrote (#798) is on a clock that is ours, and the log of
+ * a real session on its own (`timing`).
  */
 export type Recording = ScriptedRecording | ServedRecording;
 
@@ -45,10 +49,13 @@ export interface ScriptedRecording extends RecordingHead {
 }
 
 export interface ServedRecording extends RecordingHead {
-  /** The log as `diet-drive scenario` wrote it, scrubbed of the run's paths (`scenario-log.ts`). */
+  /** The log as `diet-drive` wrote it, scrubbed of the run's paths (`scenario-log.ts`). */
   readonly log: readonly LogLine[];
-  /** Its `t` is not measured: placed on assumed rates (`retime.ts`), and said so where it is shown. */
-  readonly timing: 'retimed';
+  /**
+   * `retimed`: its `t` is not measured, but placed on assumed rates (`retime.ts`), and said so where it is shown.
+   * `measured`: its `t` is what the drive wrote, with the long waits cut short (`real-session.ts`).
+   */
+  readonly timing: 'retimed' | 'measured';
 }
 
 /** Where a recording lives in the repository, by name: what a failure to read one names (#32, ruling 9). */
@@ -77,7 +84,7 @@ export function load(name: string, text: string, file = recordingPath(name)): Re
   if (typeof parsed.title !== 'string' || !Array.isArray(parsed.migration) || (!Array.isArray(scripted.events) && !Array.isArray(served.log))) {
     throw fail('expected title, migration, and events or log');
   }
-  if (Array.isArray(served.log) && served.timing !== 'retimed') throw fail('a log carries its timing: retimed');
+  if (Array.isArray(served.log) && served.timing !== 'retimed' && served.timing !== 'measured') throw fail('a log carries its timing: retimed or measured');
   const carried = parsed.carried as unknown;
   if (
     typeof carried !== 'object' || carried === null || Array.isArray(carried) ||
@@ -100,6 +107,12 @@ export function scripted(name: string, recording: Recording): ScriptedRecording 
   return recording;
 }
 
+/** A recording that is the log of a real session, or an error naming its file. */
+export function served(name: string, recording: Recording): ServedRecording {
+  if (!('log' in recording) || recording.timing !== 'measured') throw new Error(`${recordingPath(name)}: not the log of a real session, on its own clock`);
+  return recording;
+}
+
 /** The whole log, with synthesized deltas, placed in order. */
 export function placed(recording: Recording): readonly LogLine[] {
   return placing(recording).log;
@@ -111,7 +124,7 @@ export function labelsOf(recording: Recording): ReadonlyMap<string, number> {
 }
 
 function placing(recording: Recording): { readonly log: readonly LogLine[]; readonly labels: ReadonlyMap<string, number> } {
-  // A scenario's log is placed already: diet wrote it.
+  // A log is placed already: diet wrote it.
   if ('log' in recording) return { log: recording.log, labels: new Map() };
   const requestAt = new Map<string, number>();
   const out: Unplaced[] = [];

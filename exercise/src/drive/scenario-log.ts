@@ -3,7 +3,7 @@ import type { LogLine } from './log.ts';
 /**
  * The kitchen sink's log as `diet-drive scenario` writes it (#798): scrubbed of the run's own paths before it is
  * published, and compared with what the scenario writes today, lane by lane. `scripts/kitchen-sink.mjs` writes and
- * checks with these.
+ * checks with these. The log of a real session is scrubbed with the same `scrub` (`real-session.ts`).
  */
 
 /** A run's temporary directories (macOS's per-user temp, or /tmp), named for what the scenario made them. */

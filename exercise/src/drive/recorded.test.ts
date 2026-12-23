@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { fold } from '../session/fold.ts';
 import type { LogLine } from './log.ts';
-import { type Recording, type ScriptedRecording, ReplayTransport, load, placed, recordedAt } from './recorded.ts';
+import { type Recording, type ScriptedRecording, ReplayTransport, load, placed, recordedAt, scripted, served } from './recorded.ts';
 import { RECORDINGS } from './recordings.ts';
 import { SPECIMEN } from './specimen.ts';
 
@@ -80,8 +80,12 @@ describe('reading a recording', () => {
     expect(() => load('x', JSON.stringify({ title: 't', migration: [], carried: {}, events: [{ t: 0 }] }))).toThrow('exercise/src/drive/recorded/x.json: not a recording: event 0 has no kind or time');
     expect(() => load('x', '{"title":')).toThrow(/^exercise\/src\/drive\/recorded\/x\.json: not a recording: not JSON/);
     expect(() => load('x', '{}')).toThrow('exercise/src/drive/recorded/x.json: not a recording: expected title, migration, and events or log');
-    // A scenario's log says its times are ours (#798).
-    expect(() => load('x', '{"title":"t","migration":[],"carried":{},"log":[]}')).toThrow('exercise/src/drive/recorded/x.json: not a recording: a log carries its timing: retimed');
+    // A log says whose times it has: ours, where a scenario wrote it (#798), or its own.
+    const log = (timing: string) => JSON.stringify({ title: 't', migration: [], carried: {}, timing, log: [{ kind: 'ask', t: 0 }] });
+    expect(() => load('x', '{"title":"t","migration":[],"carried":{},"log":[]}')).toThrow('exercise/src/drive/recorded/x.json: not a recording: a log carries its timing: retimed or measured');
+    expect(served('x', load('x', log('measured'))).log).toHaveLength(1);
+    expect(() => served('x', load('x', log('retimed')))).toThrow('exercise/src/drive/recorded/x.json: not the log of a real session, on its own clock');
+    expect(() => scripted('x', load('x', log('measured')))).toThrow('exercise/src/drive/recorded/x.json: a recording carries events, not a log');
     // `carried` is the count a fold is checked against (#173): absent, or not {kind: count}, is no recording.
     const carrying = (carried: unknown) => JSON.stringify({ title: 't', migration: [], carried, events: [{ kind: 'ask', t: 0 }] });
     const noCarried = 'exercise/src/drive/recorded/x.json: not a recording: expected carried: {kind: count}, each kind named and each count a whole number above 0';
