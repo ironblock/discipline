@@ -38,6 +38,7 @@ import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
+import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1737,7 +1738,7 @@ export const ServedCommandTold: Story = {
 
 /** What the block of the command with ID says of the model being told of it, and the message that it links to. */
 const toldOf = (canvas: HTMLElement, id: string) => {
-  const says = [...(canvas.querySelector(`[id="${id}"]`)?.querySelectorAll<HTMLElement>('.ex-block__foot :is(span, a)') ?? [])].find((el) => /^(sent|not told|not sent)/.test(el.textContent ?? ''));
+  const says = [...(canvas.querySelector(`[id="${id}"]`)?.querySelectorAll<HTMLElement>('.ex-block__foot :is(span, a)') ?? [])].find((el) => /^(sent|not told|not known|not sent)/.test(el.textContent ?? ''));
   return { says, text: says?.textContent, link: (says?.matches('a') ? says : says?.querySelector('a'))?.getAttribute('href') };
 };
 
@@ -1751,6 +1752,20 @@ export const ServedCommandRefused: Story = {
     const { says, text, link } = toldOf(canvasElement, '1');
     await expect([text, link]).toEqual(['not told: the server refused the message with it', '#3']);
     await expect(contrast(says!)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** `?drive`: a tangent's close takes the message that told the model of a command along, and no later one tells it again. The
+ * command says so. */
+export const ServedCommandToldInATangent: Story = {
+  name: '?drive: a command says when the message with it was in a closed tangent',
+  args: { drive: true, web: posting(commandedTo(19, closedCommand)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
+    const { says: said, text, link } = toldOf(canvasElement, '1');
+    await expect([text, link]).toEqual(['not known any more: the message with it was in a closed tangent', '#4']);
+    await expect(contrast(said!)).toBeGreaterThanOrEqual(4.5);
+    await expect(canvasElement.querySelector('[id="4"] .ex-context-out')?.textContent).toBe("not in the model's context");
   },
 };
 

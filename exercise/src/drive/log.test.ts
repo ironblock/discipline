@@ -152,6 +152,23 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     for (const reason of ['failed', 'timeout']) expect([reason, askOf(answered, reason)]).toEqual([reason, [reason]]);
   });
 
+  it('says of a command the person ran which message told the model of it, and that the model lost it with a closed tangent', () => {
+    const log = logOf('a-command-told-in-a-tangent-that-was-closed.jsonl');
+    const saidOf = (lines: readonly object[]) => {
+      const command = fold(lines as LogLine[]).eras[0]!.nodes.find((n) => n.kind === 'shell');
+      return command?.kind === 'shell' && { told: command.told, refused: command.refused, rolledBack: command.rolledBack };
+    };
+    const nothing = { told: undefined, refused: undefined, rolledBack: undefined };
+    const ask = log.find((line) => line.kind === 'ask')!.seq;
+    expect(saidOf(log.filter((line) => line.kind !== 'tangent.close' && line.kind !== 'tangent.open'))).toEqual({ ...nothing, told: String(ask) });
+    expect(saidOf(log)).toEqual({ ...nothing, rolledBack: String(ask) });
+    // A message whose turn left nothing told nothing, however the turn ended: the next one does.
+    const sent = log.slice(0, 8);
+    for (const reason of ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed']) {
+      expect([reason, saidOf([...sent, { kind: 'turn.settled', reason, seq: 8, t: 40, turn: 1 }])]).toEqual([reason, nothing]);
+    }
+  });
+
   it('leaves the ask of a cut turn unmarked though its first request here failed, since the steps that rode along stay (v58, #1209)', () => {
     const log = logOf('a-v50-ask-resuming-a-cut-turn.jsonl');
     const askOf = (version: number, kept: number) => {

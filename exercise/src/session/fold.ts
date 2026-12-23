@@ -368,8 +368,10 @@ export interface ShellNode extends Provenance {
   readonly files?: readonly FileRef[];
   /** The message that told the model of it, by its node's id. */
   readonly told?: string;
-  /** The message that would have, and that the server would not take: no later one tells of it. With neither, the next one will. */
+  /** The message that would have, and that the server would not take: no later one tells of it. */
   readonly refused?: string;
+  /** The message that did, in a tangent that is closed: the model does not have it any more, and no later one tells of it. With none of the three, the next one will. */
+  readonly rolledBack?: string;
   readonly ms?: number;
   readonly endedAt?: number;
 }
@@ -1710,8 +1712,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         }
         case 'shell': {
           const { line, end, told } = shells.get(slot.shell)!;
-          // A message that the model never took told it nothing.
-          const lost = told !== undefined && (told.refused || ['failed', 'timeout', 'cancelled'].includes(outOf(told.turn) ?? ''));
+          // A message that the model never took told it nothing, and one in a closed tangent is not known any more.
+          const out = told && (told.refused ? 'refused' : outOf(told.turn));
           return brand<ShellNode>({
             kind: 'shell',
             id: id(line.seq),
@@ -1733,8 +1735,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
                 }
               : {}),
-            ...(told && !lost ? { told: id(told.message) } : {}),
-            ...(told?.refused ? { refused: id(told.message) } : {}),
+            ...(told && out === undefined ? { told: id(told.message) } : {}),
+            ...(told && out === 'refused' ? { refused: id(told.message) } : {}),
+            ...(told && out === 'rolled-back' ? { rolledBack: id(told.message) } : {}),
             ...provenance(line, end),
           });
         }

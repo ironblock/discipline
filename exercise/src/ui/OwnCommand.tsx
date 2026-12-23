@@ -41,6 +41,15 @@ function toldOf(node: ShellNode, over: boolean) {
       ),
       title: 'the model knows nothing of this command, and no later message tells it, since the server would refuse that one too. Say in your own words what the model needs of it',
     };
+  if (node.rolledBack !== undefined)
+    return {
+      value: (
+        <span>
+          not known any more: <a href={`#${node.rolledBack}`}>the message</a> with it was in a closed tangent
+        </span>
+      ),
+      title: 'the model knows nothing of this command since the tangent was closed, and no later message tells it. Say in your own words what the model needs of it',
+    };
   if (over) return { value: 'not sent: the session ended first', title: 'you said nothing more after this command, so the model was not told of it' };
   return { value: 'sent with your next message', title: 'the model knows nothing of this command until you say something' };
 }
