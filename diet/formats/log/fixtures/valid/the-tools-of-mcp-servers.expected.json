@@ -9,6 +9,7 @@
         }
       ],
       "kind": "session.start",
+      "mcp_results": "/sessions/one/files",
       "mcp_servers": [
         {
           "name": "notes",

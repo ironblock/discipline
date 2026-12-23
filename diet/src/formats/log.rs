@@ -282,9 +282,13 @@
 //! ran, with its `exit` and what it `said`, and a call to it after that is
 //! refused `server_gone`. No line has a place for a server's arguments or its
 //! environment. Where a server repeats a key of them, `[hidden]` stands in its
-//! place. Each is refused in a log that declares an earlier version. For a
-//! reader of earlier logs, the migration is nothing: no session offered such a
-//! tool.
+//! place. A rebuild of the context that keeps a step collapsed never sends the
+//! model to a call of such a tool again, since the call may do more than show
+//! something. The line in the place of its result names the file that holds it:
+//! the one that its own notice named, or one by its digest in `mcp_results`,
+//! the start's folder for them, as the model is told it. Each is refused in a
+//! log that declares an earlier version. For a reader of earlier logs, the
+//! migration is nothing: no session offered such a tool.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -2043,6 +2047,9 @@ pub enum Event {
         /// The MCP servers that the session was started with, in the order
         /// of their names.
         mcp_servers: Option<Vec<McpServer>>,
+        /// The folder that keeps what their tools returned, by its digest,
+        /// once a rebuild shows it no longer. The model is told it.
+        mcp_results: Option<String>,
     },
     /// An ask was admitted.
     Ask {
@@ -5980,6 +5987,16 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 },
                 carried_source: fields.optional_strings("carried_source")?,
                 cwd: fields.optional_working_directory("cwd")?,
+                mcp_results: match fields.optional_string("mcp_results")? {
+                    Some(_) if !object.contains_key("mcp_servers") => {
+                        return Err(
+                            "`session.start` carries `mcp_results`, the folder for what \
+                                    MCP servers return, and no `mcp_servers`"
+                                .to_owned(),
+                        );
+                    }
+                    folder => folder,
+                },
                 mcp_servers: fields.mcp_servers("mcp_servers")?,
                 resumed_from: match object.get("resumed_from") {
                     None => None,
@@ -9032,6 +9049,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_resumed("resumed_from", Holds::ResumedFrom),
                 may_resumed("worktree_start_sha256", Holds::Digest),
                 may_mcp("mcp_servers", Holds::McpServers),
+                may_mcp("mcp_results", Holds::Text),
             ];
             F
         }
@@ -10034,6 +10052,7 @@ fn to_value(line: &Line) -> Value {
             resumed_from,
             worktree_start_sha256,
             mcp_servers,
+            mcp_results,
             phases,
             phase_transitions,
             opening_phase,
@@ -10175,6 +10194,9 @@ fn to_value(line: &Line) -> Value {
                     "mcp_servers",
                     Value::Array(servers.iter().map(mcp_server_value).collect()),
                 );
+            }
+            if let Some(folder) = mcp_results {
+                put("mcp_results", text(folder));
             }
             if let Some(keys) = api_unchecked {
                 put(
@@ -13113,6 +13135,7 @@ mod tests {
                 resumed_from: None,
                 worktree_start_sha256: None,
                 mcp_servers: None,
+                mcp_results: None,
             },
         }
     }
@@ -13122,10 +13145,14 @@ mod tests {
     fn every_event() -> Vec<Line> {
         let mut begun = start().event;
         if let Event::SessionStart {
-            tools, mcp_servers, ..
+            tools,
+            mcp_servers,
+            mcp_results,
+            ..
         } = &mut begun
         {
             *tools = Some(vec!["mcp__notes__find".to_owned()]);
+            *mcp_results = Some("/sessions/one/files".to_owned());
             *mcp_servers = Some(vec![McpServer {
                 name: "notes".to_owned(),
                 program: Some("notes-mcp".to_owned()),
@@ -14614,6 +14641,12 @@ mod tests {
                     if kind == Kind::SessionStart && *absent == "sampler_pins" {
                         continue;
                     }
+                    // The folder for what the tools of MCP servers returned
+                    // comes with the servers (v60, #1184): the reader's
+                    // pairing again.
+                    if kind == Kind::SessionStart && *absent == "mcp_results" {
+                        continue;
+                    }
                     // A stream's text comes with its byte count: added alone,
                     // it is that pairing's refusal, not an exclusivity -- met
                     // by a call that ran no command (the standard tools),
@@ -14920,6 +14953,7 @@ mod tests {
             answer_tools_sha256,
             tools,
             mcp_servers,
+            mcp_results,
             ..
         } = &mut lines[0].event
         else {
@@ -14928,6 +14962,7 @@ mod tests {
         *version = 0;
         *tools = None;
         *mcp_servers = None;
+        *mcp_results = None;
         *run = None;
         *rehearsing_as = None;
         *head_nonce = None;

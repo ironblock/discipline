@@ -53,11 +53,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::client::shape::ToolDefinition;
+use crate::client::shape::{Message, ToolDefinition};
 use crate::client::stream::{hiding, repeated};
 use crate::formats::log;
 use crate::formats::record::json as spelled;
-use crate::meditation::render::with_separators;
+use crate::meditation::render::{
+    COLLAPSED_KEEPS_CHARS, READ_ALREADY, read_already, with_separators,
+};
 
 use super::mcp_link::{LONGEST, Link, Unanswered};
 
@@ -70,6 +72,9 @@ const TO_START: Duration = Duration::from_secs(30);
 
 /// How long a call may take.
 const TO_ANSWER: Duration = Duration::from_secs(10 * 60);
+
+/// How the name of each tool of a server begins.
+const SERVERS_TOOL: &str = "mcp__";
 
 /// The longest name of a tool, Qwen Code's.
 const LONGEST_NAME: usize = 63;
@@ -918,7 +923,7 @@ fn in_words(limit: Duration) -> String {
 /// server would refuse it, with `_` in the place of each other character, and
 /// shortened, with a digest of the whole.
 fn offered_as(server: &str, tool: &str) -> String {
-    let whole = format!("mcp__{server}__{tool}");
+    let whole = format!("{SERVERS_TOOL}{server}__{tool}");
     let taken = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if whole.len() <= LONGEST_NAME && whole.chars().all(taken) {
         return whole;
@@ -1133,6 +1138,46 @@ fn said(part: &Value, tool: &str) -> String {
             format!("[Tool '{tool}' provided content of the kind '{kind}'. It is not shown here.]")
         }
     }
+}
+
+/// `message`, the result of a call of `tool`, as a step that a rebuild of the
+/// context keeps collapsed carries it. For a tool of the session's own that is
+/// [`crate::meditation::render::collapsed`]'s, which sends the model to the same
+/// call again. A server's tool may do more than show something: the call would
+/// write a second note. So the line for its result names the file that holds
+/// it, in the folder `kept_in` where the session keeps one ([`kept_at`]).
+#[must_use]
+pub fn collapsed(tool: &str, message: &Message, kept_in: Option<&str>) -> Message {
+    if !is_a_servers(tool) {
+        return crate::meditation::render::collapsed(message);
+    }
+    let mut rides = message.clone();
+    let shown = &message.content;
+    // The path may make the line of one that rode collapsed before a long one.
+    let whole = !shown.starts_with(READ_ALREADY);
+    if whole && shown.chars().count() > COLLAPSED_KEEPS_CHARS {
+        let there = kept_at(shown, kept_in);
+        let there = there.map(|path| format!(" It is kept whole in {path}."));
+        rides.content = read_already(shown, &there.unwrap_or_default());
+    }
+    rides
+}
+
+/// Where the result `shown` of a server's tool is kept whole: where its own
+/// notice says, when it was too long to show, and else in the folder `kept_in`
+/// by its digest.
+#[must_use]
+pub fn kept_at(shown: &str, kept_in: Option<&str>) -> Option<String> {
+    let saved = super::output::saved_at(shown).map(str::to_owned);
+    let digest = || crate::digest::sha256_hex(shown.as_bytes());
+    saved.or_else(|| Some(format!("{}/{}", kept_in?, digest())))
+}
+
+/// Whether a server's tool is offered under `name`, in this session or in one
+/// before it.
+#[must_use]
+pub fn is_a_servers(name: &str) -> bool {
+    name.starts_with(SERVERS_TOOL)
 }
 
 /// How many bytes `base64` holds.
@@ -1834,6 +1879,54 @@ mod tests {
         let gone = servers.stopped("mcp__notes__echo").expect("it is gone");
         assert_eq!(gone.exit, Some(4));
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// What a server's tool returned rides collapsed as a line that names the
+    /// file it is kept in, and never sends the model to the same call. A long
+    /// folder makes that line no shorter one. A result that was too long to
+    /// show has its file already.
+    #[test]
+    fn a_collapsed_result_of_a_servers_tool_names_its_file() {
+        use crate::drive::output::{Kept, OutputCap, capped};
+        let result = |text: &str| Message::tool_result("call-1", text);
+        let long = "a note\n".repeat(100);
+        let digest = crate::digest::sha256_hex(long.as_bytes());
+        let line = |more: &str| {
+            format!(
+                "(You have read this output: 700 characters, 100 lines. It is no longer shown \
+                 here.{more})"
+            )
+        };
+        let tool = "mcp__notes__add";
+        let there = collapsed(tool, &result(&long), Some("/sessions/one/files"));
+        let named = format!(" It is kept whole in /sessions/one/files/{digest}.");
+        assert_eq!(there.content, line(&named));
+        assert_eq!(collapsed(tool, &result(&long), None).content, line(""));
+        let deep = format!("/{}", "deep/".repeat(80));
+        let once = collapsed(tool, &result(&long), Some(&deep));
+        assert_eq!(collapsed(tool, &once, Some(&deep)), once);
+        assert_eq!(collapsed(tool, &result("short"), None), result("short"));
+
+        let own = collapsed("read", &result(&long), Some("/sessions/one/files"));
+        assert_eq!(own.content, line(" The same call shows it again."));
+
+        let cut = |kept| capped(&"a line\n".repeat(3_000), OutputCap::DEFAULT, kept);
+        let saved = result(&cut(Kept::At {
+            path: "/sessions/one/files/whole",
+            read_tool: Some("read"),
+        }));
+        let shown = collapsed(tool, &saved, Some("/sessions/one/files"));
+        assert!(
+            shown
+                .content
+                .ends_with(" It is kept whole in /sessions/one/files/whole.)"),
+            "{}",
+            shown.content
+        );
+        // With no recording nothing invites the call again either.
+        let unsaved = cut(Kept::NotToBeMadeAgain);
+        assert!(unsaved.contains("The full output was not saved.\nThe call was made"));
+        assert!(!unsaved.contains("run the command again"), "{unsaved}");
     }
 
     /// A server starts in the empty folder, and in the project folder only when

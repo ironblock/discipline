@@ -578,6 +578,7 @@ export type SessionStartLine = {
   resumed_from?: ResumedFrom;
   worktree_start_sha256?: string;
   mcp_servers?: McpServer[];
+  mcp_results?: string;
 } & ({ substrate: string; registry_sha256: string } | { substrate?: never; registry_sha256?: never });
 
 export type AskLine = {

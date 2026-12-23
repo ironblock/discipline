@@ -674,6 +674,7 @@ fn walk_of<'a>(
                 carried_from,
                 resumed_from,
                 mcp_servers,
+                mcp_results,
                 ..
             },
         ..
@@ -696,6 +697,7 @@ fn walk_of<'a>(
             &theirs,
         )
     });
+    walk.mcp_results.clone_from(mcp_results);
     walk.template_kwargs = kwargs_of(template_kwargs.as_ref());
     walk.model.clone_from(model);
     // Where its notes ride (#609): in the ask's message, from this build on.
@@ -1259,6 +1261,9 @@ struct Walk<'a> {
     trunk: Vec<Message>,
     /// The session's head, from `session.start`: what a meditation refills from.
     head: Vec<Message>,
+    /// The folder that its start names for what the tools of MCP servers
+    /// returned (#1184).
+    mcp_results: Option<String>,
     /// Each turn's ask.
     asks: BTreeMap<u32, String>,
     /// Each trunk request's turn, by `seq`.
@@ -1421,14 +1426,13 @@ impl Step {
     }
 
     /// The step as a refill that kept it collapsed carries it
-    /// ([`crate::meditation::render::collapsed`]).
-    fn collapse(&mut self) {
-        for shown in self
-            .calls
-            .iter_mut()
-            .filter_map(|(_, shown)| shown.as_mut())
-        {
-            *shown = crate::meditation::render::collapsed(shown);
+    /// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers
+    /// returned being kept in the folder `kept_in`.
+    fn collapse(&mut self, kept_in: Option<&str>) {
+        for (call, shown) in &mut self.calls {
+            if let Some(shown) = shown {
+                *shown = super::mcp_servers::collapsed(&call.name, shown, kept_in);
+            }
         }
     }
 }
@@ -1655,6 +1659,7 @@ impl<'a> Walk<'a> {
             asked_elsewhere: BTreeMap::new(),
             trunk: Vec::new(),
             head: Vec::new(),
+            mcp_results: None,
             asks: BTreeMap::new(),
             turn_of: BTreeMap::new(),
             not_taken: BTreeSet::new(),
@@ -2425,7 +2430,7 @@ impl<'a> Walk<'a> {
             // function: every later head carries them so.
             let collapsed = usize::try_from(collapsed).unwrap_or(usize::MAX);
             for step in steps.iter_mut().take(collapsed) {
-                step.collapse();
+                step.collapse(self.mcp_results.as_deref());
             }
         }
         // Every change addressed is the log's `unaddressed: []` and the
@@ -3670,6 +3675,7 @@ mod tests {
             resumed_from: None,
             worktree_start_sha256: None,
             mcp_servers: None,
+            mcp_results: None,
         }
     }
 

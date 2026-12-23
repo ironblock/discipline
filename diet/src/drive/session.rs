@@ -472,8 +472,10 @@ pub enum Event {
         /// kept in the recording by this sha256 ([`super::carry::digests`]).
         worktree_start_sha256: Option<String>,
         /// The MCP servers it was started with
-        /// ([`Session::with_mcp_servers`]).
+        /// ([`Session::with_mcp_servers`]), and the folder that keeps what
+        /// their tools returned, as the model is told it.
         mcp_servers: Vec<log::McpServer>,
+        mcp_results: Option<String>,
     },
     /// An ask was accepted, and a turn begins on it.
     Asked {
@@ -2806,11 +2808,13 @@ struct State {
     /// one is checked against its schema and shown its result.
     answers: Vec<super::answer::AnswerTool>,
     /// The MCP servers whose tools the session declared (#1184), until it
-    /// ends; which of them have stopped; and about how many tokens the
-    /// definitions of all add to each request.
+    /// ends; which of them have stopped; about how many tokens the
+    /// definitions of all add to each request; and the folder that keeps what
+    /// their tools returned.
     mcp: Option<McpServers>,
     mcp_ended: BTreeSet<String>,
     mcp_tokens: u64,
+    mcp_results: Option<String>,
     /// The request never sent because the session's `max_api_requests` was
     /// reached (#555): every later ask is refused, and nothing more is sent.
     api_capped: Option<u64>,
@@ -3187,6 +3191,7 @@ impl State {
             mcp: None,
             mcp_ended: BTreeSet::new(),
             mcp_tokens: 0,
+            mcp_results: None,
             api_capped: None,
             cache_written: None,
             phase_note_due: None,
@@ -4453,6 +4458,7 @@ impl<S: Streaming + 'static> Session<S> {
             resumed_from: None,
             worktree_start_sha256,
             mcp_servers: Vec::new(),
+            mcp_results: None,
         });
         Self::sharing(Shared {
             transport,
@@ -5039,18 +5045,30 @@ impl<S: Streaming + 'static> Session<S> {
     ) -> Self {
         let servers = Arc::new(servers);
         let named = servers.logged();
+        let tools = self.shared.tools.as_ref().filter(|_| !named.is_empty());
+        let kept_in = tools.and_then(|tools| {
+            let folder = tools.recording.as_ref()?.join(super::attach::FILES);
+            Some(tools.shown_roots.text(&folder.to_string_lossy()))
+        });
         let mut state = self.shared.lock();
         let goes_on = state.trunk.len() > self.shared.template.messages.len();
         if goes_on && before.is_some_and(|before| !super::mcp_servers::the_same(before, &named)) {
             state.resumed_notes.push(OTHER_MCP_TOOLS.to_owned());
         }
         if let Some(Logged {
-            event: Event::Started { mcp_servers, .. },
+            event:
+                Event::Started {
+                    mcp_servers,
+                    mcp_results,
+                    ..
+                },
             ..
         }) = state.log.first_mut()
         {
             *mcp_servers = named;
+            mcp_results.clone_from(&kept_in);
         }
+        state.mcp_results = kept_in;
         state.kept_at_start.extend(servers.kept());
         state.mcp_tokens = servers.tokens();
         state.mcp = Some(McpServers(Arc::clone(&servers)));
@@ -7500,8 +7518,10 @@ pub fn line_of(logged: &Logged) -> log::Line {
             resumed_from,
             worktree_start_sha256,
             mcp_servers,
+            mcp_results,
         } => log::Event::SessionStart {
             mcp_servers: Some(mcp_servers.clone()).filter(|servers| !servers.is_empty()),
+            mcp_results: mcp_results.clone(),
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
             cwd: cwd.clone(),
@@ -9149,7 +9169,8 @@ pub const UNRECORDED_CALL: &str = "Tool execution result was not recorded — li
 /// A step's calls, each to its one line, in the order they were made; then
 /// the turn goes on with their results, or settles: `cancelled` if a stop
 /// reached it, `failed` if a call named a tool the session did not declare
-/// (T13), `max_steps` if this was the last step (T8, Q12: the calls that ran
+/// (T13) and nothing answered it, `max_steps` if this was the last step (T8,
+/// Q12: the calls that ran
 /// stay on the trunk). None runs where the output cap `cut_off` the answer that
 /// made them (#1205).
 #[allow(clippy::too_many_lines)]
@@ -9202,7 +9223,7 @@ fn run_calls<S: Streaming + 'static>(
         };
         // The one string the result message carries, logged as given.
         line.shown.clone_from(&shown);
-        unknown |= line.reason == Some(log::ToolRefusal::UnknownTool);
+        unknown |= line.reason == Some(log::ToolRefusal::UnknownTool) && shown.is_none();
         stopped |= cancelled;
         let images = std::mem::take(&mut line.images);
         if let Some(shown) = shown {
@@ -9573,6 +9594,16 @@ fn tool_output_of(cap: super::output::OutputCap) -> log::ToolOutput {
 /// cap (#554): within it, `whole`; over it, Qwen Code's notice and the head
 /// and tail, the whole kept in the recording by digest and named in `files`.
 fn shown_capped(tools: &Tools, whole: &str, files: &mut Vec<log::RecordedFile>) -> String {
+    capped_or((tools, super::output::Kept::Nowhere), whole, files)
+}
+
+/// [`shown_capped`], whose notice says `unkept` where the session keeps no
+/// recording.
+fn capped_or(
+    (tools, unkept): (&Tools, super::output::Kept<'_>),
+    whole: &str,
+    files: &mut Vec<log::RecordedFile>,
+) -> String {
     use super::output::{self, Kept};
     // A scenario's roots, rewritten before the whole is kept, so the copy
     // and its digest are path-free too.
@@ -9589,7 +9620,7 @@ fn shown_capped(tools: &Tools, whole: &str, files: &mut Vec<log::RecordedFile>) 
                 (tools.shown_roots.text(&path), file)
             })
     });
-    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| Kept::At {
+    let kept = saved.as_ref().map_or(unkept, |(path, _)| Kept::At {
         path,
         read_tool: tools.read_tool.as_deref(),
     });
@@ -10741,7 +10772,8 @@ fn mcp_call<S>(
         Some(Called::Shown(text, failed)) => {
             let mut line = line(log::ToolOutcome::Ran);
             line.failed = failed;
-            let shown = shown_capped(tools, &text, &mut line.files);
+            let unkept = super::output::Kept::NotToBeMadeAgain;
+            let shown = capped_or((tools, unkept), &text, &mut line.files);
             (line, Some(shown))
         }
         Some(Called::Stopped) => (
@@ -10835,6 +10867,19 @@ fn one_call<S: Streaming>(
     // A tool of an MCP server (#1184): the server runs it, outside the
     // sandbox, and no gate decides it.
     let servers = shared.lock().mcp.as_ref().map(|held| Arc::clone(&held.0));
+    // One that only an earlier session had, whose calls the conversation
+    // shows, or a name that is not quite one. The model has its tools' names
+    // before it, so it is told, and can go on.
+    let has_servers = servers.as_ref().is_some_and(|servers| servers.count() > 0);
+    if !declared && (has_servers || super::mcp_servers::is_a_servers(&call.name)) {
+        let told = "(the drive did not run this call: this session has no tool of that name.)\n";
+        return if last {
+            (refused(log::ToolRefusal::MaxSteps), None)
+        } else {
+            let told = Some(told.to_owned());
+            (refused(log::ToolRefusal::UnknownTool), told)
+        };
+    }
     if declared
         && let Some(servers) = servers.filter(|servers| servers.offer(&call.name))
         && let Some(tools) = shared.tools.as_ref()
@@ -15198,15 +15243,14 @@ fn window_split(
         Forced::Overflow => (0, 0),
         Forced::No | Forced::Asked => riding_budgets(template, interview),
     };
-    let split = split_turn(own, budgets);
+    let split = split_turn(own, budgets, state.mcp_results.as_deref());
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
+    let collapsing = &own[split.collapse_from..split.keep_from];
     if super::refused::tail(turns, budgets.0, state.unheard()).len() == turns.len()
         && split.collapse_from <= split.ask
-        && own[split.collapse_from..split.keep_from]
-            .iter()
-            .all(|message| crate::meditation::render::collapsed(message) == *message)
+        && collapsed_steps(collapsing, state.mcp_results.as_deref()) == collapsing
     {
         return None;
     }
@@ -15294,7 +15338,8 @@ fn phase_meditation(
         .interview
         .as_ref()
         .map_or((0, 0), |interview| riding_budgets(template, interview));
-    let split = split_turn(&shape.messages[state.trunk.len()..], budgets);
+    let own = &shape.messages[state.trunk.len()..];
+    let split = split_turn(own, budgets, state.mcp_results.as_deref());
     refill_mid_turn(
         template,
         state,
@@ -15375,11 +15420,9 @@ fn refill_mid_turn(
         compacted: steps_in(&dropped),
         collapsed: steps_in(&collapsing),
     };
-    let kept: Vec<Message> = collapsing
-        .iter()
-        .map(crate::meditation::render::collapsed)
-        .chain(whole)
-        .collect();
+    let mut kept = collapsed_steps(&collapsing, state.mcp_results.as_deref());
+    keep_results(state, &collapsing, &kept);
+    kept.extend(whole);
     let lost: Vec<Message> = collapsing
         .iter()
         .zip(&kept)
@@ -15411,6 +15454,21 @@ fn refill_mid_turn(
     // as it was, with the turn's earlier steps dropped, changed it.
     state.changed_refills = counted;
     refill_counted(state, &before, &shape.messages);
+}
+
+/// Keep what each tool of an MCP server returned in `was` that is `now`
+/// collapsed: the line in its place names the file.
+fn keep_results(state: &State, was: &[Message], now: &[Message]) {
+    let (Some(recording), Some(_)) = (&state.recording, &state.mcp_results) else {
+        return;
+    };
+    for (was, now) in was.iter().zip(now).filter(|(was, now)| was != now) {
+        // Another file holds the whole of one that was too long to show.
+        let digest = crate::digest::sha256_hex(was.content.as_bytes());
+        if now.content.contains(&digest) {
+            let _ = super::attach::kept_whole(recording, was.content.as_bytes(), "text/plain");
+        }
+    }
 }
 
 /// The running turn's exchange after a window meditation refilled the trunk
@@ -15446,6 +15504,24 @@ fn cut_off_calls(log: &[Logged]) -> BTreeSet<&str> {
     calls.into_keys().collect()
 }
 
+/// `steps`, whole ones, as a refill that keeps them collapsed carries them
+/// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers returned
+/// being kept in the folder `kept_in`.
+fn collapsed_steps(steps: &[Message], kept_in: Option<&str>) -> Vec<Message> {
+    let mut calls: &[ToolCall] = &[];
+    let mut collapsed = Vec::with_capacity(steps.len());
+    for message in steps {
+        if message.role == Role::Assistant {
+            calls = &message.tool_calls;
+        }
+        let id = message.tool_call_id.as_ref();
+        let call = calls.iter().find(|call| Some(&call.id) == id);
+        let tool = call.map_or("", |call| call.name.as_str());
+        collapsed.push(super::mcp_servers::collapsed(tool, message, kept_in));
+    }
+    collapsed
+}
+
 /// The steps `messages` hold, an assistant message each.
 fn steps_in(messages: &[Message]) -> u64 {
     messages
@@ -15477,7 +15553,7 @@ struct TurnSplit {
 /// (#813). The last step is always kept, the pending call and its result;
 /// before it, whole steps from the newest back while they and it stay within
 /// `tail` estimated tokens. Before those, steps ride collapsed
-/// ([`crate::meditation::render::collapsed`]), from the newest back too,
+/// ([`collapsed_steps`]), from the newest back too,
 /// while they stay within `collapsed`, counted as collapsed: the first that
 /// would pass it, and every step before that one, is compacted. The two are
 /// [`riding_budgets`]. With both at 0 the last step rides alone, as Qwen
@@ -15488,7 +15564,7 @@ struct TurnSplit {
 /// and `OpenCode` 2 (a flat 15,000,
 /// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
+fn split_turn(own: &[Message], (tail, collapsed): (u64, u64), kept_in: Option<&str>) -> TurnSplit {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -15513,10 +15589,7 @@ fn split_turn(own: &[Message], (tail, collapsed): (u64, u64)) -> TurnSplit {
     let mut collapse_from = keep_from;
     let mut spent = 0_u64;
     for &start in starts.iter().rev().filter(|start| **start < keep_from) {
-        let step: Vec<Message> = own[start..collapse_from]
-            .iter()
-            .map(crate::meditation::render::collapsed)
-            .collect();
+        let step = collapsed_steps(&own[start..collapse_from], kept_in);
         spent = spent.saturating_add(tokens(&step));
         if spent > collapsed {
             break;
@@ -23004,6 +23077,7 @@ pub(in crate::drive) mod tests {
                 resumed_from: None,
                 worktree_start_sha256: None,
                 mcp_servers: Vec::new(),
+                mcp_results: None,
                 bash_timeout_ms: None,
                 shown_roots: None,
                 opened: 1_790_000_000_000,
@@ -23758,6 +23832,7 @@ pub(in crate::drive) mod tests {
                 resumed_from: None,
                 worktree_start_sha256: None,
                 mcp_servers: None,
+                mcp_results: None,
             },
             log::Event::Ask {
                 turn: 1,
@@ -41533,7 +41608,7 @@ pub(in crate::drive) mod tests {
             result("c"),
         ];
         let split = |own: &[Message], tail: u64| {
-            let split = split_turn(own, (tail, 0));
+            let split = split_turn(own, (tail, 0), None);
             assert_eq!(split.collapse_from, split.keep_from, "none collapsed");
             (split.ask, split.steps, split.keep_from)
         };
@@ -41592,7 +41667,7 @@ pub(in crate::drive) mod tests {
             "{short} of {whole}"
         );
         let split = |tail: u64, collapsed: u64| {
-            let split = split_turn(&own, (tail, collapsed));
+            let split = split_turn(&own, (tail, collapsed), None);
             assert_eq!((split.ask, split.steps), (1, 5));
             (split.collapse_from, split.keep_from)
         };
