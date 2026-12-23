@@ -399,6 +399,14 @@ mod tests {
         let (same, more) = going_on.split_at(start.len());
         assert_eq!(same, start);
         assert_eq!(more, ["--resume", "/data/sessions/one/session.log"]);
+        // Nobody typed a context window: none is named, so `serve` takes at least
+        // the one that the conversation had.
+        let untyped = Setup {
+            context_window: None,
+            ..setup()
+        };
+        let going_on = untyped.serve_args(None, origin, session, Some(earlier));
+        assert!(!going_on.iter().any(|arg| arg == "--context-window"));
     }
 
     /// A gateway's headers: written into settings.json by hand, given to `serve`
@@ -460,7 +468,8 @@ mod tests {
 
     #[test]
     fn the_page_is_told_what_diet_drive_printed_or_a_sentence() {
-        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
+        let listed =
+            r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
         assert_eq!(
             models_answer(listed.as_bytes())["models"][0]["id"],
             "my-model"
