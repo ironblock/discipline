@@ -39,6 +39,7 @@ import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-m
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
+import { RECORDINGS } from '../drive/recordings.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
 import { Composer } from '../ui/Composer.tsx';
@@ -1669,7 +1670,7 @@ export const ServedRefillCommand: Story = {
 /** A recording has no project to list, and takes no command. */
 export const ReplayListsNothing: Story = {
   name: 'a replay: @ and / list nothing',
-  args: { recording: 'first-drive', speed: 100_000 },
+  args: { recording: RECORDINGS['first-drive'], speed: 100_000 },
   play: async ({ canvasElement }) => {
     const box = await typeInBox(canvasElement, '/');
     await new Promise((resolve) => setTimeout(resolve, 300));

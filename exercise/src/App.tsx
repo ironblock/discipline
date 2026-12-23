@@ -6,8 +6,7 @@ import { notices, shellNotify } from './drive/notices.ts';
 import type { Waits } from './drive/notices.ts';
 import type { Web } from './drive/http.ts';
 import { ReplayTransport } from './drive/recorded.ts';
-import { SESSIONS } from './drive/sessions.ts';
-import type { SessionName } from './drive/sessions.ts';
+import type { Recording } from './drive/recorded.ts';
 import { SPECIMEN } from './drive/specimen.ts';
 import type { Beat } from './drive/specimen.ts';
 import type { Command, Decision, DriveTransport, Link, Prompt } from './drive/transport.ts';
@@ -41,7 +40,7 @@ export function App({
   onReadEarlier,
 }: {
   readonly speed?: number;
-  readonly recording?: SessionName;
+  readonly recording?: Recording;
   readonly drive?: boolean;
   /** Where the drive's routes join (#716): '' for relative to the page, or a named drive's base URL (`drive/base.ts`). */
   readonly base?: string;
@@ -51,7 +50,7 @@ export function App({
   readonly onReadEarlier?: () => Promise<void>;
 }) {
   const transport = useMemo(
-    () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(SESSIONS[recording], { speed }) : new CannedTransport(script, { speed })),
+    () => (drive ? new HttpTransport(base, web) : recording ? new ReplayTransport(recording, { speed }) : new CannedTransport(script, { speed })),
     [speed, recording, drive, base, web, script],
   );
   useEffect(() => () => transport.close(), [transport]);
@@ -125,7 +124,7 @@ export function App({
           ? // A drive the page was pointed at -- `?drive=<url>`, or a meta -- is named, so the operator sees where it talks (#733).
             `driving: diet's session${base !== '' ? ` at ${base}` : ''}, over HTTP`
           : recording
-          ? `replaying: ${SESSIONS[recording].title}`
+          ? `replaying: ${recording.title}`
           : session.state === 'awaiting'
             ? expects
               ? EXPECTS[expects]
