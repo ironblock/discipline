@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use diet::client::stub::PATIENCE;
 use serde_json::{Value, json};
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
@@ -519,7 +520,7 @@ impl Served {
             let _ = line.send(said);
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
-        let Ok(first) = first.recv_timeout(Duration::from_secs(20)) else {
+        let Ok(first) = first.recv_timeout(PATIENCE) else {
             let _ = child.kill();
             panic!("diet-drive serve did not announce itself");
         };
@@ -596,7 +597,7 @@ impl Served {
     fn end(mut self) -> Option<i32> {
         let reply = self.command(&json!({"kind": "end"}));
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
-        let give_up = Instant::now() + Duration::from_secs(20);
+        let give_up = Instant::now() + PATIENCE;
         while Instant::now() < give_up {
             if let Some(exited) = self.child.try_wait().expect("the child is waited on") {
                 return exited.code();
@@ -609,7 +610,7 @@ impl Served {
 
 /// The log at `path` once `done` says that it holds what is waited for.
 fn logged_once(path: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-    let give_up = Instant::now() + Duration::from_secs(60);
+    let give_up = Instant::now() + PATIENCE;
     loop {
         let lines = logged(path);
         if done(&lines) {
@@ -1501,13 +1502,20 @@ fn a_drive_server_waits_no_longer_than_its_regimen_allows_or_its_operator_wants(
     logged_once(&log, |lines| {
         lines.iter().any(|line| line["kind"] == "request.retried")
     });
-    let stopped = Instant::now();
     let reply = session.command(&json!({"kind": "cancel", "turn": 1}));
     assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let lines = logged_once(&log, |lines| {
         lines.iter().any(|line| line["kind"] == "turn.settled")
     });
-    assert!(stopped.elapsed() < Duration::from_secs(30));
+    let at = |kind: &str| {
+        let line = lines.iter().find(|line| line["kind"] == kind);
+        line.and_then(|line| line["t"].as_u64()).expect("its time")
+    };
+    let waited = at("turn.settled") - at("request.retried");
+    assert!(
+        waited < 60_000,
+        "the stop did not end the wait: {waited} ms"
+    );
     assert!(
         lines
             .iter()

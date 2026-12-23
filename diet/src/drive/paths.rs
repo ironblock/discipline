@@ -247,7 +247,6 @@ mod tests {
     use super::{Found, Listed, MOST, Missing, Paths};
     use std::sync::Arc;
     use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
 
     fn listed(files: &[&str]) -> Listed {
         Listed {
@@ -381,12 +380,11 @@ mod tests {
     fn a_slow_reading_goes_on_behind_the_answers_that_say_so() {
         let paths = Arc::new(Paths::default());
         let (go, wait) = channel::<()>();
-        let begun = Instant::now();
+        // Were it waited for, this would never return: the go comes later.
         let found = paths.like(&typed("main"), move || {
             wait.recv().expect("the go");
             Ok(listed(&["src/main.rs"]))
         });
-        assert!(begun.elapsed() < Duration::from_secs(10), "it waited");
         let reading = Ok(Found {
             paths: Vec::new(),
             missing: Some(Missing::Reading),

@@ -352,6 +352,7 @@ pub fn turn_of(lines: &[log::Line], (task, attempt): (&str, u64)) -> serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::stub::PATIENCE;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -372,15 +373,14 @@ mod tests {
         let dir = scratch("guard");
         std::fs::create_dir_all(dir.join("t1")).expect("a task directory");
         std::fs::write(dir.join("t1/answer.txt"), "42\n").expect("a file");
-        let quick = std::time::Duration::from_secs(10);
-        let read = guarded("cat t1/answer.txt", &dir, &[], quick).expect("a read");
+        let read = guarded("cat t1/answer.txt", &dir, &[], PATIENCE).expect("a read");
         assert_eq!((read.stdout.as_str(), read.status), ("42\n", Some(0)));
         for (writes, names) in [
             ("echo 43 > t1/answer.txt", "t1/answer.txt"),
             ("touch -t 200001010000 t1/answer.txt", "t1/answer.txt"),
             ("mkdir t1/new", "t1/new"),
         ] {
-            let refused = guarded(writes, &dir, &[], quick).expect_err(writes);
+            let refused = guarded(writes, &dir, &[], PATIENCE).expect_err(writes);
             assert!(refused.contains(names), "{writes}: {refused}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -391,10 +391,15 @@ mod tests {
     fn a_check_past_its_time_is_killed_and_says_so() {
         let dir = scratch("timeout");
         let started = std::time::Instant::now();
-        let ran =
-            guarded("sleep 30", &dir, &[], std::time::Duration::from_millis(300)).expect("it ran");
+        let ran = guarded(
+            "sleep 600",
+            &dir,
+            &[],
+            std::time::Duration::from_millis(300),
+        )
+        .expect("it ran");
         assert!(ran.timed_out && ran.status.is_none(), "{ran:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < PATIENCE);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

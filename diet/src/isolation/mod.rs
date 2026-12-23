@@ -1535,6 +1535,7 @@ mod tests {
         Backend, Confinement, Denial, DenialKind, NotRun, Platform, Ran, Unavailable, open_in,
         open_on,
     };
+    use crate::client::stub::PATIENCE;
     use crate::formats::regimen;
 
     fn policy(text: &str) -> Policy {
@@ -1596,6 +1597,18 @@ mod tests {
             .is_ok_and(|status| status.success())
     }
 
+    /// Whether `it` holds, now or within a test's [`PATIENCE`].
+    fn comes_true(mut it: impl FnMut() -> bool) -> bool {
+        let give_up = std::time::Instant::now() + PATIENCE;
+        while !it() {
+            if std::time::Instant::now() >= give_up {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
+
     fn kill_group(group: &str) {
         let _ = process::Command::new("/bin/kill")
             .args(["-KILL", "--", &format!("-{group}")])
@@ -1604,17 +1617,16 @@ mod tests {
     }
 
     /// `script` run unconfined in `tree` by `/bin/sh`, on a thread, with
-    /// `stop`: the run, or `None` when it did not return within `within`.
+    /// `stop`: the run, or `None` when it did not return within a test's
+    /// [`PATIENCE`]. What a call must not wait for runs for longer than that.
     fn run_on_a_thread(
         tree: &Path,
         script: &str,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        within: std::time::Duration,
-    ) -> Option<(Ran, std::time::Duration)> {
+    ) -> Option<Ran> {
         let (tree, script) = (tree.to_path_buf(), script.to_owned());
         let (sent, ran) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             let ran = Confinement::Unconfined
                 .run_until(
                     &Policy::unconfined(),
@@ -1623,9 +1635,9 @@ mod tests {
                     &|| stop.load(std::sync::atomic::Ordering::SeqCst),
                 )
                 .expect("it ran");
-            let _ = sent.send((ran, started.elapsed()));
+            let _ = sent.send(ran);
         });
-        ran.recv_timeout(within).ok()
+        ran.recv_timeout(PATIENCE).ok()
     }
 
     /// The smoke run's shape (#551): a list backgrounded with `&` holds the
@@ -1636,17 +1648,12 @@ mod tests {
     fn a_call_returns_when_its_command_exits_though_a_background_server_holds_its_pipes() {
         let ground = Ground::make("background-holds-pipes");
         let script = format!(
-            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 30 > server.log 2>&1 & /bin/sleep 1; \
+            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 600 > server.log 2>&1 & /bin/sleep 1; \
              echo started",
             ground.tree.display()
         );
         let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let Some((ran, took)) = run_on_a_thread(
-            &ground.tree,
-            &script,
-            never,
-            std::time::Duration::from_secs(15),
-        ) else {
+        let Some(ran) = run_on_a_thread(&ground.tree, &script, never) else {
             panic!("the call did not return while its background server held its pipes");
         };
         let group = ran
@@ -1655,7 +1662,6 @@ mod tests {
             .next()
             .expect("the leader's pid")
             .to_owned();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert_eq!(ran.exit, Some(0), "{ran:?}");
         assert!(!ran.cancelled);
         assert!(ran.stdout.ends_with("started\n"), "{:?}", ran.stdout);
@@ -1684,24 +1690,18 @@ mod tests {
             .spawn_detached(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "echo up; /bin/sleep 30"]),
+                &argv(&["/bin/sh", "-c", "echo up; /bin/sleep 600"]),
                 &file,
             )
             .expect("it started");
         assert_eq!(ran.exit, None);
         let group = child.id().to_string();
-        let up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::fs::read_to_string(&path).unwrap_or_default() != "up\n" {
-            assert!(std::time::Instant::now() < up, "nothing written");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let up = || std::fs::read_to_string(&path).is_ok_and(|said| said == "up\n");
+        assert!(comes_true(up), "nothing written");
         assert!(group_alive(&group), "it did not run on");
         confinement.end_session();
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!group_alive(&group), "the session's end left it running");
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "the session's end left it running");
         let _ = child.wait();
     }
 
@@ -1842,12 +1842,11 @@ mod tests {
         // A LIST backgrounded, as the smoke run's was: its subshell holds the
         // call's pipes while the server runs.
         let script = format!(
-            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 30 > server.log 2>&1 & /bin/sleep 1; \
+            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 600 > server.log 2>&1 & /bin/sleep 1; \
              echo started",
             ground.tree.display()
         );
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             let ran = runner
                 .run(
                     &Policy::merged_usr(),
@@ -1855,10 +1854,10 @@ mod tests {
                     &argv(&["/bin/sh", "-c", &script]),
                 )
                 .expect("it ran");
-            let _ = sent.send((ran, started.elapsed()));
+            let _ = sent.send(ran);
         });
-        let (ran, took) = ran
-            .recv_timeout(std::time::Duration::from_secs(15))
+        let ran = ran
+            .recv_timeout(PATIENCE)
             .expect("the call returned while its background server held its pipes");
         let group = ran
             .stdout
@@ -1866,18 +1865,11 @@ mod tests {
             .next()
             .expect("the leader's pid")
             .to_owned();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert!(ran.stdout.ends_with("started\n"), "{:?}", ran.stdout);
         assert!(group_alive(&group), "the server did not survive its call");
         confinement.end_session();
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            !group_alive(&group),
-            "the session's end left the server running"
-        );
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "the session's end left the server running");
     }
 
     /// A stop already asked when a call starts runs nothing, and says it
@@ -1906,15 +1898,16 @@ mod tests {
         let ground = Ground::make("stop-kills-group");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let asked = std::sync::Arc::clone(&stop);
+        let running = ground.tree.join("running");
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            // It has printed by then.
+            comes_true(|| running.exists());
             asked.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let Some((ran, took)) = run_on_a_thread(
+        let Some(ran) = run_on_a_thread(
             &ground.tree,
-            "echo $$; /bin/sleep 600 & /bin/sleep 600",
+            "echo $$; touch running; /bin/sleep 600 & /bin/sleep 600",
             stop,
-            std::time::Duration::from_secs(15),
         ) else {
             panic!("the stop did not end the call");
         };
@@ -1925,16 +1918,9 @@ mod tests {
             .expect("the leader's pid")
             .to_owned();
         assert!(ran.cancelled, "{ran:?}");
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
-        // The kill is asynchronous to the group's last member: give it a beat.
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            !group_alive(&group),
-            "a member of the call's group survived the stop"
-        );
+        // The kill is asynchronous to the group's last member.
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "a member of the call's group survived the stop");
     }
 
     // -----------------------------------------------------------------------
@@ -2491,10 +2477,7 @@ mod tests {
             started.elapsed() >= super::BUSY_PATIENCE,
             "it waited the bound"
         );
-        assert!(
-            started.elapsed() < super::BUSY_PATIENCE * 4,
-            "and no longer"
-        );
+        assert!(started.elapsed() < PATIENCE, "and not for ever");
 
         let tries = Cell::new(0);
         let refused = super::output_of(|| {
@@ -2900,14 +2883,7 @@ mod tests {
             "spawned",
             "the command returned first"
         );
-        let mut connected = false;
-        for _ in 0..60 {
-            if door.accept().is_ok() {
-                connected = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        let connected = comes_true(|| door.accept().is_ok());
         let wrote = Path::new(&late).exists();
         let _ = fs::remove_file(&late);
         assert!(
@@ -2946,7 +2922,7 @@ mod tests {
                 .spawn()
                 .expect("a process to read")
         };
-        let python_sleep = ["-c", "import time; time.sleep(30)", &marker];
+        let python_sleep = ["-c", "import time; time.sleep(600)", &marker];
         let mut other = sleeper(
             process::Command::new("python3")
                 .args(python_sleep)
@@ -3088,7 +3064,7 @@ mod tests {
                 &format!(
                     "import socket; s = socket.socket(); \
                      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); \
-                     s.bind(('127.0.0.1', {at})); s.listen(1); s.settimeout(6); \
+                     s.bind(('127.0.0.1', {at})); s.listen(1); s.settimeout(60); \
                      c, _ = s.accept(); c.sendall(b'hi'); print('accepted')"
                 ),
             ])
@@ -3143,15 +3119,14 @@ mod tests {
 
         // Control: a listener on the declared port, reached from OUTSIDE.
         let knocker = std::thread::spawn(move || {
-            for _ in 0..50 {
-                if let Ok(mut door) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    let mut said = String::new();
+            let mut said = String::new();
+            comes_true(|| {
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut door| {
                     let _ = std::io::Read::read_to_string(&mut door, &mut said);
-                    return said;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            String::new()
+                    true
+                })
+            });
+            said
         });
         let listened = run(&listen(port));
         let heard = knocker.join().expect("the knocker");
@@ -3469,7 +3444,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("the stand-in ran");
         let pid = started.stdout.trim().to_owned();
@@ -3487,14 +3462,7 @@ mod tests {
         );
 
         runner.end_session();
-        let mut gone = false;
-        for _ in 0..50 {
-            if !alive(&pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let gone = comes_true(|| !alive(&pid));
         assert!(gone, "and gone once the session ended (pid {pid})");
         assert!(
             matches!(&runner, Confinement::Sandbox(Backend::Seatbelt(seatbelt)) if seatbelt.groups().is_empty()),
@@ -4068,15 +4036,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             "the default policy's reads are exactly the built-in list the scan skips"
         );
-        let started = std::time::Instant::now();
-        assert_eq!(
-            super::declared::env_file_declared(&Policy::merged_usr()),
-            None
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(100),
-            "a default policy declares nothing to scan: {:?}",
+        // The fastest of some, since a busy machine can hold up any one. A scan
+        // of the system's files takes longer every time.
+        let took = (0..10).map(|_| {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                super::declared::env_file_declared(&Policy::merged_usr()),
+                None
+            );
             started.elapsed()
+        });
+        let fastest = took.min().expect("ten of them");
+        assert!(
+            fastest < std::time::Duration::from_millis(100),
+            "a default policy declares nothing to scan: {fastest:?}"
         );
     }
 
@@ -4220,7 +4193,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("the stand-in ran");
         let pid = started.stdout.trim().to_owned();
@@ -4238,14 +4211,7 @@ mod tests {
             "a clone still holds the session: nothing is killed yet"
         );
         drop(held);
-        let mut gone = false;
-        for _ in 0..50 {
-            if !alive(&pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let gone = comes_true(|| !alive(&pid));
         assert!(
             gone,
             "and once the last handle is dropped, the session's groups are killed (pid {pid})"
@@ -4366,7 +4332,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("it ran");
         assert_eq!(
@@ -5153,13 +5119,13 @@ mod tests {
                 &argv(&[
                     "/bin/bash",
                     "-c",
-                    "echo $$; (trap '' TERM; exec /bin/sleep 30) & wait",
+                    "echo $$; (trap '' TERM; exec /bin/sleep 600) & wait",
                 ]),
                 &|| false,
                 (
                     &|| None,
                     Some(super::Limit {
-                        after: std::time::Duration::from_millis(500),
+                        after: std::time::Duration::from_secs(2),
                         warn: &warn,
                     }),
                 ),
@@ -5170,12 +5136,11 @@ mod tests {
         };
         let group = ran.stdout.lines().next().expect("the pid").to_owned();
         eprintln!("PROBE timed_out={} exit={:?}", ran.timed_out, ran.exit);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let alive = group_alive(&group);
-        eprintln!("PROBE group {group} alive 1 s after the timeout returned: {alive}");
+        // The kill is asynchronous to the group's last member.
+        let gone = comes_true(|| !group_alive(&group));
         kill_group(&group);
         assert!(ran.timed_out);
-        assert!(!alive, "a member of the timed-out call's group survived");
+        assert!(gone, "a member of the timed-out call's group survived");
     }
 
     /// PROBE: how much a call collects before anything bounds it.

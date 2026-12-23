@@ -817,12 +817,13 @@ pub(in crate::drive) mod tests {
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{
         Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, attached, attached_with,
         candidates, read_through, uploaded,
     };
+    use crate::client::stub::PATIENCE;
     use crate::drive::tool_loop::tests::scratch;
     use crate::isolation::{Confinement, Isolation, Policy};
 
@@ -1265,7 +1266,6 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_path_swapped_for_a_link_to_a_secret_never_attaches_the_secret() {
         const ASKS: usize = 200;
-        const RACE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
         const HOLD: std::time::Duration = std::time::Duration::from_micros(500);
         let fixture = Fixture::new("swapped");
         let (policy, key, secret) = fixture.with_a_secret();
@@ -1324,16 +1324,16 @@ pub(in crate::drive) mod tests {
         // swapper provably runs between asks. An ask refused at the path
         // check returns in microseconds, and 200 of them fit inside one
         // hold: a starved swapper never swapped while they ran (#478's CI).
-        // The deadline is generous; past it the race could not be run, and
-        // that is a failure, never a pass.
-        let deadline = std::time::Instant::now() + RACE_DEADLINE;
+        // Each swap has its own time to come, however long the asks before it
+        // took; past that the race could not be run, and that is a failure,
+        // never a pass.
         let mut seen = before;
         for asked in 0..ASKS {
+            let deadline = std::time::Instant::now() + PATIENCE;
             while swaps.load(Ordering::Relaxed) == seen {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "could not race: the swapper made no swap before ask {asked} \
-                     within {RACE_DEADLINE:?}"
+                    "could not race: the swapper made no swap before ask {asked}"
                 );
                 std::thread::yield_now();
             }
@@ -1407,28 +1407,29 @@ pub(in crate::drive) mod tests {
         let attaching = fixture.attaching(Policy::merged_usr());
         // Each call on a thread of its own, so a read that waits forever
         // fails this test rather than hanging the suite.
-        let within = |call: Box<dyn FnOnce() -> Option<Check> + Send>| {
+        let returned = |call: Box<dyn FnOnce() -> Option<(Check, String)> + Send>| {
             let (sender, received) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = sender.send(call());
             });
             received
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the read returned within 5 s")
+                .recv_timeout(PATIENCE)
+                .expect("the read returned")
+                .expect("a refusal")
         };
         let asked = attaching.clone();
-        let refused = within(Box::new(move || {
+        let (check, why) = returned(Box::new(move || {
             attached("see pipe.png", &asked)
                 .err()
-                .map(|refused| refused.check)
+                .map(|refused| (refused.check, refused.why))
         }));
-        assert_eq!(refused, Some(Check::Unreadable));
+        assert_eq!(check, Check::Unreadable);
+        assert!(why.ends_with("is not a regular file"), "{why}");
         if sandboxed(&attaching) {
             // Past the path check, as a FIFO swapped in after it would be:
             // the confined `cat` opens it and waits for a writer, and only
             // the read's patience ends it.
-            let began = Instant::now();
-            let read = within(Box::new(move || {
+            let (check, why) = returned(Box::new(move || {
                 let policy = attaching.policy.clone().expect("a policy");
                 let confinement = attaching.confinement.clone().expect("a confinement");
                 let tree = attaching.worktree.clone().expect("a worktree");
@@ -1440,10 +1441,9 @@ pub(in crate::drive) mod tests {
                     Duration::from_millis(300),
                 )
                 .err()
-                .map(|(check, _)| check)
             }));
-            assert_eq!(read, Some(Check::Unreadable));
-            assert!(began.elapsed() < Duration::from_secs(5));
+            assert_eq!(check, Check::Unreadable);
+            assert!(why.contains("it was not read within 300ms"), "{why}");
         }
     }
 

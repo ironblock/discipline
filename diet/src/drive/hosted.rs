@@ -409,6 +409,7 @@ pub fn betas_agree(id: &str, identity: &Identity, options: &Options) -> Result<(
 mod tests {
     use super::*;
     use crate::client::shape::{Pin, SamplerSetting};
+    use crate::client::stub::PATIENCE;
 
     #[test]
     fn a_retry_policy_is_both_of_its_keys_or_neither() {
@@ -522,8 +523,8 @@ mod tests {
             )],
             sampler: crate::client::shape::SamplerCard::empty(),
             limits: crate::client::shape::Limits {
-                attempt: std::time::Duration::from_secs(5),
-                call: std::time::Duration::from_secs(5),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 64,
                 retries: 0,
                 context_window: None,
@@ -756,7 +757,7 @@ mod tests {
         hosted
             .stream(
                 &shape(),
-                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                std::time::Instant::now() + PATIENCE,
                 &Cancel::new(),
                 &mut |piece| {
                     if let crate::client::stream::Piece::Text(piece) = piece {

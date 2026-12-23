@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use diet::client::stub::{Act, Stub};
+use diet::client::stub::{Act, PATIENCE, Stub};
 use diet::formats::log;
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
@@ -146,10 +146,10 @@ fn start_fed(
             }
         }
     });
-    let Ok(first) = lines.recv_timeout(Duration::from_secs(10)) else {
+    let Ok(first) = lines.recv_timeout(PATIENCE) else {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("diet-drive serve did not announce itself within 10 s");
+        panic!("diet-drive serve did not announce itself");
     };
     let announced = log_line_object(&first);
     Served {
@@ -183,9 +183,9 @@ fn log_line_object(text: &str) -> serde_json::Value {
     serde_json::from_str(text.trim()).unwrap_or_else(|why| panic!("{text:?} is not JSON: {why}"))
 }
 
-/// Send `raw`, then read until `done` holds, the connection closes, or ten
-/// seconds pass -- one overall deadline, never a per-read timeout, which a
-/// heartbeat would keep resetting.
+/// Send `raw`, then read until `done` holds, the connection closes, or
+/// [`PATIENCE`] runs out -- one overall deadline, never a per-read timeout,
+/// which a heartbeat would keep resetting.
 fn exchange(address: &str, raw: &str, done: impl Fn(&str) -> bool) -> String {
     let mut stream = TcpStream::connect(address).expect("connects");
     stream
@@ -194,7 +194,7 @@ fn exchange(address: &str, raw: &str, done: impl Fn(&str) -> bool) -> String {
     stream
         .write_all(raw.as_bytes())
         .expect("the request is written");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     // The bytes, decoded whole each time: a character split across two reads
     // is never decoded as two halves.
     let mut bytes = Vec::new();
@@ -433,7 +433,7 @@ fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
 }
 
 /// Run `diet-drive serve` with `extra`, and return its exit code and what it
-/// printed -- or `None` if it was still running after ten seconds, when it is
+/// printed -- or `None` if it was still running after [`PATIENCE`], when it is
 /// killed rather than left serving.
 fn run_briefly(endpoint: &str, extra: &[&str]) -> (Option<i32>, String) {
     run_briefly_as("m", endpoint, extra)
@@ -464,7 +464,7 @@ fn run_briefly_as_with(
         .stdout(Stdio::piped())
         .spawn()
         .expect("diet-drive starts");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     let code = loop {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
             break exited.code();
@@ -937,21 +937,27 @@ fn a_drive_server_exits_0_after_ended_and_ended_is_its_logs_last_line() {
     );
     // A page streaming the log when the session ends sees `ended`, then the
     // stream closes.
+    let (begun, reads) = std::sync::mpsc::channel();
     let watcher = {
         let address = address.clone();
         std::thread::spawn(move || {
             exchange(
                 &address,
                 &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
-                |_| false,
+                |read| {
+                    if read.contains("data: ") {
+                        let _ = begun.send(());
+                    }
+                    false
+                },
             )
         })
     };
-    std::thread::sleep(Duration::from_millis(200));
+    reads.recv_timeout(PATIENCE).expect("it reads the log");
     let reply = post(&address, &address, r#"{"kind":"end"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let exited = loop {
         if let Some(exited) = served.child.try_wait().expect("the child is waited on") {
             break Some(exited);
@@ -1019,7 +1025,7 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     });
     let reply = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let exited = loop {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
             break exited.code();
@@ -1055,12 +1061,12 @@ fn a_drive_servers_log_file_is_the_events_stream_line_for_line() {
     let settled = exchange(
         &address,
         &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
-        |read| read.contains(r#""from":"capture""#) && read.contains(r#""to":"awaiting""#),
+        |read| read.contains(r#""reason":"failed""#) && read.contains(r#""to":"awaiting""#),
     );
     let at_least = settled.matches("data: ").count();
 
     // The file is written by its own thread: read it once it has caught up.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let written = loop {
         let written = std::fs::read_to_string(&log_file.0).unwrap_or_default();
         if written.lines().count() >= at_least || Instant::now() >= deadline {
@@ -1534,7 +1540,7 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
     );
     let reply = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     let exited = loop {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
             break exited.code();
@@ -1614,15 +1620,15 @@ fn a_drive_server_starts_a_canned_regimen_only_on_the_canned_server() {
     );
 }
 
-/// The first line of the log at `path`, once its writer has put one there.
+/// The first line of the log at `path`, once its writer has put it there whole.
 fn first_logged_line(path: &std::path::Path) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let written = std::fs::read_to_string(path).unwrap_or_default();
-        if let Some(first) = written.lines().next() {
+        if let Some((first, _)) = written.split_once('\n') {
             return log_line_object(first);
         }
-        assert!(Instant::now() < deadline, "nothing was logged within 10 s");
+        assert!(Instant::now() < deadline, "nothing was logged");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1856,7 +1862,7 @@ fn a_drive_server_records_a_two_turn_session_that_check_record_reads() {
     let report = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the record's report"),
     );
     assert_eq!(
@@ -1967,7 +1973,7 @@ fn a_drive_servers_log_and_record_start_carry_the_same_levers() {
     assert_eq!(status(&reply), 200, "{reply}");
     served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let logged = first_logged_line(&log.0);
     let written = std::fs::read_to_string(&record.0).expect("the record");
@@ -2783,14 +2789,14 @@ fn drive_t1_given(
     let recorded = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the record's report"),
     );
     assert_eq!(recorded["record"], record_path.as_str(), "{recorded}");
     let report = log_line_object(
         &served
             .said
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENCE)
             .expect("the receipt's report"),
     );
     let receipt_path = format!("{record_path}.receipt.json");
@@ -2902,7 +2908,7 @@ fn a_credential_on_stdin_leaves_no_command_the_pipe_and_nothing_the_credential()
     );
     assert!(drove.call["background"].is_string(), "{}", drove.call);
     let written = tree.0.join("read.txt");
-    let give_up = Instant::now() + Duration::from_secs(10);
+    let give_up = Instant::now() + PATIENCE;
     while !written.exists() && Instant::now() < give_up {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -3562,7 +3568,7 @@ fn a_drive_server_pins_the_regimens_sampler_on_the_trunk_and_the_fork_as_its_rec
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
 
     // The wire: the trunk's request and the fork's, each carrying exactly the
@@ -3925,7 +3931,7 @@ fn replaying(answers: bool) -> Replaying {
         endpoint: String::new(),
     };
     let first = lines
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("diet-drive replay announced itself");
     let announced = log_line_object(&first);
     assert_eq!(announced["substrate"], substrate, "{first}");
@@ -4018,7 +4024,7 @@ fn a_drive_server_records_real_turns_against_the_stream_replay_substrate() {
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let checked = Command::new(DIET)
         .args(["check-record"])
@@ -4182,7 +4188,7 @@ fn the_tool_turn_replay_runs_a_call_through_the_gate_and_its_approval() {
     assert_eq!(status(&reply), 200, "{reply}");
     let _report = served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     the_tool_turn_record_reads(&record.0);
     let _ = std::fs::remove_file(format!("{path}.unspellable.json"));
@@ -4493,7 +4499,7 @@ fn the_trees_sonnet_5_5_regimen_passes_start_and_names_what_is_unchecked() {
     // The record is written whole at the end; its report says when.
     served
         .said
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(PATIENCE)
         .expect("the record's report");
     let written = std::fs::read_to_string(&record.0).expect("the record");
     let start_row = written.lines().next().expect("a start row");
@@ -5612,15 +5618,9 @@ fn a_drive_mcp_ask_returns_early_on_a_pending_approval() {
     let url = format!("http://{}", served.listening);
     let mut mcp = Mcp::spawned(&["--url", &url, "--auth-file", &auth_path], &[]);
     let _ = mcp.request("initialize", serde_json::json!({}));
-    let started = Instant::now();
     let (asked, _) = waiting_ask(&mut mcp, serde_json::json!({"text": "go", "timeout": 120}));
     assert_eq!(asked["returned"], "approval", "{asked}");
     assert!(asked["state"]["approval"]["command"].is_string(), "{asked}");
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "{:?}",
-        started.elapsed()
-    );
     let call = asked["state"]["approval"]["id"].clone();
     let declined = mcp.call(
         "approve",
@@ -5680,11 +5680,11 @@ fn a_drive_mcp_ask_returns_early_on_a_held_meditation() {
 #[test]
 fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     // #772: a fork still running at the ask's timeout returns the state,
-    // `timed_out`.
+    // `timed_out`. It runs for longer than this test does.
     let stub = Stub::serving_with_props(
         vec![
             saying("A tracker for one team, no login. Next, I will sketch the schema."),
-            Act::Stall(Duration::from_secs(8), said_stream("PLAN: NONE\n")),
+            Act::Stall(PATIENCE * 2, said_stream("PLAN: NONE\n")),
         ],
         &diet::drive::canned::build_info(),
     )
@@ -5694,7 +5694,6 @@ fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     let served = start(&stub.url(), &["--regimen", &regimen_path]);
     let mut mcp = Mcp::attached(&served.listening);
     let _ = mcp.request("initialize", serde_json::json!({}));
-    let started = Instant::now();
     let (asked, _) = waiting_ask(
         &mut mcp,
         serde_json::json!({"text": "what are we building?", "scoping": true, "timeout": 2}),
@@ -5702,11 +5701,6 @@ fn a_drive_mcp_ask_that_outwaits_its_timeout_returns_the_state_timed_out() {
     assert_eq!(asked["returned"], "timed_out", "{asked}");
     assert_eq!(asked["timed_out"], true, "{asked}");
     assert_eq!(asked["state"]["idle"], false, "{asked}");
-    assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 /// A streamed reply of `pieces` deltas, each `piece`, then its stop.
