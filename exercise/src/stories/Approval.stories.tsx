@@ -44,8 +44,8 @@ async function prompted(root: HTMLElement): Promise<HTMLElement> {
   await expect(dock.textContent).toContain(T1_CWD);
   await expect(dock.textContent).toContain('no approval covers it yet');
   await expect([...dock.querySelectorAll('.ex-approval__answer')].map((b) => b.textContent)).toEqual(['once', 'for this session', 'for this workspace', 'decline']);
-  // The page draws the prompt as it comes, and the call it is about with the rest of the log, which it puts off for as long
-  // as the last fold took: on a busy machine the call is drawn after the prompt.
+  // The page draws the prompt as it comes, and the call it is about with the rest of the log, which it may put off for a
+  // frame, or for as long as a longer fold took. The call is then drawn after the prompt.
   await waitFor(async () => expect(calls(root)[0]?.textContent).toContain('waiting on you'));
   return dock;
 }
