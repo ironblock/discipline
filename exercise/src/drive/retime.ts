@@ -6,8 +6,8 @@ import { lanesOf } from './scenario-log.ts';
  * each reply after its `delay_ms`, the operator instant. This keeps every line and its order and gives each a `t`
  * from assumed rates, so that the published example is quick to watch and never stands still for long. A model reads
  * its prompt and writes its answer at the rates below, the words of an answer one after another. A person takes
- * {@link LONGEST_ASK_MS} at most before they say something, and a moment before anything else that they do. A command
- * takes what is needed to see it run, and one that ran into its timeout (#891) no more than twice
+ * {@link LONGEST_ASK_MS} at most before they say something, or type a command of their own, and a moment before anything
+ * else that they do. A command takes what is needed to see it run, and one that ran into its timeout (#891) no more than twice
  * {@link TIMEOUT_SEEN_MS}, whatever its line says. A measured idle gap and a wait for a limited server take the time
  * that their lines name. Its `t` is ours, not measured, and reads nothing of the run's clock, so two runs of one
  * scenario place every line alike; the example says so (`timing: 'retimed'`).
@@ -64,6 +64,7 @@ function acted(line: Line): boolean {
 function operatorTime(line: Line, before: Line | undefined): number | undefined {
   if (before !== undefined && FIRST_OF_ITS_ACT[line.kind] === before.kind) return undefined;
   if (line.kind === 'ask' || line.kind === 'steer') return askTime(textOf(line['text']));
+  if (line.kind === 'shell') return askTime(textOf(line['command']));
   return acted(line) ? COMMAND_MS : undefined;
 }
 
@@ -109,6 +110,7 @@ export function retime(lines: readonly LogLine[]): LogLine[] {
     else if (line.kind === 'request.failed' || line.kind === 'request.retried') due = request?.at ?? own;
     else if (line.kind === 'delta' || line.kind === 'response') due = request?.written ?? own;
     else if (line.kind === 'timeout.near') due = own + TIMEOUT_SEEN_MS;
+    else if (line.kind === 'shell.ended') due = (placed.get(line['shell'] as number) ?? own) + RUN_MS.bash;
     else if (line.kind === 'tool_call') due = own + (typeof line['timeout_ms'] === 'number' ? TIMEOUT_SEEN_MS : line['name'] === 'bash' ? RUN_MS.bash : RUN_MS.other);
     else if (line.kind === 'fork') due = last + 5;
     const t = Math.round(Math.max(last, due));
