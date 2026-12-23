@@ -182,9 +182,10 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 - **The level of effort** stands beside the model in a session on a person's
   own server. It is how much the model is asked to think. It opens a list in
   the same way: the server's own default, `low`, `medium` and `high`, and any
-  other level that a person types. The next message asks for the level that is
-  taken. The page marks where the level was changed, and says until a message
-  has gone that the server may read the whole conversation again. When a server
+  other level that a person types. It advises to try `low` first on a small
+  context window. The next message asks for the level that is taken. The page
+  marks where the level was changed, and says until a message has gone that the
+  server may read the whole conversation again. When a server
   refuses a level, the page says so before the answer that came without it, and
   repeats what the server said.
 - **`@` in the box completes the name of a project file.** Typed at the start

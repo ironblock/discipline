@@ -57,7 +57,7 @@ With no settings the app opens on a setup page. The page asks for six things:
 - **The address of the model server**, for example `http://localhost:8000/v1`.
 - **The API key.** Leave it empty for a server that asks for none.
 - **The model.** You choose it from the list that the server gives, or you type its name.
-- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides.
+- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides. On a small context window, try `low` first.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
 
 **Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
