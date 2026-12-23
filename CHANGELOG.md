@@ -8,6 +8,8 @@ This file says what changed in each version for a person who uses it, newest fir
 
 - **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
 - **`/pin` and a fact** in the ask box pins the fact, so that no rebuild loses it.
+- **Undo.** `Undo` under the last turn, or `/undo` in the ask box, takes the turn back. The files that it changed are as they were before it, the model knows nothing of it, and your words are in the box again. A file that you changed since then stays as it is, and the page names it. Another undo takes the turn before that. ([#1180](https://github.com/ironblock/discipline/issues/1180))
+- **Every file that a turn changed.** The page also names the files that a command changed, and shows the lines. Before, it knew only the model's own edits. ([#1180](https://github.com/ironblock/discipline/issues/1180))
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - **Advice for a small context window.** The setup page and the list of levels say to try `low` effort first. ([#1192](https://github.com/ironblock/discipline/issues/1192))
 - **How often a setting works.** `diet-drive table` says for each arm how likely one run of three is right, and how likely all three are. ([#965](https://github.com/ironblock/discipline/issues/965))

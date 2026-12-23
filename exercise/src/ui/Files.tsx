@@ -3,6 +3,8 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { read } from '../drive/files.ts';
 import type { Checked, FileSource } from '../drive/files.ts';
 import type { FileRef } from '../drive/log.ts';
+import { rowsOf } from './diff.ts';
+import type { Row } from './diff.ts';
 import { size } from './format.ts';
 import './files.css';
 
@@ -79,6 +81,40 @@ export function useImage(file: FileRef): { readonly reading: Reading; readonly u
     };
   }, [file, source]);
   return { reading, url, unopened: () => setReading({ kind: 'unopened' }) };
+}
+
+/** The changed lines of the file PATH in BYTES, which name each file of a turn with its own (`files.changed`, log v59). */
+function linesFor(path: string, bytes: Uint8Array): Row[] | undefined {
+  try {
+    const lines = (JSON.parse(new TextDecoder().decode(bytes)) as Readonly<Record<string, unknown>>)[path];
+    return typeof lines === 'string' ? rowsOf(lines) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The changed lines of the file PATH, read from the session's files KEPT, each a turn's, and checked against its digest: the
+ * rows of each turn. `reading` until they are here, and nothing where one of them cannot be had.
+ */
+export function useChangedLines(path: string, kept: readonly string[]): readonly (readonly Row[])[] | 'reading' | undefined {
+  const source = useContext(FilesContext);
+  const [turns, setTurns] = useState<readonly (readonly Row[])[] | 'reading' | undefined>('reading');
+  const named = kept.join(' ');
+  useEffect(() => {
+    if (!source || named === '') return setTurns(undefined);
+    let live = true;
+    setTurns('reading');
+    void Promise.all(named.split(' ').map((sha256) => read({ sha256 }, source))).then((all) => {
+      if (!live) return;
+      const rows = all.map((checked) => (checked.kind === 'shown' ? linesFor(path, checked.bytes) : undefined));
+      setTurns(rows.every((turn) => turn !== undefined) ? rows : undefined);
+    });
+    return () => {
+      live = false;
+    };
+  }, [source, named, path]);
+  return turns;
 }
 
 function CheckedImage({ file }: { readonly file: FileRef }) {

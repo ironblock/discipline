@@ -36,6 +36,7 @@ import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-p
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl?raw';
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
+import takenBack from '../../../diet/formats/log/fixtures/valid/a-turn-that-was-taken-back.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
 import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
@@ -1467,6 +1468,33 @@ export const ServedChangeOfModel: Story = {
   },
 };
 
+const TAKING_BACK = changing(takenBack, 'turn.undone');
+
+/** `?drive` (#1180): the last turn, taken back from the box of the page with its details. The line of the turn is there too. */
+export const ServedUndo: Story = {
+  name: '?drive: the last turn is taken back, with the details open',
+  args: { drive: true, web: TAKING_BACK.web },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    posted.length = 0;
+    await page.findByText('It is open.', {}, slow);
+    const box = page.getByRole<HTMLTextAreaElement>('textbox', { name: 'your ask' });
+    await userEvent.type(box, '/undo{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'undo', turn: 2 }]), slow);
+    await waitFor(async () => expect(box.value).toBe('Now open the page.'), slow);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-undone > .ex-line')?.textContent).toBe('You took backNow open the page.13 files are as before'), slow);
+    await expect(page.queryByText('It is open.')).toBeNull();
+    await expect([...canvasElement.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([
+      '.env stays as it is, because git ignores it, so there is no copy of what it was.',
+      '/tmp/page.html stays as it is, because it is outside the project folder.',
+      'src/page.ts stays as it is, because it was changed after the turn.',
+      '1 more file stays as it is.',
+      'The project stays at the commit bbbbbbb, where the turn left it.',
+    ]);
+  },
+};
+
 const ASKING_MORE = changing(changedEffort, 'effort.changed');
 
 /** `?drive` (#1182): another level of effort, taken from the header. The page says what it can cost until a message has gone.
@@ -1648,6 +1676,7 @@ export const ServedCommandList: Story = {
         '/team/review from the project · Review a file for the team',
         '/refill makes room: the model goes on from notes on the older messages',
         '/pin and a fact, for the model to keep',
+        '/undo takes back your last message, and what the model did after it',
       ]),
     );
     const list = canvasElement.querySelector('.ex-choices')!;

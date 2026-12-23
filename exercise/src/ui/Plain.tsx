@@ -3,23 +3,25 @@ import type { CSSProperties } from 'react';
 
 import type { FileRef } from '../drive/log.ts';
 import type { Ack, Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode, Waiting } from '../session/fold.ts';
 import { usePromptOf } from './Approval.tsx';
 import { Copy } from './Copy.tsx';
 import { diffLines, newlineOnly, withContext } from './diff.ts';
+import type { Row } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
-import { said, useImage } from './Files.tsx';
+import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
-import type { Next } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
 import { callOf, refusalOf } from './sets.ts';
 import { useNow, useTarget } from './surface.tsx';
 import { Titlebar } from './titlebar.ts';
-import { changesIn, changesOf, editOf, landing, writeOf } from './work.ts';
+import { CONFIRM_AFTER_MS } from './typing.ts';
+import { changesIn, changesOf, editOf, landing, leavesOut, unnamedIn, writeOf } from './work.ts';
 import type { Change } from './work.ts';
 import './plain.css';
 
@@ -43,10 +45,11 @@ function Arrow() {
 /** Which session this is, the files that it changed, how full the context is once that matters, and the way to the details. */
 export function PlainHeader({ session, onDetails }: { readonly session: Session; readonly onDetails?: () => void }) {
   // A piece of an answer leaves working memory the very one that it was, and changes nothing that is read here (`folding`).
-  const { title, project, changes, full } = useMemo(
-    () => ({ title: titleOf(session), project: projectOf(session.folder ?? null), changes: changesOf(session), full: fullness(session) }),
-    [session.memory],
-  );
+  const { title, project, changed, full } = useMemo(() => {
+    const nodes = session.eras.flatMap((era) => era.nodes);
+    const changed = { changes: changesOf(session), more: unnamedIn(nodes, session.filesChanged) > 0, partly: leavesOut(nodes, session.filesChanged) };
+    return { title: titleOf(session), project: projectOf(session.folder ?? null), changed, full: fullness(session) };
+  }, [session.memory]);
   // Under the macOS shell's overlay title bar the row moves the window, and stands clear of its three buttons.
   const titlebar = useContext(Titlebar);
   const drag = titlebar === undefined ? {} : { 'data-tauri-drag-region': '' };
@@ -69,7 +72,7 @@ export function PlainHeader({ session, onDetails }: { readonly session: Session;
           </span>
         </span>
       ) : null}
-      {changes.length > 0 ? <SessionChanged changes={changes} /> : null}
+      {changed.changes.length > 0 ? <SessionChanged {...changed} /> : null}
       {onDetails ? (
         <button type="button" className="ex-push" data-bare="" data-details="" title="Shows what the plain page leaves out: tokens and times, side calls, working memory and the levers" onClick={onDetails}>
           Details
@@ -79,8 +82,11 @@ export function PlainHeader({ session, onDetails }: { readonly session: Session;
   );
 }
 
-/** The files that the session changed, opened from the row on top: under their button, and closed by Esc or a press elsewhere. */
-function SessionChanged({ changes }: { readonly changes: readonly Change[] }) {
+/**
+ * The files that the session changed, opened from the row on top: under their button, and closed by Esc or a press elsewhere.
+ * There may be MORE than have a name here; and where the log names them only PARTLY, a command may have changed others.
+ */
+function SessionChanged({ changes, more, partly }: { readonly changes: readonly Change[]; readonly more: boolean; readonly partly: boolean }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -106,12 +112,14 @@ function SessionChanged({ changes }: { readonly changes: readonly Change[] }) {
   return (
     <div className="ex-top__changed" ref={box}>
       <button type="button" ref={button} className="ex-push" data-bare="" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {more ? 'More than ' : ''}
         {count(changes.length)} {changes.length === 1 ? 'file' : 'files'} changed
       </button>
       {open ? (
         <div className="ex-top__panel">
           <ChangedList changes={changes} />
-          <p>Changes that a command made are not in this list.</p>
+          {more ? <p>A turn that changed more than 200 files has only 200 of them in this list.</p> : null}
+          {partly ? <p>This list can leave out files that a command changed.</p> : null}
         </div>
       ) : null}
     </div>
@@ -131,6 +139,9 @@ export function First({ files, commands, shell }: { readonly files: boolean; rea
 
 // ------------------------------------------------------------------ what was said
 
+/** Puts what the person had said back in the box, with its pictures. */
+type PutBack = (said: Pick<UserNode, 'text' | 'files'>) => void;
+
 /** One node of the trunk, plainly: drawn again only when something in it has changed. */
 export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onPutBack }: {
   readonly node: TrunkNode;
@@ -138,7 +149,7 @@ export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onP
   readonly above?: AssistantNode | undefined;
   readonly over: boolean;
   readonly act?: (command: Command) => Promise<Ack>;
-  readonly onPutBack?: (node: UserNode) => void;
+  readonly onPutBack?: PutBack;
 }) {
   switch (node.kind) {
     case 'user':
@@ -155,6 +166,8 @@ export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onP
       return <Changed node={node} says={modelChanged(node, holds(node))} />;
     case 'effort':
       return <Changed node={node} says={effortChanged(node)} />;
+    case 'undone':
+      return <TakenBack node={node} {...(onPutBack ? { onPutBack } : {})} />;
     default: {
       const unhandled: never = node;
       return unhandled;
@@ -163,7 +176,7 @@ export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onP
 });
 
 /** What the person said. One that the model does not have says so, with the way to say it again. */
-function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly onPutBack?: (node: UserNode) => void }) {
+function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly onPutBack?: PutBack }) {
   const target = useTarget();
   return (
     <div className="ex-said" role="group" aria-label="you said" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined}>
@@ -181,6 +194,64 @@ function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly o
           ) : null}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * A turn that the person took back, in one line. It opens to what they had said, and to what became of the files. A file that
+ * is not as it was before the turn is named under the line, also while that is closed.
+ */
+export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNode>; readonly onPutBack?: PutBack }) {
+  const target = useTarget() === node.id;
+  const [chosen, choose] = useState<boolean>();
+  const open = chosen ?? target;
+  const back = node.back.length + node.backMore;
+  return (
+    <div className="ex-undone" role="group" aria-label="you took this back" id={node.id} data-id={node.id} data-target={target ? '' : undefined}>
+      <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
+        <Arrow />
+        <span>You took back</span>
+        <span className="ex-line__what">{node.text.split('\n').find((line) => line.trim() !== '')}</span>
+        {back > 0 ? <span>{`${count(back)} ${back === 1 ? 'file is' : 'files are'} as before`}</span> : null}
+      </button>
+      {open ? (
+        <div className="ex-under">
+          <Prose text={node.text} kind="ask" />
+          {node.files ? <Files files={node.files} /> : null}
+          <p className="ex-mark">
+            The model has nothing of this turn.
+            {onPutBack ? (
+              <button type="button" className="ex-push" {...press(() => onPutBack(node))}>
+                Put it back in the box
+              </button>
+            ) : null}
+          </p>
+          <Paths says="As before the turn:" paths={node.back} more={node.backMore} />
+          {node.left.length > STAYS_SHOWN ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => `${path}, because ${staysBecause(why)}`)} more={node.leftMore} /> : null}
+        </div>
+      ) : null}
+      {leftAsItIs(node).map((says) => (
+        <p key={says} className="ex-mark" data-lost="">
+          {says}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** Files by their PATHS, and how many MORE there are, under what is said of them. Nothing where there are none. */
+function Paths({ says, paths, more }: { readonly says: string; readonly paths: readonly string[]; readonly more: number }) {
+  if (paths.length === 0) return null;
+  return (
+    <div className="ex-paths">
+      <p>{says}</p>
+      <ul>
+        {paths.map((path) => (
+          <li key={path}>{path}</li>
+        ))}
+        {more > 0 ? <li>{`${count(more)} more`}</li> : null}
+      </ul>
     </div>
   );
 }
@@ -514,13 +585,14 @@ function Picture({ file }: { readonly file: FileRef }) {
 
 // ------------------------------------------------------------------ what came of it
 
-/** The files that were changed, a line each. Pressed, a line shows what went in and what went out. */
-function ChangedList({ changes }: { readonly changes: readonly Change[] }) {
+/** The files that were changed, a line each, and how many MORE there are. Pressed, a line shows what went in and what went out. */
+function ChangedList({ changes, more = 0 }: { readonly changes: readonly Change[]; readonly more?: number }) {
   return (
     <ul className="ex-changed-files" aria-label="files that were changed">
       {changes.map((change) => (
         <ChangedFile key={change.path} change={change} />
       ))}
+      {more > 0 ? <li className="ex-mark">{`and ${count(more)} more`}</li> : null}
     </ul>
   );
 }
@@ -533,51 +605,100 @@ function ChangedFile({ change }: { readonly change: Change }) {
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Arrow />
         <code className="ex-line__what">{change.path}</code>
-        {lines ? <Counted {...lines} /> : <span>{change.overwritten ? 'written anew' : 'changed in every place'}</span>}
+        {change.became ? <span>{change.became === 'new' ? 'new' : 'deleted'}</span> : null}
+        {lines ? <Counted {...lines} /> : change.overwritten ? <span>written anew</span> : change.replaceAll ? <span>changed in every place</span> : null}
       </button>
       {open ? (
         <div className="ex-under">
-          {change.calls.map((call) => (
-            <Work key={call.id} node={call} />
-          ))}
+          <WhatChanged change={change} />
         </div>
       ) : null}
     </li>
   );
 }
 
-/** Under a turn that is over: the files that it changed. */
-export const TurnChanged = memo(
-  function TurnChanged({ changes }: { readonly changes: readonly Change[] }) {
+/** What went in and what went out of a file: as the session keeps it, or as the calls that changed it say. */
+function WhatChanged({ change }: { readonly change: Change }) {
+  const turns = useChangedLines(change.path, change.kept ?? []);
+  // It is here in a moment.
+  if (turns === 'reading' && change.kept) return null;
+  if (turns !== undefined && turns !== 'reading') return turns.map((rows, turn) => <Kept key={turn} rows={rows} path={change.path} />);
+  if (change.calls.length === 0) return <p className="ex-mark">What changed in it cannot be shown here.</p>;
+  return change.calls.map((call) => <Work key={call.id} node={call} />);
+}
+
+/** What one turn changed in a file. */
+function Kept({ rows, path }: { readonly rows: readonly Row[]; readonly path: string }) {
+  const [all, setAll] = useState(false);
+  return (
+    <>
+      <Diff rows={rows} shown={all ? Infinity : FILE_PEEK} path={path} />
+      {rows.length > FILE_PEEK ? <All lines={rows.length} open={all} onAll={setAll} /> : null}
+    </>
+  );
+}
+
+/** Whether two drawings show the same of a turn's files. */
+function sameChanges(was: TurnChanges | undefined, is: TurnChanges | undefined): boolean {
+  if (was === undefined || is === undefined) return was === is;
+  const same = (a: Change, b: Change) =>
+    a.path === b.path && a.added === b.added && a.removed === b.removed && a.became === b.became && a.kept?.join() === b.kept?.join() && a.calls.length === b.calls.length && a.calls.every((call, i) => call === b.calls[i]);
+  return was.more === is.more && was.changes.length === is.changes.length && was.changes.every((change, i) => same(change, is.changes[i]!));
+}
+
+/** Under a turn that is over: the files that it CHANGED, and under the last one the way to take it back. */
+export const TurnCame = memo(
+  function TurnCame({ changed, onUndo }: { readonly changed: TurnChanges | undefined; readonly onUndo: (() => Promise<void>) | undefined }) {
     const [open, setOpen] = useState(false);
-    const lines = linesOf(changes);
+    const lines = changed?.more === 0 ? linesOf(changed.changes) : undefined;
+    const files = changed ? changed.changes.length + changed.more : 0;
     return (
-      <div className="ex-came">
-        <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Arrow />
-          <span>
-            Changed {count(changes.length)} {changes.length === 1 ? 'file' : 'files'}
-          </span>
-          {lines ? <Counted {...lines} /> : null}
-        </button>
-        {open ? (
+      <div className="ex-came" data-alone={changed ? undefined : ''}>
+        <div className="ex-came__row">
+          {changed ? (
+            <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+              <Arrow />
+              <span>
+                Changed {count(files)} {files === 1 ? 'file' : 'files'}
+              </span>
+              {lines ? <Counted {...lines} /> : null}
+            </button>
+          ) : null}
+          {onUndo ? <Undo onUndo={onUndo} /> : null}
+        </div>
+        {changed && open ? (
           <div className="ex-under">
-            <ChangedList changes={changes} />
+            <ChangedList {...changed} />
           </div>
         ) : null}
       </div>
     );
   },
-  // The same calls are the same changes, whichever drawing counted them.
-  (was, is) => {
-    const calls = (changes: readonly Change[]) => changes.flatMap((change) => change.calls);
-    const [before, after] = [calls(was.changes), calls(is.changes)];
-    return before.length === after.length && before.every((call, i) => call === after[i]);
-  },
+  (was, is) => was.onUndo === is.onUndo && sameChanges(was.changed, is.changed),
 );
 
+/**
+ * Takes the last turn back. Once that is done, this button stands under the turn before it, and often in the same place on the
+ * screen. So a press before a person could have seen that is a second press of the one before, and takes nothing back.
+ */
+function Undo({ onUndo }: { readonly onUndo: () => Promise<void> }) {
+  const [out, setOut] = useState(false);
+  const since = useRef(performance.now());
+  const takes = async () => {
+    if (performance.now() - since.current < CONFIRM_AFTER_MS) return;
+    setOut(true);
+    await onUndo();
+    setOut(false);
+  };
+  return (
+    <button type="button" className="ex-push" data-bare="" disabled={out} title="Takes back your last message, and what the model did after it. The files that it changed go back too." {...press(() => void takes())}>
+      Undo
+    </button>
+  );
+}
+
 /** After a turn that ended short: what a person is likely to do next, as a button. */
-export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: (node: UserNode) => void }) {
+export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: PutBack }) {
   const { ask } = next;
   const [why, setWhy] = useState<string>();
   const takes = async () => {
@@ -644,7 +765,7 @@ export function Status({ session, link, why, asks, now, playing, onReconnect }: 
 }
 
 /** Beside the nodes, with the details open: nothing of this. */
-const NOTHING_BESIDE: { readonly changed: ReadonlyMap<string, readonly Change[]>; readonly next: Next | undefined } = { changed: new Map(), next: undefined };
+const NOTHING_BESIDE: { readonly changed: ReadonlyMap<string, TurnChanges>; readonly next: Next | undefined } = { changed: new Map(), next: undefined };
 
 /** What stands on the plain page beside the nodes of the trunk: the files that each turn changed, by its last node, and the next step after a turn that ended short. The other page does not wait for it. */
 export function useBeside(session: Session, plain: boolean): typeof NOTHING_BESIDE {

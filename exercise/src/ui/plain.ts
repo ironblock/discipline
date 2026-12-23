@@ -4,14 +4,15 @@
  * a test.
  */
 
+import type { FileRef, LineOf } from '../drive/log.ts';
 import type { Command, Link } from '../drive/transport.ts';
-import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UndoneNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
 import { gaugeOf, gaugeSaid } from './gauge.ts';
 import { DEFAULT_EFFORT } from './levels.ts';
 import { callOf, callRefusalOf, settleOf, stopOf } from './sets.ts';
 import { capturingOf } from './stateWords.ts';
-import { changesIn, editOf, landing, writeOf } from './work.ts';
+import { changesIn, editOf, landing, unnamedIn, writeOf } from './work.ts';
 import type { Change } from './work.ts';
 
 /** How long something took, or has taken so far, in whole seconds: a count that a person reads, and that seldom moves. */
@@ -256,8 +257,14 @@ export function inTheBackground(session: Pick<Session, 'eras'>): readonly ToolNo
 
 // ------------------------------------------------------------------ what a turn changed
 
+/** The files that a turn changed, and how many more there are that the log does not name. */
+export interface TurnChanges {
+  readonly changes: readonly Change[];
+  readonly more: number;
+}
+
 /** The files that each finished turn changed, by the last node of the turn: under it stands what came of the turn. */
-export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn'>): ReadonlyMap<string, readonly Change[]> {
+export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn' | 'filesChanged'>): ReadonlyMap<string, TurnChanges> {
   const turns = new Map<number, { nodes: TrunkNode[]; last: string }>();
   for (const era of session.eras)
     for (const node of era.nodes) {
@@ -267,13 +274,62 @@ export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn'>): Read
       turn.last = node.id;
       turns.set(node.turn, turn);
     }
-  return new Map([...turns.values()].map(({ nodes, last }) => [last, changesIn(nodes)] as const).filter(([, changes]) => changes.length > 0));
+  return new Map([...turns.values()].map(({ nodes, last }) => [last, { changes: changesIn(nodes, session.filesChanged), more: unnamedIn(nodes, session.filesChanged) }] as const).filter(([, { changes }]) => changes.length > 0));
 }
 
-/** How many lines CHANGES put in and took out; nothing where a call does not say it, since it replaced a whole file or every place. */
+/** How many lines CHANGES put in and took out; nothing where that is not known of each of them: a call replaced a whole file or every place, or the log does not count it. */
 export function linesOf(changes: readonly Change[]): { readonly added: number; readonly removed: number } | undefined {
-  if (changes.some((change) => change.overwritten || change.replaceAll)) return undefined;
+  if (changes.some((change) => change.overwritten || change.replaceAll || change.uncounted)) return undefined;
   return { added: changes.reduce((n, change) => n + change.added, 0), removed: changes.reduce((n, change) => n + change.removed, 0) };
+}
+
+// ------------------------------------------------------------------ a turn that is taken back
+
+/** The turn that an undo takes back now, by its number; what the person had said in it, with the pictures; and its last node. */
+export interface Undoable {
+  readonly turn: number;
+  readonly text: string;
+  readonly files: readonly FileRef[];
+  readonly last: string;
+}
+
+/** What an undo takes back now, while it is the person's turn: the last turn. None where nothing was asked in this session, or all of it is taken back. */
+export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable | undefined {
+  if (session.state !== 'awaiting') return undefined;
+  const nodes = session.eras.flatMap((era) => era.nodes);
+  const turn = nodes.findLast((node): node is Folded<UserNode> => node.kind === 'user' && node.steered === undefined)?.turn;
+  if (turn === undefined) return undefined;
+  const own = nodes.filter((node) => 'turn' in node && node.turn === turn);
+  const said = own.filter((node): node is Folded<UserNode> => node.kind === 'user');
+  return { turn, text: said.map(({ text }) => text).join('\n\n'), files: said.flatMap(({ files = [] }) => files), last: own.at(-1)!.id };
+}
+
+/** Why a file stays as it is though the turn that changed it is taken back. */
+const STAYS: Readonly<Record<NonNullable<LineOf<'turn.undone'>['left']>[number]['why'], string>> = {
+  'changed-since': 'it was changed after the turn',
+  'not-the-turns': 'nothing shows that the model changed it',
+  older: 'it is older than the turn, and there is no other copy of it',
+  'no-copy': 'there is no copy of what it was',
+  'in-the-way': 'something else stands in its place now',
+  unwritable: 'it could not be written',
+  ignored: 'git ignores it, so there is no copy of what it was',
+  outside: 'it is outside the project folder',
+};
+
+export const staysBecause = (why: keyof typeof STAYS): string => STAYS[why] ?? why;
+
+/** How many files that stay have a sentence of their own under a turn that was taken back. */
+export const STAYS_SHOWN = 3;
+
+/** What a person must know of the files of a turn that they took back: which stay as they are, and why. Nothing where each is as it was before. */
+export function leftAsItIs({ left, leftMore, commit, noCopies }: Pick<UndoneNode, 'left' | 'leftMore' | 'commit' | 'noCopies'>): readonly string[] {
+  if (noCopies !== undefined) return [`The files stay as the turn left them. ${noCopies}`];
+  const more = Math.max(0, left.length - STAYS_SHOWN) + leftMore;
+  return [
+    ...left.slice(0, STAYS_SHOWN).map(({ path, why }) => `${path} stays as it is, because ${staysBecause(why)}.`),
+    ...(more > 0 ? [`${count(more)} more ${more === 1 ? 'file stays as it is' : 'files stay as they are'}.`] : []),
+    ...(commit !== undefined ? [`The project stays at the commit ${commit.slice(0, 7)}, where the turn left it.`] : []),
+  ];
 }
 
 // ------------------------------------------------------------------ what the model still has

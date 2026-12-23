@@ -3,6 +3,7 @@
  * the plain page stop it where they need it. Every node still comes out of `fold()`.
  */
 
+import { holding } from '../drive/log.ts';
 import type { LogLine } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import type { Session } from '../session/fold.ts';
@@ -41,7 +42,7 @@ export class Day {
   constructor(more: Loose = {}) {
     this.put({
       kind: 'session.start',
-      version: 57,
+      version: 59,
       opened: 1790000000000,
       model: 'my-model',
       substrate: 'own-server',
@@ -114,6 +115,20 @@ export class Day {
   ends(reason = 'final'): this {
     this.put({ kind: 'turn.settled', turn: this.#turn, reason });
     this.put({ kind: 'settlement', from: 'turn', to: 'awaiting' }, 5);
+    return this;
+  }
+
+  /** What the files of the turn that is over came to, as the log says a moment after it. */
+  changes(changes: readonly Loose[], more: Loose = {}): this {
+    this.put({ kind: 'files.changed', turn: this.#turn, changes, ...more });
+    return this;
+  }
+
+  /** The person takes the last turn back. */
+  undoes(more: Loose = {}): this {
+    const ask = holding(this.log).findLast((line) => line.kind === 'ask');
+    this.put({ kind: 'turn.undone', turn: this.#turn, from: ask?.seq, ...more }, 2_000);
+    this.#turn -= 1;
     return this;
   }
 

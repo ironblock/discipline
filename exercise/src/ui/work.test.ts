@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../session/fold.ts';
 import { diffLines } from './diff.ts';
-import { changesOf, editOf, landing, overwrote, pathOf, samePath, writeOf } from './work.ts';
+import { changesOf, editOf, landing, leavesOut, overwrote, pathOf, samePath, unnamedIn, writeOf } from './work.ts';
 
 vi.mock(import('./diff.ts'), { spy: true });
 
@@ -10,10 +10,10 @@ const EDITED = (path: string) => `The file: ${path} has been updated. Here is th
 
 /** A tool node as far as these functions read one. */
 function call(id: string, tool: 'edit' | 'write' | 'bash', args: Record<string, unknown>, output: string | undefined, outcome: string | undefined = 'ran') {
-  return { kind: 'tool', id, tool, args, output, outcome, running: false } as never;
+  return { kind: 'tool', id, turn: 1, tool, args, output, outcome, running: false } as never;
 }
 
-const session = (...nodes: unknown[]): Pick<Session, 'eras'> => ({ eras: [{ index: 0, system: {} as never, nodes: nodes as never }] });
+const session = (...nodes: unknown[]): Pick<Session, 'eras' | 'filesChanged'> => ({ eras: [{ index: 0, system: {} as never, nodes: nodes as never }], filesChanged: new Map() });
 
 describe('what an edit or write call names', () => {
   it('takes the path from file_path or path, and the strings from the arguments alone', () => {
@@ -106,5 +106,52 @@ describe('the files a session changed', () => {
     const [all, file] = changesOf(session(call('t/1', 'write', { path: 'a.ts', content: 'x' }, 'Successfully overwrote file: a.ts.'), edit('t/2', 'b.ts', 'x', 'y', { replace_all: true })));
     expect(file).toMatchObject({ path: 'a.ts', overwritten: true });
     expect(all).toMatchObject({ path: 'b.ts', replaceAll: true });
+  });
+});
+
+describe('the files that the log names of a turn', () => {
+  type File = Readonly<Record<string, unknown>>;
+  /** A session whose log names CHANGES of each turn, and in which NODES ran. */
+  const logged = (turns: Readonly<Record<number, readonly File[]>>, nodes: readonly unknown[], more: File = {}) => {
+    const lines = Object.entries(turns).map(([turn, changes]) => [Number(turn), { seq: 90, t: 90, kind: 'files.changed', turn: Number(turn), changes, lines_sha256: `lines-${turn}`, ...more }] as const);
+    return { ...session(...nodes), filesChanged: new Map(lines) as never };
+  };
+  const at = (turn: number, node: unknown) => ({ ...(node as object), turn });
+  const make = (id: string, turn: number) => at(turn, call(id, 'bash', { command: 'make' }, ''));
+  const edit = (id: string, path: string, turn = 1) => at(turn, call(id, 'edit', { file_path: path, old_string: 'x', new_string: 'y\nz' }, EDITED(path)));
+
+  it('are all of them, whoever wrote them, by their names; and where it has no count, a call says what it can', () => {
+    const files = [{ path: '.env' }, { path: 'a.ts', added: 1, removed: 0 }, { path: 'made.ts', change: 'new', added: 40, removed: 0 }, { path: 'logo.png' }, { path: 'old.ts', change: 'gone', added: 0, removed: 7 }];
+    const changes = changesOf(logged({ 1: files }, [edit('t/1', './a.ts'), edit('t/2', '.env'), make('t/3', 1)]));
+    const of = (path: string) => changes.find((change) => change.path === path);
+    expect(changes.map(({ path }) => path)).toEqual(files.map(({ path }) => path));
+    // A command changed the file after the edit did: the log has what came of both.
+    expect(of('a.ts')).toMatchObject({ added: 1, removed: 0, edits: 1, last: 't/1', kept: ['lines-1'] });
+    expect(of('.env')).toMatchObject({ added: 2, removed: 1, edits: 1, last: 't/2' });
+    expect(of('.env')).not.toHaveProperty('kept');
+    expect(of('made.ts')).toMatchObject({ became: 'new', added: 40, edits: 0, last: 't/3', calls: [] });
+    expect(of('logo.png')).toMatchObject({ uncounted: true });
+    expect(of('old.ts')).toMatchObject({ became: 'gone', removed: 7 });
+  });
+
+  it('are one list over the turns, the last changed first, and a file that came and went is in it no more', () => {
+    const first = [{ path: 'a.ts', added: 1, removed: 0 }, { path: 'came.ts', change: 'new', added: 9, removed: 0 }, { path: 'tmp.ts', change: 'new', added: 3, removed: 0 }, { path: 'went.ts', change: 'gone', added: 0, removed: 5 }];
+    const second = [{ path: 'came.ts', added: 1, removed: 2 }, { path: 'tmp.ts', change: 'gone', added: 0, removed: 3 }, { path: 'went.ts', change: 'new', added: 5, removed: 0 }];
+    const changes = changesOf(logged({ 1: first, 2: second }, [make('t/1', 1), make('t/2', 2)]));
+    expect(changes.map(({ path, became, added, removed, kept }) => [path, became, added, removed, kept])).toEqual([
+      ['came.ts', 'new', 10, 2, ['lines-1', 'lines-2']],
+      ['went.ts', undefined, 5, 5, ['lines-1', 'lines-2']],
+      ['a.ts', undefined, 1, 0, ['lines-1']],
+    ]);
+  });
+
+  it('are counted where there are too many to name, and a command’s are left out where the log says nothing of its turn', () => {
+    const [ran, runs] = [make('t/1', 1), make('t/2', 2)];
+    const nodes = (...of: unknown[]) => of as never;
+    const { filesChanged } = logged({ 1: [{ path: 'a.ts', added: 1, removed: 0 }] }, [], { more: 1_004 });
+    expect(unnamedIn(nodes(ran, runs), filesChanged)).toBe(1_004);
+    expect(unnamedIn(nodes(runs), filesChanged)).toBe(0);
+    expect([leavesOut(nodes(ran), filesChanged), leavesOut(nodes(ran, runs), filesChanged)]).toEqual([false, true]);
+    expect(leavesOut(nodes(edit('t/3', 'a.ts', 2)), filesChanged)).toBe(false);
   });
 });

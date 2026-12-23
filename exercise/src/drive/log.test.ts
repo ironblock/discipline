@@ -817,15 +817,34 @@ describe('a turn that was taken back (#1180)', () => {
     const at = held.findIndex((line) => line.kind === 'turn.undone');
     expect(holding(held.slice(0, at + 1)).map(({ seq }) => seq)).toEqual([0, 1, 2, 3, 6, 7, 8, 16]);
     expect(fold(held.slice(0, 6)).waiting).toHaveLength(2);
-    expect(fold(held.slice(0, at + 1)).waiting).toEqual([]);
+    const session = fold(held.slice(0, at + 1));
+    expect(session.waiting).toEqual([]);
+    // They had said both while the turn before ran: the one that began this turn, and the one that joined it.
+    expect(session.eras.flatMap((era) => era.nodes).at(-1)).toMatchObject({ kind: 'undone', text: 'On port 5182.\n\nAnd open the page.' });
   });
 
-  it('is not on the page, and the operator’s own is', () => {
-    const drawn = (until: number) => fold(log.slice(0, until)).eras.flatMap((era) => era.nodes).map((node) => node.kind);
+  it('is one line where it stood, with what they had said in it; and the operator’s own is there', () => {
+    const nodes = (until: number) => fold(log.slice(0, until)).eras.flatMap((era) => era.nodes);
+    const drawn = (until: number) => nodes(until).map((node) => node.kind);
     expect(drawn(first)).toEqual(['user', 'assistant', 'user', 'assistant', 'shell']);
-    expect(drawn(first + 1)).toEqual(['user', 'assistant', 'shell']);
-    expect(drawn(third + 1)).toEqual(['shell']);
+    expect(drawn(first + 1)).toEqual(['user', 'assistant', 'undone', 'shell']);
+    // The command that they ran after the second turn stands between the two that had its number.
+    expect(drawn(third + 1)).toEqual(['undone', 'undone', 'shell', 'undone']);
+    const undone = nodes(third + 1).filter((node) => node.kind === 'undone');
+    expect(undone.map(({ text }) => text)).toEqual(['Start the dev server.', 'Now open the page.', 'Open it on port 5182.']);
+    expect(undone[1]).toMatchObject({
+      back: ['docs/page.md', 'old.md'],
+      backMore: 11,
+      left: [{ path: '.env', why: 'ignored' }, { path: '/tmp/page.html', why: 'outside' }, { path: 'src/page.ts', why: 'changed-since' }],
+      leftMore: 1,
+      commit: 'b'.repeat(40),
+    });
+    expect(undone[2]).toMatchObject({ back: [], left: [], noCopies: 'There is no git here to keep copies of the files.' });
+    expect(nodes(log.length).map((node) => node.kind)).toEqual(['undone', 'undone', 'shell', 'undone', 'user', 'assistant']);
     const session = fold(log);
+    // The files of a turn that holds no more are no files of the session's.
+    expect([...fold(log.slice(0, first)).filesChanged.keys()]).toEqual([1, 2]);
+    expect([...session.filesChanged.keys()]).toEqual([]);
     expect(session.memory.map(({ text, state }) => [text, state])).toEqual([['The port is 5182.', 'live']]);
     // They pinned it in a tangent that went with the turn, so it is in none.
     expect(fold(log.slice(0, first)).memory[0]).toHaveProperty('tangent', 't/1');

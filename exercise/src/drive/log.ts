@@ -475,24 +475,39 @@ export const EVERY_KIND_READ: [Unread] extends [never] ? true : Unread = true;
 /** The line of one kind. */
 export type LineOf<K extends Kind> = Extract<LogLine, { readonly kind: K }>;
 
+/** A turn that the operator took back: the line that says so, and what they had said in it, the ask first. */
+export interface TakenBack {
+  readonly undone: TurnUndone;
+  readonly said: readonly (Ask | Steer)[];
+}
+
 /**
  * The lines of LINES that hold (log v59, #1180): each one but those that an undo took back, as `holding` in
  * `diet/src/formats/log.rs` gives them. A turn that was taken back is, to whoever reads these, as if it had never been.
+ * And each such turn, in the order in which they were asked, also one that a later undo went back past.
  */
-export function holding(lines: readonly LogLine[]): readonly LogLine[] {
-  if (!lines.some((line) => line.kind === 'turn.undone')) return lines;
+export function heldAndTakenBack(lines: readonly LogLine[]): { readonly held: readonly LogLine[]; readonly takenBack: readonly TakenBack[] } {
+  if (!lines.some((line) => line.kind === 'turn.undone')) return { held: lines, takenBack: [] };
   let held: LogLine[] = [];
+  const takenBack: TakenBack[] = [];
   for (const line of lines) {
     if (line.kind === 'turn.undone') {
-      const stays = ({ seq }: LogLine) => seq < line.from || line.stays?.includes(seq) === true;
+      const goes = ({ seq }: LogLine) => seq >= line.from && line.stays?.includes(seq) !== true;
+      const turn = held.filter(goes);
+      const ask = turn.find((own): own is Ask => own.kind === 'ask');
+      // Said while a turn ran: in this one, or in the one before it, which may have ended first.
+      const joined = turn.flatMap((own) => (own.kind === 'steered' ? [own.steer] : []));
+      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...held.filter((own): own is Steer => own.kind === 'steer' && joined.includes(own.seq))] });
       // What was said while the turn before ran, and began this one, goes with it.
-      const taken = held.flatMap((gone) => (!stays(gone) && (gone.kind === 'ask' || gone.kind === 'steered') ? [gone.steer] : []));
-      held = held.filter((line) => stays(line) && !taken.includes(line.seq));
+      held = held.filter((own) => !goes(own) && own.seq !== ask?.steer && !joined.includes(own.seq));
     }
     held.push(line);
   }
-  return held;
+  return { held, takenBack: takenBack.sort((a, b) => a.undone.from - b.undone.from) };
 }
+
+/** The lines of LINES that hold ({@link heldAndTakenBack}). */
+export const holding = (lines: readonly LogLine[]): readonly LogLine[] => heldAndTakenBack(lines).held;
 
 /** The side lanes `diet` does not run yet. */
 const AHEAD_LANES: ReadonlySet<string> = new Set(['ratify', 'extraction']);

@@ -375,6 +375,8 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'correction', refused: command.refused, answer: command.answer };
       case 'retire-entry':
         return { kind: 'retire-entry', id: command.id };
+      case 'undo':
+        return { kind: 'undo', turn: command.turn };
       case 'change-model':
         return { kind: 'change-model', model: command.model };
       case 'change-effort':

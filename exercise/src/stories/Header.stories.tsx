@@ -72,8 +72,8 @@ export const ChangedList: Story = {
     await expect(canvasElement.querySelector('.ex-changed__lines[aria-label]')).toBeNull();
     const link = canvasElement.querySelector('.ex-changed__path') as HTMLAnchorElement;
     await expect(link.getAttribute('href')).toBe(`#${WORKED.idOf('t/3')}`);
-    await expect(canvasElement.querySelector('.ex-changed__note')?.textContent).toBe('Only calls to edit and write are listed. A change made through bash is not.');
-    await expect(canvasElement.querySelector('.ex-changed__list')?.getAttribute('aria-label')).toBe('files changed through edit and write');
+    await expect(canvasElement.querySelector('.ex-changed__note')?.textContent).toBe('Some changes made through bash are not listed.');
+    await expect(canvasElement.querySelector('.ex-changed__list')?.getAttribute('aria-label')).toBe('files changed');
     // Following it closes the list; the page's own deep-link handling does the going (SessionView), so not here.
     link.addEventListener('click', (e) => e.preventDefault(), { once: true });
     await userEvent.click(link);

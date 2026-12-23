@@ -11,6 +11,7 @@ import { FilesContext } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { asSentence } from './plain.ts';
+import type { Undoable } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
@@ -31,6 +32,8 @@ import './composer.css';
 export interface Box {
   /** Put a message in the box, ahead of what stands there, with the pictures that were sent with it. */
   readonly put: (text: string, files: readonly FileRef[]) => void;
+  /** Take the last turn back, as `/undo` does. */
+  readonly undo: () => Promise<void>;
 }
 
 export interface ComposerProps {
@@ -86,6 +89,8 @@ export interface ComposerProps {
   readonly returned?: readonly Returned[];
   /** The model and the level of effort, which stand in the box of the plain page. */
   readonly model?: ReactNode;
+  /** What an undo takes back now (#1180). Absent: there is no turn to take back, or the model works. */
+  readonly undo?: Undoable;
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -122,6 +127,7 @@ const STATED: Readonly<Record<Meant['does'], (name: string) => string>> = {
   puts: (name) => `enter puts the text of /${name} in the box`,
   refills: () => 'enter refills',
   pins: () => 'enter pins it for the model to keep',
+  undoes: () => 'enter takes back your last message, and what the model did after it',
 };
 
 /** The same, as the plain page says it. */
@@ -130,6 +136,7 @@ const PLAINLY: Readonly<Record<Meant['does'], (name: string) => string>> = {
   puts: (name) => `Enter puts the text of /${name} in the box.`,
   refills: () => 'Enter makes room: the model goes on from notes on the older messages.',
   pins: () => 'Enter pins this, and the model keeps it.',
+  undoes: () => 'Enter takes back your last message, and what the model did after it.',
 };
 
 /** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
@@ -163,7 +170,7 @@ function storeDraft(draft: string): void {
 /** How long an armed cancel waits for its second Esc before it lets go. */
 const CANCEL_ARMED_MS = 3_000;
 
-export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model }: ComposerProps) {
+export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model, undo }: ComposerProps) {
   // The plain page draws the same box in fewer words.
   const { plain } = usePlain();
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
@@ -437,6 +444,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       taken();
       setNote('It is pinned. The model gets it with your next message, and keeps it.');
     },
+    undo: () => void takeBack(),
     refuse: (why) => setRefusal(`not taken: ${why}`),
   });
   const list = useCompletion({
@@ -460,8 +468,35 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     // completes and Enter runs what is typed.
     enterTakes: !shell,
   });
+  // What an undo put in the box last.
+  const undid = useRef<Undoable>(undefined);
+  /**
+   * Take the last turn back (#1180). What the person had said in it is in the box then, so that they can change it and send it
+   * again. What an undo before this one put there goes, unless they have changed it. The line of its turn has it still.
+   */
+  const takeBack = async () => {
+    if (!dispatch || sending.current) return;
+    if (!idle) return state === 'turn' ? setRefusal('not taken: the model still works. Stop it first') : answer({ ok: false, refused: 'in-flight' });
+    if (!undo) return answer({ ok: false, refused: 'nothing-to-undo' });
+    sending.current = true;
+    const ack = await dispatch({ kind: 'undo', turn: undo.turn }).finally(() => {
+      sending.current = false;
+    });
+    answer(ack);
+    if (!ack.ok) return;
+    const before = undid.current;
+    const untouched = before !== undefined && box.current === asMessage(before.text);
+    if (untouched) detach(before.files.map((file) => file.sha256));
+    const rest = untouched || /^\/undo\s*$/.test(box.current) ? '' : box.current;
+    if (rest !== box.current || !inBox(rest, undo.text)) setDraft(asMessage([undo.text, rest].filter((part) => part.trim() !== '').join('\n\n')));
+    for (const file of undo.files) void shown(file);
+    undid.current = undo;
+    setNote('The model no longer has this. You can change it and send it.');
+    focus.bring();
+  };
   const listId = useId();
   useImperativeHandle(ref, () => ({
+    undo: takeBack,
     put: (text, files) => {
       if (!inBox(box.current, text)) setDraft(asMessage([text, box.current].filter((part) => part.trim() !== '').join('\n\n')));
       for (const file of files) void shown(file);

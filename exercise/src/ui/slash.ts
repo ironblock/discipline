@@ -11,6 +11,7 @@ import type { Choice, Found } from './completion.ts';
 const BUILT_IN = {
   refill: 'makes room: the model goes on from notes on the older messages',
   pin: 'and a fact, for the model to keep',
+  undo: 'takes back your last message, and what the model did after it',
 } as const;
 
 export type BuiltIn = keyof typeof BUILT_IN;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
+import { diffLines, newlineOnly, rowsOf, tally, withContext } from './diff.ts';
 import type { DiffLine } from './diff.ts';
 
 const signs = (lines: readonly DiffLine[]) => lines.map((l) => `${l.sign}${l.text}`);
@@ -73,6 +73,23 @@ describe('the lines an edit took out and put in', () => {
     const rewritten = diffLines(file.join('\n'), file.map((l) => `${l}!`).join('\n'));
     expect(tally(rewritten)).toEqual({ added: 5000, removed: 5000 });
     expect(performance.now() - began).toBeLessThan(1500);
+  });
+});
+
+describe('the changed lines of a file as the session keeps them', () => {
+  const rows = (text: string) => rowsOf(text).map((row) => (row.sign === '…' ? `… ${row.skipped}` : row.sign + row.text));
+
+  it('are its rows, with how many lines each part leaves out before it', () => {
+    expect(rows('@@ -4,3 +4,4 @@ fn main() {\n a\n+b\n c\n d\n@@ -20,2 +21 @@\n-e\n f\n')).toEqual(['… 3', ' a', '+b', ' c', ' d', '… 13', '-e', ' f']);
+    expect(rows('@@ -7,0 +8 @@\n+after the seventh\n')).toEqual(['… 7', '+after the seventh']);
+    // A new file, and one that is gone.
+    expect(rows('@@ -0,0 +1,2 @@\n+one\n+\n')).toEqual(['+one', '+']);
+    expect(rows('@@ -1 +0,0 @@\n-one\n')).toEqual(['-one']);
+  });
+
+  it('are taken for what they are, whatever they begin with, and a last line with no line break says so', () => {
+    expect(rows('@@ -1 +1,3 @@\n-@@ -1 +1 @@\n+-- a comment\n+\\ a backslash\n+++i\n')).toEqual(['-@@ -1 +1 @@', '+-- a comment', '+\\ a backslash', '+++i']);
+    expect(rows('@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+one\n')).toEqual(['-one (no line break at the end)', '+one']);
   });
 });
 

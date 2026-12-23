@@ -354,6 +354,65 @@ button.ex-line {
   margin-top: 0.6rem;
 }
 
+/* The files that a turn changed, and beside them the way to take it back. */
+.ex-came__row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.ex-came__row > .ex-line {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+/* It is as tall as the line, so that nothing under the two moves when it goes: it stands under the last turn alone. */
+.ex-came__row > .ex-push {
+  padding-block: calc(0.16rem - 1px);
+  line-height: 1.55;
+}
+
+/* Where there are no files, its word begins where every line does. And it stands in the room that an answer keeps for the
+   button that copies it, before that one. */
+.ex-came[data-alone] .ex-push {
+  margin-left: -0.6rem;
+}
+
+.ex-answer + .ex-came[data-alone] {
+  height: 1.4rem;
+  margin-top: -1.4rem;
+}
+
+.ex-trunk__node:has(> .ex-came[data-alone]) .ex-answer__copy {
+  left: 3.25rem;
+}
+
+/* A turn that was taken back, where it stood: what the person had said stands out from the words around it. */
+.ex-undone {
+  margin: 1.25rem 0;
+  /* The page with the details draws it too. */
+  font: 13px / 1.5 var(--face-sans);
+}
+
+.ex-undone > .ex-line > .ex-line__what {
+  color: var(--ink);
+}
+
+.ex-paths > p {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.ex-paths > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 13px / 1.5 var(--face-mono);
+  overflow-wrap: anywhere;
+}
+
 /* What a line holds, under it. */
 .ex-under {
   display: grid;
@@ -390,7 +449,7 @@ pre.ex-under {
   padding-left: calc(0.5rem + 10px + 0.45rem);
 }
 
-.ex-did > .ex-mark {
+:is(.ex-did, .ex-undone) > .ex-mark {
   margin: 0.1rem 0 0.4rem calc(10px + 0.45rem);
 }
 

@@ -8,7 +8,8 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import type { TurnChanges } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -212,7 +213,7 @@ describe('what goes on now', () => {
 describe('what a turn changed', () => {
   it('stands at the end of each turn that is over, with its own files', () => {
     const day = flag().asks('Now the README.').step({ calls: [{ name: 'edit', args: { file_path: 'README.md', old_string: 'x', new_string: 'y\nz' }, gave: EDITED('README.md') }] });
-    const paths = () => [...changedByTurn(day.session()).values()].map((changes) => changes.map(({ path }) => path));
+    const paths = () => [...changedByTurn(day.session()).values()].map(({ changes }) => changes.map(({ path }) => path));
     expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs']]);
     day.step({ says: 'Done.' }).ends();
     expect(paths()).toEqual([['src/report.rs', 'src/json.rs', 'src/cli.rs'], ['README.md']]);
@@ -221,9 +222,49 @@ describe('what a turn changed', () => {
   });
 
   it('counts its lines, and does not where a call does not say them all', () => {
-    const [changes] = changedByTurn(flag().session()).values();
-    expect(linesOf(changes!)).toEqual({ added: 22, removed: 0 });
-    expect(linesOf([{ ...changes![0]!, overwritten: true }])).toBeUndefined();
+    const [{ changes }] = [...changedByTurn(flag().session()).values()] as [TurnChanges];
+    expect(linesOf(changes)).toEqual({ added: 22, removed: 0 });
+    expect(linesOf([{ ...changes[0]!, overwritten: true }])).toBeUndefined();
+    expect(linesOf([{ ...changes[0]!, uncounted: true }])).toBeUndefined();
+  });
+
+  it('is what the log says once it says it, also of a turn whose files only a command changed', () => {
+    const day = new Day().asks('Format it.').step({ calls: [{ name: 'bash', args: { command: 'npm run format' }, gave: '' }] }).step({ says: 'Done.' }).ends();
+    expect(changedByTurn(day.session()).size).toBe(0);
+    day.changes([{ path: 'a.ts', added: 1, removed: 1 }], { more: 1_203 });
+    const [came] = changedByTurn(day.session()).values();
+    expect([came!.changes.length, came!.more]).toEqual([1, 1_203]);
+  });
+});
+
+describe('what an undo takes back', () => {
+  it('is the last turn, with all that the person had said in it, while nothing works', () => {
+    expect(undoableIn(new Day().session())).toBeUndefined();
+    const day = flag(2).adds('Also be brief.', true);
+    expect(undoableIn(day.session()), 'the model works').toBeUndefined();
+    day.step({ says: 'Done.' }).ends();
+    const session = day.session();
+    expect(undoableIn(session)).toMatchObject({ turn: 1, last: nodes(session).at(-1)!.id });
+    expect(undoableIn(session)!.text).toMatch(/^Add a --json flag .* as the default\.\n\nAlso be brief\.$/);
+    day.asks('Now the README.').step({ says: 'Done.' }).ends();
+    // A command of their own stands under the turn, and is not of it.
+    day.put({ kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
+    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.' });
+    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1 });
+    expect(undoableIn(day.undoes().session()), 'all of it is taken back').toBeUndefined();
+  });
+
+  it('leaves files that a person must know of, each with why, and the others by their number', () => {
+    const none = { left: [], leftMore: 0 };
+    const left = (...whys: string[]) => whys.map((why, i) => ({ path: `${i}.ts`, why })) as never;
+    expect(leftAsItIs(none)).toEqual([]);
+    expect(leftAsItIs({ ...none, left: left('changed-since', 'ignored') })).toEqual(['0.ts stays as it is, because it was changed after the turn.', '1.ts stays as it is, because git ignores it, so there is no copy of what it was.']);
+    expect(leftAsItIs({ ...none, left: left('older', 'older', 'older', 'older') }).at(-1)).toBe('1 more file stays as it is.');
+    expect(leftAsItIs({ left: left('older', 'older', 'older', 'older'), leftMore: 1_000 }).at(-1)).toBe('1,001 more files stay as they are.');
+    expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The project stays at the commit abcdef0, where the turn left it.']);
+    expect(leftAsItIs({ ...none, noCopies: 'There is no git here to keep copies of the files.' })).toEqual(['The files stay as the turn left them. There is no git here to keep copies of the files.']);
+    // A word that a later diet has is not hidden.
+    expect(leftAsItIs({ ...none, left: left('of-a-new-kind') })).toEqual(['0.ts stays as it is, because of-a-new-kind.']);
   });
 });
 

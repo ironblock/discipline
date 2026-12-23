@@ -51,7 +51,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill makes room: the model goes on from notes on the older messages', '/pin and a fact, for the model to keep']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill makes room: the model goes on from notes on the older messages', '/pin and a fact, for the model to keep', '/undo takes back your last message, and what the model did after it']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);
@@ -191,6 +191,20 @@ test('/pin waits for the fact, and pins it while a turn runs as at any time; wha
     { kind: 'pin', text: 'Use pnpm.' },
     { kind: 'pin', text: 'Use pnpm.\nNever npm.' },
   ]);
+});
+
+test('/undo is refused while a turn runs, with the way out, and where there is no turn', async () => {
+  const { sent } = await mount(OWN, 'turn');
+  await userEvent.keyboard('/undo');
+  await expect.poll(listed).toEqual(['/undo takes back your last message, and what the model did after it']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('not taken: the model still works. Stop it first');
+  act(() => root?.unmount());
+  document.body.replaceChildren();
+  await mount();
+  await userEvent.keyboard('/undo{Enter}');
+  await expect.poll(says).toBe('not taken: there is no turn of this session to take back');
+  expect(sent).toEqual([]);
 });
 
 test('while a turn runs, /refill is refused as the button is, and a person’s own command still puts its text in the box', async () => {

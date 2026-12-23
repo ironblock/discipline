@@ -210,6 +210,82 @@ export const AtRest: Story = {
   },
 };
 
+/** Under the last turn: the files that it changed, whoever wrote them, and the way to take all of it back. */
+export const CanBeUndone: Story = {
+  name: 'at rest: the last turn, with its files and Undo beside them',
+  args: {
+    session: () =>
+      flag().changes([
+        { path: 'Cargo.lock', added: 11, removed: 2 },
+        { path: 'src/cli.rs', added: 3, removed: 0 },
+        { path: 'src/json.rs', change: 'new', added: 15, removed: 0 },
+        { path: 'src/old.rs', change: 'gone', added: 0, removed: 40 },
+        { path: 'src/report.rs', added: 4, removed: 0 },
+      ]).session(),
+  },
+  play: async ({ canvasElement }) => {
+    const row = canvasElement.querySelector<HTMLElement>('.ex-came__row')!;
+    await expect(row.textContent).toMatch(/^Changed 5 files\+33 −42.*Undo$/);
+    // Beside it, and not at the other end of the page.
+    const [changed, undo] = [...row.querySelectorAll('button')].map((button) => button.getBoundingClientRect());
+    await expect(undo!.left - changed!.right).toBeLessThan(12);
+    await userEvent.click(line(canvasElement, 'Changed 5 files'));
+    // Without what only a screen reader says of the numbers.
+    const seen = (file: Element) => [...file.querySelectorAll('code, code + span:not(.ex-counted), .ex-counted > [aria-hidden]')].map((part) => part.textContent?.trim()).join(' ');
+    await expect([...canvasElement.querySelectorAll('.ex-changed-files .ex-line')].map(seen)).toEqual(['Cargo.lock +11 −2', 'src/cli.rs +3', 'src/json.rs new +15', 'src/old.rs deleted −40', 'src/report.rs +4']);
+    await plainly(canvasElement);
+    sent.length = 0;
+    await read();
+    await userEvent.click(within(row).getByRole('button', { name: 'Undo' }));
+    await expect(sent).toEqual([{ kind: 'undo', turn: 1 }]);
+    await expect(within(canvasElement).getByRole<HTMLTextAreaElement>('textbox', { name: 'your ask' }).value).toMatch(/^Add a --json flag to tally/);
+  },
+};
+
+/** A turn that the person took back is one line, which opens. What is not as it was before the turn is said under it unopened. */
+export const TakenBack: Story = {
+  name: 'a turn that was taken back, and the files that stay as they are',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Add a --json flag to tally.')
+        .step({ says: 'Done.' })
+        .ends()
+        .asks('Now run it on port 5190, and\nput that in the settings.')
+        .step({ says: 'It runs there.' })
+        .ends()
+        .undoes({ back: ['src/main.rs', 'src/port.rs'], left: [{ path: '.env', why: 'ignored' }, { path: 'README.md', why: 'changed-since' }], commit: '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e' })
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    const back = line(canvasElement, 'You took back');
+    await expect(back.textContent).toBe('You took backNow run it on port 5190, and2 files are as before');
+    await expect([...canvasElement.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([
+      '.env stays as it is, because git ignores it, so there is no copy of what it was.',
+      'README.md stays as it is, because it was changed after the turn.',
+      'The project stays at the commit 4f1c2d9, where the turn left it.',
+    ]);
+    // The model has the turn before it, and that one can be taken back now.
+    await expect(canvasElement.querySelectorAll('.ex-said')).toHaveLength(1);
+    await expect(within(canvasElement).getByRole('button', { name: 'Undo' }).getBoundingClientRect().bottom).toBeLessThan(back.getBoundingClientRect().top);
+    await plainly(canvasElement);
+    await userEvent.click(back);
+    await expect(back.nextElementSibling?.textContent).toContain('put that in the settings.');
+    await expect(back.nextElementSibling?.textContent).toContain('As before the turn:src/main.rssrc/port.rs');
+    await plainly(canvasElement);
+  },
+};
+
+/** With no copies of the files there is nothing to put back, and that is said. */
+export const TakenBackWithoutFiles: Story = {
+  name: 'a turn that was taken back in a project with no copies of its files',
+  args: { session: () => new Day().asks('Format every file.').step({ says: 'Done.' }).ends().undoes({ no_copies: 'The project folder is too large to keep copies of the files: 120000 of them.' }).session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('The files stay as the turn left them. The project folder is too large to keep copies of the files: 120000 of them.');
+    await plainly(canvasElement);
+  },
+};
+
 /** The same list, from the row on top: under its button, and closed by Esc, which stops no turn. */
 export const FilesChanged: Story = {
   name: 'the files that the session changed, from the row on top',

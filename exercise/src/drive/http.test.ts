@@ -359,6 +359,14 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('takes back a turn by its number, and says why serve did not (#1180)', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), body['turn'] === 2 ? new Response('{"undone":40}', { status: 200 }) : new Response('{"refused":"stale"}', { status: 409 })) });
+    await expect(transport.dispatch({ kind: 'undo', turn: 2 })).resolves.toEqual({ ok: true });
+    await expect(transport.dispatch({ kind: 'undo', turn: 1 })).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(posted).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 1 }]);
+  });
+
   it('asks serve for its server’s models, each once, and has none where serve has no list (#1182)', async () => {
     const listed = [{ id: 'my-model', context: 65_536 }, { id: 'other', context: null }];
     const answered = (body: unknown, status = 200) => stand({ commands: () => new Response(JSON.stringify(body), { status }) });

@@ -88,6 +88,8 @@ export type Command =
   | { readonly kind: 'correction'; readonly refused: number; readonly answer: 'accept' | 'reject' }
   /** The operator retires an entry of their own (#1050). */
   | { readonly kind: 'retire-entry'; readonly id: string }
+  /** The operator takes the last turn back (#1180), by its number, with the files that it changed. */
+  | { readonly kind: 'undo'; readonly turn: number }
   /** The operator picks another of the server's models (#1182): the next message goes to it. */
   | { readonly kind: 'change-model'; readonly model: string }
   /** The operator asks for another level of effort from the next message on (#1182): none is the server's own default. */

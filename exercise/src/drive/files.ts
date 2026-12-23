@@ -39,7 +39,7 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 /** REF's bytes from SOURCE, checked against its digest. */
-export async function read(ref: FileRef, source: FileSource): Promise<Checked> {
+export async function read(ref: Pick<FileRef, 'sha256'>, source: FileSource): Promise<Checked> {
   const answer = await source(ref.sha256);
   if (answer.kind !== 'bytes') return answer;
   const got = await sha256(answer.bytes);
