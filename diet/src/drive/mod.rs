@@ -135,6 +135,7 @@ pub mod slash;
 pub mod standard;
 pub mod table;
 pub mod tool_loop;
+pub mod undo;
 pub mod warrants;
 
 use std::cell::Cell;
