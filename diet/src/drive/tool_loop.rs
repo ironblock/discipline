@@ -3365,16 +3365,25 @@ pub(in crate::drive) mod tests {
             .expect("it runs")
     }
 
+    /// A program for git to run, which leaves `marker`.
+    ///
+    /// Another process writes it. Linux runs no file that is open for writing,
+    /// and one that this process had open can still be open in a child that
+    /// another test has just forked, until that child runs its own program
+    /// (#88). Git says so on its standard error, and goes on without the hook.
     fn marker_program(dir: &Path, marker: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let program = dir.join("program.sh");
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-        )
-        .expect("a program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()))
+            .arg(&program)
+            .status()
+            .expect("sh runs");
+        assert!(written.success(), "a program: {written}");
         program
     }
 
@@ -4085,20 +4094,21 @@ pub(in crate::drive) mod tests {
         let (dir, repo) = repo_with_one_commit("git-hooks");
         let marker = dir.join("ran");
         let program = marker_program(&dir, &marker);
-        std::fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
-        std::fs::copy(&program, repo.join(".git/hooks/post-index-change")).expect("a hook");
-        std::fs::create_dir_all(repo.join("hk")).expect("hk");
-        std::fs::copy(&program, repo.join("hk/post-index-change")).expect("a hook");
+        for hooks in [".git/hooks", "hk"] {
+            std::fs::create_dir_all(repo.join(hooks)).expect("hooks");
+            let hook = repo.join(hooks).join("post-index-change");
+            std::fs::hard_link(&program, hook).expect("a hook");
+        }
         for hooks_path in [None, Some("hk")] {
             if let Some(path) = hooks_path {
                 git_in(&repo, &["config", "core.hooksPath", path]);
             }
             let _ = std::fs::remove_file(&marker);
             stat_dirty(&repo);
-            git_in(&repo, &["status"]);
+            let said = git_in(&repo, &["status"]);
             assert!(
                 marker.exists(),
-                "control ({hooks_path:?}): plain `git status` runs the hook"
+                "control ({hooks_path:?}): plain `git status` runs the hook: {said:?}"
             );
             for line in ["git status", "git diff"] {
                 let _ = std::fs::remove_file(&marker);
