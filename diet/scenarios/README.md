@@ -149,8 +149,8 @@ What the deny list does:
 - `prompt_tokens` (optional) is the prompt the reply's usage reports, in tokens; absent, the canned server's 600. A trunk that large is what a budget meditation measures.
 - `cache_read_tokens` (optional) is how much of `prompt_tokens` came from the cache.
 - `thinking` (optional) is what the model thinks before it answers. A hosted substrate (`server_kind = "api"`, #555) sends it as a thinking block with a constructed signature, and any other as `reasoning_content`.
-- `prefilled` (optional) is a list of counts: how much of the prompt the server had read at each frame that says so before the answer. llama.cpp sends such frames, and the session logs each as `progress`.
-- `status` (optional, 400 to 599) is an error in place of an answer. Its type is `rate_limit_error` for 429, `overloaded_error` for 529 and else `api_error`, and `text` is its message, which it may leave out. `retry_after` (optional, only with `status`) is its `retry-after` header in seconds.
+- `prefilled` (optional) is a list of counts: how much of the prompt the server had read at each frame that says so before the answer. llama.cpp sends such frames, and the session logs each as `progress`. A hosted substrate sends none, and refuses the run.
+- `status` (optional, 400 to 599) is an error in place of an answer. Its type is `rate_limit_error` for 429, `overloaded_error` for 529 and else `api_error`, and `text` is its message, which it may leave out. `retry_after` (optional, only with `status`) is its `retry-after` header in seconds. An error goes out at once and answers nothing, so beside `status` a reply takes only these two and `when`.
 - `cache_write_tokens` (optional) is how much of `prompt_tokens` was written to the cache at the 5-minute lifetime (#555). Only a hosted substrate's wire carries it, and any other refuses the run.
 - `delay_ms` (optional) holds the reply back that long, its events trickled after the delay (#782). The stub answers each request on its own thread, so a held reply orders a trunk's answer after a fork beside it.
 - A re-fire on an endpoint ignores every reply.
@@ -190,7 +190,7 @@ What the deny list does:
 - `patience` (optional) on a step it waits after -- an ask to be admitted, a `stop`, a `fork`, a `suggestion` that accepts, `declare-meditation`, `refill-anyway`, `rule-phase`, `start-phase`, `propose-phase` or `move-phase` -- is how long, in whole seconds above 0, that wait may take before the drive fails; absent, 900. A live re-fire whose turns run long names one, and always a number: a hung run still ends. Any other step refuses it.
 - `pick` names a live entry, read from `GET /memory`: a number is its place in id order, and text is the first entry whose content holds it. `"$name"` is the entry a step earlier in the run bound to `name` with `as`, its id never written down. Text that itself starts with `$` is written with it doubled: `"$$HOME is unset"` picks the entry holding `$HOME is unset`. This is the same escape as in replies and `where`.
 - `at` and `from` name a logged line by what it is, read back from `GET /line/<seq>`, never by its seq: `{"call": <id>}` is the last result of the call with that id, and `{"answer": <text>}` the last answer, the trunk's or a fork's, whose text holds it.
-- A gesture serve refuses fails its step, naming serve's refusal.
+- A gesture serve refuses fails its step, naming serve's refusal. So does a question that serve takes while a turn runs and refuses when its turn comes.
 - `place` (optional, an object) on any step is for a reader. The runner never reads it. An operator script writes it (below).
 
 ## Answering through a tool (#971)

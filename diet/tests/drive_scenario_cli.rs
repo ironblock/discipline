@@ -162,19 +162,26 @@ fn a_request_no_reply_answers_fails_the_run_naming_it() {
 
 /// The operator's gestures as steps (the app audit's page walk, F20): one
 /// serve refuses fails its step, naming the refusal -- here a second wrap
-/// of a result the first already wraps.
+/// of a result the first already wraps. So does a question that serve takes
+/// while a turn runs and refuses at its end, because the turn left nothing to
+/// ask about: the server is at its limit for a second, and then it fails.
 #[test]
 fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
     let dir = scratch("gesture-refused");
     let root = root();
     std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
+    let regimen =
+        std::fs::read_to_string(root.join("diet/scenarios/gestures.toml")).expect("the regimen");
+    let waits_out = "api_retries = 1\napi_retry_after_max_seconds = 5\n\n[limits]\n";
+    let regimen = regimen.replace("[limits]\n", waits_out);
+    std::fs::write(dir.join("gestures.toml"), regimen).expect("its copy");
     let header = serde_json::json!({
         "scenario": "gesture-refused",
-        "regimen": root.join("diet/scenarios/gestures.toml"),
+        "regimen": "gestures.toml",
         "head": root.join("diet/drive/heads/floor.md"),
         "seed": {"notes.md": "notes.md"},
     });
-    let body = concat!(
+    let wrapped_twice = concat!(
         r#"{"reply":{"when":"Read notes.md","text":"Reading it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
         "\n",
         r#"{"reply":{"when":"a note","text":"Read it."}}"#,
@@ -188,15 +195,30 @@ fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
         r#"{"step":"end"}"#,
         "\n",
     );
-    let file = dir.join("gesture-refused.jsonl");
-    std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
-    let (code, said) = run(&file, &dir.join("out"));
-    assert_ne!(code, Some(0), "{said}");
-    assert!(said["failure"].to_string().contains("step 3"), "{said}");
-    assert!(
-        said["failure"].to_string().contains("wrapped-already"),
-        "{said}"
+    let asked_about_nothing = concat!(
+        r#"{"reply":{"when":"Read notes.md","status":429,"retry_after":1}}"#,
+        "\n",
+        r#"{"reply":{"when":"Read notes.md","status":500}}"#,
+        "\n",
+        r#"{"step":"ask","text":"Read notes.md.","wait":false}"#,
+        "\n",
+        r#"{"step":"fork","text":"What does it say?"}"#,
+        "\n",
+        r#"{"step":"end"}"#,
+        "\n",
     );
+    for (name, body, step, refusal) in [
+        ("wrapped-twice", wrapped_twice, "step 3", "wrapped-already"),
+        ("asked", asked_about_nothing, "step 2", "not-a-source"),
+    ] {
+        let file = dir.join(format!("{name}.jsonl"));
+        std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
+        let (code, said) = run(&file, &dir.join(name));
+        assert_ne!(code, Some(0), "{said}");
+        let failure = said["failure"].to_string();
+        assert!(failure.contains(step), "{said}");
+        assert!(failure.contains(refusal), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

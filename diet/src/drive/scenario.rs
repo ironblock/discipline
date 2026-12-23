@@ -88,7 +88,7 @@ pub struct Scenario {
 
 /// One canned reply: the text a request's last message must hold, or none
 /// for a reply taken in order; what it says; and the calls it makes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reply {
     /// Text the request's last message holds.
     pub when: Option<String>,
@@ -113,10 +113,12 @@ pub struct Reply {
     /// 5-minute lifetime (#555), of `prompt_tokens`: a hosted substrate's.
     pub cache_write_tokens: Option<u64>,
     /// How much of the prompt was prefilled at each frame that counts it
-    /// before the answer: a llama.cpp server's `prompt_progress`.
+    /// before the answer: a llama.cpp server's `prompt_progress`, which a
+    /// hosted substrate does not send.
     pub prefilled: Vec<u64>,
     /// An error in place of an answer: the status, and the seconds its
-    /// `retry-after` header names. Its words are `text`.
+    /// `retry-after` header names. Its words are `text`, and it takes no
+    /// other field but `when`.
     pub status: Option<(u16, Option<u64>)>,
 }
 
@@ -987,13 +989,19 @@ pub const REHEARSAL_KEY: &str = "sk-rehearsal";
 
 /// Whether `substrate` is a hosted entry (#555), an `api` one whose replies
 /// are served as Anthropic's Messages API serves them. A reply that counts
-/// what it wrote to the cache is refused on any other.
+/// what it wrote to the cache is refused on any other, and one that counts
+/// what was prefilled is refused on a hosted one.
 fn served_hosted(substrate: &str, replies: &[Reply]) -> Result<bool, Failure> {
     let hosted = crate::drive::registry::identity(crate::drive::registry::REGISTRY, substrate)
         .is_ok_and(|identity| identity.server_kind.as_deref() == Some("api"));
     if !hosted && replies.iter().any(Reply::is_hosted_only) {
         return Err(Failure(format!(
             "a reply's `cache_write_tokens` is a hosted substrate's, and {substrate} is not one"
+        )));
+    }
+    if hosted && replies.iter().any(|reply| !reply.prefilled.is_empty()) {
+        return Err(Failure(format!(
+            "a reply's `prefilled` is a local substrate's, and {substrate} is a hosted one"
         )));
     }
     Ok(hosted)
@@ -1355,11 +1363,19 @@ fn reply_of(mut fields: Fields) -> Result<Reply, ScenarioError> {
         )),
         Some(_) => return Err(fields.wrong("`status` an HTTP error status, 400 to 599")),
     };
-    // An error answers nothing: its text is the scenario's to omit.
-    let text = match status {
-        Some(_) => fields.maybe_text("text")?.unwrap_or_default(),
-        None => fields.text("text")?,
-    };
+    // An error answers nothing, and it goes out at once. Its text is the
+    // scenario's to omit, and any other field is one that it does not take.
+    if status.is_some() {
+        let text = fields.maybe_text("text")?.unwrap_or_default();
+        fields.done()?;
+        return Ok(Reply {
+            when,
+            text,
+            status,
+            ..Reply::default()
+        });
+    }
+    let text = fields.text("text")?;
     let calls = match fields.take("calls") {
         None => Vec::new(),
         Some(Value::Array(calls)) => calls
@@ -1407,7 +1423,7 @@ fn reply_of(mut fields: Fields) -> Result<Reply, ScenarioError> {
         cache_read_tokens,
         cache_write_tokens,
         prefilled,
-        status,
+        status: None,
     })
 }
 
@@ -2579,9 +2595,15 @@ pub fn drive_from(
                 }
                 mark = driver.last_seq().map_err(failed)?;
                 driver.command(&fork).map_err(failed)?;
-                driver
+                let state = driver
                     .settle(approvals, scenario.patience(at))
                     .map_err(failed)?;
+                // A question that waits for the model is taken first, and
+                // refused, if it is, only when its turn comes.
+                let refusal = &state["refusal"];
+                if refusal["seq"].as_u64() > Some(mark) {
+                    return Err(failed(Failure(format!("{fork} was refused: {refusal}"))));
+                }
             }
             Step::Keep {
                 from,
@@ -4989,7 +5011,8 @@ mod tests {
     /// What a reply says beside its text and its calls (#555): an error
     /// status takes its `retry-after` and needs no text; thinking and cache
     /// counts are read. A substrate that is not hosted refuses the count of
-    /// what was written to the cache, and nothing else of them.
+    /// what was written to the cache, and nothing else of them. A hosted one
+    /// refuses the count of what was prefilled, which only a local one sends.
     #[test]
     fn a_hosted_reply_reads_and_only_a_hosted_substrate_takes_it() {
         let text = concat!(
@@ -5024,6 +5047,13 @@ mod tests {
             served_hosted("canned-scenario-hosted", &read.replies).map_err(|f| f.0),
             Ok(true)
         );
+        local[0].prefilled = vec![512];
+        assert_eq!(
+            served_hosted("canned-scenario", &local).map_err(|f| f.0),
+            Ok(false)
+        );
+        let refused = served_hosted("canned-scenario-hosted", &local).expect_err("refused");
+        assert!(refused.0.contains("`prefilled`"), "{refused}");
         // The digest moves with a hosted field, and a scenario without them
         // digests as before.
         let mut other = read.clone();
@@ -5106,6 +5136,8 @@ mod tests {
             (r#"{"reply":{"status":200}}"#, 2),
             (r#"{"reply":{"status":600}}"#, 2),
             (r#"{"reply":{"text":"x","retry_after":7}}"#, 2),
+            (r#"{"reply":{"status":500,"delay_ms":250}}"#, 2),
+            (r#"{"reply":{"status":500,"thinking":"t"}}"#, 2),
             (r#"{"reply":{"text":"x","cache_read_tokens":"512"}}"#, 2),
         ] {
             let text = format!("{header}\n{body}\n");
