@@ -19,8 +19,8 @@ const KEPT: Kept = {
 const TWO: Models = {
   ok: true,
   models: [
-    { id: 'my-model', context: 131_072 },
-    { id: 'other', context: null },
+    { id: 'my-model', context: 262_144, session: 131_072 },
+    { id: 'other', context: null, session: 128_000 },
   ],
 };
 
@@ -34,17 +34,17 @@ const answered = (said: Models): Happening[] => {
 };
 
 describe('the setup page’s fields', () => {
-  it('fill the context window in with the model that is chosen, when the server says it', () => {
+  it('fill the context window in with what a session takes of the model that is chosen', () => {
     const listed = after(answered(TWO));
     expect(listed).toMatchObject({ model: '', contextWindow: '', asked: { state: 'listed' } });
     const chosen = after([{ kind: 'model', model: 'my-model' }], listed);
     expect(chosen).toMatchObject({ model: 'my-model', contextWindow: '131072' });
     // The next model's is not the last one's.
-    expect(after([{ kind: 'model', model: 'other' }], chosen)).toMatchObject({ model: 'other', contextWindow: '' });
+    expect(after([{ kind: 'model', model: 'other' }], chosen)).toMatchObject({ model: 'other', contextWindow: '128000' });
   });
 
   it('choose the one model that a server lists', () => {
-    expect(after(answered({ ok: true, models: [{ id: 'only', context: 32_768 }] }))).toMatchObject({ model: 'only', contextWindow: '32768' });
+    expect(after(answered({ ok: true, models: [{ id: 'only', context: 32_768, session: 32_768 }] }))).toMatchObject({ model: 'only', contextWindow: '32768' });
   });
 
   it('keep what was kept, with a window that a person typed over the server’s', () => {
@@ -53,6 +53,36 @@ describe('the setup page’s fields', () => {
     // A kept model that the server has no more is not started from by surprise.
     const gone = after([{ kind: 'opened', kept: { ...KEPT, model: 'gone' } }, ...answered(TWO)]);
     expect(gone.model).toBe('');
+    // Nothing was typed the last time, so the field shows what a session takes.
+    expect(after([{ kind: 'opened', kept: { ...KEPT, contextWindow: null } }, ...answered(TWO)]).contextWindow).toBe('131072');
+  });
+
+  it('pass on the window that a person typed, and leave the one that was filled in to the session', () => {
+    const chosen = after([...answered(TWO), { kind: 'model', model: 'my-model' }]);
+    const typed = (contextWindow: string) => after([{ kind: 'context-window', contextWindow }], chosen);
+    expect(entered(chosen).contextWindow).toBe('');
+    const passed = (contextWindow: string) => entered(typed(contextWindow)).contextWindow;
+    expect(['262144', '65,536', '131,072', ''].map(passed)).toEqual(['262144', '65,536', '131,072', '']);
+    // It stays the person's until they choose another model, whatever the server then says of it.
+    expect(after(answered(TWO), typed('65536')).contextWindow).toBe('65536');
+    expect(entered(after([{ kind: 'model', model: 'other' }], typed('65536'))).contextWindow).toBe('');
+  });
+
+  it('do not pass on, or keep, what another start of the server or another server said', () => {
+    const small: Models = { ok: true, models: [{ id: 'my-model', context: 32_768, session: 32_768 }] };
+    const filled = after(answered(small));
+    expect(filled).toMatchObject({ model: 'my-model', contextWindow: '32768' });
+    const elsewhere: Happening = { kind: 'endpoint', endpoint: 'https://HOST/v1' };
+    for (const next of [answered(TWO), [elsewhere, ...answered(TWO)]]) {
+      const again = after(next, filled);
+      expect(again).toMatchObject({ model: 'my-model', contextWindow: '131072' });
+      expect(entered(again).contextWindow).toBe('');
+    }
+    // Where the other server gives no list, nothing is known of it.
+    const silent = after([elsewhere, ...answered({ ok: false, error: 'No list.', kind: 'not-a-model-server' })], filled);
+    expect([silent.contextWindow, entered(silent).contextWindow]).toEqual(['', '']);
+    const typed = after([{ kind: 'context-window', contextWindow: '65536' }, elsewhere], filled);
+    expect([typed.contextWindow, entered(typed).contextWindow]).toEqual(['65536', '65536']);
   });
 
   it('leave a model that was typed when the server lists none, or fails', () => {

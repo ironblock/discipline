@@ -16,7 +16,7 @@ Two long-lived branches, named once in `.github/branches.tsv` (#326):
 
 What runs: every pull request, and every push to either branch, runs `verify.yml`: the checks `.github/check-owners.tsv` assigns to each job, which are `verify.sh`'s `DEFAULT_CHECKS` -- conventional checks (fmt, clippy, tests, the surface's suite, hygiene, history) and the product's own data (the regimens parse; the published pages' hygiene). Its `gate` job passes when every job succeeded. A newer push supersedes a run in flight, except on the way into the release branch. The seeded-fault selftest and the checks that guarded it were deleted (#508). **A check enters CI only if getting the product complete end to end needs it** (the maintainer's direction, #506). **Pages** publishes from the integration branch: the site is the working surface.
 
-Who cuts a release: the maintainer, as a pull request from the integration branch into the release branch, merged with `--no-ff` once its run is green; the merge is tagged.
+Who cuts a release: the maintainer, as a pull request from the integration branch into the release branch, merged with `--no-ff` once its run is green. That merge makes a draft release on GitHub, with the desktop app and that version's entry in `CHANGELOG.md` (`.github/workflows/release.yml`), and publishing the draft makes the tag.
 
 `origin/HEAD` is set when a repository is cloned and is never moved after that, so an existing clone runs `git remote set-head origin --auto` once after the default branch changes; until it does, `origin/HEAD` still names the old default.
 

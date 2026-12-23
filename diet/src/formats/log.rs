@@ -293,12 +293,13 @@
 //! `to`: a reader rebuilds every later head with that name. Its `window` is
 //! the context window in force from there, in tokens, and `window_by` who said
 //! so: `reported`, the server for that model; `flag` or `regimen`, the
-//! session's own upper bound; `kept`, the server says none for it, so the one
-//! that the conversation was last read in stands. Where `from` is `to`, the
-//! operator picked the model in use again, and its window is another now. A
-//! `fork` of a meditation's interview carries `model` when it asks a model
-//! that the session changed from: one whose window still holds the
-//! conversation where the present one's does not. Such a fork, cut on
+//! session's own upper bound; `default`, the bound that serve takes where the
+//! session has none of its own and the server offers more; `kept`, the server
+//! says none for it, so the one that the conversation was last read in stands.
+//! Where `from` is `to`, the operator picked the model in use again, and its
+//! window is another now. A `fork` of a meditation's interview carries `model`
+//! when it asks a model that the session changed from: one whose window still
+//! holds the conversation where the present one's does not. Such a fork, cut on
 //! `arrival`, may follow the turn's first `request` where that was refused as
 //! longer than the window. The command `change-model` arrives, with three
 //! refusals: `model-fixed`, for a session on any other server;
@@ -2598,7 +2599,7 @@ pub enum Event {
         to: String,
         /// The context window in force from here, in tokens.
         window: u64,
-        /// Who said it: `reported`, `flag`, `regimen` or `kept`.
+        /// Who said it: `reported`, `default`, `flag`, `regimen` or `kept`.
         window_by: String,
     },
     /// Something the operator said in the session this one goes on from
