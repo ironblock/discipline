@@ -52,8 +52,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** Draw NODE. What a drive says after the test has ended is drawn nowhere. */
-const draw = (node: ReactNode) => act(async () => root?.render(<Preferred>{node}</Preferred>));
+const draw = (node: ReactNode) => act(async () => root!.render(<Preferred>{node}</Preferred>));
 const settle = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The person scrolls the page BY so many pixels, with the scrollbar in hand. */
@@ -77,7 +76,11 @@ async function session(log: readonly LogLine[], more: Partial<SessionViewProps> 
 /** The page of a session that goes on as a drive's does: DAY so far, and what each command DOES to it. What it posts, and a way to show what the log says now. */
 async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, { ok: true }>> | void): Promise<{ readonly sent: Command[]; readonly show: () => Promise<unknown> }> {
   const sent: Command[] = [];
-  const show = () => session(day.log, { composer: { phases: PHASES, tangents: true, dispatch } });
+  const here = root;
+  // What it says once its test has ended is drawn nowhere, and never on the page of the next one.
+  const show = async () => {
+    if (root === here) await session(day.log, { composer: { phases: PHASES, tangents: true, dispatch } });
+  };
   const dispatch = async (command: Command) => {
     sent.push(command);
     const said = does(command);
@@ -222,7 +225,14 @@ test('a question takes no answer before it could be read, so a second click, fas
   const day = flag(4);
   const answered: string[] = [];
   const asks = (id: string): Prompt => ({ request: 3, id, command: `rm ${id}`, cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'rm', verdict: 'prompt', why: 'not_approved' }] });
-  const approving = (id: string): NonNullable<SessionViewProps['approving']> => ({ waiting: asks(id), decide: async (call) => (answered.push(call), setTimeout(() => void session(day.log, { approving: approving('second') })), { ok: true }) });
+  const approving = (id: string): NonNullable<SessionViewProps['approving']> => ({
+    waiting: asks(id),
+    decide: async (call) => {
+      answered.push(call);
+      if (call === 'first') setTimeout(() => void session(day.log, { approving: approving('second') }));
+      return { ok: true };
+    },
+  });
   await session(day.log, { approving: approving('first') });
   const once = page.getByRole('button', { name: 'Run it once' });
   await settle(CONFIRM_AFTER_MS);
