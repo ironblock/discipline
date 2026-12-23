@@ -5,7 +5,8 @@
 # - `context_window` is the floor's 163,840 (#1010), below the 524,288 this host serves;
 # - `interview_warrant` names all five warrants, `read` added;
 # - `refutation_interview` is off, `fork_delivery` and `meditation_carry` are declared at their defaults;
-# - `meditation_tail_tokens` is unset, so 0, the total refill (that run kept a 4,000-token tail);
+# - `meditation_tail_tokens` is 0, the total refill (that run kept a 4,000-token tail), and so is
+#   `meditation_collapsed_tokens`; `meditation_interview` is off;
 # - `meditation_audit` is off, and with it `reconcile_gate = "refuse"`, which needs the audit: only what is ready
 #   and tested (the maintainer's rule, 2026-11-02);
 # Kept from that run, and from the T1 qwen38 regimen (drafts/t1-session-one-qwen38.regimen.toml): the sandbox, host
@@ -59,8 +60,12 @@ refutation_interview = "off"
 fork_delivery = "meditation"
 
 # Meditation: declared at a phase move, or automatic before the window fills (the default). The total refill
-# (`meditation_tail_tokens` unset), working memory rendered (`render`), warmed. No audit, so the reconcile gate is
-# `carry`: an operator change no audit addressed is refilled and recorded `unaddressed`.
+# (`meditation_tail_tokens` and `meditation_collapsed_tokens` 0), with no interview before it, working memory rendered
+# (`render`), warmed. No audit, so the reconcile gate is `carry`: an operator change no audit addressed is refilled and
+# recorded `unaddressed`.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 meditation_carry = "render"
 meditation_audit = "off"
 meditation_warm = "on"

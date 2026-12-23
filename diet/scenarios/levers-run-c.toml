@@ -28,7 +28,11 @@ interview_cadence = "per_class"
 interview_skip_self_recorded = "off"
 render_budget_tokens = 120
 
+# The meditation asks nothing first, because no reply is written for a
+# question.
+meditation_interview = "off"
 meditation_tail_tokens = 2000
+meditation_collapsed_tokens = 0
 meditation_tool_outputs = "reference"
 fork_view = "last_turn"
 fork_delivery = "advisory"

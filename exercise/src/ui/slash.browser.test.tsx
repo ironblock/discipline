@@ -50,7 +50,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory, as the refill button does']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory and the newest turns, as the refill button does']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);

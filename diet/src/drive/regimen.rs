@@ -719,7 +719,10 @@ fn shadow_offer_lever(regimen: &Regimen) -> String {
 #[must_use]
 #[allow(clippy::too_many_lines)] // one table of levers, written out
 pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<String, String> {
-    use crate::meditation::policy::{MEDITATION_COLLAPSED_TOKENS, MEDITATION_TAIL_TOKENS};
+    use crate::meditation::policy::{
+        COLLAPSED_TOKENS_DEFAULT, MEDITATION_COLLAPSED_TOKENS, MEDITATION_TAIL_TOKENS,
+        TAIL_TOKENS_DEFAULT,
+    };
     let word = |key: &str| match regimen.get(key) {
         Some(regimen::Value::String(word)) => word.clone(),
         Some(regimen::Value::Integer(n)) => n.to_string(),
@@ -728,7 +731,8 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
     let undeclared = || UNDECLARED.to_owned();
     let warrant = warrant_lever(regimen);
     let depth = match regimen.get(MEDITATION_TAIL_TOKENS) {
-        None | Some(regimen::Value::Integer(0)) => "total".to_owned(),
+        None => format!("tail:{TAIL_TOKENS_DEFAULT}"),
+        Some(regimen::Value::Integer(0)) => "total".to_owned(),
         // #932: never meditate.
         Some(regimen::Value::String(word)) if word == "none" => "none".to_owned(),
         Some(regimen::Value::Integer(n)) => format!("tail:{n}"),
@@ -737,8 +741,9 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
     // The older steps of a running turn that ride with their outputs
     // collapsed; none where no meditation fires.
     let depth = match regimen.get(MEDITATION_COLLAPSED_TOKENS) {
-        None | Some(regimen::Value::Integer(0)) => depth,
+        Some(regimen::Value::Integer(0)) => depth,
         _ if depth == "none" => depth,
+        None => format!("{depth}+collapsed:{COLLAPSED_TOKENS_DEFAULT}"),
         Some(regimen::Value::Integer(n)) => format!("{depth}+collapsed:{n}"),
         Some(_) => undeclared(),
     };
@@ -762,7 +767,7 @@ pub fn serve_levers(regimen: &Regimen, output_cap: (u32, &str)) -> BTreeMap<Stri
         // A meditation's interview before it rebuilds the context.
         (
             crate::meditation::policy::MEDITATION_INTERVIEW.to_owned(),
-            meditation_work_lever(regimen, crate::meditation::policy::MEDITATION_INTERVIEW),
+            meditation_interview_lever(regimen),
         ),
         (
             "meditation_warm".to_owned(),
@@ -1050,9 +1055,14 @@ fn fork_asks_lever(regimen: &Regimen) -> String {
 }
 
 /// The tangent closure lever's word (#22): `operator` where there is
-/// working memory to scope, else [`UNDECLARED`].
+/// working memory to scope, else [`UNDECLARED`]. A question after a step or
+/// a turn keeps one, and so does the question before a meditation.
 fn tangent_closure_lever(regimen: &Regimen) -> String {
-    if crate::drive::session::interview_warrant(regimen).is_ok_and(|rules| !rules.is_empty()) {
+    let interviews = crate::drive::session::interview_warrant(regimen)
+        .is_ok_and(|rules| !rules.is_empty())
+        || crate::meditation::policy::Served::from_regimen(regimen, Some(u64::MAX))
+            .is_ok_and(|served| served.interview);
+    if interviews {
         "operator".to_owned()
     } else {
         UNDECLARED.to_owned()
@@ -1260,8 +1270,19 @@ pub fn meditation_audit_concurrency_lever(
     }
 }
 
-/// A meditation's audit, interview or pre-warm lever's word (#504): `on` or
-/// `off`.
+/// The meditation interview lever's word: `on` where a meditation asks it
+/// first, and `off` where none does -- the regimen turns it off, or never
+/// meditates, or refills with a native summary; [`UNDECLARED`] for a policy
+/// serve refuses.
+fn meditation_interview_lever(regimen: &Regimen) -> String {
+    match crate::meditation::policy::Served::from_regimen(regimen, Some(u64::MAX)) {
+        Ok(served) if served.asks_first() => "on".to_owned(),
+        Ok(_) => "off".to_owned(),
+        Err(_) => UNDECLARED.to_owned(),
+    }
+}
+
+/// A meditation's audit or pre-warm lever's word (#504): `on` or `off`.
 fn meditation_work_lever(regimen: &Regimen, key: &str) -> String {
     let on = match regimen.get(key) {
         Some(regimen::Value::Boolean(on)) => *on,
@@ -1540,16 +1561,26 @@ mod tests {
         assert_eq!(lever("capture_modality = \"tools\"\n"), "off");
     }
 
-    /// The start line says whether a meditation asks its interview first.
+    /// The start line says whether a meditation asks its interview first: on
+    /// unless the regimen turns it off, and off where the session never
+    /// meditates or refills with a native summary, whatever the key says.
     #[test]
-    fn the_meditation_interview_lever_is_on_or_off() {
+    fn the_meditation_interview_lever_is_on_where_a_meditation_asks_first() {
         let lever = |text: &str| {
             serve_levers(&regimen::parse(text).expect("a regimen"), (64, "default"))
                 ["meditation_interview"]
                 .clone()
         };
-        assert_eq!(lever(""), "off");
+        assert_eq!(lever(""), "on");
         assert_eq!(lever("meditation_interview = \"on\"\n"), "on");
+        assert_eq!(lever("meditation_interview = \"off\"\n"), "off");
+        assert_eq!(lever("meditation_tail_tokens = \"none\"\n"), "off");
+        let native = "meditation_carry = \"native_summary\"\n";
+        assert_eq!(lever(native), "off");
+        assert_eq!(
+            lever(&format!("meditation_interview = \"on\"\n{native}")),
+            "off"
+        );
     }
 
     /// #787: the phase graph lever names the library and the starting phase
@@ -1890,7 +1921,7 @@ mod tests {
         );
         assert_eq!(at(&empty, "fork_warrant"), "none");
         assert_eq!(at(&empty, "isolation"), UNDECLARED);
-        assert_eq!(at(&empty, "compaction_depth"), "total");
+        assert_eq!(at(&empty, "compaction_depth"), "tail:15000+collapsed:15000");
         assert_eq!(at(&empty, "render_budget"), "none");
         let budgeted = serve_levers(
             &regimen::parse("render_budget_tokens = 2000\nrender_over_budget = \"elide\"\n")
@@ -1907,11 +1938,31 @@ mod tests {
             at(&paced, "meditation_trigger"),
             "operator-declared+cadence+window"
         );
-        assert_eq!(at(&paced, "compaction_depth"), "tail:8000");
+        assert_eq!(at(&paced, "compaction_depth"), "tail:8000+collapsed:15000");
     }
 
-    /// The compaction depth names the steps that ride collapsed beside the
-    /// tail, or alone; nothing where no meditation fires.
+    /// The operator closes a tangent where a question keeps working memory
+    /// (#22): the one before a meditation, which is asked unless the regimen
+    /// turns it off, or one after a turn.
+    #[test]
+    fn the_tangent_closure_names_the_operator_where_a_question_keeps_working_memory() {
+        let closure = |text: &str| {
+            serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
+                ["tangent_closure"]
+                .clone()
+        };
+        let off = "meditation_interview = \"off\"\n";
+        assert_eq!(closure(""), "operator");
+        assert_eq!(closure(off), UNDECLARED);
+        assert_eq!(
+            closure(&format!("{off}interview_warrant = [\"scoping\"]\n")),
+            "operator"
+        );
+    }
+
+    /// The compaction depth names the tail and the steps that ride collapsed
+    /// beside it, each as the regimen has it or by its default; `total` with
+    /// both at 0; nothing where no meditation fires.
     #[test]
     fn the_compaction_depth_names_the_steps_that_ride_collapsed() {
         let depth = |text: &str| {
@@ -1919,12 +1970,22 @@ mod tests {
                 ["compaction_depth"]
                 .clone()
         };
-        let collapsed = "meditation_collapsed_tokens = 15000\n";
-        assert_eq!(depth(collapsed), "total+collapsed:15000");
+        let collapsed = "meditation_collapsed_tokens = 9000\n";
+        assert_eq!(depth(""), "tail:15000+collapsed:15000");
+        assert_eq!(depth(collapsed), "tail:15000+collapsed:9000");
         assert_eq!(
             depth(&format!("meditation_tail_tokens = 8000\n{collapsed}")),
-            "tail:8000+collapsed:15000"
+            "tail:8000+collapsed:9000"
         );
+        assert_eq!(
+            depth("meditation_tail_tokens = 0\n"),
+            "total+collapsed:15000"
+        );
+        assert_eq!(
+            depth("meditation_tail_tokens = 0\nmeditation_collapsed_tokens = 0\n"),
+            "total"
+        );
+        assert_eq!(depth("meditation_tail_tokens = \"none\"\n"), "none");
         assert_eq!(
             depth(&format!("meditation_tail_tokens = \"none\"\n{collapsed}")),
             "none"

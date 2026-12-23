@@ -2058,13 +2058,12 @@ fn serving_interview(
         diet::drive::registry::served_prefix_shared(registry(), &regime.substrates[0].id)
             .map_err(|why| format!("{path}: {why}"))?,
     );
-    // The chunk the trunk's server allocates its pool in, each job counted
-    // in whole chunks and two more.
+    // The chunk the trunk's server allocates its pool in, when its entry
+    // declares one: each job is counted in whole chunks and two more.
     let pool_chunk = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
         .ok()
         .and_then(|identity| identity.served.get("chunk_size")?.parse::<u64>().ok())
-        .filter(|chunk| *chunk > 0)
-        .unwrap_or(session::POOL_CHUNK_DEFAULT);
+        .filter(|chunk| *chunk > 0);
     // The requests it batches at once, which an audit's chunks overlap no
     // further than.
     let served_batch = served_batch(&regime.substrates[0].id);
