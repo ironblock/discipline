@@ -30,10 +30,10 @@ levers! {
     /// The compaction depth (#552): how many estimated tokens of the old
     /// trunk's most recent whole turns a served meditation keeps after the
     /// refill; and, under a running turn, of that turn's last whole steps,
-    /// its last one whatever its size. The number is an upper bound: under a
-    /// running turn it is also held to a fifth of what the window's line, the
-    /// prompt at which [`MEDITATION_WINDOW`] meditates, has above 30,000
-    /// tokens, but never below 500, so that what is kept leaves room to work.
+    /// its last one whatever its size. The number is an upper bound: it is
+    /// also held to a fifth of what the window's line, the prompt at which
+    /// [`MEDITATION_WINDOW`] meditates, has above 30,000 tokens, but never
+    /// below 500, so that what is kept leaves room to work.
     /// Absent or 0 is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
