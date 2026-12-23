@@ -13,6 +13,7 @@ import type { EventSourceLike, Web } from '../drive/http.ts';
 import type { LogLine } from '../drive/log.ts';
 import { placed } from '../drive/recorded.ts';
 import { REPLAY_ONLY } from '../drive/replay-only.ts';
+import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
 import { nativeShell } from '../drive/shell.ts';
 import type { Ack, Command, Prompt, Refusal } from '../drive/transport.ts';
 import { fold } from '../session/fold.ts';
@@ -202,7 +203,8 @@ test('Stop and Send never take turns in one place, so a second click on one, fas
   await expect.element(field()).toHaveValue('Also be brief.');
   expect(under(stop)).toBeUndefined();
   expect(under(send)).toBe('Send');
-  // Someone who clicks there once more writes on in the box all the same.
+  // Someone who clicks there once more, however slowly, writes on in the box all the same.
+  await settle(CONFIRM_AFTER_MS);
   await userEvent.click(document.querySelector('.ex-box__stop')!);
   await expect.element(field()).toHaveFocus();
   expect(sent.map(({ kind }) => kind)).toEqual(['ask', 'steer', 'cancel']);
@@ -564,6 +566,13 @@ test('a long draft is shown whole on whichever page it is looked at', async () =
     await act(async () => document.querySelector<HTMLElement>('[data-details]')!.click());
     expect(whole(), document.querySelector('textarea')!.className).toBe(true);
   }
+});
+
+test('a picture stays in its message in a narrow window', async () => {
+  await page.viewport(400, 700);
+  await session(new Day().asks('Make the scene look like this.', { files: [SCENE_REF] }).log, { files: async () => ({ kind: 'bytes', bytes: SCENE_PNG }) });
+  const right = (part: string) => document.querySelector(part)!.getBoundingClientRect().right;
+  expect(right('.ex-picture')).toBeLessThanOrEqual(right('.ex-said__bubble'));
 });
 
 test('the list of changed files lies over the box, and its last line can be read and pressed however long it or the draft is', async () => {

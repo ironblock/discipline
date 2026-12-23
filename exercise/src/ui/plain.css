@@ -404,6 +404,10 @@ pre.ex-under {
   margin: 0.5rem 0;
 }
 
+.ex-kept > li {
+  min-width: 0;
+}
+
 .ex-picture {
   display: grid;
   place-items: center;
