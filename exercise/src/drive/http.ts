@@ -22,6 +22,9 @@
  *   GET  /slash-commands      a person's own commands, as their files say now:
  *                             `{"commands": [{name, description?, text, from}],
  *                             "left_out": [{file, reason}]}`.
+ *   GET  /wrap-preview/<seq>  what a wrap of that line's result has the server
+ *                             read again (#1035), `{"tokens"}`; 404 when no
+ *                             wrap of it would be taken.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
@@ -181,6 +184,16 @@ export class HttpTransport implements DriveTransport {
       const reply = await this.#web.fetch(`${this.#base}slash-commands`, signal ? { signal } : undefined);
       const said = (await reply.json()) as Partial<SlashCommands>;
       return said.commands && said.left_out ? { commands: said.commands, left_out: said.left_out } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** What a wrap of the result of the line CALL has the server read again, in tokens (`GET /wrap-preview/<seq>`). */
+  readonly wrapPreview = async (call: number): Promise<number | undefined> => {
+    try {
+      const said = (await (await this.#web.fetch(`${this.#base}wrap-preview/${call}`)).json()) as { readonly tokens?: unknown };
+      return typeof said.tokens === 'number' ? said.tokens : undefined;
     } catch {
       return undefined;
     }

@@ -65,8 +65,8 @@ test('a span selected, then a tag clicked into and typed, is still the span kept
   await expect.poll(() => sent).toEqual([{ kind: 'keep', from: 6, span: 'a note', tag: 'notes' }]);
 });
 
-/** The wrap action for a call's result that logged TEXT, its posts gathered. */
-async function wrapping(text: string): Promise<Command[]> {
+/** The wrap action for a call's result that logged TEXT, its posts gathered; AGAIN is what the drive says now that it costs. */
+async function wrapping(text: string, again?: () => number): Promise<Command[]> {
   const sent: Command[] = [];
   const host = document.createElement('div');
   document.body.append(host);
@@ -74,7 +74,9 @@ async function wrapping(text: string): Promise<Command[]> {
   await act(async () =>
     root!.render(
       <GestureContext.Provider value={async (command) => (sent.push(command), { ok: true })}>
-        <WrapAction call={6} from={{ seq: 6, text }} label="call call-1" />
+        <GestureMomentContext.Provider value={{ awaiting: true, onTrunk: () => true, wrapPreview: async (call) => (call === 6 ? again?.() : undefined) }}>
+          <WrapAction call={6} from={{ seq: 6, text }} label="call call-1" />
+        </GestureMomentContext.Provider>
       </GestureContext.Provider>,
     ),
   );
@@ -93,6 +95,21 @@ test('a span selected and wrapped with the mouse is the span the wrap keeps, as 
   selection.addRange(range);
   await userEvent.click(page.getByRole('button', { name: 'Wrap with the selection from call call-1' }));
   await expect.poll(() => sent).toEqual([{ kind: 'wrap', call: 6, from: 6, span: 'a note' }]);
+});
+
+test('a wrap’s dialog says how much is prefilled again before the wrap is made, as the drive says it when it opens (#1035)', async () => {
+  const hint = () => document.querySelector('.ex-gesture__hint')?.textContent;
+  let after = 1234;
+  await wrapping('a note\nand more\n', () => after);
+  await expect.poll(hint).toMatch(/; everything after it is prefilled again, about 1,234 tokens$/);
+  // A turn runs on, and more stands after the result by the next time.
+  await userEvent.click(page.getByRole('button', { name: 'cancel' }));
+  after = 5678;
+  await userEvent.click(page.getByRole('button', { name: 'Wrap from call call-1' }));
+  await expect.poll(hint).toMatch(/about 5,678 tokens$/);
+  root!.unmount();
+  await wrapping('a note\nand more\n');
+  await expect.poll(hint).toMatch(/; everything after it is prefilled again$/);
 });
 
 /** The fork action at a step, during a turn, its posts gathered and answered `{queued: true}` (N4). */

@@ -10,6 +10,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - **Advice for a small context window.** The setup page and the list of levels say to try `low` effort first. ([#1192](https://github.com/ironblock/discipline/issues/1192))
 - **How often a setting works.** `diet-drive table` says for each arm how likely one run of three is right, and how likely all three are. ([#965](https://github.com/ironblock/discipline/issues/965))
+- **What a wrap costs.** A wrap keeps a part of a long output in its place. Its window now says beforehand how many tokens the server reads again. ([#1035](https://github.com/ironblock/discipline/issues/1035))
 
 ### Changed
 
