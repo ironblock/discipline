@@ -2238,6 +2238,51 @@ fn a_rebuild_asked_for_before_the_first_message_is_made() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// The first message says that the session goes on from another one, and the
+/// model is told so as long as that message stays. Where every answer to it was
+/// cut off, the message leaves with its turn, and the next one says it again. So
+/// a rebuild among those answers does not count it as told, nor say that nothing
+/// has changed. Where a step ran, the message stays and is not said again.
+#[test]
+fn what_the_first_message_told_is_told_again_when_its_answers_were_all_cut_off() {
+    let (tree, dir) = (scratch("note-cut-tree"), scratch("note-cut-recording"));
+    // More than a rebuild keeps whole of the last turns.
+    let at_length = says(&"the loader ".repeat(6_000), 2_000);
+    let session = at_work(&tree, &dir, vec![at_length], None);
+    session.ask("find it", None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    for ran in [false, true] {
+        let second = scratch("note-cut-second");
+        let mut acts = vec![[cut_off("a"), vec![measured(90_000)]].concat()];
+        acts.extend([deltas(&[ROWS]), cut_off("b"), cut_off("c")]);
+        acts.push(says("Written.", 5_000));
+        if ran {
+            acts.insert(0, vec![echoes(0, Some("ran"), "one")]);
+        }
+        let read = left_by(&session, &dir);
+        let next = at_work(&tree, &second, acts, Some(read));
+        for (turn, text) in [(1, "write it"), (2, "go on")] {
+            next.ask(text, None).expect("accepted");
+            let log = wait_until(&next, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+            assert_eq!(rebuilds(&log).len(), 1, "{ran}");
+            reads_whole(&next);
+            projects(&log, &second);
+        }
+        let sent = next.shared.transport.sent();
+        let messages = &sent.last().expect("a request").messages;
+        let refill = &messages[1].content;
+        assert_eq!(refill.contains(NOTHING_CHANGED), ran, "{refill}");
+        let says_it = |message: &&Message| message.notes.iter().any(|note| note == GOES_ON);
+        let told = messages.iter().filter(says_it);
+        let told: Vec<&str> = told.map(|message| &*message.content).collect();
+        assert_eq!(told, [if ran { "write it" } else { "go on" }]);
+        tidy(&[&second]);
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A rebuild that was held for the operator, since the model had not
 /// addressed what they flagged, holds nothing in the next session: it takes
 /// a message, and the flag still waits for a rebuild to carry it.

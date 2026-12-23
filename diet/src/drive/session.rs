@@ -3555,15 +3555,15 @@ impl State {
 
     /// The notes that say this session goes on from another's end, but for
     /// those that its own part of the conversation holds: its messages since
-    /// `resumed_at`, or the running turn's once a step of it ran. So one whose
-    /// ask never joined the conversation, since its turn failed first, is due
-    /// again, and one that the other session was told does not count.
+    /// `resumed_at`, or what of the running turn stays ([`Self::stays`]). So one
+    /// whose ask never joined the conversation, since its turn failed first, is
+    /// due again, and one that the other session was told does not count.
     fn resumed_notes_due(&self) -> Vec<String> {
         let here = self.trunk.get(self.resumed_at..).unwrap_or_default();
-        let running = Some(self.ran.as_slice()).filter(|ran| steps_in(ran) > 0);
+        let running = self.stays(self.ran.clone());
         self.resumed_notes
             .iter()
-            .filter(|note| !tells(here, note) && !tells(running.unwrap_or_default(), note))
+            .filter(|note| !tells(here, note) && !tells(&running, note))
             .cloned()
             .collect()
     }
@@ -3757,38 +3757,49 @@ impl State {
 
     /// The turn is over: back to `awaiting`, and on to `ended` when an
     /// `end` was admitted while it waited on a prompt.
-    /// A turn that is over without an answer, and that finished at least one
-    /// step, keeps those steps on the trunk -- the ask, each call and its results
+    /// A turn that fails, is cancelled or is stopped after at least one step
+    /// keeps those steps on the trunk -- the ask, each call and its results
     /// -- as a `max_steps` settle does (#29): the commands it ran are not
     /// lost. A turn that failed on its first request keeps nothing. When the
     /// server would not take the last request, what may be why goes
     /// ([`super::refused`]).
-    ///
-    /// Nor does it keep an answer that its output cap ended, of which nothing
-    /// ran (#1205). It may have filled the server's window, and then the server
-    /// would refuse every later message with it as too long.
     fn keep_ran_steps(&mut self) {
-        let mut ran = std::mem::take(&mut self.ran);
+        let ran = std::mem::take(&mut self.ran);
         let messages = ran.len();
-        let cut_off = cut_off_calls(&self.log);
-        ran.retain(|message| {
-            let made = message.tool_calls.first().map(|call| &call.id);
-            let of = message.tool_call_id.as_ref().or(made);
-            of.is_none_or(|call| !cut_off.contains(call.as_str()))
-        });
+        let ran = self.stays(ran);
         if ran.len() < messages {
-            // What was measured held them.
+            // What was measured held the rest.
             self.step_tokens = None;
         }
-        // A rebuild may have kept these alone, and compacted the steps that
-        // ran. The ask stays for them.
-        if steps_in(&ran) > 0 || self.went_on() {
+        if !ran.is_empty() {
             self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
         }
         if self.not_taken(self.turns) {
             self.withhold();
         }
+    }
+
+    /// What stays in the conversation of `ran`, the messages of the latest turn,
+    /// where the turn ends so ([`Self::keep_ran_steps`]): its ask, each step that
+    /// ran, and what the operator said meanwhile. Nothing does where no step ran.
+    ///
+    /// An answer that its output cap ended does not stay, since nothing of it
+    /// ran (#1205). It may have filled the server's window, and then the server
+    /// would refuse every later message with it as too long.
+    fn stays(&self, mut ran: Vec<Message>) -> Vec<Message> {
+        let cut_off = cut_off_calls(&self.log);
+        ran.retain(|message| {
+            let made = message.tool_calls.first().map(|call| &call.id);
+            let of = message.tool_call_id.as_ref().or(made);
+            of.is_none_or(|call| !cut_off.contains(call.as_str()))
+        });
+        // A rebuild may have kept cut answers alone, and compacted the steps
+        // that ran. The ask stays for them.
+        if steps_in(&ran) == 0 && !self.went_on() {
+            ran.clear();
+        }
+        ran
     }
 
     /// Whether the latest turn went on from a step that ran: a request of its
