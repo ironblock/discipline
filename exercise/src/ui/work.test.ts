@@ -65,9 +65,9 @@ describe('the files a session changed', () => {
 
   it('counts each file’s calls and lines, and links to the last call that changed it', () => {
     const changes = changesOf(session(edit('t/1', 'a.ts', 'x', 'y\nz'), call('t/2', 'write', { path: 'b.ts', content: '1\n2\n3\n' }, 'Successfully created and wrote to new file: b.ts.'), edit('t/3', './a.ts', 'q', 'r')));
-    expect(changes).toEqual([
-      { path: 'a.ts', edits: 2, added: 3, removed: 2, overwritten: false, replaceAll: false, last: 't/3' },
-      { path: 'b.ts', edits: 1, added: 3, removed: 0, overwritten: false, replaceAll: false, last: 't/2' },
+    expect(changes.map(({ calls, ...change }) => ({ ...change, calls: calls.map(({ id }) => id) }))).toEqual([
+      { path: 'a.ts', edits: 2, added: 3, removed: 2, overwritten: false, replaceAll: false, last: 't/3', calls: ['t/1', 't/3'] },
+      { path: 'b.ts', edits: 1, added: 3, removed: 0, overwritten: false, replaceAll: false, last: 't/2', calls: ['t/2'] },
     ]);
   });
 
