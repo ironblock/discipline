@@ -9112,14 +9112,17 @@ fn step<S: Streaming + 'static>(
                     return None;
                 };
                 state = asked_of_the_model_before(shared, state, shape, (turn, cancel));
-                if let Some(next) = retried(
+                let next = retried(
                     &shared.template,
                     &mut state,
                     shape,
                     (turn, cancel),
                     summary.as_ref(),
-                ) {
-                    compacted_out(&mut state, shape, exchange);
+                );
+                // The refill stands, also where the request after it is not
+                // sent. So the steps that it compacted join the trunk no more.
+                compacted_out(&mut state, shape, exchange);
+                if let Some(next) = next {
                     drop(state);
                     shared.changed.notify_all();
                     // The same step sent again (#728): no step of its own.
@@ -9163,14 +9166,17 @@ fn step<S: Streaming + 'static>(
                     return None;
                 };
                 state = asked_of_the_model_before(shared, state, shape, (turn, cancel));
-                if let Some(next) = retried(
+                let next = retried(
                     &shared.template,
                     &mut state,
                     shape,
                     (turn, cancel),
                     summary.as_ref(),
-                ) {
-                    compacted_out(&mut state, shape, exchange);
+                );
+                // The refill stands, also where the request after it is not
+                // sent. So the steps that it compacted join the trunk no more.
+                compacted_out(&mut state, shape, exchange);
+                if let Some(next) = next {
                     drop(state);
                     shared.changed.notify_all();
                     // The same step sent again (#728): no step of its own.

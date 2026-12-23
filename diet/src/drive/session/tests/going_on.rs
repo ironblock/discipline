@@ -3017,6 +3017,38 @@ fn the_end_of_a_cut_turn_goes_at_the_second_refusal_in_a_row() {
     tidy(&[&dir, &second]);
 }
 
+/// A request is too long, and the rebuild for it is where the session is told to
+/// stop, so the request does not go again. The steps that the rebuild compacted
+/// are not in the conversation any more, and the log says the same.
+#[test]
+fn a_stop_at_the_rebuild_for_a_too_long_request_keeps_what_that_kept() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    // The server refuses it as too long, or the connection drops at the window's edge.
+    let dropped = TransportFailure::Connect("reset".to_owned());
+    for (window, end) in [
+        (100_000, Step::Reject(400, TYPED.to_owned())),
+        (30_000, Step::Fail(dropped)),
+    ] {
+        let (tree, dir) = (scratch("stopped-tree"), scratch("stopped-1"));
+        let acts = vec![reads(&tree, 1, 18_000), reads(&tree, 2, 19_500), vec![end]];
+        let session = at_work_over(window, &tree, &dir, acts, None);
+        session.pin("the port is 5182").expect("pinned");
+        session.stop_after(100);
+        session.ask("look", None).expect("accepted");
+        let log = wait_until(&session, "the stop", ended);
+        let settles = log.iter().filter_map(|logged| match logged.event {
+            Event::TurnSettled { reason, .. } => Some(reason),
+            _ => None,
+        });
+        assert_eq!(settles.collect::<Vec<_>>(), [SettleReason::Stopped]);
+        assert_eq!(rebuilds(&log).len(), 1);
+        assert_eq!(calls_in(&session.trunk()), ["call-2"]);
+        reads_whole(&session);
+        projects(&log, &dir);
+        tidy(&[&tree, &dir]);
+    }
+}
+
 /// What was said in a cut turn rides into the session that goes on with it. A
 /// third one, carried from a rebuild in that turn, holds neither the turn's
 /// message nor that. Both come back to the operator (#1209), though the log of
