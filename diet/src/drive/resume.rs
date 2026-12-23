@@ -318,12 +318,12 @@ pub(super) fn left(
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
     let mut words = Words::default();
     for line in lines {
-        words.line(line, gone, recording);
+        words.line(line, &standing, recording);
     }
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
-    let (ended, left_running) = background(lines, gone, recording);
-    let untold = resumed_from.is_some() && !told(lines, &before, gone);
+    let (ended, left_running) = background(lines, &standing, recording);
+    let untold = resumed_from.is_some() && !told(lines, &before, &standing);
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
@@ -381,14 +381,16 @@ pub(super) fn left(
 }
 
 /// Whether a message of this log told the model where the session before it
-/// had stopped, which `before` says, and stands in the conversation: it is
-/// none of the turn that comes back, `gone`, and no tangent's close took it.
-fn told(lines: &[log::Line], before: &Beside, gone: Option<u32>) -> bool {
+/// had stopped, which `before` says, and stands in the conversation, as
+/// `standing` has it: its turn joined it, and no tangent's close took it.
+fn told(lines: &[log::Line], before: &Beside, standing: &Standing) -> bool {
     let note = super::session::resumed_note(before.cut_short, before.left_running);
     let (mut told, mut at_open) = (false, false);
     for line in lines {
         match &line.event {
-            Event::Notice { turn, text } if gone != Some(*turn) => told |= *text == note,
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
+                told |= *text == note;
+            }
             Event::TangentOpen { .. } => at_open = told,
             Event::TangentClose { .. } => told = at_open,
             _ => {}
@@ -453,8 +455,9 @@ struct Words {
 }
 
 impl Words {
-    /// One line of the log, `gone` the turn that comes back whole.
-    fn line(&mut self, line: &log::Line, gone: Option<u32>, recording: &Path) {
+    /// One line of the log, whose conversation is `standing`.
+    fn line(&mut self, line: &log::Line, standing: &Standing, recording: &Path) {
+        let gone = standing.gone;
         let with = |text: &str, files: Option<&Vec<log::RecordedFile>>| -> Said {
             (text.to_owned(), files.cloned().unwrap_or_default())
         };
@@ -513,7 +516,7 @@ impl Words {
                     self.back.insert(*steer, said);
                 }
             }
-            Event::Notice { turn, text } if gone != Some(*turn) => {
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
                 self.noted.insert(text.clone());
             }
             _ => {}
@@ -591,9 +594,9 @@ fn pending(lines: &[log::Line], before: Vec<Pending>) -> Vec<Pending> {
 
 /// What the next message tells the model of the background commands that
 /// ended (#614), and whether one had not when the log stopped. A command told
-/// of is one that a note of a turn that went on names; `gone` is the turn that
-/// did not.
-fn background(lines: &[log::Line], gone: Option<u32>, recording: &Path) -> (Vec<String>, bool) {
+/// of is one that a note names whose turn joined the conversation, as
+/// `standing` has it.
+fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Vec<String>, bool) {
     use super::background::{Job, Status, id_tag, notification};
     let mut jobs: BTreeMap<&str, (Job, bool)> = BTreeMap::new();
     let mut notes = Vec::new();
@@ -649,7 +652,7 @@ fn background(lines: &[log::Line], gone: Option<u32>, recording: &Path) -> (Vec<
                 let said = std::fs::read(&job.output).unwrap_or_default();
                 notes.push((id_tag(&job.id), notification(job, &said)));
             }
-            Event::Notice { turn, text } if gone != Some(*turn) => {
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
                 notes.retain(|(id, _)| !text.contains(id));
             }
             _ => {}

@@ -739,6 +739,9 @@ pub struct Standing {
     /// cancelled before the model said a word, or it failed or the log stops
     /// before a call of it had run.
     pub gone: Option<u32>,
+    /// The turns of this log that joined the conversation. What was told with
+    /// the message of any other was told to nobody.
+    pub joined: BTreeSet<u32>,
     /// Whether the last turn stands there with no answer: it was cancelled or
     /// it failed, or the log stops in the middle of it once a call of it had
     /// run. Then its ask, and every step whose answer the log holds, stand
@@ -843,6 +846,7 @@ pub fn standing(
             .tangent_trunk
             .map(|trunk| trunk.len().saturating_sub(head)),
         gone,
+        joined: walk.kept,
         cut_short,
     })
 }

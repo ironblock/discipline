@@ -848,15 +848,18 @@ fn what_no_session_has_told_yet_is_handed_on() {
     session.end(None).expect("ended");
 
     let mut kept = Vec::new();
-    let mut go_on = |from: Resume, act: Vec<Step>, ask: Option<&str>| -> (Vec<String>, Resume) {
+    let mut go_on = |from: Resume, acts: Vec<Vec<Step>>| -> (Vec<String>, Resume) {
         let dir = scratch(&format!("handed-{}", kept.len()));
-        let next = Session::open(Canned::new([act]), looping())
+        let asks = acts.len();
+        let next = Session::open(Canned::new(acts), looping())
             .going_on_from(from)
             .expect("it goes on");
         next.keep_recording_in(dir.clone());
-        if let Some(ask) = ask {
-            next.ask(ask, None).expect("accepted");
-            wait_until(&next, "the turn", settled);
+        for asked in 1..=asks {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == asked && settled(log)
+            });
         }
         reads_whole(&next);
         let told = next.shared.transport.sent().last().map(|sent| {
@@ -870,23 +873,68 @@ fn what_no_session_has_told_yet_is_handed_on() {
     let note = "This session goes on from an earlier one, whose last turn was cut short. Files may \
                 have changed since then, and commands that ran in the background may have stopped.";
     let unanswered = TransportFailure::Connect("nobody answered".to_owned());
-    // Asked nothing; then a message that nobody answered; then one that was.
-    for (act, ask) in [
-        (Vec::new(), None),
-        (vec![Step::Fail(unanswered)], Some("hello?")),
-        (deltas(&["ok"]), Some("go on")),
+    let fails = || vec![Step::Fail(unanswered.clone())];
+    // Asked nothing; then a message that nobody answered, and two of them;
+    // then one that was answered.
+    for acts in [
+        Vec::new(),
+        vec![fails()],
+        vec![fails(), fails()],
+        vec![deltas(&["ok"])],
     ] {
-        let (told, left) = go_on(from, act, ask);
-        assert_eq!(
-            told,
-            ask.map(|_| note.to_owned()).into_iter().collect::<Vec<_>>()
-        );
+        let due = if acts.is_empty() { &[][..] } else { &[note] };
+        let (told, left) = go_on(from, acts);
+        assert_eq!(told, due);
         from = left;
     }
-    let (told, _) = go_on(from, deltas(&["ok"]), Some("and now?"));
+    let (told, _) = go_on(from, vec![deltas(&["ok"])]);
     assert_eq!(told, [GOES_ON]);
     tidy(&[&tree, &dir]);
     tidy(&kept.iter().collect::<Vec<_>>());
+}
+
+/// A command's end that was told with a message which nobody answered was told
+/// to nobody, whatever was said after it: the next session tells it, and so
+/// does the one after that.
+#[test]
+fn a_commands_end_that_was_told_to_nobody_is_told_by_the_next_session() {
+    let (tree, dir) = (scratch("ended-tree"), scratch("ended-recording"));
+    let (second, third) = (scratch("ended-second"), scratch("ended-third"));
+    let unanswered = TransportFailure::Connect("nobody answered".to_owned());
+    let fails = || vec![Step::Fail(unanswered.clone())];
+    let mut acts = vec![vec![in_the_background("call-1", "echo built")]];
+    acts.extend([deltas(&["It is started."]), fails(), fails()]);
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.keep_recording_in(dir.clone());
+    session.ask("start it", None).expect("accepted");
+    wait_until(&session, "the turn and the command", |log| {
+        turns_settled(log) == 1 && ended_jobs(log).len() == 1
+    });
+    let said_twice = |session: &Session<Canned>, before: usize| {
+        for more in 1..=2 {
+            session.ask("and now?", None).expect("accepted");
+            wait_until(session, "the turn", |log| {
+                turns_settled(log) == before + more && settled(log)
+            });
+        }
+    };
+    said_twice(&session, 1);
+    let next = Session::open(Canned::new([fails(), fails()]), looping())
+        .going_on_from(left_by(&session, &dir))
+        .expect("it goes on");
+    next.keep_recording_in(second.clone());
+    said_twice(&next, 0);
+    let last = Session::open(Canned::new([deltas(&["ok"])]), looping())
+        .going_on_from(left_by(&next, &second))
+        .expect("it goes on");
+    last.keep_recording_in(third.clone());
+    last.ask("and now?", None).expect("accepted");
+    wait_until(&last, "the turn", settled);
+    let sent = last.shared.transport.sent();
+    let notes = &sent[0].messages.last().expect("the ask").notes;
+    let ended = notes.iter().filter(|note| note.contains("built")).count();
+    assert_eq!(ended, 1, "{notes:?}");
+    tidy(&[&tree, &dir, &second, &third]);
 }
 
 /// Told in a tangent, it is told again once the tangent is closed, by that
