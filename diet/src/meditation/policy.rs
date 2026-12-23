@@ -30,10 +30,12 @@ levers! {
     /// The compaction depth (#552): how many estimated tokens of the old
     /// trunk's most recent whole turns a served meditation keeps after the
     /// refill; and, under a running turn, of that turn's last whole steps,
-    /// its last one whatever its size. The number is an upper bound: it is
-    /// also held to a fifth of what the window's line, the prompt at which
-    /// [`MEDITATION_WINDOW`] meditates, has above 30,000 tokens, but never
-    /// below 500, so that what is kept leaves room to work. Absent is
+    /// its last one whatever its size. The number is an upper bound. Under a
+    /// running turn it is also held to a fifth of what the window's line, the
+    /// prompt at which [`MEDITATION_WINDOW`] meditates, has above 30,000
+    /// tokens, but never below 500, so that what is kept leaves room to work.
+    /// Between turns it is held to half of what the line has above the system
+    /// prompt and the tools. A turn over the bound is not kept. Absent is
     /// 15,000 ([`TAIL_TOKENS_DEFAULT`]). 0, with
     /// [`MEDITATION_COLLAPSED_TOKENS`] at 0 too, is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
@@ -45,8 +47,8 @@ levers! {
     /// ([`super::render::collapsed`]) holds the model's thinking, words and
     /// calls as they were, and one line in place of each long output, which
     /// the same call shows again. The number is an upper bound, held as the
-    /// tail's is. Absent is 15,000 ([`COLLAPSED_TOKENS_DEFAULT`]); at 0, no
-    /// step is kept this way.
+    /// tail's is under a running turn. Absent is 15,000
+    /// ([`COLLAPSED_TOKENS_DEFAULT`]); at 0, no step is kept this way.
     pub MEDITATION_COLLAPSED_TOKENS = "meditation_collapsed_tokens";
 
     /// What a served meditation's refill carries of the tool outputs it compacts away

@@ -6525,7 +6525,7 @@ impl<S: Streaming + 'static> Session<S> {
             .trunk
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
-        let (tail_tokens, _) = riding_budgets(&self.shared.template, interview);
+        let tail_tokens = tail_between_turns(&self.shared.template, interview);
         let kept = crate::meditation::render::tail(turns, tail_tokens);
         let mut after = kept.to_vec();
         let said = said_by_the_operator(&state.log, &state.rode);
@@ -10581,7 +10581,7 @@ fn refilled(
     // regimen's budget as the window holds it, kept after the refill as they
     // sat on the trunk. Under a running turn the budget is the one its steps
     // were split by.
-    let tail_tokens = held_tail.unwrap_or_else(|| riding_budgets(template, interview).0);
+    let tail_tokens = held_tail.unwrap_or_else(|| tail_between_turns(template, interview));
     let turns = state
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
@@ -11175,14 +11175,13 @@ const RIDING_SHARE: u64 = 5;
 /// tail that a regimen chose for a small one stays as it is.
 const RIDING_LEAST: u64 = 500;
 
-/// The budgets a refill keeps by, in estimated tokens: the regimen's
-/// `meditation_tail_tokens`, for whole turns and, under a running one, for
-/// that turn's last steps; and its `meditation_collapsed_tokens`, for the
-/// running turn's older steps. Each is held to a fifth of what the window's
-/// line ([`window_line`]) has above [`LINE_TO_WORK_IN`], so that the turn
-/// that goes on, or the next one, has room to work in before the next
-/// refill, and never below [`RIDING_LEAST`]. With no window known, each is
-/// as declared.
+/// The budgets a refill under a running turn keeps by, in estimated tokens:
+/// the regimen's `meditation_tail_tokens`, for the whole turns before the
+/// running one and for that turn's last steps, and its
+/// `meditation_collapsed_tokens`. Each is held to a fifth of what the
+/// window's line ([`window_line`]) has above [`LINE_TO_WORK_IN`], so that the
+/// turn has room to work in before the next refill, and never below
+/// [`RIDING_LEAST`]. With no window known, each is as declared.
 fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) {
     let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| {
         (line.saturating_sub(LINE_TO_WORK_IN) / RIDING_SHARE).max(RIDING_LEAST)
@@ -11192,6 +11191,29 @@ fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) 
         declared.tail_tokens.min(most),
         declared.collapsed_tokens.min(most),
     )
+}
+
+/// The budget a refill between turns keeps whole turns by, in estimated
+/// tokens: the regimen's `meditation_tail_tokens`, held to half of what the
+/// window's line ([`window_line`]) has above the head. No turn goes on here,
+/// so the other half is for the render and the next message. With no window
+/// known, it is as declared.
+fn tail_between_turns(template: &RequestShape, interview: &Interview) -> u64 {
+    let declared = interview.meditations.tail_tokens;
+    window_line(template, Some(interview)).map_or(declared, |line| {
+        declared.min(line.saturating_sub(estimated_head(template)) / 2)
+    })
+}
+
+/// The estimated tokens of what every request of a session begins with: its
+/// system prompt, with the project's instructions in it, and its tools, as
+/// they go out.
+fn estimated_head(template: &RequestShape) -> u64 {
+    // The head is a request without its last message, its ask.
+    let mut shape = template.clone();
+    shape.messages.push(Message::new(Role::User, String::new()));
+    let head = crate::client::wire::head(&shape);
+    u64::try_from(head.chars().count().div_ceil(4)).unwrap_or(u64::MAX)
 }
 
 /// The estimated tokens of the refill message's text around its render:
@@ -37499,18 +37521,22 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// A meditation between turns holds its tail to the window too. Two turns
-    /// of about 3,500 tokens stand on the trunk, within a tail declared at
-    /// 15,000. Over 131,072 tokens both ride. Over 16,384, whose line is
-    /// 5,514, the tail is 500 and neither rides, and the next message goes
-    /// out on the context as it was rebuilt. By the declared tail both would
-    /// ride there too, above the line, and the next message would have the
-    /// context rebuilt a second time. The meditation line names the tail as
-    /// held, so every head rebuilds, and the preview reads it as held too.
+    /// A meditation between turns holds its tail to half of what the window's
+    /// line has above the head, whose tools here are the app's. Two turns of
+    /// about 3,500 tokens stand on the trunk, within a tail declared at
+    /// 15,000. Over 65,536 tokens and more it stands as declared. Over 32,768,
+    /// whose line is 19,440, it is less, and both turns still ride. Over
+    /// 16,384, whose line is 5,514, it is less than one of them, and neither
+    /// rides, while two turns of about 900 do. In each the next message goes
+    /// out on the context as it was rebuilt: by the declared tail both long
+    /// turns would ride over 16,384 too, above the line, and the context would
+    /// be rebuilt a second time. The meditation line names the tail as held,
+    /// so every head rebuilds, and the preview reads it as held too.
     #[test]
     fn a_meditation_between_turns_holds_its_tail_to_a_small_window() {
-        let kept_over = |window: u64| {
+        let kept_over = |window: u64, said: &str| {
             let mut shape = template();
+            shape.tools = tool_loop::ToolSurface::Standard.tools();
             shape.limits.context_window = Some(window);
             shape.limits.max_output_tokens = 8_192;
             let mut interview = interviewing(&[]);
@@ -37527,9 +37553,11 @@ pub(in crate::drive) mod tests {
                 None,
                 Some(interview),
             );
-            session.ask("what is here?", None).expect("accepted");
+            // As the app pads a prompt that it has not measured.
+            session.shared.lock().estimate_pad = crate::drive::own_server::estimate_pad(window);
+            session.ask(said, None).expect("accepted");
             wait_until(&session, "turn one", settled);
-            session.ask("what is here?", None).expect("accepted");
+            session.ask(said, None).expect("accepted");
             wait_until(&session, "turn two", two_settled);
             let turns = session.trunk()[template().messages.len()..].to_vec();
             let within = crate::meditation::render::tail(&turns, 15_000);
@@ -37562,8 +37590,21 @@ pub(in crate::drive) mod tests {
             (kept, preview.contains_key("asks"), meditations_in(&log))
         };
         let once = vec![(2, log::MeditationReason::Operator)];
-        assert_eq!(kept_over(131_072), ((15_000, 2), false, once.clone()));
-        assert_eq!(kept_over(16_384), ((500, 0), true, once));
+        let long = "what is here?".to_owned();
+        let short = "a log ".repeat(600);
+        for (window, said, tail, turns) in [
+            (131_072, &long, 15_000, 2),
+            (65_536, &long, 15_000, 2),
+            (32_768, &long, 8_884, 2),
+            (16_384, &long, 1_921, 0),
+            (16_384, &short, 1_921, 2),
+        ] {
+            assert_eq!(
+                kept_over(window, said),
+                ((tail, turns), turns == 0, once.clone()),
+                "{window}"
+            );
+        }
     }
 
     /// A refill with nothing to drop is not made (#813): the turn's steps

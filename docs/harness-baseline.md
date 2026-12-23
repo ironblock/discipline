@@ -186,7 +186,7 @@ What each harness asks for when it compacts, and what it carries beside the summ
 
 ### Label (2): levers we have or should add
 
-9. **Compaction depth.** Pi keeps about 20,000 tokens verbatim, OpenCode keeps about 15,000 verbatim beside its summary, and Qwen Code keeps no tail. Ours keeps no turns. Three working references for the 0-1-n sweep.
+9. **Compaction depth.** Pi keeps about 20,000 tokens verbatim, OpenCode keeps about 15,000 verbatim beside its summary, and Qwen Code keeps no tail. Ours keeps about 15,000 tokens of whole turns and, under a running turn, as much of its last steps and of its older steps with their outputs collapsed (`meditation_tail_tokens`, `meditation_collapsed_tokens`). Three working references for the 0-1-n sweep.
 10. **Meditation trigger.** The others fire at about 0.85 of the window or within 16-33K tokens of the edge. Ours is operator-declared, plus cadence and budget since #520.
 11. **Tool-output disposition.** OpenCode spills to a file, Qwen Code clears old results (microcompaction), and Pi only trims them for its summarizer. Ours keeps everything until a meditation.
 12. **Reasoning budget.** All four send an on/off switch, and Pi, Qwen Code and we also send effort. Pi sends a token budget for Qwen providers (`thinking_budget`, `pi:packages/ai/src/providers/compat-schema.ts:21`); ours records `budget_tokens` but does not send it.
