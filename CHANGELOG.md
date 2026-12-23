@@ -8,9 +8,13 @@ This file says what changed in each version for a person who uses it, newest fir
 
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 
+### Changed
+
+- A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. The page marks it, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+
 ### Fixed
 
-- The output of a command, and a message that you send while the model works, no longer block the session when the server refuses them. The page marks what the model does not have. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 
 ## [0.4.0] - 2026-12-22
 

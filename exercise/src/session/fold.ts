@@ -60,7 +60,8 @@ export interface UserNode extends Provenance {
    * cancelled before anything was said -- a failed or timed-out turn keeps its ask and every finished step on the trunk
    * and loses only its last request (#541); a cancelled one keeps its ask, its steps and what it had said (#575). The fact
    * is the log's `turn.settled`, and this is its word. A capped turn is `failed` (#290). `refused` is of a message that
-   * joined a turn: the server refused the request that alone held it, and the turn stays without it (log v56, #1200).
+   * joined a turn: no answer had followed it when the server refused a request that held it, and the turn stays without it
+   * (log v56, #1200).
    */
   readonly outOfContext?: OffTrunk;
   /**
@@ -102,7 +103,11 @@ export interface Waiting extends Provenance {
 export type Progress = 'prefill' | 'streaming' | 'done' | 'cancelled' | 'failed';
 
 /** What leaves a turn, or a message that joined one, off the trunk: the settle words that do, or one of the page's own. */
-export type OffTrunk = 'cancelled' | 'failed' | 'timeout' | 'rolled-back' | 'refused';
+export type OffTrunk = (typeof SHORT)[number] | 'rolled-back' | 'refused';
+
+/** How a turn ends short of an answer, as its `turn.settled` says it. */
+const SHORT = ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed'] as const;
+const endedShort = (reason: string): reason is (typeof SHORT)[number] => (SHORT as readonly string[]).includes(reason);
 
 /**
  * Why a generation stopped: the response's `finish_reason` as llama.cpp spells it, `cancelled` for a stopped call, or
@@ -284,7 +289,7 @@ export interface ToolNode extends Provenance {
   readonly wrapped?: { readonly text: string; readonly turn: number; readonly bytesBefore: number; readonly bytesAfter: number; readonly tailTokens: number };
   /** The operator's wrap of it, accepted and not yet carried by a trunk request (log v35's `wrap.accepted`, #1030). */
   readonly wrapWaiting?: true;
-  /** The server refused the request that alone held its result, and a line stands in the result's place (log v56, #1200). */
+  /** No answer had followed its result when the server refused a request that held it: a line stands there (log v56, #1200). */
   readonly leftOut?: true;
   /** A phase proposal the operator ruled on (#651): the choice, and the phase it proposed. */
   readonly ruled?: { readonly choice: string; readonly to: string };
@@ -904,9 +909,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
   const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
   // What came since the trunk's last answer, which no answered request has carried, each by its line: the messages that
-  // joined the turn, the calls that ran, and the commands that were told of. And whether the request that carries them came
-  // back as one that the server would not take, now or again (`not_taken` in `diet/src/formats/log.rs`).
-  const nothing = () => ({ said: [] as number[], calls: [] as number[], shells: [] as number[] });
+  // joined a turn, the calls that ran, and the commands that were told of. A turn's end does not empty it: the next turn's
+  // request carries it again. And whether the turn's last request came back as one that the server would not take, now or
+  // again (`not_taken` in `diet/src/formats/log.rs`).
+  const nothing = () => ({ said: [] as number[], calls: [] as LineOf<'tool_call'>[], shells: [] as number[] });
   let since = nothing();
   let notTaken = false;
   // The messages and the calls that `diet` then leaves out of the conversation, though their turn stays in it.
@@ -1086,6 +1092,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'cancelled': {
         const g = generations.get(e.request);
         if (g) g.cancelled = e;
+        // It had begun its answer, so the server took what the request held.
+        if (g?.request.lane === 'trunk' && e.partial !== '') since = nothing();
         break;
       }
       case 'request.failed': {
@@ -1095,7 +1103,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       }
       case 'tool_call': {
-        since.calls.push(e.seq);
+        since.calls.push(e);
         const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {
@@ -1107,13 +1115,21 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       }
       case 'turn.settled':
         settles.set(e.seq, e);
-        if (e.reason === 'cancelled' || e.reason === 'failed' || e.reason === 'timeout') offTrunk.set(e.turn, e.reason as OffTrunk);
+        if (endedShort(e.reason)) offTrunk.set(e.turn, e.reason);
         lastSettled = e.seq;
-        // The turn's last request came to nothing: what it alone held, the model does not know.
-        if (notTaken) for (const shell of since.shells) shells.get(shell)!.told!.refused = true;
-        // Before log v56 a turn kept the rest of it.
-        if (notTaken && start.version >= 56) for (const seq of [...since.said, ...since.calls]) leftOut.add(seq);
-        [since, notTaken] = [nothing(), false];
+        // A step that the turn failed in is not in the conversation, nor is one past its limit.
+        if (['failed', 'timeout', 'api_cap', 'max_steps'].includes(e.reason)) {
+          const last = trunkRequestsOfTurn.get(e.turn)?.at(-1);
+          since.calls = since.calls.filter((call) => call.request !== last);
+        }
+        // The server refused what no answer had followed, and the model does not have it.
+        if (notTaken) {
+          for (const shell of since.shells) shells.get(shell)!.told!.refused = true;
+          // Before log v56 a turn kept the rest of it.
+          if (start.version >= 56) for (const seq of [...since.said, ...since.calls.map((call) => call.seq)]) leftOut.add(seq);
+          since = nothing();
+        }
+        notTaken = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
         if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
@@ -1491,15 +1507,16 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const why = turn !== undefined ? offTrunk.get(turn) : undefined;
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
+        const last = steps.at(-1);
+        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
-        const stepped = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined);
-        if (why === 'cancelled') {
-          const silent = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.cancelled?.partial === '';
-          if (request === undefined) return !stepped && silent(steps.at(-1)) ? why : undefined;
-          return request === steps.at(-1) && silent(request) ? why : undefined;
-        }
-        if (request === undefined) return stepped ? undefined : why;
-        return request === steps.at(-1) ? why : undefined;
+        const stepped = steps.slice(0, -1).some(answered);
+        // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
+        // model had said when the cancel came.
+        const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
+        const stays = !failed && (answered(last) || (generations.get(last ?? -1)?.cancelled?.partial ?? '') !== '');
+        if (request === undefined) return stepped || stays ? undefined : why;
+        return request === last && !stays ? why : undefined;
       };
       const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
       switch (slot.kind) {

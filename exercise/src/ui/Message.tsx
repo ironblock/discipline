@@ -68,7 +68,7 @@ const outOfContext = (why: OffTrunk) => ({
     why === 'rolled-back'
       ? 'this turn was inside a tangent the operator closed: the trunk was rolled back to before it, and the model will not read it again (#608)'
       : why === 'refused'
-      ? 'the server refused the request that held this, and would refuse each later one with it: the drive leaves it out (#1200)'
+      ? 'the server refused the request that held this, so it left the conversation: say it again if the refusal had another cause (#1200)'
       : why === 'cancelled'
       ? 'this turn was cancelled before it said anything: the drive keeps nothing of it, and the model will not read this ask or its answer (#575)'
       : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',

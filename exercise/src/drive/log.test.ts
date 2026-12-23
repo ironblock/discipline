@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { fold } from '../session/fold.ts';
+import type { TrunkNode } from '../session/fold.ts';
 import type { LogLine } from './log.ts';
 import { PHASE_PROPOSED, PHASE_RULED_CONTINUE } from './served/phase-proposal.ts';
 import { SELF_CAPTURE } from './served/self-capture.ts';
@@ -131,6 +132,24 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     ]);
     // A turn that failed on its first request ran nothing and keeps nothing: ask and answer both out, as before.
     expect(marks(logOf('a-turn-whose-connection-failed.jsonl'))).toEqual([['user', 'failed'], ['assistant', 'failed']]);
+  });
+
+  it('marks the ask of each turn that left nothing in the conversation, however it ended, since no rebuild lists it (#1200)', () => {
+    const log = logOf('a-turn-whose-connection-failed.jsonl');
+    const upTo = (kind: string) => log.slice(0, log.findIndex((line) => line.kind === kind));
+    const askOf = (lines: readonly object[], reason: string) => {
+      const session = fold([...lines, { kind: 'turn.settled', reason, seq: 90, t: 900, turn: 1 }] as LogLine[]);
+      return session.eras[0]!.nodes.flatMap((n) => (n.kind === 'user' ? [n.outOfContext] : []));
+    };
+    const [asked, sent] = [upTo('request'), upTo('request.failed')];
+    const request = sent.at(-1)!.seq;
+    const answered = [...sent, { kind: 'response', text: '', to_request: request, seq: 80, t: 800 }];
+    // Stopped while the question before its first request ran, or never sent.
+    for (const reason of ['cancelled', 'stopped']) expect([reason, askOf(asked, reason)]).toEqual([reason, [reason]]);
+    for (const reason of ['failed', 'timeout', 'api_cap', 'summary_failed']) expect([reason, askOf(sent, reason)]).toEqual([reason, [reason]]);
+    // A step that ran stays when nothing was sent after it, and so does the ask. One that the turn failed in does not.
+    for (const reason of ['cancelled', 'stopped', 'summary_failed', 'max_steps']) expect([reason, askOf(answered, reason)]).toEqual([reason, [undefined]]);
+    for (const reason of ['failed', 'timeout']) expect([reason, askOf(answered, reason)]).toEqual([reason, [reason]]);
   });
 
   it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
@@ -274,8 +293,8 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
   describe('what the server refused in a turn that stays (v56, #1200)', () => {
     const log = logOf('a-command-whose-message-the-server-refused.jsonl');
     /** Of turn three: why each message is out, whether its call's output is, and whether what was told of a command is. */
-    const outOf = (change: (line: LogLine) => object, ...more: object[]) => {
-      const { nodes } = fold([...log.map((line) => ({ ...line, ...change(line) })), ...more] as LogLine[]).eras[0]!;
+    const outOf = (change: (line: LogLine) => object, ...more: object[]) => marksOf(fold([...log.map((line) => ({ ...line, ...change(line) })), ...more] as LogLine[]).eras[0]!.nodes);
+    const marksOf = (nodes: readonly TrunkNode[]) => {
       const call = nodes.find((n) => n.kind === 'tool');
       const command = nodes.find((n) => n.kind === 'shell' && n.id === '25');
       return {
@@ -297,6 +316,31 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
 
     it('stayed in an older log, but for what was told of a command', () => {
       expect(outOf((line) => (line.kind === 'session.start' ? { version: 55 } : {}))).toEqual({ ...kept, told: false });
+    });
+
+    /** The refusal of turn three is a busy server, and turn four's one request ends as END says. */
+    const then = (...end: object[]) => {
+      const lines = log.flatMap((line) => (line.seq === 32 ? [{ ...line, status: 503 }] : line.seq < 38 ? [line] : line.seq === 38 ? end : []));
+      return fold(lines as LogLine[]).eras[0]!.nodes;
+    };
+    const settled = (reason: string) => ({ kind: 'turn.settled', reason, seq: 41, t: 500, turn: 4 });
+
+    it('is out where a busy server ended its turn and the next message was refused, which holds it too', () => {
+      const refused = [{ kind: 'request.failed', reason: 'server', status: 400, message: 'no', request: 37, seq: 40, t: 490 }, settled('failed')];
+      expect(marksOf(then(...refused))).toEqual(left);
+      // A server that is busy again refuses nothing.
+      expect(marksOf(then({ ...refused[0], status: 503 }, settled('failed')))).toEqual(kept);
+    });
+
+    it('stays once a request that held it was answered, also in part, whatever is refused later', () => {
+      const later = [
+        { kind: 'ask', text: 'And this?', seq: 42, t: 510, turn: 5 },
+        { kind: 'request', lane: 'trunk', seq: 43, t: 520, turn: 5 },
+        { kind: 'request.failed', reason: 'server', status: 400, message: 'no', request: 43, seq: 44, t: 530 },
+        { ...settled('failed'), seq: 45, turn: 5 },
+      ];
+      expect(marksOf(then({ kind: 'response', text: 'Yes.', to_request: 37, seq: 40, t: 490 }, settled('final'), ...later))).toEqual(kept);
+      expect(marksOf(then({ kind: 'cancelled', partial: 'Yes', request: 37, seq: 40, t: 490 }, settled('cancelled'), ...later))).toEqual(kept);
     });
 
     it('is told by each way that a request can end, as diet tells it', () => {
