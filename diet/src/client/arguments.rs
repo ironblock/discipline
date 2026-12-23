@@ -91,16 +91,9 @@ fn string(rest: &mut Chars<'_>, read: &mut String) {
             '"' => break,
             '\\' => {
                 let after = rest.as_str();
-                match after.chars().next() {
-                    Some(escaped) if begins_an_escape(after) => {
-                        read.extend(['\\', escaped]);
-                        rest.next();
-                    }
-                    None => {}
-                    // It breaks off in an escape.
-                    Some('u') if after.len() < "uXXXX".len() => *rest = "".chars(),
-                    Some(_) => read.push_str("\\\\"),
-                }
+                let (escape, length) = escaped(after);
+                read.push_str(&escape);
+                *rest = after[length..].chars();
             }
             next if next < ' ' => {
                 let _ = write!(read, "\\u{:04x}", u32::from(next));
@@ -111,14 +104,27 @@ fn string(rest: &mut Chars<'_>, read: &mut String) {
     read.push('"');
 }
 
-/// Whether `after`, which stands behind a backslash, begins as one of JSON's
-/// escapes does.
-fn begins_an_escape(after: &str) -> bool {
+/// What goes in the place of a backslash with `after` behind it, and how much
+/// of `after` that takes: an escape as it is, U+FFFD for half of one that
+/// stands for a character with another, and nothing where the text breaks off.
+fn escaped(after: &str) -> (String, usize) {
+    let code = |at: usize| {
+        let digits = after.get(at..at + 4)?;
+        let all = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+        u16::from_str_radix(digits, 16).ok().filter(|_| all)
+    };
+    let as_it_is = |length: usize| (format!("\\{}", &after[..length]), length);
     match after.chars().next() {
-        Some('u') => after
-            .get(1..5)
-            .is_some_and(|code| code.chars().all(|digit| digit.is_ascii_hexdigit())),
-        next => next.is_some_and(|next| "\"\\/bfnrt".contains(next)),
+        None => (String::new(), 0),
+        Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => as_it_is(1),
+        Some('u') if after.len() < "uXXXX".len() => (String::new(), after.len()),
+        Some('u') => match (code(1), code(7).filter(|_| after.get(5..7) == Some("\\u"))) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => as_it_is(11),
+            (Some(0xD800..=0xDFFF), _) => ("\u{fffd}".to_owned(), 5),
+            (Some(_), _) => as_it_is(5),
+            (None, _) => ("\\\\".to_owned(), 0),
+        },
+        Some(_) => ("\\\\".to_owned(), 0),
     }
 }
 
@@ -220,6 +226,17 @@ mod tests {
                 r#"{"command":"grep '\d' \u12"}"#,
                 r#"{"command":"grep '\\d' \\u12"}"#,
             ),
+            // Half of the two escapes that stand for one character.
+            (
+                r#"{"path":"a","content":"x\ud83dy\ude00\ud83d\ude00"}"#,
+                "{\"path\":\"a\",\"content\":\"x\u{fffd}y\u{fffd}\\ud83d\\ude00\"}",
+            ),
+            (r#"{"content":"x\ud83d"#, "{\"content\":\"x\u{fffd}\"}"),
+            // No escape at all, before characters of more than one byte.
+            (
+                "{\"a\":\"\\u\u{20ac}\u{e9}x0000\"}",
+                "{\"a\":\"\\\\u\u{20ac}\u{e9}x0000\"}",
+            ),
             // Something follows the object.
             (
                 r#"{"command":"ls"}{"command":"pwd"}"#,
@@ -243,17 +260,21 @@ mod tests {
     fn wherever_a_call_breaks_off_the_start_of_it_goes_back() {
         let content = "<p class=\"a\">\u{e9}\t\\ caf\u{1f600}</p>\n{\"b\": [1, 2]}";
         let text = serde_json::Value::from(content);
-        let whole =
-            format!(r#"{{"path":"a/b.html","content":{text}}}"#).replace('\u{e9}', "\\u00e9");
+        let whole = format!(r#"{{"path":"a/b.html","content":{text}}}"#)
+            .replace('\u{e9}', "\\u00e9")
+            .replace('\u{1f600}', "\\ud83d\\ude00");
         let begun = whole.find("<p").expect("the content");
         for (cut, _) in whole.char_indices() {
             let sent = as_an_object(&whole[..cut]);
             // All of it but half an escape, once the content has begun.
-            assert!(cut <= begun || sent.len() + 6 > cut, "{sent}");
+            assert!(cut <= begun || sent.len() + 12 > cut, "{sent}");
             let read: serde_json::Value = serde_json::from_str(&sent).expect("JSON");
             for (key, full) in [("path", "a/b.html"), ("content", content)] {
                 let read = read[key].as_str().unwrap_or_default();
-                assert!(full.starts_with(read), "{sent}");
+                assert!(
+                    full.starts_with(read.trim_end_matches('\u{fffd}')),
+                    "{sent}"
+                );
             }
         }
     }
