@@ -124,6 +124,19 @@ describe('what a person does without a word', () => {
   });
 });
 
+describe('a command of a person’s own (#1197)', () => {
+  it('has the time to type it, and then to be seen running', () => {
+    const own = [
+      { seq: 0, t: 0, kind: 'settlement', from: 'capture', to: 'awaiting' },
+      { seq: 1, t: 1, kind: 'shell', command: 'python3 -B hours.py', cwd: '~' },
+      { seq: 2, t: 90, kind: 'shell.ended', shell: 1, outcome: 'exited', exit: 0, shown: '' },
+    ] as unknown as LogLine[];
+    const [awaiting, shell, ended] = retime(own);
+    expect(shell!.t - awaiting!.t).toBe(500 + 'python3 -B hours.py'.length * 10);
+    expect(ended!.t - shell!.t).toBe(300);
+  });
+});
+
 /** Two runs of one scenario: the same lines, each tool's wall-clock run its own (#891). */
 const RUN = (wall: (seq: number) => number) =>
   [

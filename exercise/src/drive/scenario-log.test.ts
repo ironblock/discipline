@@ -79,6 +79,13 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 13)).join('\n')).toMatch(/trigger/);
   });
 
+  it('reads the line of a person’s own command that its end names as that line’s place', () => {
+    const own = (lines: LogLine[], at: number, names = at) =>
+      [...lines, { seq: at - 1, t: 89, kind: 'shell', command: 'ls' }, { seq: at, t: 90, kind: 'shell', command: 'ls' }, { seq: at + 1, t: 91, kind: 'shell.ended', shell: names }] as unknown as LogLine[];
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95))).toEqual([]);
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95, 94)).join('\n')).toMatch(/shell/);
+  });
+
   it('gives a background job its own lane: when it ends against the session is a race, not a lever', () => {
     const ended = { kind: 'background.ended', job: 'bg_1', status: 'exited' };
     const settled = { kind: 'turn.settled', turn: 1, reason: 'final' };

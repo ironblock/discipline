@@ -73,6 +73,8 @@
 {"reply":{"when":"Say in one sentence","text":"The model is being loaded.","status":500}}
 {"step":"ask","text":"Again, please."}
 {"reply":{"when":"Again, please","text":"It adds up the hours of each person in a file of rows, and stops at a row that it cannot read.","prompt_tokens":9900,"cache_read_tokens":9800}}
+{"step":"shell","command":"python3 -B hours.py"}
+{"step":"wait","until":"shell.ended"}
 {"step":"propose-phase","to":"test","meditate":false}
 {"step":"ask","text":"Now try to break it."}
 {"reply":{"when":"The user proposes moving from phase build to phase test","text":"Agreed.","calls":[{"id":"call-agree","name":"propose_phase_transition","arguments":"{\"to\": \"test\", \"reason\": \"the script is built\", \"accept\": true}"}],"prompt_tokens":10000,"cache_read_tokens":9900}}
@@ -228,6 +230,9 @@
 {"expect":"turn.settled","where":{"turn":"9","reason":"final"},"after":"limited"}
 {"expect":"request.failed","name":"broken","where":{"status":"500","message~":"The model is being loaded."}}
 {"expect":"turn.settled","where":{"turn":"15","reason":"failed"},"after":"broken"}
+{"expect":"shell","name":"by-hand","where":{"command":"python3 -B hours.py"}}
+{"expect":"shell.ended","where":{"outcome":"exited","exit":"0","shown~":"Ada 15,5"},"after":"by-hand"}
+{"expect":"notice","where":{"turn":"17","text~":"The user ran this command"},"after":"by-hand"}
 {"expect":"idle.gap","where":{"notice":"100","read":"500","compose":"600","ended_by":"ask"}}
 {"expect":"steer","name":"said","where":{"turn":"21"}}
 {"expect":"fork.queued","name":"queued","where":{"question":"Why Decimal, and not float?"},"after":"said"}
