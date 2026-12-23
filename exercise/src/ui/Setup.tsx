@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 
 import { sentenceOf } from '../drive/shell.ts';
-import type { Kept, Shell } from '../drive/shell.ts';
+import type { Kept, Shell, TriedServer } from '../drive/shell.ts';
 import { count } from './format.ts';
 import { ADVICE, USUAL } from './levels.ts';
-import { byHand, EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
-import type { Asked, Fields, Happening } from './setup.ts';
+import { byHand, canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, isWhole, keyIsHere, keyOf, offered, serversOf, someFailed } from './setup.ts';
+import type { Asked, Fields, Happening, Trying } from './setup.ts';
 
 /**
  * The setup page: what a session needs before it can start, for a person who has no settings yet, and the same page
@@ -31,6 +31,21 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     const said = await shell.listModels(now.current.endpoint, keyOf(now.current)).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why), kind: 'not-asked' }));
     happen({ kind: 'answered', ask, said });
     return now.current.asked.state;
+  };
+
+  /** Start the MCP servers in the fields once, and show where their text breaks when it is no JSON. */
+  const tryServers = async (): Promise<Trying> => {
+    const ask = Symbol('try');
+    happen({ kind: 'trying', ask });
+    const said = await shell.tryServers(serversOf(now.current), now.current.contextWindow).catch((why: unknown) => ({ ok: false as const, error: sentenceOf(why) }));
+    happen({ kind: 'tried', ask, said });
+    const { tried } = now.current;
+    const block = form.current?.querySelector('textarea');
+    if (block && tried.state === 'tried' && !tried.said.ok && tried.said.at !== undefined) {
+      block.focus();
+      block.setSelectionRange(tried.said.at, tried.said.at + 1);
+    }
+    return tried;
   };
 
   useEffect(() => {
@@ -84,6 +99,12 @@ export function Setup({ shell }: { readonly shell: Shell }) {
       // entered is asked first. One that has failed already is started on all the same: not every server lists models.
       const { state } = now.current.asked;
       if (isWhole(now.current) && state !== 'listed' && state !== 'failed' && (await list()) !== 'listed') return setStarting(false);
+      // The same for the MCP servers: a wrong command is seen here and not in the session. One that did not start stops
+      // the start once, and the session can do without it.
+      if (isWhole(now.current) && hasServers(now.current) && !canStart(now.current.tried)) {
+        const tried = await tryServers();
+        if (!canStart(tried) || someFailed(tried)) return setStarting(false);
+      }
       // Started, the window goes on to the session. Not started, the person kept the turn that runs.
       if (!(await shell.start(entered(now.current)))) setStarting(false);
     } catch (why) {
@@ -173,10 +194,41 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <span className="ex-setup__unit">tokens</span>
       </Field>
 
+      <Field name="servers" label="MCP servers" hint={serversHint(fields)}>
+        <textarea
+          id="ex-setup-servers"
+          rows={5}
+          value={fields.servers}
+          placeholder={BLOCK}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-describedby="ex-setup-servers-hint ex-setup-tried"
+          aria-invalid={fields.tried.state === 'tried' && !fields.tried.said.ok}
+          onChange={(e) => happen({ kind: 'servers', servers: e.target.value })}
+        />
+      </Field>
+      {hasServers(fields) ? (
+        <div className="ex-setup__tried">
+          <div className="ex-setup__row">
+            <button type="button" onClick={() => void tryServers()}>
+              Try the servers
+            </button>
+            {fields.keptServers !== null ? (
+              <button type="button" onClick={() => happen({ kind: 'remove-servers' })}>
+                Remove the servers
+              </button>
+            ) : null}
+          </div>
+          <TriedServers tried={fields.tried} />
+        </div>
+      ) : null}
+
       <div className="ex-shell__actions">
         <button type="submit" className="ex-shell__go" disabled={starting}>
           {/* Over a session, the one that starts is another, and takes its place. */}
-          {starting ? 'Starting…' : isWhole(fields) && fields.asked.state === 'failed' ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
+          {starting ? 'Starting…' : isWhole(fields) && (fields.asked.state === 'failed' || (canStart(fields.tried) && someFailed(fields.tried))) ? 'Start anyway' : kept.back ? 'Start a new session' : 'Start session'}
         </button>
         {kept.back ? (
           <button type="button" onClick={() => void shell.goBack()}>
@@ -242,6 +294,81 @@ function AskedLine({ asked }: { readonly asked: Asked }) {
         </span>
       ) : null}
     </span>
+  );
+}
+
+/** How the block of a server's own page looks. */
+const BLOCK = '{"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "NAME-mcp"]}}}';
+
+/** What the field for the MCP servers is for, and what an empty one stands for. */
+function serversHint({ keptServers }: Fields): string {
+  const trust = 'Each server is a program that runs on this computer with your own rights, outside the sandbox. Add only servers that you trust.';
+  if (keptServers === null) return `An MCP server gives the model more tools. Paste the block that the page of a server gives, or leave this empty. ${trust}`;
+  const kept = keptServers.length === 0 ? 'A block that names no server' : `The block with ${keptServers.join(', ')}`;
+  return `${kept} is kept. Leave this empty to use it, or paste another block in its place. ${trust}`;
+}
+
+/** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. */
+function TriedServers({ tried }: { readonly tried: Trying }) {
+  const said = tried.state === 'tried' ? tried.said : undefined;
+  const servers = said?.ok ? said.servers : [];
+  const tokens = servers.reduce((all, server) => all + ('failed' in server ? 0 : server.tools_tokens), 0);
+  const wrong = said?.ok === false ? said.error : said?.crowded;
+  return (
+    <div className="ex-setup__outcome" id="ex-setup-tried">
+      <span role="status">
+        {tried.state === 'trying' ? 'Starting each server once…' : null}
+        {said?.ok ? outcome(servers) : null}
+      </span>
+      {servers.length > 0 ? (
+        <ul className="ex-setup__servers">
+          {servers.map((server) => (
+            <TriedLine key={server.name} server={server} />
+          ))}
+        </ul>
+      ) : null}
+      {tokens > 0 && wrong === undefined ? (
+        <p className="ex-setup__hint">
+          Their tools add about {count(tokens)} tokens to every request.{said?.ok && said.room !== undefined ? ` The context window has room for about ${count(said.room)}.` : null}
+        </p>
+      ) : null}
+      {wrong !== undefined ? (
+        <p className="ex-shell__why" role="alert">
+          {wrong}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** How many of the servers started, in a sentence. */
+function outcome(servers: readonly TriedServer[]): string {
+  const failed = servers.filter((server) => 'failed' in server).length;
+  if (servers.length === 0) return 'The block names no server.';
+  if (failed === 0) return servers.length === 1 ? 'The server starts.' : `All ${servers.length} servers start.`;
+  return failed === servers.length ? 'No server starts.' : `${failed} of ${servers.length} servers ${failed === 1 ? 'does' : 'do'} not start.`;
+}
+
+/** One MCP server as a try left it. What it wrote is there to open: a program often says why it stopped. */
+function TriedLine({ server }: { readonly server: TriedServer }) {
+  if (!('failed' in server)) {
+    const { length } = server.tools;
+    return (
+      <li>
+        <b>{server.name}</b>: {length === 0 ? 'no tools' : `${length} ${length === 1 ? 'tool' : 'tools'}, about ${count(server.tools_tokens)} tokens`}.
+      </li>
+    );
+  }
+  return (
+    <li>
+      <b>{server.name}</b>: <span className="ex-shell__why">{server.failed}</span>
+      {server.said !== undefined ? (
+        <details>
+          <summary>What it wrote</summary>
+          <pre>{server.said}</pre>
+        </details>
+      ) : null}
+    </li>
   );
 }
 

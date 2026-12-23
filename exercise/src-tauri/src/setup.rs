@@ -2,11 +2,13 @@
 //! `diet-drive` is started with from it. Nothing here opens a window or starts
 //! a process.
 //!
-//! Two files, both in the app's config directory: settings.json's `serve`
-//! holds everything but the key, each value under the name of `serve`'s flag as
-//! a profile spells it; and [`KEY_FILE`] holds the key, which this person alone
-//! can read. The key is given to `diet-drive` by that file's path, or on its
-//! stdin when it is not kept yet, and is never sent back to the page.
+//! Three files, all in the app's config directory: settings.json's `serve`
+//! holds everything but the secrets, each value under the name of `serve`'s flag
+//! as a profile spells it; [`KEY_FILE`] holds the model server's key; and
+//! [`MCP_FILE`] holds the block of the MCP servers, which may hold keys too. This
+//! person alone can read the last two. Each is given to `diet-drive` by its
+//! path, or on its stdin when it is not kept yet, and neither is ever sent back
+//! to the page.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -17,7 +19,10 @@ use tauri::Url;
 /// The file that holds the model server's key, beside settings.json.
 pub const KEY_FILE: &str = "endpoint.key";
 
-/// The path that a key given on stdin is read from.
+/// The file that holds the block of the MCP servers, beside settings.json.
+pub const MCP_FILE: &str = "mcp.json";
+
+/// The path that a key or a block given on stdin is read from.
 pub const STDIN: &str = "/dev/stdin";
 
 /// What a session is started from: settings.json's `serve`.
@@ -93,46 +98,33 @@ impl Setup {
         if model.is_empty() {
             return Err("Choose a model, or type its name.".to_owned());
         }
-        // As a person writes a large number: 131072, 131,072 or 131 072.
-        let digits: String = context_window
-            .chars()
-            .filter(|c| !matches!(c, ',' | ' ' | '_'))
-            .collect();
-        let context_window = match digits.parse::<u64>() {
-            Ok(tokens) if tokens > 0 => Some(tokens),
-            _ if digits.is_empty() => None,
-            _ => {
-                return Err(
-                    "The context window is a number of tokens, for example 131072.".to_owned(),
-                );
-            }
-        };
         Ok(Self {
             folder,
             header_file: headers_for(kept, &endpoint).map(str::to_owned),
             endpoint,
             model: model.to_owned(),
-            context_window,
+            context_window: window(context_window)?,
             effort: Some(effort.trim().to_owned()).filter(|level| !level.is_empty()),
         })
     }
 
     /// `serve`'s arguments for this setup: the model server's key from KEY when
-    /// there is one, the webview's ORIGIN admitted, the credential on stdin, and
-    /// the log and the record in SESSION. RESUME is the log of the session that
+    /// there is one, the MCP servers from MCP when there are any, the webview's
+    /// ORIGIN admitted, the credential on stdin, and the log and the record in
+    /// SESSION. RESUME is the log of the session that
     /// this one goes on from, when it goes on from one. Such a session is given
     /// only what belongs to it: a setting that is meant for a new session would
     /// beat what the earlier one had. It names no regimen and no head:
     /// `diet-drive` has its own of both.
     pub fn serve_args(
         &self,
-        key: Option<&Path>,
+        (key, mcp): (Option<&Path>, Option<&Path>),
         origin: &str,
         session: &Path,
         resume: Option<&Path>,
     ) -> Vec<String> {
         let path = |path: &Path| path.to_string_lossy().into_owned();
-        let key = key.map(path);
+        let (key, mcp) = (key.map(path), mcp.map(path));
         let window = self.context_window.map(|tokens| tokens.to_string());
         let log = path(&session.join("session.log"));
         let record = path(&session.join("session.record.jsonl"));
@@ -143,6 +135,9 @@ impl Setup {
         }
         if let Some(headers) = &self.header_file {
             args.extend(["--header-file", headers]);
+        }
+        if let Some(mcp) = &mcp {
+            args.extend(["--mcp", mcp]);
         }
         args.extend(["--model", &self.model, "--worktree", &self.folder]);
         if let Some(window) = &window {
@@ -203,16 +198,100 @@ pub fn models_args(endpoint: &str, key: Option<&str>, headers: Option<&str>) -> 
 /// What the page is told of the models: the line `diet-drive models` PRINTED,
 /// or a sentence when it printed none.
 pub fn models_answer(printed: &[u8]) -> Value {
+    answer(printed, "models").unwrap_or_else(|| {
+        not_listed("The models could not be listed. Type the name of the model.")
+    })
+}
+
+/// The line that `diet-drive` PRINTED for a page: a list under the name LISTED,
+/// or why there is none.
+fn answer(printed: &[u8], listed: &str) -> Option<Value> {
     serde_json::from_slice(printed)
         .ok()
         .filter(|answer: &Value| match answer["ok"].as_bool() {
-            Some(true) => answer["models"].is_array(),
+            Some(true) => answer[listed].is_array(),
             Some(false) => answer["error"].is_string(),
             None => false,
         })
-        .unwrap_or_else(|| {
-            not_listed("The models could not be listed. Type the name of the model.")
-        })
+}
+
+/// The context window TYPED, in tokens; none when the field is empty. A person
+/// may write a large number as 131072, 131,072 or 131 072.
+///
+/// # Errors
+///
+/// A sentence, when it is no such number.
+pub fn window(typed: &str) -> Result<Option<u64>, String> {
+    let digits: String = typed
+        .chars()
+        .filter(|c| !matches!(c, ',' | ' ' | '_'))
+        .collect();
+    match digits.parse::<u64>() {
+        Ok(tokens) if tokens > 0 => Ok(Some(tokens)),
+        _ if digits.is_empty() => Ok(None),
+        _ => Err("The context window is a number of tokens, for example 131072.".to_owned()),
+    }
+}
+
+/// `diet-drive mcp-tools`' arguments for the block in the file MCP, for a
+/// session in the project folder FOLDER and a context window of WINDOW tokens.
+pub fn servers_args(mcp: &str, folder: Option<&str>, window: Option<u64>) -> Vec<String> {
+    let window = window.map(|tokens| tokens.to_string());
+    let mut args = vec!["mcp-tools", "--mcp", mcp];
+    if let Some(folder) = folder {
+        args.extend(["--worktree", folder]);
+    }
+    if let Some(window) = &window {
+        args.extend(["--context-window", window]);
+    }
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// What the page is told of the MCP servers: the line `diet-drive mcp-tools`
+/// PRINTED, or a sentence when it printed none.
+pub fn servers_answer(printed: &[u8]) -> Value {
+    answer(printed, "servers").unwrap_or_else(|| not_tried("The servers could not be tried."))
+}
+
+/// The answer that tries no servers, and why.
+pub fn not_tried(why: &str) -> Value {
+    json!({ "ok": false, "error": why })
+}
+
+/// The names of the servers in BLOCK, which the page shows in its place, since
+/// the rest of it may hold keys. It is read as `diet-drive` reads it; one that
+/// does not read names none.
+pub fn server_names(block: &str) -> Vec<String> {
+    let block = block.trim();
+    let bare = format!("{{{}}}", block.trim_end_matches(','));
+    let whole = if block.starts_with('"') { &bare } else { block };
+    let read: Value = serde_json::from_str(whole).unwrap_or_default();
+    let servers = ["mcpServers", "servers"].map(|name| read.get(name));
+    let servers = servers.into_iter().flatten().next().unwrap_or(&read);
+    let off = |server: &Value| server["disabled"] == true || server["enabled"] == false;
+    let named = servers.as_object().into_iter().flatten();
+    let on = named.filter(|(_, server)| !off(server));
+    on.map(|(name, _)| name.clone()).collect()
+}
+
+/// Which block of MCP servers a session starts, or a try.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Block<'a> {
+    None,
+    /// The one in [`MCP_FILE`].
+    Kept,
+    /// One that the person has just typed or pasted.
+    Typed(&'a str),
+}
+
+/// The block for TYPED, which is what the page's field holds, or none when the
+/// person left the kept block as it is.
+pub fn block_for(typed: Option<&str>) -> Block<'_> {
+    match typed {
+        None => Block::Kept,
+        Some(text) if text.trim().is_empty() => Block::None,
+        Some(text) => Block::Typed(text),
+    }
 }
 
 /// The answer that lists no models, and why.
@@ -306,6 +385,18 @@ pub fn session_folder(sessions: &Path, started: &str, folder: &str) -> io::Resul
     unreachable!("a number is free")
 }
 
+/// Write TEXT to PATH as [`write_private`] does, or remove the file at PATH when
+/// TEXT is empty.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    if !text.is_empty() {
+        return write_private(path, text);
+    }
+    match std::fs::remove_file(path) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
+    }
+}
+
 /// Write TEXT to PATH, whole or not at all, readable by this person alone.
 pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let beside = path.with_extension("new");
@@ -326,8 +417,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Key, Setup, address, credential, headers_for, holds, key_for, models_answer, models_args,
-        refusal, session_folder, write_private,
+        Block, Key, Setup, address, block_for, credential, headers_for, holds, key_for,
+        models_answer, models_args, refusal, replace, server_names, servers_answer, servers_args,
+        session_folder, write_private,
     };
 
     fn setup() -> Setup {
@@ -363,7 +455,10 @@ mod tests {
     #[test]
     fn serve_is_started_from_the_setup_alone() {
         let args = setup().serve_args(
-            Some(Path::new("/config/endpoint.key")),
+            (
+                Some(Path::new("/config/endpoint.key")),
+                Some(Path::new("/config/mcp.json")),
+            ),
             "tauri://localhost",
             Path::new("/data/sessions/one"),
             None,
@@ -376,6 +471,8 @@ mod tests {
                 "http://localhost:8000/v1",
                 "--key-file",
                 "/config/endpoint.key",
+                "--mcp",
+                "/config/mcp.json",
                 "--model",
                 "my-model",
                 "--worktree",
@@ -400,9 +497,10 @@ mod tests {
             effort: None,
             ..setup()
         };
-        let args = least.serve_args(None, "tauri://localhost", Path::new("/s"), None);
+        let args = least.serve_args((None, None), "tauri://localhost", Path::new("/s"), None);
         for absent in [
             "--key-file",
+            "--mcp",
             "--context-window",
             "--effort",
             "--header-file",
@@ -419,7 +517,8 @@ mod tests {
         let earlier = Path::new("/data/sessions/one/session.log");
         let going_on = |setup: &Setup| {
             let session = Path::new("/data/sessions/two");
-            setup.serve_args(None, "tauri://localhost", session, Some(earlier))
+            let mcp = Some(Path::new("/config/mcp.json"));
+            setup.serve_args((None, mcp), "tauri://localhost", session, Some(earlier))
         };
         assert_eq!(
             going_on(&setup()),
@@ -427,6 +526,8 @@ mod tests {
                 "serve",
                 "--endpoint",
                 "http://localhost:8000/v1",
+                "--mcp",
+                "/config/mcp.json",
                 "--model",
                 "my-model",
                 "--worktree",
@@ -467,7 +568,7 @@ mod tests {
             "header_file": "/config/headers",
         });
         let kept = Setup::read(&by_hand).expect("a setup");
-        let args = kept.serve_args(None, "tauri://localhost", Path::new("/s"), None);
+        let args = kept.serve_args((None, None), "tauri://localhost", Path::new("/s"), None);
         assert!(
             args.windows(2)
                 .any(|two| two == ["--header-file", "/config/headers"])
@@ -530,6 +631,60 @@ mod tests {
             assert_eq!(answer["ok"], false, "{nothing:?}");
             assert!(answer["error"].is_string(), "{nothing:?}");
         }
+    }
+
+    /// The servers are tried as a session starts them, and the page is told what
+    /// `diet-drive` printed: what each one offers, or where a text is no JSON.
+    #[test]
+    fn the_mcp_servers_are_tried_for_the_project_folder() {
+        assert_eq!(
+            servers_args("/dev/stdin", Some("/projects/my app"), Some(32_768)),
+            [
+                "mcp-tools",
+                "--mcp",
+                "/dev/stdin",
+                "--worktree",
+                "/projects/my app",
+                "--context-window",
+                "32768"
+            ]
+        );
+        assert_eq!(
+            servers_args("/config/mcp.json", None, None),
+            ["mcp-tools", "--mcp", "/config/mcp.json"]
+        );
+        let tried = br#"{"ok": true, "servers": [{"name": "notes", "tools": []}]}"#;
+        assert_eq!(servers_answer(tried)["servers"][0]["name"], "notes");
+        let broken = br#"{"ok": false, "error": "The text is no JSON.", "at": 27}"#;
+        assert_eq!(servers_answer(broken)["at"], 27);
+        for nothing in ["", "usage: diet-drive", r#"{"ok": true, "models": []}"#] {
+            let answer = servers_answer(nothing.as_bytes());
+            assert_eq!(answer["ok"], false, "{nothing:?}");
+            assert!(answer["error"].is_string(), "{nothing:?}");
+        }
+    }
+
+    /// The page shows the names of the kept servers, and nothing else of them. An
+    /// empty field drops the block, and one that nobody touched leaves it.
+    #[test]
+    fn a_kept_block_is_named_by_its_servers_alone() {
+        let server = r#"{"command": "npx", "env": {"API_KEY": "a-key"}}"#;
+        for block in [
+            format!(r#"{{"mcpServers": {{"notes": {server}, "web": {server}}}}}"#),
+            format!(
+                r#"{{"servers": {{"notes": {server}, "off": {{"disabled": true}}, "web": {server}}}}}"#
+            ),
+            format!(r#"{{"notes": {server}, "web": {server}}}"#),
+            format!("\n  \"notes\": {server},\n  \"web\": {server},\n"),
+        ] {
+            assert_eq!(server_names(&block), ["notes", "web"], "{block}");
+        }
+        for none in ["", "no JSON", "[1]", "{}", r#"{"mcpServers": {}}"#] {
+            assert!(server_names(none).is_empty(), "{none}");
+        }
+        assert_eq!(block_for(None), Block::Kept);
+        assert_eq!(block_for(Some(" \n")), Block::None);
+        assert_eq!(block_for(Some("{}")), Block::Typed("{}"));
     }
 
     #[test]
@@ -690,5 +845,15 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(&scratch.0).expect("listed").count(), 1);
+        // An empty one takes it away, whether it was there or not.
+        for _ in 0..2 {
+            replace(&path, "").expect("gone");
+            assert!(!path.exists());
+        }
+        replace(&path, "another").expect("written");
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("another")
+        );
     }
 }

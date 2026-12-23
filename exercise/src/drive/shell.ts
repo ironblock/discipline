@@ -4,7 +4,8 @@ import type { Scope } from './ipc.ts';
 /**
  * What the native shell's own pages ask of it (`src-tauri/src/main.rs`), each a command granted to the `main` window
  * alone. A page names no path: the shell opens the system's folder panel, holds the folder that was picked, and decides
- * where it writes. The model server's key goes to the shell and never comes back.
+ * where it writes. The model server's key goes to the shell and never comes back, and nor does the block of the MCP
+ * servers, which may hold keys too.
  */
 
 /** What the setup page opens with. */
@@ -17,6 +18,8 @@ export interface Kept {
   readonly effort: string | null;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
+  /** The names of the MCP servers that are kept, in the place of their block; null when none is. */
+  readonly servers: readonly string[] | null;
   /** There is a session, or what its start came to, for Cancel to go back to. */
   readonly back: boolean;
   /** What runs now by settings written by hand, which a start from the page takes the place of. */
@@ -37,6 +40,20 @@ export interface Offered extends Model {
 /** What `diet-drive models` printed: a list, or one sentence that says why there is none. */
 export type Models = { readonly ok: true; readonly models: readonly Offered[] } | { readonly ok: false; readonly error: string; readonly kind: string };
 
+/** An MCP server as a try of it left it: the tools that it offers, with about how many tokens they add to every request, or why it did not start. */
+export type TriedServer =
+  | { readonly name: string; readonly tools: readonly string[]; readonly tools_tokens: number }
+  | { readonly name: string; readonly failed: string; /** The last lines that it wrote to its standard error. */ readonly said?: string };
+
+/**
+ * What `diet-drive mcp-tools` printed: each server of the block, or one sentence that says why there is none, with
+ * where the text stops being JSON, in UTF-16 units. With a context window it says how many tokens of tools that has
+ * room for, and a sentence when these are more, with which no session starts.
+ */
+export type Tried =
+  | { readonly ok: true; readonly servers: readonly TriedServer[]; readonly room?: number; readonly crowded?: string }
+  | { readonly ok: false; readonly error: string; readonly at?: number };
+
 /** What the setup page's fields hold. */
 export interface Entered {
   readonly endpoint: string;
@@ -47,6 +64,8 @@ export interface Entered {
   readonly contextWindow: string;
   /** '' leaves it to the server. */
   readonly effort: string;
+  /** The block of the MCP servers as it was pasted; null leaves the kept one as it is; '' says that there are none. */
+  readonly servers: string | null;
 }
 
 /** A kept session, as the list shows it. */
@@ -74,6 +93,8 @@ export interface Shell {
   /** The folder picked in the system's panel; null when it was closed. */
   readonly chooseFolder: () => Promise<string | null>;
   readonly listModels: (endpoint: string, key: string | null) => Promise<Models>;
+  /** Start each server of the block once, for the chosen folder, and end it: what each offers, beside a window as it was typed. */
+  readonly tryServers: (servers: string | null, contextWindow: string) => Promise<Tried>;
   /** Keep what was entered and start from it. False when the person would rather not lose the turn that runs. */
   readonly start: (entered: Entered) => Promise<boolean>;
   readonly openSettings: () => Promise<void>;
@@ -109,6 +130,7 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     kept: () => ask('kept_setup'),
     chooseFolder: () => ask('choose_folder'),
     listModels: (endpoint, key) => ask('list_models', { endpoint, key }),
+    tryServers: (servers, contextWindow) => ask('try_servers', { servers, contextWindow }),
     start: (entered) => ask('start_session', entered),
     openSettings: () => ask('open_settings'),
     tryAgain: () => ask('try_again'),

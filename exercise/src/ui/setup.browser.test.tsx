@@ -25,7 +25,7 @@ async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
   const started: Entered[] = [];
   const shell: Shell = {
     ...nativeShell({}),
-    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, back: false, instead: null }),
+    kept: async () => ({ folder: null, endpoint: null, model: null, contextWindow: null, effort: null, keyFor: null, servers: null, back: false, instead: null }),
     chooseFolder: async () => '~/projects/my-app',
     listModels,
     start: async (entered) => (started.push(entered), true),
@@ -69,7 +69,7 @@ test('the keyboard alone goes from the first launch to a session', async () => {
   expect(focused()).toBe('ex-setup-context');
   expect((document.activeElement as HTMLInputElement).value).toBe('131072');
   await userEvent.keyboard('{Enter}');
-  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '' }]);
+  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '', effort: '', servers: '' }]);
 });
 
 test('a list that comes while the person is elsewhere does not take the focus', async () => {

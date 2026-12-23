@@ -1,4 +1,4 @@
-import type { Entered, Kept, Models, Offered } from '../drive/shell.ts';
+import type { Entered, Kept, Models, Offered, Tried } from '../drive/shell.ts';
 
 /**
  * What the setup page's fields hold, and what each thing that happens does to them (`Setup.tsx` draws it). Pure, so
@@ -18,6 +18,12 @@ export interface Fields {
   readonly effort: string;
   /** What the server at `endpoint` has been asked. */
   readonly asked: Asked;
+  /** The block of the MCP servers as it was typed or pasted. */
+  readonly servers: string;
+  /** The names of the servers that are kept, which an empty field stands for; null when none are, or they were removed. */
+  readonly keptServers: readonly string[] | null;
+  /** What came of a try of those servers, in that folder and beside that window. */
+  readonly tried: Trying;
 }
 
 export type Asked =
@@ -27,7 +33,26 @@ export type Asked =
   | { readonly state: 'listed'; readonly models: readonly Offered[] }
   | { readonly state: 'failed'; readonly why: string; readonly kind: string };
 
-export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', typed: false, effort: '', asked: { state: 'not-asked' } };
+export type Trying =
+  | { readonly state: 'not-tried' }
+  /** `ask` is the try under way: what an earlier one says is not heard. */
+  | { readonly state: 'trying'; readonly ask: symbol }
+  | { readonly state: 'tried'; readonly said: Tried };
+
+export const EMPTY: Fields = {
+  folder: null,
+  endpoint: '',
+  key: '',
+  keyFor: null,
+  model: '',
+  contextWindow: '',
+  typed: false,
+  effort: '',
+  asked: { state: 'not-asked' },
+  servers: '',
+  keptServers: null,
+  tried: { state: 'not-tried' },
+};
 
 export type Happening =
   | { readonly kind: 'opened'; readonly kept: Kept }
@@ -39,13 +64,34 @@ export type Happening =
   | { readonly kind: 'context-window'; readonly contextWindow: string }
   | { readonly kind: 'effort'; readonly effort: string }
   | { readonly kind: 'asking'; readonly ask: symbol }
-  | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models };
+  | { readonly kind: 'answered'; readonly ask: symbol; readonly said: Models }
+  | { readonly kind: 'servers'; readonly servers: string }
+  | { readonly kind: 'remove-servers' }
+  | { readonly kind: 'trying'; readonly ask: symbol }
+  | { readonly kind: 'tried'; readonly ask: symbol; readonly said: Tried };
 
+/** NOW after HAPPENING. A try of the servers was for a block, a folder and a window, and says nothing of another. */
 export function fieldsAfter(now: Fields, happening: Happening): Fields {
+  const next = changed(now, happening);
+  const same = next.servers === now.servers && next.keptServers === now.keptServers && next.folder === now.folder && next.contextWindow === now.contextWindow;
+  return same ? next : { ...next, tried: { state: 'not-tried' } };
+}
+
+function changed(now: Fields, happening: Happening): Fields {
   switch (happening.kind) {
     case 'opened': {
-      const { folder, endpoint, model, contextWindow, effort, keyFor } = happening.kept;
-      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), typed: contextWindow !== null, effort: effort ?? '', keyFor };
+      const { folder, endpoint, model, contextWindow, effort, keyFor, servers } = happening.kept;
+      return {
+        ...EMPTY,
+        folder,
+        endpoint: endpoint ?? '',
+        model: model ?? '',
+        contextWindow: tokens(contextWindow),
+        typed: contextWindow !== null,
+        effort: effort ?? '',
+        keyFor,
+        keptServers: servers,
+      };
     }
     case 'folder':
       return { ...now, folder: happening.folder };
@@ -75,6 +121,15 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
       if (there) return byHand(now) ? listed : modelled(listed, there.id);
       return modelled(listed, said.models.length === 1 ? said.models[0]!.id : '');
     }
+    case 'servers':
+      return { ...now, servers: happening.servers };
+    case 'remove-servers':
+      return { ...now, servers: '', keptServers: null };
+    case 'trying':
+      return { ...now, tried: { state: 'trying', ask: happening.ask } };
+    case 'tried':
+      if (now.tried.state !== 'trying' || now.tried.ask !== happening.ask) return now;
+      return { ...now, tried: { state: 'tried', said: happening.said } };
   }
 }
 
@@ -111,6 +166,26 @@ export function keyOf(fields: Fields): string | null {
   return fields.key === '' && fields.keyFor !== null ? null : fields.key;
 }
 
+/** The block of the MCP servers as the shell takes it: null for the kept one, as `keyOf` has it for the key. */
+export function serversOf({ servers, keptServers }: Fields): string | null {
+  return servers.trim() === '' && keptServers !== null ? null : servers;
+}
+
+/** Whether the session is to start with any MCP server. */
+export function hasServers({ servers, keptServers }: Fields): boolean {
+  return servers.trim() !== '' || keptServers !== null;
+}
+
+/** Whether a session can start with the servers as a try left them. One that does not start takes nothing with it. */
+export function canStart(tried: Trying): boolean {
+  return tried.state === 'tried' && tried.said.ok && tried.said.crowded === undefined;
+}
+
+/** Whether one of the servers did not start, which the person may start a session without. */
+export function someFailed(tried: Trying): boolean {
+  return tried.state === 'tried' && tried.said.ok && tried.said.servers.some((server) => 'failed' in server);
+}
+
 /** Whether the kept key is for the server at the address in the page. The shell sends it to no other. */
 export function keyIsHere({ endpoint, keyFor }: Fields): boolean {
   return keyFor !== null && URL.canParse(endpoint) && new URL(endpoint).origin === keyFor;
@@ -127,7 +202,7 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
  */
 export function entered(fields: Fields): Entered {
   const { endpoint, model, contextWindow, effort } = fields;
-  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort };
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '', effort, servers: serversOf(fields) };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

@@ -11,6 +11,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - **Advice for a small context window.** The setup page and the list of levels say to try `low` effort first. ([#1192](https://github.com/ironblock/discipline/issues/1192))
 - **How often a setting works.** `diet-drive table` says for each arm how likely one run of three is right, and how likely all three are. ([#965](https://github.com/ironblock/discipline/issues/965))
 - **What a wrap costs.** A wrap keeps a part of a long output in its place. Its window now says beforehand how many tokens the server reads again. ([#1035](https://github.com/ironblock/discipline/issues/1035))
+- **Tools from MCP servers.** Paste the block that the page of a server gives into the setup page, and the model can use the tools of that server. The app starts each server once before the session does. It says why one does not start, and how much of the context window the tools take. `serve --mcp FILE` takes the same block from a file. A server runs outside the sandbox with your own rights, so add only servers that you trust. ([#1184](https://github.com/ironblock/discipline/issues/1184))
 
 ### Changed
 

@@ -62,7 +62,8 @@
 
 .ex-shell button,
 .ex-shell input,
-.ex-shell select {
+.ex-shell select,
+.ex-shell textarea {
   min-height: 2rem;
   padding: 0.3rem 0.7rem;
   border: 1px solid var(--rule);
@@ -89,20 +90,25 @@
 }
 
 .ex-shell input,
-.ex-shell select {
+.ex-shell select,
+.ex-shell textarea {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.ex-shell input::placeholder {
+.ex-shell textarea {
+  resize: vertical;
+}
+
+.ex-shell :is(input, textarea)::placeholder {
   color: var(--ink-faint);
 }
 
-.ex-shell input[aria-invalid='true'] {
+.ex-shell :is(input, textarea)[aria-invalid='true'] {
   border-color: var(--bad);
 }
 
-.ex-shell :is(button, input, select):focus-visible {
+.ex-shell :is(button, input, select, textarea, summary):focus-visible {
   outline: 2px solid color-mix(in oklab, var(--focus, var(--ink-interview)) 75%, transparent);
   outline-offset: 1px;
 }
@@ -149,6 +155,37 @@
 .ex-setup__hint,
 .ex-setup__unit,
 .ex-setup__instead,
-.ex-setup__asked [role='status'] {
+.ex-setup__asked [role='status'],
+.ex-setup__tried [role='status'] {
   color: var(--ink-muted);
+}
+
+/* The MCP servers that were tried, each on a line of its own, and what one wrote, to open under it. */
+.ex-setup__tried,
+.ex-setup__outcome,
+.ex-setup__servers {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ex-setup__servers b {
+  font: 600 var(--size-tool) / 1.4 var(--font-tool);
+}
+
+.ex-setup__servers summary {
+  width: fit-content;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.ex-setup__servers pre {
+  max-height: 12rem;
+  margin: 0.3rem 0 0;
+  overflow: auto;
+  font: var(--size-tool) / 1.4 var(--font-tool);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

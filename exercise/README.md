@@ -143,10 +143,11 @@ this file keeps no recipe of its own.
 
 **The desktop app** (`src-tauri/`) is this page in a native window, and it
 starts `serve` itself. On its first launch it asks for a project folder and a
-model server. [`src-tauri/README.md`](src-tauri/README.md) says how to build
-it, what its menu does, and where it keeps settings, keys and sessions. It
-lists the sessions that it kept, opens an old one to read, and goes on with
-one in a new session.
+model server, and it takes the MCP servers whose tools the model should have.
+[`src-tauri/README.md`](src-tauri/README.md) says how to build it, what its
+menu does, and where it keeps settings, keys and sessions. It lists the
+sessions that it kept, opens an old one to read, and goes on with one in a new
+session.
 
 `npx --yes pnpm@11.20.0 -C exercise perf` (`scripts/perf.mjs`) drives a production build in headless
 Chromium through three sessions -- the kitchen sink, `first-drive` and

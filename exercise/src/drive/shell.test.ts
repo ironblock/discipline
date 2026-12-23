@@ -10,7 +10,8 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
     expect(await shell.kept()).toBe('answer');
     await shell.chooseFolder();
     await shell.listModels('http://localhost:8000/v1', null);
-    await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low' });
+    await shell.tryServers(null, '131072');
+    await shell.start({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}' });
     await shell.openSettings();
     await shell.tryAgain();
     await shell.goBack();
@@ -26,7 +27,8 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
       ['kept_setup'],
       ['choose_folder'],
       ['list_models', { endpoint: 'http://localhost:8000/v1', key: null }],
-      ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low' }],
+      ['try_servers', { servers: null, contextWindow: '131072' }],
+      ['start_session', { endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072', effort: 'low', servers: '{}' }],
       ['open_settings'],
       ['try_again'],
       ['go_back'],
@@ -44,7 +46,7 @@ describe('nativeShell: the commands of the shell’s own pages', () => {
   it('says in a sentence that a browser has no shell, and passes the shell’s own sentence on', async () => {
     await expect(nativeShell({}).kept()).rejects.toThrow('This page works in the desktop app alone.');
     const refusing = nativeShell({ __TAURI_INTERNALS__: { invoke: async () => Promise.reject('Choose a project folder.') } });
-    const why = await refusing.start({ endpoint: '', key: '', model: '', contextWindow: '', effort: '' }).catch(sentenceOf);
+    const why = await refusing.start({ endpoint: '', key: '', model: '', contextWindow: '', effort: '', servers: '' }).catch(sentenceOf);
     expect(why).toBe('Choose a project folder.');
   });
 });

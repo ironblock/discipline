@@ -51,7 +51,7 @@ The app is signed ad hoc, and it is not notarized. A copy that you made on the s
 
 ## The first launch, and after
 
-With no settings the app opens on a setup page. The page asks for six things:
+With no settings the app opens on a setup page. The page asks for seven things:
 
 - **The project folder.** You pick it in the system's own folder panel.
 - **The address of the model server**, for example `http://localhost:8000/v1`.
@@ -59,8 +59,11 @@ With no settings the app opens on a setup page. The page asks for six things:
 - **The model.** You choose it from the list that the server gives, or you type its name.
 - **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides. On a small context window, try `low` first.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
+- **MCP servers**, when the model should have their tools. Paste the block that the page of a server gives, `{"mcpServers": {"NAME": {"command": …}}}`. Each server is a program that runs on your computer with your own rights, outside the sandbox. So add only servers that you trust. What a server gets, and what the model sees of it, is in [`diet/README.md`](../../diet/README.md) under **Tools from MCP servers**.
 
-**Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
+**Start session** first starts each MCP server once and ends it again. The page shows what each one offers, and about how many tokens the tools add to every request. For a server that does not start it says why, with the last lines that the server wrote. You can start a session without that server. When the tools leave the model too little room to work in, no session starts, and the page says how much room there is. **Try the servers** does the same without a session.
+
+Then **Start session** keeps these seven things and starts a session. The next launch goes straight to a new session with the same folder and the same servers.
 
 | menu | key | what it does |
 |---|---|---|
@@ -74,7 +77,7 @@ The app asks you first when the model is working on a turn, because that turn is
 
 The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session that you ended is an old one like the others, and Cancel then says that the session has ended. A session in which nothing was asked is not listed.
 
-**Go on** starts a new session from where an old one stopped. It ends the session that is running, as New Session does. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the server and the model that Settings holds now, which may be others than before. When you typed no context window in Settings, the session has at least the one that the conversation had, up to what the server offers now. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When the app can see that a session cannot go on, the list says why. The list reads only the two ends of a log, so it does not see damage between them. `serve` then refuses the start, the window says why, and your settings stay as they were. You can still read such a session. The app never goes on with a session by itself.
+**Go on** starts a new session from where an old one stopped. It ends the session that is running, as New Session does. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the model server, the model and the MCP servers that Settings holds now, which may be others than before. When you typed no context window in Settings, the session has at least the one that the conversation had, up to what the server offers now. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When the app can see that a session cannot go on, the list says why. The list reads only the two ends of a log, so it does not see damage between them. `serve` then refuses the start, the window says why, and your settings stay as they were. You can still read such a session. The app never goes on with a session by itself.
 
 A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a session has run and then stopped, **Try again** starts a new one in the same folder, and the one that stopped is in the list. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
@@ -86,13 +89,14 @@ The model's commands run with the `PATH` of your own shell, so they find the too
 |---|---|
 | settings | `~/Library/Application Support/app.discipline.exercise/settings.json` |
 | the model server's key | `endpoint.key` in the same folder. Only you can read it (mode 0600), and the sandbox lets no command of the model's read it. |
+| the MCP servers | `mcp.json` in the same folder, as you pasted it. It may hold keys too, so it is kept as the key is. |
 | sessions | `sessions/` in the same folder. Each start has a folder of its own there, named by its time and its project, for example `2026-01-31_09-15-00_my-app`. |
 
-On Linux the first two are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
+On Linux the first three are in `~/.config/app.discipline.exercise/`, and `sessions/` is in `~/.local/share/app.discipline.exercise/`.
 
 A session's folder holds `session.log`, `session.record.jsonl` and what `serve` keeps beside them. No start writes in the folder of another, and the app never deletes a session. A start that `serve` refused leaves no folder.
 
-The page sends the key to the shell and never gets it back. The shell gives `diet-drive` the path of the key's file. While you are still on the setup page the key is in no file yet, so the shell writes it to `diet-drive`'s stdin. The key goes only to the server that you typed it for. The app keeps one key, so a start with another server drops the key before it.
+The page sends the key to the shell and never gets it back. The shell gives `diet-drive` the path of the key's file. While you are still on the setup page the key is in no file yet, so the shell writes it to `diet-drive`'s stdin. The key goes only to the server that you typed it for. The app keeps one key, so a start with another server drops the key before it. The block of the MCP servers goes the same way. The page shows the names of the servers that are kept, and nothing else of their block.
 
 ## Where it drives
 
@@ -134,7 +138,7 @@ A logout or a restart of the Mac quits the app in the same way, so the log is wh
 
 When a profile names a port, its sidecar holds that port until it exits. When you open the app again before that, the start fails. The window then says that the address is in use, and no file is emptied. **Try again** works once the record is written.
 
-The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell refuses them to every other page. The page of the session that runs, which draws the model's output, can neither start a session, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
+The setup page can ask the shell for five things: what is kept (but not the key, nor the block of the MCP servers), the system's folder panel, the models of a server, a try of MCP servers, and a start. The shell refuses them to every other page. The page of the session that runs, which draws the model's output, can neither start a session or an MCP server, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
 
 A command counts only from the page that the shell shows now. Two things decide that, and both are needed:
 

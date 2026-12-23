@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Kept, Models } from '../drive/shell.ts';
-import { EMPTY, entered, fieldOf, fieldsAfter, keyIsHere, keyOf } from './setup.ts';
+import type { Kept, Models, Tried } from '../drive/shell.ts';
+import { canStart, EMPTY, entered, fieldOf, fieldsAfter, hasServers, keyIsHere, keyOf, serversOf, someFailed } from './setup.ts';
 import type { Fields, Happening } from './setup.ts';
 
 /** The setup page's fields as a sequence: what each thing that happens leaves in them. */
@@ -14,6 +14,7 @@ const KEPT: Kept = {
   contextWindow: 65_536,
   effort: null,
   keyFor: 'http://localhost:8000',
+  servers: null,
   back: true,
   instead: null,
 };
@@ -150,6 +151,57 @@ describe('the key that the shell is given', () => {
   });
 
   it('goes with everything else that a session is started from', () => {
-    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '' });
+    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '', servers: '' });
+  });
+});
+
+describe('the MCP servers', () => {
+  const BLOCK = '{"mcpServers": {"notes": {"command": "notes-mcp"}}}';
+  const pasted: Happening = { kind: 'servers', servers: BLOCK };
+  const kept: Happening = { kind: 'opened', kept: { ...KEPT, servers: ['notes', 'web'] } };
+  /** One try of them, and what came of it. */
+  const tried = (said: Tried): Happening[] => {
+    const ask = Symbol('try');
+    return [
+      { kind: 'trying', ask },
+      { kind: 'tried', ask, said },
+    ];
+  };
+  const STARTS: Tried = { ok: true, servers: [{ name: 'notes', tools: ['mcp__notes__find'], tools_tokens: 412 }], room: 9_000 };
+
+  it('are the kept ones under an empty field, those that were pasted over them, or none', () => {
+    expect(serversOf(after([]))).toBe('');
+    expect(hasServers(after([]))).toBe(false);
+    expect(serversOf(after([kept]))).toBeNull();
+    expect(hasServers(after([kept]))).toBe(true);
+    expect(entered(after([kept, pasted])).servers).toBe(BLOCK);
+    const removed = after([kept, { kind: 'remove-servers' }]);
+    expect([entered(removed).servers, hasServers(removed)]).toEqual(['', false]);
+  });
+
+  it('are known by a try, which says nothing of another block, folder or window', () => {
+    const known = after([pasted, ...tried(STARTS)]);
+    expect(known.tried).toEqual({ state: 'tried', said: STARTS });
+    // What has nothing to do with them leaves it.
+    expect(after([{ kind: 'effort', effort: 'low' }, { kind: 'key', key: 'k' }], known).tried).toEqual(known.tried);
+    const others: Happening[] = [{ kind: 'servers', servers: `${BLOCK} ` }, { kind: 'folder', folder: '~/projects/other' }, { kind: 'context-window', contextWindow: '32768' }, { kind: 'remove-servers' }];
+    // The last one changes nothing here: there is a block in the field, and it goes.
+    for (const other of others) expect(after([other], known).tried).toEqual({ state: 'not-tried' });
+  });
+
+  it('do not hear a try of a block that was typed over', () => {
+    const [trying, said] = tried(STARTS) as [Happening, Happening];
+    const over: Happening = { kind: 'servers', servers: '{}' };
+    expect(after([pasted, trying, over, said]).tried).toEqual({ state: 'not-tried' });
+  });
+
+  it('let a session start without one that failed, and never with too many tools or a text that is none', () => {
+    const at = (said: Tried) => after([pasted, ...tried(said)]).tried;
+    const failed: Tried = { ok: true, servers: [{ name: 'notes', failed: 'It stopped before it listed its tools.' }] };
+    expect([canStart(at(STARTS)), someFailed(at(STARTS))]).toEqual([true, false]);
+    expect([canStart(at(failed)), someFailed(at(failed))]).toEqual([true, true]);
+    expect(canStart(at({ ...STARTS, crowded: 'The tools leave too little room.' }))).toBe(false);
+    expect(canStart(at({ ok: false, error: 'The text is no JSON.', at: 3 }))).toBe(false);
+    expect(canStart(after([pasted]).tried)).toBe(false);
   });
 });

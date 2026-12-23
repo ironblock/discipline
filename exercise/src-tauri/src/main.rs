@@ -100,7 +100,7 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 
 use sessions::Old;
-use setup::{KEY_FILE, Key, Setup};
+use setup::{Block, KEY_FILE, Key, MCP_FILE, Setup};
 
 /// The webview's origin on macOS and Linux, which the sidecar admits.
 const ORIGIN: &str = "tauri://localhost";
@@ -110,11 +110,13 @@ const ORIGIN: &str = "tauri://localhost";
 const PAGE_HEADER: &str = "Exercise-Page";
 
 /// The commands that count from the setup page alone: what is kept, the system's
-/// folder panel, the models of a server at any address, and a start.
-const OF_THE_SETUP_PAGE: [&str; 4] = [
+/// folder panel, the models of a server at any address, a try of the MCP servers
+/// of a block, which are programs that it names, and a start.
+const OF_THE_SETUP_PAGE: [&str; 5] = [
     "kept_setup",
     "choose_folder",
     "list_models",
+    "try_servers",
     "start_session",
 ];
 
@@ -651,12 +653,15 @@ fn notify(
 }
 
 /// What the setup page opens with: what is kept, with the server that the key
-/// is kept for in the key's place, and whether its Cancel has somewhere to go.
+/// is kept for in the key's place and the names of the MCP servers in the place
+/// of their block, and whether its Cancel has somewhere to go.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
 fn kept_setup(app: AppHandle) -> serde_json::Value {
     let kept = kept(&app);
     let key = config_dir(&app).is_ok_and(|dir| dir.join(KEY_FILE).exists());
+    let block = config_dir(&app).map(|dir| std::fs::read_to_string(dir.join(MCP_FILE)));
+    let block = block.ok().and_then(Result::ok);
     let (folder, back, own) = {
         let now = now(&app);
         (now.picked.clone(), now.page.is_some(), now.setup.is_some())
@@ -674,6 +679,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
         "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
+        "servers": block.as_deref().map(setup::server_names),
         "back": back,
         "instead": instead,
     })
@@ -735,6 +741,55 @@ async fn ask_models(
     ))
 }
 
+/// What the MCP servers of a block offer, or why one does not start, as
+/// `diet-drive mcp-tools` says it: it starts each of them for the project folder
+/// that the page shows, and ends them. SERVERS is what the page's field holds, or
+/// none for the kept block. `CONTEXT_WINDOW` is the one that the page shows, which
+/// their tools take a part of.
+#[tauri::command]
+async fn try_servers(
+    app: AppHandle,
+    page: Page,
+    servers: Option<String>,
+    context_window: String,
+) -> serde_json::Value {
+    let window = setup::window(&context_window).ok().flatten();
+    ask_servers(&app, &page, (servers.as_deref(), window))
+        .await
+        .unwrap_or_else(|why| setup::not_tried(&why))
+}
+
+/// [`try_servers`]. A block that was only just typed is in no file yet, so
+/// `diet-drive` reads it from its stdin.
+async fn ask_servers(
+    app: &AppHandle,
+    page: &Page,
+    (servers, window): (Option<&str>, Option<u64>),
+) -> Result<serde_json::Value, String> {
+    let folder = page.now(app)?.picked.clone();
+    let block = setup::block_for(servers);
+    let file = match block {
+        Block::Kept => config_dir(app)?
+            .join(MCP_FILE)
+            .to_string_lossy()
+            .into_owned(),
+        Block::None | Block::Typed(_) => setup::STDIN.to_owned(),
+    };
+    // The person's shell is asked first, away from the thread that others await on.
+    let _ = spawn_blocking(login_shell::env).await;
+    let args = setup::servers_args(&file, folder.as_deref(), window);
+    let (events, mut child) = diet_drive(app, args)?;
+    if let Block::Typed(text) = block {
+        let _ = child.write(text.as_bytes());
+    }
+    // The block ends where the pipe closes.
+    drop(child);
+    let printed = printed(events).await;
+    Ok(setup::servers_answer(
+        printed.first().map_or(&[], Vec::as_slice),
+    ))
+}
+
 /// The lines that a `diet-drive` which answers and exits prints, in its EVENTS.
 async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
@@ -757,6 +812,8 @@ async fn printed(mut events: Receiver<CommandEvent>) -> Vec<Vec<u8>> {
 ///
 /// A sentence for the page to show, when a part is missing or cannot be used,
 /// or cannot be kept.
+// Each is a field of the page, which Tauri hands over by its name.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_session(
     app: AppHandle,
@@ -766,6 +823,7 @@ async fn start_session(
     model: String,
     context_window: String,
     effort: String,
+    servers: Option<String>,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
@@ -781,7 +839,7 @@ async fn start_session(
         if !may_end(&app) {
             return Ok(false);
         }
-        keep(&app, &setup, key.as_deref())?;
+        keep(&app, &setup, (key.as_deref(), servers.as_deref()))?;
         begin(&app, Some(setup), None);
         Ok(true)
     })
@@ -977,22 +1035,28 @@ fn kept(app: &AppHandle) -> Option<Setup> {
     own.or_else(|| Setup::read(settings(app).ok()??.1.get("serve")?))
 }
 
-/// Keep SETUP in settings.json, and KEY, as the page gave it, in a file of its
-/// own. A key that was kept for another server is dropped.
-fn keep(app: &AppHandle, setup: &Setup, key: Option<&str>) -> Result<(), String> {
+/// Keep SETUP in settings.json, and KEY and the block of SERVERS, as the page
+/// gave them, each in a file of its own. A key that was kept for another server is
+/// dropped.
+fn keep(
+    app: &AppHandle,
+    setup: &Setup,
+    (key, servers): (Option<&str>, Option<&str>),
+) -> Result<(), String> {
     let dir = config_dir(app)?;
-    let key_file = dir.join(KEY_FILE);
-    let kept = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
-        Key::Kept => Ok(()),
-        Key::Typed(key) => {
-            std::fs::create_dir_all(&dir).and_then(|()| setup::write_private(&key_file, key))
-        }
-        Key::None => match std::fs::remove_file(&key_file) {
-            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
-            _ => Ok(()),
-        },
+    let key = match setup::key_for(kept(app).as_ref(), &setup.endpoint, key) {
+        Key::Kept => None,
+        Key::Typed(key) => Some(key),
+        Key::None => Some(""),
     };
-    kept.and_then(|()| std::fs::create_dir_all(&dir))
+    let servers = match setup::block_for(servers) {
+        Block::Kept => None,
+        Block::Typed(text) => Some(text),
+        Block::None => Some(""),
+    };
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| key.map_or(Ok(()), |key| setup::replace(&dir.join(KEY_FILE), key)))
+        .and_then(|()| servers.map_or(Ok(()), |text| setup::replace(&dir.join(MCP_FILE), text)))
         .and_then(|()| setup::write_private(&dir.join("settings.json"), &setup.settings()))
         .map_err(|why| {
             format!(
@@ -1027,6 +1091,7 @@ fn main() {
             kept_setup,
             choose_folder,
             list_models,
+            try_servers,
             start_session,
             open_settings,
             try_again,
@@ -1194,7 +1259,7 @@ fn another_session(app: &AppHandle, elsewhere: bool) {
     if !may_end(app) {
         return;
     }
-    if elsewhere && let Err(why) = keep(app, &setup, None) {
+    if elsewhere && let Err(why) = keep(app, &setup, (None, None)) {
         app.dialog()
             .message(why)
             .kind(MessageDialogKind::Error)
@@ -1364,7 +1429,7 @@ fn drive(app: &AppHandle, mine: u64, setup: Option<Setup>) {
         } else {
             let goes_on_in = now(&app).has_started(mine);
             if let Some(setup) = goes_on_in
-                && let Err(why) = keep(&app, &setup, None)
+                && let Err(why) = keep(&app, &setup, (None, None))
             {
                 eprintln!("exercise: {why}");
             }
@@ -1430,9 +1495,14 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
             Drive::Profile(profile) => profile_args(profile, auth.as_ref()),
             Drive::Own(setup) => {
                 let folder = own_folder(app, setup)?;
-                let key = Some(config_dir(app)?.join(KEY_FILE)).filter(|key| key.exists());
+                let dir = config_dir(app)?;
+                let [key, mcp] = [KEY_FILE, MCP_FILE].map(|name| Some(dir.join(name)));
+                let secrets = (
+                    key.as_deref().filter(|key| key.exists()),
+                    mcp.as_deref().filter(|mcp| mcp.exists()),
+                );
                 let resume = now(app).going_on.as_ref().map(Old::log);
-                let args = setup.serve_args(key.as_deref(), ORIGIN, &folder, resume.as_deref());
+                let args = setup.serve_args(secrets, ORIGIN, &folder, resume.as_deref());
                 now(app).folder = Some(folder);
                 args
             }
@@ -3113,6 +3183,7 @@ mod tests {
                 "allow-kept-setup",
                 "allow-choose-folder",
                 "allow-list-models",
+                "allow-try-servers",
                 "allow-start-session",
                 "allow-open-settings",
                 "allow-try-again",
