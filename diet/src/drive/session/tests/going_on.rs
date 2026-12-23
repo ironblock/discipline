@@ -55,9 +55,25 @@ fn at_work_over(
     acts: Vec<Vec<Step>>,
     from: Option<Resume>,
 ) -> Session<Canned> {
+    at_work_as(
+        |shape, _| shape.limits.context_window = Some(window),
+        (tree, dir),
+        acts,
+        from,
+    )
+}
+
+/// [`at_work`], with what `set` sets of its requests and its tools.
+fn at_work_as(
+    set: impl FnOnce(&mut RequestShape, &mut Tools),
+    (tree, dir): (&Path, &Path),
+    acts: Vec<Vec<Step>>,
+    from: Option<Resume>,
+) -> Session<Canned> {
     let (mut shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-    shape.limits.context_window = Some(window);
+    shape.limits.context_window = Some(100_000);
     tools.recording = Some(dir.to_path_buf());
+    set(&mut shape, &mut tools);
     let mut interview = in_the_starter_library_at("plan");
     interview.meditations.interview = true;
     interview.meditations.tail_tokens = 3_000;
@@ -930,15 +946,18 @@ fn what_no_session_has_told_yet_is_handed_on() {
     session.end(None).expect("ended");
 
     let mut kept = Vec::new();
-    let mut go_on = |from: Resume, act: Vec<Step>, ask: Option<&str>| -> (Vec<String>, Resume) {
+    let mut go_on = |from: Resume, acts: Vec<Vec<Step>>| -> (Vec<String>, Resume) {
         let dir = scratch(&format!("handed-{}", kept.len()));
-        let next = Session::open(Canned::new([act]), looping())
+        let asks = acts.len();
+        let next = Session::open(Canned::new(acts), looping())
             .going_on_from(from)
             .expect("it goes on");
         next.keep_recording_in(dir.clone());
-        if let Some(ask) = ask {
-            next.ask(ask, None).expect("accepted");
-            wait_until(&next, "the turn", settled);
+        for asked in 1..=asks {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == asked && settled(log)
+            });
         }
         reads_whole(&next);
         let told = next.shared.transport.sent().last().map(|sent| {
@@ -952,23 +971,68 @@ fn what_no_session_has_told_yet_is_handed_on() {
     let note = "This session goes on from an earlier one, whose last turn was cut short. Files may \
                 have changed since then, and commands that ran in the background may have stopped.";
     let unanswered = TransportFailure::Connect("nobody answered".to_owned());
-    // Asked nothing; then a message that nobody answered; then one that was.
-    for (act, ask) in [
-        (Vec::new(), None),
-        (vec![Step::Fail(unanswered)], Some("hello?")),
-        (deltas(&["ok"]), Some("go on")),
+    let fails = || vec![Step::Fail(unanswered.clone())];
+    // Asked nothing; then a message that nobody answered, and two of them;
+    // then one that was answered.
+    for acts in [
+        Vec::new(),
+        vec![fails()],
+        vec![fails(), fails()],
+        vec![deltas(&["ok"])],
     ] {
-        let (told, left) = go_on(from, act, ask);
-        assert_eq!(
-            told,
-            ask.map(|_| note.to_owned()).into_iter().collect::<Vec<_>>()
-        );
+        let due = if acts.is_empty() { &[][..] } else { &[note] };
+        let (told, left) = go_on(from, acts);
+        assert_eq!(told, due);
         from = left;
     }
-    let (told, _) = go_on(from, deltas(&["ok"]), Some("and now?"));
+    let (told, _) = go_on(from, vec![deltas(&["ok"])]);
     assert_eq!(told, [GOES_ON]);
     tidy(&[&tree, &dir]);
     tidy(&kept.iter().collect::<Vec<_>>());
+}
+
+/// A command's end that was told with a message which nobody answered was told
+/// to nobody, whatever was said after it: the next session tells it, and so
+/// does the one after that.
+#[test]
+fn a_commands_end_that_was_told_to_nobody_is_told_by_the_next_session() {
+    let (tree, dir) = (scratch("ended-tree"), scratch("ended-recording"));
+    let (second, third) = (scratch("ended-second"), scratch("ended-third"));
+    let unanswered = TransportFailure::Connect("nobody answered".to_owned());
+    let fails = || vec![Step::Fail(unanswered.clone())];
+    let mut acts = vec![vec![in_the_background("call-1", "echo built")]];
+    acts.extend([deltas(&["It is started."]), fails(), fails()]);
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.keep_recording_in(dir.clone());
+    session.ask("start it", None).expect("accepted");
+    wait_until(&session, "the turn and the command", |log| {
+        turns_settled(log) == 1 && ended_jobs(log).len() == 1
+    });
+    let said_twice = |session: &Session<Canned>, before: usize| {
+        for more in 1..=2 {
+            session.ask("and now?", None).expect("accepted");
+            wait_until(session, "the turn", |log| {
+                turns_settled(log) == before + more && settled(log)
+            });
+        }
+    };
+    said_twice(&session, 1);
+    let next = Session::open(Canned::new([fails(), fails()]), looping())
+        .going_on_from(left_by(&session, &dir))
+        .expect("it goes on");
+    next.keep_recording_in(second.clone());
+    said_twice(&next, 0);
+    let last = Session::open(Canned::new([deltas(&["ok"])]), looping())
+        .going_on_from(left_by(&next, &second))
+        .expect("it goes on");
+    last.keep_recording_in(third.clone());
+    last.ask("and now?", None).expect("accepted");
+    wait_until(&last, "the turn", settled);
+    let sent = last.shared.transport.sent();
+    let notes = &sent[0].messages.last().expect("the ask").notes;
+    let ended = notes.iter().filter(|note| note.contains("built")).count();
+    assert_eq!(ended, 1, "{notes:?}");
+    tidy(&[&tree, &dir, &second, &third]);
 }
 
 /// Told in a tangent, it is told again once the tangent is closed, by that
@@ -1050,6 +1114,35 @@ fn files_that_changed_before_the_session_are_not_said_to_be_the_models() {
         "{refill}"
     );
     tidy(&[&tree, &dir, &second, &third]);
+}
+
+/// A session that was started in another folder meanwhile, and asked nothing,
+/// has that folder's files on its start. They are nothing that this one's
+/// folder had, so a rebuild here does not say that they are gone.
+#[test]
+fn the_files_of_another_folder_are_not_said_to_have_changed_here() {
+    let (here, there) = (scratch("here-tree"), scratch("there-tree"));
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("here-{name}")));
+    std::fs::write(there.join("theirs.txt"), "a note\n").expect("a file");
+    let in_folder = |tree: &Path, dir: &Path, acts: Vec<Vec<Step>>, from: Option<Resume>| {
+        let cwd = tree.to_string_lossy().into_owned();
+        at_work_as(|_, tools| tools.cwd = cwd, (tree, dir), acts, from)
+    };
+    let acts = vec![vec![bash("call-1", "touch made.txt")], deltas(&["Made."])];
+    let session = in_folder(&here, &dirs[0], acts, None);
+    session.ask("make it", None).expect("accepted");
+    wait_until(&session, "the turn", settled);
+    session.pin("use pnpm").expect("pinned");
+    let from = left_by(&session, &dirs[0]);
+    let elsewhere = in_folder(&there, &dirs[1], Vec::new(), Some(from));
+    let from = left_by(&elsewhere, &dirs[1]);
+    let next = in_folder(&here, &dirs[2], vec![deltas(&[ROWS])], Some(from));
+    next.declare_meditation(None).expect("admitted");
+    wait_until(&next, "the rebuild", meditated);
+    let refill = next.trunk()[1].content.clone();
+    assert!(!refill.contains("theirs.txt"), "{refill}");
+    tidy(&[&here, &there]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
 /// The model's own note is kept in a session that goes on, though its server

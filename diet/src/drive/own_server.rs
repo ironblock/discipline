@@ -42,6 +42,56 @@ pub const HEAD: &str = include_str!("../../drive/heads/own-server.md");
 /// Assumed, and called so on the start line.
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
+/// The most of a window that a session takes when its operator names none, in
+/// tokens. The context grows until it is nearly full before it is rebuilt, and
+/// a server reads all of it again whenever its cache does not hold it. So in
+/// a very large window each request gets slow and expensive.
+pub const MOST_BY_DEFAULT: u64 = 131_072;
+
+/// Who gave a window of [`MOST_BY_DEFAULT`] tokens where the server offers
+/// more: this program.
+pub const BY_DEFAULT: &str = "default";
+
+/// The context window of a session whose operator names none, in tokens, and
+/// who gave it, where the server `offers` its model one, or none.
+#[must_use]
+pub fn undeclared(offers: Option<u64>) -> (u64, &'static str) {
+    match offers {
+        None => (DEFAULT_CONTEXT_WINDOW, "assumed"),
+        Some(tokens) if tokens > MOST_BY_DEFAULT => (MOST_BY_DEFAULT, BY_DEFAULT),
+        Some(tokens) => (tokens, "reported"),
+    }
+}
+
+/// Who gave a window that a session goes on with from an earlier one
+/// (`serve --resume`): that session.
+pub const RESUMED: &str = "resumed";
+
+/// [`undeclared`], in a session that goes on with a conversation that `had` a
+/// window: that one, where it is the larger, up to what the server `offers`.
+/// The conversation may be longer than the default, and the question before a
+/// rebuild would not fit in that.
+#[must_use]
+pub fn undeclared_after(had: Option<u64>, offers: Option<u64>) -> (u64, &'static str) {
+    let new = undeclared(offers);
+    had.map(|had| offers.map_or(had, |offers| had.min(offers)))
+        .filter(|had| *had > new.0)
+        .map_or(new, |had| (had, RESUMED))
+}
+
+/// The start line's word for the window that [`undeclared`] or
+/// [`undeclared_after`] gave, where the server `offers` one, or none, in the
+/// shape of [`super::served::in_force`]'s: what is in force, who gave it, and
+/// what the server offers. None where the server's own window is taken whole.
+#[must_use]
+pub fn undeclared_lever((tokens, by): (u64, &'static str), offers: Option<u64>) -> Option<String> {
+    let served = offers.map_or_else(
+        || "served:none".to_owned(),
+        |tokens| format!("reported:{tokens}"),
+    );
+    (by != "reported").then(|| format!("none:in_force:{tokens}:{by};{served}"))
+}
+
 /// The pad on a prompt that is wholly estimated, in a window of `window`
 /// tokens: an eighth of it, and never more than what every other session's
 /// is padded by. That is 20,000 tokens, more than a small window holds, so a
@@ -159,18 +209,27 @@ pub struct Own {
     /// The context window that the operator declared, and by what: no model is
     /// asked in a larger one.
     declared: Option<(u64, &'static str)>,
+    /// The window that the conversation had in an earlier session, when this
+    /// one goes on from that ([`undeclared_after`]).
+    had: Option<u64>,
     /// The models of the server's last list that held any.
     known: Arc<Mutex<Vec<Model>>>,
 }
 
 impl Own {
     /// What a session asks its server about its models through: the session's
-    /// own `transport`, and the context window that the operator `declared`.
+    /// own `transport`, the context window that the operator `declared`, and
+    /// the one that the conversation `had` before.
     #[must_use]
-    pub fn new(transport: HttpStream, declared: Option<(u64, &'static str)>) -> Self {
+    pub fn new(
+        transport: HttpStream,
+        declared: Option<(u64, &'static str)>,
+        had: Option<u64>,
+    ) -> Self {
         Self {
             transport,
             declared,
+            had,
             known: Arc::default(),
         }
     }
@@ -194,8 +253,8 @@ impl Own {
     }
 
     /// The context window to ask `model` in, in tokens, and who gives it: the
-    /// server's for it (`reported`), held to the operator's own bound. `None`
-    /// when the server gives none. Its last list stands where it answers with
+    /// server's for it (`reported`), held to the operator's own bound, or to
+    /// the default one ([`undeclared_after`]). `None` when the server gives none. Its last list stands where it answers with
     /// none now: a request that failed once does not change what it holds. Where
     /// it never listed any, the operator's word for the name is taken: a server
     /// that answers chat requests need not list its models.
@@ -213,7 +272,10 @@ impl Own {
         let Some(tokens) = named.ok_or(Refusal::NoSuchModel)?.context else {
             return Ok(None);
         };
-        Ok(super::served::in_force(self.declared, Some((tokens, "reported"))).0)
+        Ok(match self.declared {
+            None => Some(undeclared_after(self.had, Some(tokens))),
+            declared => super::served::in_force(declared, Some((tokens, "reported"))).0,
+        })
     }
 }
 
@@ -250,7 +312,9 @@ impl NoList {
 }
 
 /// What `diet-drive models` prints for `models`, one JSON line, and its
-/// exit code. The desktop shell reads the line, so its shape is fixed.
+/// exit code: each model's name, the window that the server gives it
+/// (`context`), and the one that a session takes when its operator names none
+/// (`session`). The desktop shell reads the line, so its shape is fixed.
 #[must_use]
 pub fn listing(models: Result<Vec<Model>, (NoList, String)>) -> (String, u8) {
     let text = |text: String| Value::String(text).to_string();
@@ -259,8 +323,9 @@ pub fn listing(models: Result<Vec<Model>, (NoList, String)>) -> (String, u8) {
             let models: Vec<String> = models
                 .into_iter()
                 .map(|model| {
+                    let (session, _) = undeclared(model.context);
                     format!(
-                        "{{\"id\": {}, \"context\": {}}}",
+                        "{{\"id\": {}, \"context\": {}, \"session\": {session}}}",
                         text(model.id),
                         model
                             .context
@@ -550,18 +615,70 @@ mod tests {
         assert_eq!(listed("{\"data\":[]}"), Some(Vec::new()));
     }
 
+    /// The window of a session whose operator names none: what the server
+    /// offers, and no more than the default. The lever says who gave a number
+    /// that is not the server's, and what the server offers beside it.
+    #[test]
+    fn a_session_takes_what_the_server_offers_up_to_the_default() {
+        let said = |offers| {
+            let window = undeclared(offers);
+            (window, undeclared_lever(window, offers))
+        };
+        assert_eq!(said(Some(65_536)), ((65_536, "reported"), None));
+        assert_eq!(said(Some(131_072)), ((131_072, "reported"), None));
+        assert_eq!(
+            said(Some(262_144)),
+            (
+                (131_072, "default"),
+                Some("none:in_force:131072:default;reported:262144".to_owned())
+            )
+        );
+        assert_eq!(
+            said(None),
+            (
+                (128_000, "assumed"),
+                Some("none:in_force:128000:assumed;served:none".to_owned())
+            )
+        );
+    }
+
+    /// A session that goes on with an earlier one takes the window of that
+    /// one, where it is more than a new session takes, and never more than the
+    /// server offers.
+    #[test]
+    fn a_session_that_goes_on_takes_the_larger_of_the_earlier_window_and_its_own() {
+        let said = |had, offers| undeclared_after(Some(had), offers);
+        assert_eq!(said(1_048_576, Some(1_048_576)), (1_048_576, "resumed"));
+        assert_eq!(said(1_048_576, Some(262_144)), (262_144, "resumed"));
+        assert_eq!(said(200_000, None), (200_000, "resumed"));
+        for (had, offers) in [
+            (1_048_576, Some(65_536)),
+            (32_768, Some(262_144)),
+            (131_072, Some(262_144)),
+            (100_000, None),
+        ] {
+            assert_eq!(said(had, offers), undeclared(offers), "{had}");
+        }
+        assert_eq!(undeclared_after(None, Some(262_144)), (131_072, "default"));
+        assert_eq!(
+            undeclared_lever((262_144, RESUMED), Some(1_048_576)).as_deref(),
+            Some("none:in_force:262144:resumed;reported:1048576")
+        );
+    }
+
     /// The window for a model that the operator picks (#1182): the one that the
-    /// server reports, held to the operator's own bound. None where the list
-    /// gives none, or where there never was a list. A name that the list does
-    /// not hold is refused.
+    /// server reports, held to the operator's own bound, or to the default one.
+    /// None where the list gives none, or where there never was a list. A name
+    /// that the list does not hold is refused.
     #[test]
     fn a_picked_model_has_the_window_its_server_reports_and_no_more_than_the_operators() {
         const LIST: &str = "{\"data\":[{\"id\":\"large\",\"max_model_len\":65536},\
-                            {\"id\":\"small\",\"max_model_len\":16384},{\"id\":\"silent\"}]}";
+                            {\"id\":\"small\",\"max_model_len\":16384},{\"id\":\"silent\"},\
+                            {\"id\":\"vast\",\"max_model_len\":1048576}]}";
         let own = |acts: Vec<Act>, declared| {
             let stub = Stub::serving(acts).expect("loopback");
             let endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
-            (Own::new(HttpStream::new(endpoint), declared), stub)
+            (Own::new(HttpStream::new(endpoint), declared, None), stub)
         };
         let said = |act: Act, declared, model: &str| {
             let (own, _stub) = own(vec![act], declared);
@@ -569,6 +686,9 @@ mod tests {
         };
         let listed = |declared, model| said(Act::Answer(LIST.to_owned()), declared, model);
         assert_eq!(listed(None, "large"), Ok(Some((65_536, "reported"))));
+        assert_eq!(listed(None, "vast"), Ok(Some((131_072, "default"))));
+        let more = Some((262_144, "flag"));
+        assert_eq!(listed(more, "vast"), Ok(Some((262_144, "flag"))));
         let bound = Some((32_768, "flag"));
         assert_eq!(listed(bound, "large"), Ok(Some((32_768, "flag"))));
         assert_eq!(listed(bound, "small"), Ok(Some((16_384, "reported"))));
@@ -681,7 +801,7 @@ mod tests {
         let models = vec![
             Model {
                 id: "my-model".to_owned(),
-                context: Some(131_072),
+                context: Some(262_144),
             },
             Model {
                 id: "other".to_owned(),
@@ -691,8 +811,8 @@ mod tests {
         assert_eq!(
             listing(Ok(models)),
             (
-                "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}, \
-                 {\"id\": \"other\", \"context\": null}]}"
+                "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 262144, \
+                 \"session\": 131072}, {\"id\": \"other\", \"context\": null, \"session\": 128000}]}"
                     .to_owned(),
                 0
             )

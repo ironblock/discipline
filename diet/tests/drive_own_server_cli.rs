@@ -865,7 +865,7 @@ fn a_drive_servers_change_of_model_applies_to_the_next_request_and_is_logged() {
     let session = behind_the_gateway(&desk, &server, &[]);
     session.ask("make the files", &log);
     let listed = session.get("/models");
-    let of = |id: &str, context: Option<u64>| json!({"id": id, "context": context});
+    let of = |id: &str, context: Option<u64>| json!({"id": id, "context": context, "session": context.unwrap_or(128_000)});
     assert_eq!(
         listed,
         json!({"ok": true, "models": [
@@ -1646,6 +1646,98 @@ fn a_drive_server_with_a_small_window_leaves_room_for_an_answer() {
     }
 }
 
+/// A server that offers a very large window: a session whose operator names
+/// none takes the default, and its first line, its log and its record say that
+/// the number is the default and what the server offers. The operator gets the
+/// larger one by naming it.
+#[test]
+fn a_drive_server_takes_the_default_window_where_the_server_offers_more() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(|asked| {
+        let (status, kind, body) = like_vllm(asked);
+        (status, kind, body.replace("65536", "262144"))
+    });
+    let endpoint = format!("http://{}/v1", server.address);
+    for (named, tokens, from, lever) in [
+        (
+            &[][..],
+            131_072,
+            "default",
+            "none:in_force:131072:default;reported:262144",
+        ),
+        (
+            &["--context-window", "200000"],
+            200_000,
+            "flag",
+            "200000:in_force:200000:flag;reported:262144",
+        ),
+    ] {
+        let desk = Desk::new();
+        let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+        let kept = ["--log", log.as_str(), "--record", &record];
+        let session = Served::start(&desk, &endpoint, &[&kept, named].concat());
+        let first = &session.announced;
+        assert_eq!(first["context_window"], tokens, "{first}");
+        assert_eq!(first["context_window_from"], from, "{first}");
+        session.ask("make the files", &log);
+        assert_eq!(session.end(), Some(0));
+        for written in [&log, &record] {
+            let text = std::fs::read_to_string(written).expect("it was written");
+            let start = text.lines().next().expect("a first line");
+            let start: Value = serde_json::from_str(start).expect("JSON");
+            let levers = &start["levers"];
+            assert_eq!(levers["context_window"], lever, "{written}: {levers}");
+            let limits = levers["step_and_output_limits"].as_str();
+            let clamped = format!(":clamped:{tokens}:{from}");
+            assert!(
+                limits.is_some_and(|limits| limits.ends_with(&clamped)),
+                "{written}: {levers}"
+            );
+        }
+    }
+}
+
+/// A server that is started again with a larger window: the person takes the
+/// same model again. The session takes no more tokens than before, and says
+/// that the number is now the default and no more the server's. Taken once more
+/// it says nothing.
+#[test]
+fn a_drive_servers_same_model_taken_again_says_who_gives_its_window_now() {
+    if !sandboxed() {
+        return;
+    }
+    let starts = AtomicUsize::new(0);
+    let server = StandIn::answering(move |asked| {
+        let (status, kind, body) = like_vllm(asked);
+        let listed = asked.head.starts_with("GET ");
+        let again = listed && starts.fetch_add(1, Ordering::SeqCst) > 0;
+        let window = if again { "262144" } else { "131072" };
+        (status, kind, body.replace("65536", window))
+    });
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--log", &log]);
+    assert_eq!(session.announced["context_window_from"], "reported");
+    for _ in 0..2 {
+        let reply = change(&session, "my-model");
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    }
+    let lines = session.ask("make the files", &log);
+    let said: Vec<Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "model.changed")
+        .map(|line| json!([line["from"], line["to"], line["window"], line["window_by"]]))
+        .collect();
+    assert_eq!(
+        said,
+        [json!(["my-model", "my-model", 131_072, "default"])],
+        "{lines:#?}"
+    );
+}
+
 /// The window: `--context-window` first, then the regimen's, then the
 /// server's report.
 #[test]
@@ -1800,7 +1892,8 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         (code, said.as_str()),
         (
             Some(0),
-            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536}]}\n"
+            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 65536, \
+             \"session\": 65536}]}\n"
         )
     );
 
@@ -1815,8 +1908,9 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         (code, said.as_str()),
         (
             Some(0),
-            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": null}, \
-             {\"id\": \"other\", \"context\": null}]}\n"
+            "{\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": null, \
+             \"session\": 128000}, {\"id\": \"other\", \"context\": null, \
+             \"session\": 128000}]}\n"
         )
     );
 
@@ -2171,6 +2265,106 @@ fn a_drive_server_goes_on_with_a_session_that_was_killed_in_a_turn() {
             .contains("data:image/png;base64,"),
         "{last:#?}"
     );
+}
+
+/// The window of a session that goes on, where its person names none. The
+/// number that they named for the earlier session goes on. With none, it is the
+/// larger of the earlier window, which a long conversation may need, and what a
+/// new session takes. Neither is more than the server reports now, and a
+/// number that is named now stands. The first line and the log say `resumed`.
+/// The same model taken again in that session keeps the window.
+#[test]
+fn a_drive_server_goes_on_in_the_window_that_the_earlier_session_had() {
+    if !sandboxed() {
+        return;
+    }
+    let offers = Arc::new(AtomicUsize::new(1_048_576));
+    let now = Arc::clone(&offers);
+    let server = StandIn::answering(move |asked| {
+        let (status, kind, body) = like_vllm(asked);
+        let window = now.load(Ordering::SeqCst).to_string();
+        (status, kind, body.replace("65536", &window))
+    });
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let log = |name: &str| {
+        std::fs::create_dir_all(desk.kept.0.join(name)).expect("a folder");
+        desk.kept.at(&format!("{name}/session.log"))
+    };
+    let first = log("1");
+    let named = ["--context-window", "262144", "--log", &first];
+    let session = Served::start(&desk, &endpoint, &named);
+    session.ask("make the files", &first);
+    assert_eq!(session.end(), Some(0));
+
+    // The same log as other sessions would have begun it: one that this
+    // program made before it had a default, one on a small server, and one
+    // whose person named a small number.
+    let text = std::fs::read_to_string(&first).expect("the log");
+    let (start, rest) = text.split_once('\n').expect("lines");
+    let begun = |name: &str, window: &str, declared: Option<&str>| {
+        let mut start: Value = serde_json::from_str(start).expect("JSON");
+        let levers = start["levers"].as_object_mut().expect("levers");
+        levers.remove("context_window");
+        levers.extend(declared.map(|lever| ("context_window".to_owned(), json!(lever))));
+        let limits = levers["step_and_output_limits"].as_str().expect("limits");
+        let limits = limits.replace("262144:flag", window);
+        levers.insert("step_and_output_limits".to_owned(), json!(limits));
+        let edited = log(name);
+        std::fs::write(&edited, format!("{start}\n{rest}")).expect("the log");
+        edited
+    };
+    let large = begun("large", "1048576:reported", None);
+    let small = begun("small", "32768:reported", None);
+    let few = "32768:in_force:32768:flag;reported:1048576";
+    let few = begun("few", "32768:flag", Some(few));
+    let none = &[][..];
+    for (at, (from_log, server_offers, more, window, from)) in [
+        (&first, 1_048_576, none, 262_144, "resumed"),
+        (&first, 65_536, none, 65_536, "reported"),
+        (
+            &first,
+            1_048_576,
+            &["--context-window", "40000"][..],
+            40_000,
+            "flag",
+        ),
+        (&large, 1_048_576, none, 1_048_576, "resumed"),
+        (&large, 524_288, none, 524_288, "resumed"),
+        (&large, 65_536, none, 65_536, "reported"),
+        (&small, 262_144, none, 131_072, "default"),
+        (&few, 262_144, none, 32_768, "resumed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        offers.store(server_offers, Ordering::SeqCst);
+        let next = log(&format!("next-{at}"));
+        let goes_on = ["--resume", from_log.as_str(), "--log", &next];
+        let session = Served::start(&desk, &endpoint, &[&goes_on, more].concat());
+        let first = &session.announced;
+        assert_eq!(first["context_window"], window, "{at}: {first}");
+        assert_eq!(first["context_window_from"], from, "{at}: {first}");
+        let reply = change(&session, "my-model");
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        let lines = logged(&next);
+        let limits = lines[0]["levers"]["step_and_output_limits"].as_str();
+        let clamped = format!(":clamped:{window}:{from}");
+        assert!(
+            limits.is_some_and(|l| l.ends_with(&clamped)),
+            "{at}: {limits:?}"
+        );
+        let changed = lines.iter().any(|line| line["kind"] == "model.changed");
+        assert!(!changed, "{at}: the window stands: {lines:#?}");
+        let (said, code) = ran(DIET, &["check-log", &next]);
+        assert_eq!(code, Some(0), "{said}");
+    }
+    // A third session goes on with the number that was named for the first.
+    offers.store(1_048_576, Ordering::SeqCst);
+    let (second, third) = (log("next-0"), log("third"));
+    let session = Served::start(&desk, &endpoint, &["--resume", &second, "--log", &third]);
+    assert_eq!(session.announced["context_window"], 262_144);
+    assert_eq!(session.announced["context_window_from"], "resumed");
 }
 
 /// What a session cannot go on from, it says in a sentence before anything

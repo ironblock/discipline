@@ -52,6 +52,8 @@ pub struct Resume {
     pub phase: Option<String>,
     /// The model that it asked last: its operator may have changed it (#1182).
     pub model: String,
+    /// The context window it ran in.
+    pub window: Window,
     /// Each fork's change that waited to be told with the next ask, where a
     /// session tells them so: its op, the entry and the entry's text.
     pub undelivered: Vec<(log::PatchOp, String, String)>,
@@ -61,6 +63,9 @@ pub struct Resume {
     /// The worktree's files as they stood when the conversation began, by
     /// path to digest, when the log kept them.
     pub worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The directory that the session's commands ran in, when it had tools and
+    /// its log says so.
+    pub cwd: Option<String>,
     /// The log's sha256.
     pub log_sha256: String,
     /// When its session opened.
@@ -71,6 +76,16 @@ pub struct Resume {
     pub turns: u32,
     /// How many tangents had been opened.
     pub tangents: u64,
+}
+
+/// The context window of a session, in tokens, as its log says it; none where
+/// the log says none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Window {
+    /// The one that its operator named for it, whatever the server took of it.
+    pub named: Option<u64>,
+    /// The one that the conversation was last asked in.
+    pub last: Option<u64>,
 }
 
 /// Something the operator said that a conversation does not hold.
@@ -287,6 +302,8 @@ pub(super) fn left(
         model,
         resumed_from,
         worktree_start_sha256,
+        cwd,
+        levers,
         ..
     }) = lines.first().map(|line| &line.event)
     else {
@@ -314,12 +331,12 @@ pub(super) fn left(
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
     let mut words = Words::default();
     for line in lines {
-        words.line(line, gone, recording);
+        words.line(line, &standing, recording);
     }
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
-    let (ended, left_running) = background(lines, gone, recording);
-    let untold = resumed_from.is_some() && !told(lines, &before, gone);
+    let (ended, left_running) = background(lines, &standing, recording);
+    let untold = resumed_from.is_some() && !told(lines, &before, &standing);
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
@@ -343,12 +360,14 @@ pub(super) fn left(
         returned: words.returned(recording),
         phase: super::carry::carried_phase(lines, u64::MAX),
         model: asked_last(lines).unwrap_or(model).to_owned(),
+        window: window(levers.as_ref(), lines),
         undelivered,
         recorded: recorded(lines),
         worktree_at_start: worktree_start_sha256
             .as_deref()
             .and_then(kept)
             .and_then(|text| serde_json::from_str(&text).ok()),
+        cwd: cwd.clone(),
         beside: Beside {
             said,
             changes: pending(lines, before.changes),
@@ -376,14 +395,16 @@ pub(super) fn left(
 }
 
 /// Whether a message of this log told the model where the session before it
-/// had stopped, which `before` says, and stands in the conversation: it is
-/// none of the turn that comes back, `gone`, and no tangent's close took it.
-fn told(lines: &[log::Line], before: &Beside, gone: Option<u32>) -> bool {
+/// had stopped, which `before` says, and stands in the conversation, as
+/// `standing` has it: its turn joined it, and no tangent's close took it.
+fn told(lines: &[log::Line], before: &Beside, standing: &Standing) -> bool {
     let note = super::session::resumed_note(before.cut_short, before.left_running);
     let (mut told, mut at_open) = (false, false);
     for line in lines {
         match &line.event {
-            Event::Notice { turn, text } if gone != Some(*turn) => told |= *text == note,
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
+                told |= *text == note;
+            }
             Event::TangentOpen { .. } => at_open = told,
             Event::TangentClose { .. } => told = at_open,
             _ => {}
@@ -448,8 +469,9 @@ struct Words {
 }
 
 impl Words {
-    /// One line of the log, `gone` the turn that comes back whole.
-    fn line(&mut self, line: &log::Line, gone: Option<u32>, recording: &Path) {
+    /// One line of the log, whose conversation is `standing`.
+    fn line(&mut self, line: &log::Line, standing: &Standing, recording: &Path) {
+        let gone = standing.gone;
         let with = |text: &str, files: Option<&Vec<log::RecordedFile>>| -> Said {
             (text.to_owned(), files.cloned().unwrap_or_default())
         };
@@ -508,7 +530,7 @@ impl Words {
                     self.back.insert(*steer, said);
                 }
             }
-            Event::Notice { turn, text } if gone != Some(*turn) => {
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
                 self.noted.insert(text.clone());
             }
             _ => {}
@@ -586,9 +608,9 @@ fn pending(lines: &[log::Line], before: Vec<Pending>) -> Vec<Pending> {
 
 /// What the next message tells the model of the background commands that
 /// ended (#614), and whether one had not when the log stopped. A command told
-/// of is one that a note of a turn that went on names; `gone` is the turn that
-/// did not.
-fn background(lines: &[log::Line], gone: Option<u32>, recording: &Path) -> (Vec<String>, bool) {
+/// of is one that a note names whose turn joined the conversation, as
+/// `standing` has it.
+fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Vec<String>, bool) {
     use super::background::{Job, Status, id_tag, notification};
     let mut jobs: BTreeMap<&str, (Job, bool)> = BTreeMap::new();
     let mut notes = Vec::new();
@@ -644,7 +666,7 @@ fn background(lines: &[log::Line], gone: Option<u32>, recording: &Path) -> (Vec<
                 let said = std::fs::read(&job.output).unwrap_or_default();
                 notes.push((id_tag(&job.id), notification(job, &said)));
             }
-            Event::Notice { turn, text } if gone != Some(*turn) => {
+            Event::Notice { turn, text } if standing.joined.contains(turn) => {
                 notes.retain(|(id, _)| !text.contains(id));
             }
             _ => {}
@@ -662,6 +684,27 @@ fn asked_last(lines: &[log::Line]) -> Option<&str> {
         Event::ModelChanged { to, .. } => Some(to.as_str()),
         _ => None,
     })
+}
+
+/// The context window of a session whose start has `levers`: what they say
+/// was declared and in force ([`super::served::in_force`]), and what the last
+/// change of model says since.
+fn window(levers: Option<&BTreeMap<String, String>>, lines: &[log::Line]) -> Window {
+    let lever = |name: &str| {
+        levers
+            .and_then(|levers| levers.get(name))
+            .map_or("", String::as_str)
+    };
+    let first = |said: &str| said.split(':').next()?.parse().ok();
+    let started = lever("step_and_output_limits").split_once(":clamped:");
+    let changed = lines.iter().rev().find_map(|line| match line.event {
+        Event::ModelChanged { window, .. } => Some(window),
+        _ => None,
+    });
+    Window {
+        named: first(lever(super::served::CONTEXT_WINDOW)),
+        last: changed.or_else(|| first(started?.1)),
+    }
 }
 
 /// What the last trunk request came to, as the server measured it, with the

@@ -49,5 +49,19 @@ describe('how full the context is', () => {
   it('says what it counts in one sentence, with the window and the rebuild only when it has them', () => {
     expect(gaugeSaid({ used: 31204, from: 'request', window: 37615, rebuildAt: 4000 })).toBe('The last request held 31,204 tokens of the 37,615 the model can take. The context is rebuilt before a request would hold more than 4,000.');
     expect(gaugeSaid({ used: 900, from: 'request' })).toBe('The last request held 900 tokens. This session does not name the model’s window.');
+    expect(gaugeSaid({ used: 900, from: 'rebuilt', window: 37615 })).toBe('The context was just rebuilt to 900 tokens of the 37,615 the model can take.');
+  });
+
+  it('says who gave the window, and what the server offers beside the default', () => {
+    const table = (by: string, context_window?: string) => ({ step_and_output_limits: `max_steps:4:regimen:clamped:131072:${by}`, ...(context_window !== undefined ? { context_window } : {}) });
+    const said = (levers: Record<string, string>) => gaugeSaid(gaugeOf(session(levers, { nodes: [answered(10)] }))!).replace('The last request held 10 tokens', '');
+    expect(said(table('reported'))).toBe(' of the 131,072 the model can take.');
+    expect(said(table('default', 'none:in_force:131072:default;reported:262144'))).toBe(' of 131,072, the default. The server offers 262,144.');
+    expect(said(table('assumed', 'none:in_force:131072:assumed;served:none'))).toBe(' of an assumed 131,072. The server does not say how much the model can take.');
+    expect(said(table('resumed', 'none:in_force:131072:resumed;reported:262144'))).toBe(' of the 131,072 that the earlier session had.');
+    for (const by of ['flag', 'regimen']) expect(said(table(by, `131072:in_force:131072:${by};reported:262144`))).toBe(' of the 131,072 that this session was given.');
+    // After a change of model the log says who gave the window, and not what the server offers.
+    const changed = { ...(session(LIMITS, { nodes: [answered(10)] }) as object), window: 131_072, windowBy: 'default' } as never;
+    expect(gaugeSaid(gaugeOf(changed)!)).toBe('The last request held 10 tokens of 131,072, the default. The server offers more.');
   });
 });

@@ -183,10 +183,13 @@ fn resume_usage(out: &mut String) {
     out.push_str("tools. Its flags are a new session's, and its --worktree is used as it is on\n");
     out.push_str("the disk. LOG is only read, so --log names another file. A turn that LOG\n");
     out.push_str("stopped in the middle of keeps what it ran. When it had run nothing, its\n");
+    out.push_str("message comes back unsent. With no --context-window, the session goes on in\n");
     out.push_str(
-        "message comes back unsent. When LOG cannot be gone on with, serve says why and\n",
+        "the window that was named for LOG's. When none was, it takes LOG's last window\n",
     );
-    out.push_str("starts nothing. `diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
+    out.push_str("or the one of a new session, whichever is larger, up to what the server\n");
+    out.push_str("reports. When LOG cannot be gone on with, serve says why and starts nothing.\n");
+    out.push_str("`diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
 }
 
 /// serve's usage for a model server nobody registered, and what reaches one.
@@ -199,8 +202,8 @@ fn own_server_usage(out: &mut String) {
     out.push_str("--context-window is how many tokens the model holds at once; the context\n");
     out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
     out.push_str("number above the one the server reports is lowered to that. With neither,\n");
-    out.push_str("the server's GET /v1/models says, and failing that 128000 is assumed, and\n");
-    out.push_str("the first line says which.\n");
+    out.push_str("the server's GET /v1/models says, up to 131072, and failing that 128000 is\n");
+    out.push_str("assumed, and the first line says which. So name a larger one to take it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
     out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
@@ -979,6 +982,20 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(read) => read,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
+    // The window that its operator named for that one is named for this one
+    // too, until they name another. Where they named none, the conversation
+    // may still be as long as the one it had.
+    let earlier_window = going_on
+        .as_ref()
+        .map(|from| from.window)
+        .unwrap_or_default();
+    if let Some(read) = read_at_start.as_mut()
+        && read.context_window.is_none()
+    {
+        read.context_window = earlier_window
+            .named
+            .map(|tokens| (tokens, own_server::RESUMED));
+    }
     // The pictures of what it gives back, for the next ask to name.
     let uploads = going_on
         .iter()
@@ -1376,29 +1393,22 @@ fn serve(args: &[String]) -> ExitCode {
     // native reserve, a fork's room, the output fit -- is sized from it.
     let declared = read_at_start
         .as_ref()
-        .and_then(|read| read.context_window.as_ref());
+        .and_then(|read| Some((read.context_window?, &read.regimen)));
     let declared_window = declared
-        .map(|(tokens, by, _)| (*tokens, *by))
+        .map(|(window, _)| window)
         .or_else(|| context_window.map(|tokens| (tokens, "flag")));
-    let (window, in_force_word) = diet::drive::served::in_force(
-        declared_window,
-        confirmed.as_ref().and_then(|confirmed| confirmed.window),
-    );
-    // The operator's own server, silent on its window: one is assumed, and
-    // said to be, since the context is rebuilt before a window fills.
-    let (window, in_force_word) = match window {
-        None if unregistered => (
-            Some((own_server::DEFAULT_CONTEXT_WINDOW, "assumed")),
-            Some(format!(
-                "none:in_force:{}:assumed;served:none",
-                own_server::DEFAULT_CONTEXT_WINDOW
-            )),
-        ),
-        window => (window, in_force_word),
+    let served = confirmed.as_ref().and_then(|confirmed| confirmed.window);
+    let (window, in_force_word) = if unregistered && declared_window.is_none() {
+        // The operator's own server, and no word of theirs for the window.
+        let offers = served.map(|(tokens, _)| tokens);
+        let window = own_server::undeclared_after(earlier_window.last, offers);
+        (Some(window), own_server::undeclared_lever(window, offers))
+    } else {
+        diet::drive::served::in_force(declared_window, served)
     };
     // The derived meditations read their window when the regimen was read;
     // a declared one is read again against the window in force.
-    if let (Some((_, _, text)), Some(interview)) = (declared, interview.as_mut()) {
+    if let (Some((_, text)), Some(interview)) = (declared, interview.as_mut()) {
         let read = regimen::parse(text).map_err(|why| format!("{why:?}"));
         match read.and_then(|read| {
             diet::meditation::policy::Served::from_regimen(&read, window.map(|(tokens, _)| tokens))
@@ -1477,7 +1487,8 @@ fn serve(args: &[String]) -> ExitCode {
         .map(str::to_owned);
     // The models of a server that nobody registered are asked for with what
     // the session's own requests carry (#1182).
-    let own = unregistered.then(|| own_server::Own::new(transport.clone(), declared_window));
+    let own = unregistered
+        .then(|| own_server::Own::new(transport.clone(), declared_window, earlier_window.last));
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1509,6 +1520,7 @@ fn serve(args: &[String]) -> ExitCode {
                         estimate_pad: window
                             .filter(|_| unregistered)
                             .map(|(tokens, _)| own_server::estimate_pad(tokens)),
+                        window_by: window.map(|(_, by)| by),
                         pins_nothing: regime.as_ref().is_some_and(|regime| {
                             diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
                         }),
@@ -2625,10 +2637,12 @@ struct ReadAtStart {
     output_cap: (u32, &'static str),
     /// How long a streamed call may go silent (#569); `None` for unbounded.
     stream_idle: Option<std::time::Duration>,
-    /// The context window declared (#1008), whether by the `flag` or the
-    /// `regimen`, and the regimen's text, from which the derived meditations
-    /// are read again against the window in force.
-    context_window: Option<(u64, &'static str, String)>,
+    /// The context window declared (#1008), whether by the `flag`, by the
+    /// `regimen`, or for the session that this one goes on with (`resumed`).
+    context_window: Option<(u64, &'static str)>,
+    /// The regimen's text, from which the derived meditations are read again
+    /// against the window in force.
+    regimen: String,
 }
 
 /// Project the ended session, check the record reads back, and write it and
@@ -3016,7 +3030,8 @@ fn announcement(
     }
     // The operator's own server: that nothing about it is declared, and the
     // window the session runs in, with who said so -- the operator (`flag` or
-    // `regimen`), the server (`reported`), or nobody (`assumed`).
+    // `regimen`), the server (`reported`), this program where the server offers
+    // more (`default`), or nobody (`assumed`).
     if let Some((tokens, from)) = assumed_of {
         fields.extend([
             (
@@ -3078,10 +3093,7 @@ fn registered_regime(
     let context_window = diet::drive::served::declared_window(&regimen)
         .map_err(|why| format!("{path}: {why}"))?
         .map(|tokens| (tokens, "regimen"));
-    let context_window = window
-        .map(|tokens| (tokens, "flag"))
-        .or(context_window)
-        .map(|(tokens, by)| (tokens, by, text.clone()));
+    let context_window = window.map(|tokens| (tokens, "flag")).or(context_window);
     diet::drive::regimen::regime_registered(&regimen, registry())
         .map(|regime| {
             let output_cap = diet::drive::regimen::output_cap(flag, Some(&regimen));
@@ -3095,6 +3107,7 @@ fn registered_regime(
                     output_cap,
                     stream_idle,
                     context_window,
+                    regimen: text,
                 },
             )
         })
@@ -4455,9 +4468,11 @@ fn models_usage() -> String {
     String::from(
         "usage: diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]\n\
          The models that the OpenAI-compatible server at URL lists, as one JSON line:\n\
-         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}]}, `context` its\n\
-         context window in tokens, or null where the server gives none. URL is the\n\
-         server's base URL (http://localhost:8000/v1). --key-file names a file\n\
+         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 262144,\n\
+         \"session\": 131072}]}, `context` its context window in tokens, or null where\n\
+         the server gives none, and `session` the one that a session takes when no\n\
+         --context-window names another. URL is the server's base URL\n\
+         (http://localhost:8000/v1). --key-file names a file\n\
          holding its key, and --header-file one of `Name: value` lines to send, as for\n\
          `diet-drive serve`. When there is no list it exits 1 and prints\n\
          {\"ok\": false, \"error\": WHY, \"kind\": KIND}, KIND being unreachable,\n\

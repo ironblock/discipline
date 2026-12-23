@@ -1,4 +1,4 @@
-import type { Entered, Kept, Model, Models } from '../drive/shell.ts';
+import type { Entered, Kept, Models, Offered } from '../drive/shell.ts';
 
 /**
  * What the setup page's fields hold, and what each thing that happens does to them (`Setup.tsx` draws it). Pure, so
@@ -12,6 +12,8 @@ export interface Fields {
   readonly keyFor: string | null;
   readonly model: string;
   readonly contextWindow: string;
+  /** The person typed what is in that field. Else the page filled it in from what the server at `endpoint` said. */
+  readonly typed: boolean;
   /** What the server at `endpoint` has been asked. */
   readonly asked: Asked;
 }
@@ -20,10 +22,10 @@ export type Asked =
   | { readonly state: 'not-asked' }
   /** `ask` is the one under way: an answer to an earlier one is not heard. */
   | { readonly state: 'asking'; readonly ask: symbol }
-  | { readonly state: 'listed'; readonly models: readonly Model[] }
+  | { readonly state: 'listed'; readonly models: readonly Offered[] }
   | { readonly state: 'failed'; readonly why: string; readonly kind: string };
 
-export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', asked: { state: 'not-asked' } };
+export const EMPTY: Fields = { folder: null, endpoint: '', key: '', keyFor: null, model: '', contextWindow: '', typed: false, asked: { state: 'not-asked' } };
 
 export type Happening =
   | { readonly kind: 'opened'; readonly kept: Kept }
@@ -40,21 +42,21 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
   switch (happening.kind) {
     case 'opened': {
       const { folder, endpoint, model, contextWindow, keyFor } = happening.kept;
-      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), keyFor };
+      return { ...EMPTY, folder, endpoint: endpoint ?? '', model: model ?? '', contextWindow: tokens(contextWindow), typed: contextWindow !== null, keyFor };
     }
     case 'folder':
       return { ...now, folder: happening.folder };
     // What a server said, it said for that address and that key.
     case 'endpoint':
-      return { ...now, endpoint: happening.endpoint, asked: { state: 'not-asked' } };
+      return { ...unsaid(now), endpoint: happening.endpoint };
     case 'key':
-      return { ...now, key: happening.key, asked: { state: 'not-asked' } };
+      return { ...unsaid(now), key: happening.key };
     case 'remove-key':
-      return { ...now, key: '', keyFor: null, asked: { state: 'not-asked' } };
+      return { ...unsaid(now), key: '', keyFor: null };
     case 'model':
       return modelled(now, happening.model);
     case 'context-window':
-      return { ...now, contextWindow: happening.contextWindow };
+      return { ...now, contextWindow: happening.contextWindow, typed: true };
     case 'asking':
       return { ...now, asked: { state: 'asking', ask: happening.ask } };
     case 'answered': {
@@ -65,11 +67,17 @@ export function fieldsAfter(now: Fields, happening: Happening): Fields {
       if (said.models.length === 0) return listed;
       // The model that is there already stays, with the window that was typed for it.
       const there = said.models.find((model) => model.id === now.model);
-      if (there) return now.contextWindow === '' ? modelled(listed, there.id) : listed;
+      if (there) return byHand(now) ? listed : modelled(listed, there.id);
       return modelled(listed, said.models.length === 1 ? said.models[0]!.id : '');
     }
   }
 }
+
+/** NOW with nothing that a server said. */
+const unsaid = (now: Fields): Fields => ({ ...now, asked: { state: 'not-asked' }, ...(byHand(now) ? {} : { contextWindow: '' }) });
+
+/** Whether the person gives the window: what they typed is still in the field. */
+export const byHand = ({ typed, contextWindow }: Fields) => typed && contextWindow.trim() !== '';
 
 /** A refused key's next step is a field on this page. `diet-drive`'s own sentence names a flag, for a person at a prompt. */
 function refusedKey(now: Fields): string {
@@ -80,10 +88,15 @@ function refusedKey(now: Fields): string {
 /** What else may have refused: a company's gateway answers as a server without a key does. */
 const GATEWAY = 'If a gateway stands in front of the server, it may want a header of its own. The app’s README says how to give one.';
 
-/** MODEL chosen: its context window with it, when the server says one, for the person to edit. */
+/** MODEL chosen: with it the context window that a session takes, for the person to edit. */
 function modelled(now: Fields, model: string): Fields {
-  const listed = now.asked.state === 'listed' ? now.asked.models.find(({ id }) => id === model) : undefined;
-  return { ...now, model, ...(now.asked.state === 'listed' ? { contextWindow: tokens(listed?.context ?? null) } : {}) };
+  const chosen = { ...now, model };
+  return now.asked.state === 'listed' ? { ...chosen, contextWindow: tokens(offered(chosen)?.session ?? null), typed: false } : chosen;
+}
+
+/** The model in the fields as the server lists it, when it does. */
+export function offered({ asked, model }: Fields): Offered | undefined {
+  return asked.state === 'listed' ? asked.models.find(({ id }) => id === model) : undefined;
 }
 
 const tokens = (count: number | null) => (count === null ? '' : String(count));
@@ -103,9 +116,13 @@ export function isWhole({ folder, endpoint, model }: Fields): boolean {
   return folder !== null && endpoint.trim() !== '' && model.trim() !== '';
 }
 
-/** What the fields hold, for the shell to keep and to start from. */
+/**
+ * What the fields hold, for the shell to keep and to start from. A window that the page filled in is not the person's
+ * word, so it is not passed as one: the session takes its own.
+ */
 export function entered(fields: Fields): Entered {
-  return { endpoint: fields.endpoint, key: keyOf(fields), model: fields.model, contextWindow: fields.contextWindow };
+  const { endpoint, model, contextWindow } = fields;
+  return { endpoint, key: keyOf(fields), model, contextWindow: byHand(fields) ? contextWindow : '' };
 }
 
 /** The field that a failure is about, from the kind that `diet-drive models` gives it. */

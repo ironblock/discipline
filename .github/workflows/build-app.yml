@@ -1,8 +1,10 @@
 name: build-app
 
-# The desktop app (`exercise/src-tauri`), built when a person asks for it, for
-# Apple silicon and for Intel, each on a runner of that processor, and kept as
-# a download of the run. The steps are the ones the shell's README lists.
+# The desktop app (`exercise/src-tauri`), built when a person asks for it and
+# for each release, for Apple silicon and for Intel, and kept as a download of
+# the run. The steps are the ones the shell's README lists. Both are built on an
+# Intel runner: GitHub often has no Apple silicon runner free, and then gives
+# the job up after 15 minutes.
 #
 # The app is not notarized, so macOS holds back a copy that a browser
 # downloaded. `gh run download` leaves no such mark on it.
@@ -11,6 +13,7 @@ name: build-app
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,18 +21,15 @@ permissions:
 jobs:
   app:
     name: app-${{ matrix.processor }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - processor: aarch64
-            runner: macos-15
-          - processor: x86_64
-            runner: macos-15-intel
+        processor: [aarch64, x86_64]
     env:
       CARGO_TERM_COLOR: never
+      TARGET: ${{ matrix.processor }}-apple-darwin
     steps:
       - uses: actions/checkout@v5
 
@@ -50,10 +50,10 @@ jobs:
       # at the version `diet/wasm` pins; the bundle needs the Tauri CLI at the
       # version the shell's README pins. Both are read from where they are
       # pinned, so none of them can drift.
-      - name: Add the wasm32 target and the two pinned CLIs
+      - name: Add the two targets and the two pinned CLIs
         run: |
           set -euo pipefail
-          rustup target add wasm32-unknown-unknown
+          rustup target add wasm32-unknown-unknown "$TARGET"
           bindgen="$(sed -n 's/^wasm-bindgen = { version = "=\([0-9.]*\)".*/\1/p' diet/wasm/Cargo.toml)"
           tauri="$(sed -n 's/.*cargo install tauri-cli --version \([0-9.]*\) --locked.*/\1/p' exercise/src-tauri/README.md | head -n 1)"
           test -n "$bindgen"
@@ -77,14 +77,14 @@ jobs:
           pnpm --dir exercise install --frozen-lockfile
           pnpm --dir exercise gate
           pnpm --dir exercise build:drive
-          exercise/src-tauri/sidecar.sh
+          exercise/src-tauri/sidecar.sh "$TARGET"
           cd exercise/src-tauri
-          cargo tauri build --bundles app
+          cargo tauri build --target "$TARGET" --bundles app
 
       # An artifact is a zip, which drops the bits that make a file run: the
       # app goes in as a tar.
       - name: Pack the app
-        run: tar -C exercise/src-tauri/target/release/bundle/macos -czf "exercise-${{ matrix.processor }}.tar.gz" exercise.app
+        run: tar -C "exercise/src-tauri/target/$TARGET/release/bundle/macos" -czf "exercise-${{ matrix.processor }}.tar.gz" exercise.app
 
       - uses: actions/upload-artifact@v4
         with:
