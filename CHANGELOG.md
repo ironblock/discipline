@@ -27,6 +27,8 @@ This file says what changed in each version for a person who uses it, newest fir
 - When you clear or wrap an output, that holds after you close a tangent. Before, the close could bring the whole output back, and you could not go on with that session later. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - When you go on with an old session, the model keeps every output that the server had taken before, also when the server refuses your first message. When the server refuses the next message too, the last output of the old session leaves the conversation, and the page says so. Another server may refuse that output for good, and then no message would get through. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
+- When you stop a command on a Mac, what the command was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running.
+- The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
 
 ## [0.4.0] - 2026-12-22
 
