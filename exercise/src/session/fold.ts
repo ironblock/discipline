@@ -1159,7 +1159,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       }
       case 'tool_call': {
-        since.calls.push(e);
+        // A call that the output cap cut off leaves with its answer.
+        if (generations.get(e.request)?.response?.capped !== true) since.calls.push(e);
         const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {

@@ -123,6 +123,29 @@ describe('a capped turn (#290)', () => {
     expect(marks(refusedAt(9))).toEqual(['failed', 'failed', 'failed']);
   });
 
+  it('marks what was said after a cut answer that no other one followed, where the server refuses it (#1205)', () => {
+    const log = read('formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl');
+    // Its first answer is whole here, and its second is cut off.
+    const whole = log.slice(0, 13).map((l) => {
+      if (l.kind === 'session.start') return { ...l, version: 56 };
+      if (l.kind === 'response') return { ...l, capped: l.to_request === 9 || undefined };
+      return l.kind === 'tool_call' ? { ...l, outcome: l.request === 9 ? 'cancelled' : 'ran' } : l;
+    });
+    const refused = [
+      { kind: 'steer', text: 'In parts.', seq: 13, t: 100, turn: 1 },
+      { kind: 'steered', steer: 13, seq: 14, t: 101, turn: 1 },
+      { kind: 'request', lane: 'trunk', seq: 15, t: 102, turn: 1 },
+      { kind: 'request.failed', message: 'too long', partial: '', reason: 'server', status: 413, request: 15, seq: 16, t: 103 },
+      { kind: 'turn.settled', reason: 'failed', seq: 17, t: 104, turn: 1 },
+    ];
+    const nodes = fold([...whole, ...refused] as LogLine[]).eras.flatMap((era) => era.nodes);
+    const marks = nodes.flatMap((n) => (n.kind === 'user' || n.kind === 'assistant' ? [n.outOfContext] : []));
+    // The ask, the whole answer, the cut one, what was said, and the refused request.
+    expect(marks).toEqual([undefined, undefined, 'failed', 'refused', 'failed']);
+    // No line stands in place of a result: the whole answer's were taken, and the cut one's left with it.
+    expect(nodes.filter((n) => n.kind === 'tool' && n.leftOut)).toEqual([]);
+  });
+
   it('draws a call once that came with no id, under the one that the drive gave it (#431)', () => {
     const log = read('formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl');
     const calls = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((n) => n.kind === 'tool');

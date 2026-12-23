@@ -3801,23 +3801,23 @@ impl State {
     /// close goes back to, where they end alike. No command is told of again
     /// whose output went with it.
     fn withhold(&mut self) {
-        if !self.end_is_unheard() {
+        let unheard = self.unheard();
+        if unheard == 0 {
             return;
         }
         let calls = super::refused::last_calls(&self.trunk);
         if let Some((_, fork_point, _)) = self.tangent.as_mut()
             && super::refused::last_calls(fork_point) == calls
         {
-            super::refused::withhold(fork_point);
+            super::refused::withhold(fork_point, unheard);
         }
-        let said = super::refused::withhold(&mut self.trunk);
+        let said = super::refused::withhold(&mut self.trunk, unheard);
         self.shells.refused(self.turns, &said);
     }
 
-    /// Whether no answered request has held the end of the conversation
-    /// ([`super::refused`]): the results of its last calls, or, where a refill
-    /// has dropped those, what the operator said since.
-    fn end_is_unheard(&self) -> bool {
+    /// How many messages at the end of the conversation no answered request has
+    /// held ([`super::refused::unheard`]).
+    fn unheard(&self) -> usize {
         let trunk = |request: u64| {
             let request = usize::try_from(request).ok();
             let sent = request.and_then(|request| self.log.get(request));
@@ -3832,16 +3832,19 @@ impl State {
             })
         };
         let calls = super::refused::last_calls(&self.trunk);
-        let said = self.trunk.last().is_some_and(|message| message.steered);
         // Read back to the server's last answer: which request was answered with
-        // these calls, and whether anything was said since.
-        let (mut asked, mut said_since) = (BTreeSet::new(), false);
+        // these calls, and how often anything was said since that joined the
+        // conversation. A refused turn's end took out what was said before it.
+        let (mut asked, mut said, mut refused) = (BTreeSet::new(), 0, false);
         for logged in self.log.iter().rev() {
             match &logged.event {
                 Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => {
                     asked.insert(line.request);
                 }
-                Event::Steered { .. } => said_since = true,
+                Event::TurnSettled { turn, .. } => refused |= self.not_taken(*turn),
+                Event::Steered { turn, .. } if self.joined.contains(turn) => {
+                    said += usize::from(!refused);
+                }
                 Event::Cancelled { partial, .. } if partial.is_empty() => {}
                 Event::Answered { request, .. }
                 | Event::Called { request, .. }
@@ -3849,23 +3852,20 @@ impl State {
                 | Event::Cancelled { request, .. }
                     if trunk(*request) =>
                 {
-                    return if calls.is_empty() {
-                        said && said_since
-                    } else {
-                        asked.contains(request)
-                    };
+                    return super::refused::unheard(&self.trunk, asked.contains(request), said);
                 }
                 // All of a resumed turn went out in the session before.
                 Event::Asked {
                     resumed: Some(_), ..
-                } => return false,
+                } => return 0,
                 _ => {}
             }
         }
         // It has answered nothing in this session. What was said at the end that
         // this one goes on from went out before, since the rest came back.
+        let said = self.trunk.last().is_some_and(|message| message.steered);
         let went_out = said && self.turns_before > 0;
-        !(calls.is_empty() || went_out)
+        super::refused::unheard(&self.trunk, !(calls.is_empty() || went_out), 0)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -7185,7 +7185,7 @@ impl<S: Streaming + 'static> Session<S> {
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
         let tail_tokens = tail_between_turns(&self.shared.template, interview);
-        let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard());
+        let kept = super::refused::tail(turns, tail_tokens, state.unheard());
         let mut after = kept.to_vec();
         let said = state.said();
         if state.settlement == Settlement::Turn {
@@ -11547,7 +11547,7 @@ fn refilled(
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
     // rides on and names their calls, then the results.
-    let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard()).to_vec();
+    let kept = super::refused::tail(turns, tail_tokens, state.unheard()).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let after = [&kept, riding].concat();
     // The render, under the regimen's budget when it declares one (#565).
@@ -14985,7 +14985,7 @@ fn window_split(
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if super::refused::tail(turns, budgets.0, state.end_is_unheard()).len() == turns.len()
+    if super::refused::tail(turns, budgets.0, state.unheard()).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -25492,11 +25492,7 @@ pub(in crate::drive) mod tests {
         }
         // What no answered request has held of what they said comes back to
         // them, and leaves the conversation.
-        let unheard = if state.end_is_unheard() {
-            super::super::refused::unsaid(&mut trunk)
-        } else {
-            Vec::new()
-        };
+        let unheard = super::super::refused::unsaid(&mut trunk, state.unheard());
         assert_eq!(left.standing.unheard, unheard);
         assert_eq!(left.standing.messages, trunk[own_head.min(trunk.len())..]);
         // A carried session does not say that its trunk begins with a refill.

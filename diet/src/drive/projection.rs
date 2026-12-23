@@ -856,16 +856,14 @@ pub fn standing(
     if let Some(turn) = walk.asks.keys().next_back().copied() {
         walk.leave_out(turn);
     }
-    let mut unheard = Vec::new();
-    if walk.end_is_unheard() {
-        let calls = super::refused::last_calls(&walk.trunk);
-        if let Some(before) = walk.tangent_trunk.as_mut()
-            && super::refused::last_calls(before) == calls
-        {
-            super::refused::unsaid(before);
-        }
-        unheard = super::refused::unsaid(&mut walk.trunk);
+    let unheard = walk.unheard();
+    let calls = super::refused::last_calls(&walk.trunk);
+    if let Some(before) = walk.tangent_trunk.as_mut()
+        && super::refused::last_calls(before) == calls
+    {
+        super::refused::unsaid(before, unheard);
     }
+    let unheard = super::refused::unsaid(&mut walk.trunk, unheard);
     if let Some(why) = unchecked.or_else(|| walk.trunk_unrebuilt.clone()) {
         return Err(why);
     }
@@ -1269,8 +1267,9 @@ struct Walk<'a> {
     /// before had sent it all, it is the line that says so
     /// ([`super::refused`]).
     taken: Option<u64>,
-    /// The last `steered` line since that answer.
-    said_since: Option<u64>,
+    /// The turn of each `steered` line since that answer. A refused turn's end
+    /// took out what was said before it.
+    said_since: Vec<u32>,
     /// The trunk's last request: its logged digest, and its head rebuilt
     /// from the log when that gave the same digest.
     last_head: Option<(String, Option<Head>)>,
@@ -1362,6 +1361,8 @@ struct Walk<'a> {
     /// The trunk at an open tangent's fork point (v7, #22): what its close
     /// rolls the rebuilt trunk back to, as the session's close does.
     tangent_trunk: Option<Vec<Message>>,
+    /// The last turn of this log before that tangent opened.
+    tangent_after: Option<u32>,
     /// The turns that joined the trunk.
     kept: BTreeSet<u32>,
     /// What the last refill carried, when it stands in the system prompt (a
@@ -1611,6 +1612,7 @@ impl<'a> Walk<'a> {
             unspellable: Vec::new(),
             named_kinds: BTreeSet::new(),
             tangent_trunk: None,
+            tangent_after: None,
             kept: BTreeSet::new(),
             in_the_head: None,
             heads_from: 0,
@@ -1623,7 +1625,7 @@ impl<'a> Walk<'a> {
             not_taken: BTreeSet::new(),
             asked_for: BTreeSet::new(),
             taken: None,
-            said_since: None,
+            said_since: Vec::new(),
             last_head: None,
             forks: BTreeSet::new(),
             captures: BTreeMap::new(),
@@ -1706,8 +1708,11 @@ impl<'a> Walk<'a> {
         let opened = matches!(line.event, Line::TangentOpen { .. });
         if opened {
             self.tangent_trunk = Some(self.trunk.clone());
+            self.tangent_after = self.asks.keys().next_back().copied();
         } else if let Some(fork_point) = self.tangent_trunk.take() {
             self.trunk = fork_point;
+            let before = self.tangent_after.take();
+            self.said_since.retain(|turn| Some(*turn) <= before);
         }
         let kind = if opened {
             log::Kind::TangentOpen
@@ -1789,14 +1794,14 @@ impl<'a> Walk<'a> {
                 to_request: request,
                 ..
             } if self.turn_of.contains_key(request) => {
-                (self.taken, self.said_since) = (Some(*request), None);
+                (self.taken, self.said_since) = (Some(*request), Vec::new());
             }
             Line::Cancelled {
                 request, partial, ..
             } if !partial.is_empty() && self.turn_of.contains_key(request) => {
-                (self.taken, self.said_since) = (Some(*request), None);
+                (self.taken, self.said_since) = (Some(*request), Vec::new());
             }
-            Line::Steered { .. } => self.said_since = Some(line.seq),
+            Line::Steered { turn, .. } => self.said_since.push(*turn),
             Line::ToolCall { request, id, .. } => {
                 self.asked_for.insert((*request, id.clone()));
             }
@@ -2400,7 +2405,11 @@ impl<'a> Walk<'a> {
             .get(self.head.len() + usize::from(self.refilled)..)
             .unwrap_or_default();
         // Before log v56 it kept whole turns alone.
-        let unheard = self.version >= 56 && self.end_is_unheard();
+        let unheard = if self.version >= 56 {
+            self.unheard()
+        } else {
+            0
+        };
         let kept = super::refused::tail(turns, tail_tokens, unheard).to_vec();
         let carried_turns = kept.iter().filter(|message| message.begins_turn()).count() as u64;
         let carried_tokens = kept
@@ -3153,31 +3162,31 @@ impl<'a> Walk<'a> {
     /// its last request, what may be why leaves the conversation, as the
     /// session takes it out ([`super::refused`]).
     fn leave_out(&mut self, turn: u32) {
-        if !self.not_taken.contains(&turn) || !self.end_is_unheard() {
+        if !self.not_taken.contains(&turn) {
             return;
         }
+        let unheard = self.unheard();
+        self.said_since.clear();
         let calls = super::refused::last_calls(&self.trunk);
         if let Some(before) = self.tangent_trunk.as_mut()
             && super::refused::last_calls(before) == calls
         {
-            super::refused::withhold(before);
+            super::refused::withhold(before, unheard);
         }
-        super::refused::withhold(&mut self.trunk);
+        super::refused::withhold(&mut self.trunk, unheard);
     }
 
-    /// Whether no answered request has held the end of the conversation
-    /// ([`super::refused`]): the results of its last calls, or, where a refill
-    /// has dropped those, what the operator said since.
-    fn end_is_unheard(&self) -> bool {
+    /// How many messages at the end of the conversation no answered request has
+    /// held ([`super::refused::unheard`]).
+    fn unheard(&self) -> usize {
         let calls = super::refused::last_calls(&self.trunk);
-        if calls.is_empty() {
-            let said = self.trunk.last().is_some_and(|message| message.steered);
-            return said && self.said_since.is_some();
-        }
-        self.taken.is_none_or(|taken| {
+        let made = self.taken.is_none_or(|taken| {
             let mut calls = calls.iter();
             calls.any(|call| self.asked_for.contains(&(taken, (*call).to_owned())))
-        })
+        });
+        let joined = self.said_since.iter();
+        let said = joined.filter(|turn| self.kept.contains(turn)).count();
+        super::refused::unheard(&self.trunk, made && !calls.is_empty(), said)
     }
 
     /// A fork's settling: the record's fork row carries no outcome, so a

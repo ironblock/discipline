@@ -656,6 +656,119 @@ fn what_was_said_after_a_cut_answer_stays_when_the_turn_fails() {
     tidy(&[&tree, &dir]);
 }
 
+/// What the server refuses came since its last answer (#1200), also where that
+/// answer was cut off and is left out. What the operator said after it goes: in
+/// the turn that is refused, or, after a busy server, with the next message that
+/// is. The answer had followed all the rest, which stays, whatever is refused
+/// after that: the last step's output, and what they had said before. So does
+/// a turn that leaves nothing, whatever was said in it.
+#[test]
+fn what_no_answer_but_a_cut_one_followed_may_be_refused_by_the_server() {
+    let (tree, dir) = (
+        scratch("cut-refused-tree"),
+        scratch("cut-refused-recording"),
+    );
+    for busy in [false, true] {
+        let gates = [Gate::new(), Gate::new(), Gate::new()];
+        let [first, second, third] = [0, 1, 2].map(|nth: usize| {
+            let answer = cut_off(["a", "b", "c"][nth]);
+            [vec![Step::Hold(gates[nth].clone())], answer].concat()
+        });
+        let say = |session: &Session<Canned>, nth: usize, text: &str| {
+            let gate = &gates[nth];
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+            let _ = held(session, text);
+            gate.open();
+        };
+        let failure = refuses(if busy { 503 } else { 413 });
+        let refused = || refuses(413);
+        let acts = vec![
+            vec![echoes(0, Some("ran"), "one")],
+            first,
+            second,
+            failure,
+            refused(),
+            third,
+            refused(),
+            deltas(&["All right."]),
+        ];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("write it", None).expect("accepted");
+        say(&session, 0, "in parts");
+        say(&session, 1, "a very long text");
+        let holds = || -> Vec<String> {
+            let trunk = session.trunk();
+            trunk[1..].iter().map(|said| said.content.clone()).collect()
+        };
+        let stays = ["write it", "", "one\n", "in parts"];
+        let log = wait_until(&session, "the turn", settled);
+        let too_long = ["a very long text"];
+        let said = [&stays[..], &too_long[..usize::from(busy)]].concat();
+        assert_eq!(holds(), said, "after the turn, busy: {busy}");
+        let read = read_as(&text_of(&log), &dir).expect("it reads");
+        let both = (vec!["write it", "in parts"], too_long.to_vec());
+        assert_eq!(said_and_returned(&read), both, "busy: {busy}");
+        for turn in 2..=4 {
+            session.ask("go on", None).expect("accepted");
+            if turn == 3 {
+                say(&session, 2, "and shorter");
+            }
+            wait_until(&session, "the next turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+            reads_whole(&session);
+            let answered = ["go on", "All right."];
+            let said = [&stays[..], &answered[..2 * (turn / 4)]].concat();
+            assert_eq!(holds(), said, "after turn {turn}, busy: {busy}");
+        }
+        projects(&session.events_from(0), &dir);
+    }
+    tidy(&[&tree, &dir]);
+}
+
+/// What was said at the end of a turn before a tangent went out with the
+/// tangent's first message, and an answer followed. The tangent's close brings
+/// it back, and it stays, though the server refuses the next message: what was
+/// said last of all left with the tangent.
+#[test]
+fn what_a_tangent_had_answered_after_a_cut_answer_stays_when_the_server_refuses() {
+    let (tree, dir) = (scratch("cut-aside-tree"), scratch("cut-aside-recording"));
+    let gates = [Gate::new(), Gate::new()];
+    let hold = |nth: usize| vec![Step::Hold(gates[nth].clone())];
+    let acts = vec![
+        vec![echoes(0, Some("ran"), "one")],
+        [hold(0), cut_off("a")].concat(),
+        refuses(503),
+        [hold(1), vec![echoes(0, Some("aside"), "two")]].concat(),
+        refuses(503),
+        refuses(413),
+    ];
+    let session = at_work(&tree, &dir, acts, None);
+    let asks = |turn: usize, text: &str, meanwhile: Option<(usize, &str)>| {
+        session.ask(text, None).expect("accepted");
+        if let Some((nth, said)) = meanwhile {
+            let gate = &gates[nth];
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+            let _ = held(&session, said);
+            gate.open();
+        }
+        wait_until(&session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+    };
+    asks(1, "write it", Some((0, "in parts")));
+    session.open_tangent("t/1").expect("opened");
+    asks(2, "an aside", Some((1, "see that?")));
+    session.close_tangent(&BTreeMap::new()).expect("closed");
+    asks(3, "go on", None);
+    let trunk = session.trunk();
+    let holds: Vec<&str> = trunk[1..].iter().map(|said| &*said.content).collect();
+    assert_eq!(holds, ["write it", "", "one\n", "in parts"]);
+    reads_whole(&session);
+    projects(&session.events_from(0), &dir);
+    tidy(&[&tree, &dir]);
+}
+
 /// A rebuild may drop a cut answer, and the id of its call may then come again,
 /// on one that runs. That one stays in the conversation where the turn fails.
 #[test]
