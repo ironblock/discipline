@@ -246,6 +246,8 @@ test('the level of effort is a button that opens the usual levels, the server’
   await userEvent.click(effort('the server’s default'));
   await expect.poll(focused).toBe('Find a level of effort');
   expect(named()).toEqual(['the server’s default', 'low', 'medium', 'high']);
+  await expect.element(page.getByText('On a small context window, try low first.')).toBeVisible();
+  // It is advice: the server's own default stays the one in use.
   expect(active()).toBe('the server’s default');
   await userEvent.keyboard('{ArrowDown}{Enter}');
   await expect.poll(() => taken).toEqual(['low']);

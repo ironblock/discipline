@@ -1,19 +1,23 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 
 import { HttpTransport } from '../drive/http.ts';
 import type { EventSourceLike } from '../drive/http.ts';
 import type { LogLine } from '../drive/log.ts';
 import rehearsal from '../drive/served/rehearsal-turns-1-4.log?raw';
 import type { DriveTransport } from '../drive/transport.ts';
-import { fold } from './fold.ts';
+import { fold, folding } from './fold.ts';
 import type { Session } from './fold.ts';
 import { useSession } from './useSession.ts';
 
+vi.mock(import('./fold.ts'), { spy: true });
+
 let root: Root | undefined;
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   act(() => root?.unmount());
   root = undefined;
 });
@@ -45,6 +49,80 @@ test('a long log that comes at once is drawn at once, and so is what comes after
   expect(session?.eras[0]?.nodes.at(-1)).toMatchObject({ kind: 'assistant', text: 'word '.repeat(PIECES) });
   tell!({ kind: 'delta', seq: LOG.length, t: LOG.length, request: 2, text: 'end' } as unknown as LogLine);
   await expect.poll(() => session?.events, { timeout: 5_000 }).toBe(LOG.length + 1);
+});
+
+/** A transport that says what the test tells it. */
+function told() {
+  let tell: ((line: LogLine) => void) | undefined;
+  const transport: DriveTransport = { subscribe: (listener) => ((tell = listener), () => {}), dispatch: async () => ({ ok: true }) };
+  return { transport, tell: (line: LogLine) => tell!(line) };
+}
+
+test('while a fast model writes, the page is free for a frame between two drawings, and no piece waits longer', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
+  const { transport, tell } = told();
+  let session: Session | undefined;
+  let drawings = 0;
+  // Each drawing takes twenty milliseconds, which is longer than a frame.
+  const Shown = () => {
+    const now = useSession(transport);
+    if (now !== session) {
+      drawings += 1;
+      vi.advanceTimersByTime(20);
+    }
+    session = now;
+    return null;
+  };
+  root = createRoot(document.createElement('div'));
+  act(() => root!.render(<Shown />));
+  const from = performance.now();
+  drawings = 0;
+  let waiting = 0;
+  for (const line of LOG.slice(0, 40)) {
+    await act(async () => {
+      tell(line);
+      vi.advanceTimersByTime(5);
+    });
+    waiting = Math.max(waiting, line.seq + 1 - session!.events);
+  }
+  expect(drawings).toBeLessThanOrEqual((performance.now() - from) / (20 + 16) + 1);
+  // One comes every five milliseconds.
+  expect(waiting).toBeLessThanOrEqual(16 / 5);
+  await act(async () => vi.advanceTimersByTime(16));
+  expect(session?.events).toBe(40);
+});
+
+test('a fold that takes longer than a frame leaves the page free for as long as it took', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
+  vi.mocked(folding).mockReturnValueOnce((log) => (vi.advanceTimersByTime(500), fold(log)));
+  const { transport, tell } = told();
+  let session: Session | undefined;
+  const Shown = () => ((session = useSession(transport)), null);
+  root = createRoot(document.createElement('div'));
+  act(() => root!.render(<Shown />));
+  await act(async () => tell(LOG[0]!));
+  await act(async () => tell(LOG[1]!));
+  await act(async () => vi.advanceTimersByTime(499));
+  expect(session?.events).toBe(1);
+  await act(async () => vi.advanceTimersByTime(1));
+  expect(session?.events).toBe(2);
+});
+
+test('lines that come before the page is drawn ask for one drawing, and not for one each', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
+  const { transport, tell } = told();
+  const Shown = () => (useSession(transport), null);
+  root = createRoot(document.createElement('div'));
+  act(() => root!.render(<Shown />));
+  const atOnce = vi.spyOn(window, 'queueMicrotask');
+  // As a browser gives a page the lines of a stream: its microtasks run after each, and React draws after them all.
+  for (const line of LOG.slice(0, 1_000)) {
+    tell(line);
+    await Promise.resolve();
+  }
+  expect(atOnce).toHaveBeenCalledTimes(1);
+  // What came after the first line waits for the next drawing.
+  expect(vi.getTimerCount()).toBe(1);
 });
 
 /** A stream of `serve`'s lines, by hand. */

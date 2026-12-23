@@ -65,11 +65,11 @@ test('F4: a pinned ask opens to its whole text before it is sent, and sends only
     </GestureContext.Provider>
   ));
   await userEvent.click(page.getByRole('button', { name: 'Fork at step 7' }));
-  await userEvent.click(page.getByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }));
+  await userEvent.click(page.getByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }));
   await settle();
   expect(sent).toEqual([]);
-  await userEvent.click(page.getByRole('button', { name: 'Ask GOTCHAS at step 7' }));
-  await expect.poll(() => sent).toEqual([{ kind: 'fork', at: 9, ask: 'GOTCHAS' }]);
+  await userEvent.click(page.getByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }));
+  await expect.poll(() => sent).toEqual([{ kind: 'fork', at: 9, ask: 'TURN_BOUNDARY' }]);
 });
 
 test('F5: Esc while a turn runs arms a cancel, from anywhere on the page; a second Esc sends it', async () => {

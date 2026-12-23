@@ -1,6 +1,6 @@
 import { EXAMPLE_LABEL } from '../replay/published.ts';
 import type { LogLine } from './log.ts';
-import { retime } from './retime.ts';
+import { LONGEST_ASK_MS, RATES, retime } from './retime.ts';
 import { clockCarried, declarationsKept, laneDiff } from './scenario-log.ts';
 
 /** The scenario the kitchen sink's example is written from (#798). */
@@ -19,12 +19,12 @@ type Previous = { readonly migration?: readonly string[]; readonly log?: readonl
 export function kitchenSinkExample(log: readonly LogLine[], previous: Previous | undefined, images: readonly string[], scenarioSha256: string) {
   const { log: clocked, carried, own } = clockCarried(previous?.log ?? [], log);
   return {
-    title: 'The kitchen sink: every lever, written by a scenario',
+    title: 'The kitchen sink: one of everything, written by a scenario',
     migration: [
       `Authored: ${EXAMPLE_LABEL}`,
       `written by diet-drive scenario ${KITCHEN_SINK_SCENARIO} (sha256 ${scenarioSha256}) on the canned scenario substrate: every line is diet's own, the model's replies are the scenario's`,
       "the run's temporary and home paths are written /work/..., and its background jobs bg_1, bg_2, ... (src/drive/scenario-log.ts)",
-      "retimed: every t is placed on assumed rates (src/drive/retime.ts), not measured, and reads nothing of the run's clock: a tool's run is its timeout_ms when it timed out, else 150 ms",
+      `retimed: every t is placed on assumed rates (src/drive/retime.ts), not measured, and reads nothing of the run's clock: a model reads ${RATES.read} tokens a second and writes ${RATES.written}, a person takes ${LONGEST_ASK_MS} ms at most before they say something, and a command takes what is needed to see it run, whatever timeout its line names`,
       `stitched: each wall-clock field (a trunk wait's wait_ms; never compared) is carried from the example this one replaced, by lane and place (src/drive/scenario-log.ts): ${carried} carried, ${own} this run's own`,
       "concurrent: a stopped background job's background.ended is placed by the reaper when it sees the job end, concurrent with the step that stopped it, so a regeneration may move it (#896)",
       ...declarationsKept(previous?.migration ?? [], images),

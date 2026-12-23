@@ -163,8 +163,8 @@ const SAMPLER: &[&str] = &["temperature", "top_p", "top_k"];
 /// # Errors
 ///
 /// A pin Anthropic has no parameter for, template kwargs (a local
-/// template's), a grammar, or a call whose arguments are not a JSON object:
-/// each is refused, never dropped, so what was declared is what was sent.
+/// template's), or a grammar: each is refused, never dropped, so what was
+/// declared is what was sent.
 pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
     if !shape.template_kwargs.is_empty() {
         return Err("chat template kwargs are a local template's; Anthropic has none".to_owned());
@@ -201,7 +201,7 @@ pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
             &shape.messages[head..],
             ttl.tail,
             shape.cache_prefix.map(|shared| shared.saturating_sub(head)),
-        )?),
+        )),
     );
     let mut tools: Vec<Value> = shape
         .tools
@@ -263,7 +263,7 @@ pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
 /// The turns after the head as Anthropic's messages: a tool result joins
 /// the user message its neighbours make, and the last block of the final
 /// user message carries the third breakpoint.
-fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Result<Vec<Value>, String> {
+fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Vec<Value> {
     let mut out: Vec<(&'static str, Vec<Value>)> = Vec::new();
     // Where each turn's last block went on the wire: its message and block.
     let mut ends: Vec<Option<(usize, usize)>> = Vec::with_capacity(turns.len());
@@ -271,7 +271,7 @@ fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Result<Vec<V
         let (role, blocks) = match message.role {
             Role::User | Role::System => ("user", user_blocks(message)),
             Role::Tool => ("user", vec![tool_result(message)]),
-            Role::Assistant => ("assistant", assistant_blocks(message)?),
+            Role::Assistant => ("assistant", assistant_blocks(message)),
         };
         let added = blocks.len();
         match out.last_mut() {
@@ -298,10 +298,9 @@ fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Result<Vec<V
     {
         block.insert("cache_control".to_owned(), breakpoint(tail));
     }
-    Ok(out
-        .into_iter()
+    out.into_iter()
         .map(|(role, content)| json!({"role": role, "content": content}))
-        .collect())
+        .collect()
 }
 
 fn image(image: &super::shape::Image) -> Value {
@@ -342,7 +341,7 @@ fn tool_result(message: &Message) -> Value {
     Value::Object(block)
 }
 
-fn assistant_blocks(message: &Message) -> Result<Vec<Value>, String> {
+fn assistant_blocks(message: &Message) -> Vec<Value> {
     let mut blocks = Vec::new();
     match (&message.reasoning, &message.reasoning_signature) {
         (Some(thought), Some(signature)) => blocks.push(json!({
@@ -363,18 +362,12 @@ fn assistant_blocks(message: &Message) -> Result<Vec<Value>, String> {
         blocks.push(json!({"type": "text", "text": message.content}));
     }
     for call in &message.tool_calls {
-        let input: Value = serde_json::from_str(&call.arguments)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or_else(|| {
-                format!(
-                    "call `{}`'s arguments are not a JSON object, and a `tool_use` input is one",
-                    call.id
-                )
-            })?;
+        // A `tool_use` input is an object.
+        let input: Value = serde_json::from_str(&super::arguments::as_an_object(&call.arguments))
+            .unwrap_or_default();
         blocks.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input}));
     }
-    Ok(blocks)
+    blocks
 }
 
 /// A response's token counts, as Anthropic reports them (#555, #556):
@@ -906,19 +899,17 @@ pub(crate) mod tests {
     /// cache counts, and the stop that asks for the calls.
     #[test]
     fn a_canned_hosted_reply_decodes_as_its_parts() {
-        use crate::drive::canned::{HOSTED_SIGNATURE, HostedReply, StreamedCall, hosted_events};
+        use crate::drive::canned::{CannedReply, HOSTED_SIGNATURE, StreamedCall, hosted_events};
         let calls = [StreamedCall {
             id: "toolu_ls",
             name: "bash",
             arguments: r#"{"command": "ls"}"#,
         }];
-        let events = hosted_events(&HostedReply {
+        let events = hosted_events(&CannedReply {
             thinking: Some("one ls"),
-            text: "Listing.",
-            calls: &calls,
-            prompt_tokens: 600,
             cache_read: 512,
             cache_write: 64,
+            ..CannedReply::plain("Listing.", &calls)
         });
         let mut decoder = Decoder::default();
         let (mut text, mut reasoning, mut signature, mut call) =
@@ -979,15 +970,11 @@ pub(crate) mod tests {
     #[test]
     fn a_429_or_529_is_retried_as_the_policy_says_and_never_past_the_cap() {
         use crate::client::stream::{RequestBudget, RetryPolicy};
-        use crate::drive::canned::{HostedReply, hosted_error, hosted_streamed};
+        use crate::drive::canned::{CannedReply, hosted_error, hosted_streamed};
         let answer = || {
-            Act::Raw(hosted_streamed(&HostedReply {
-                thinking: None,
-                text: "answered",
-                calls: &[],
+            Act::Raw(hosted_streamed(&CannedReply {
                 prompt_tokens: 10,
-                cache_read: 0,
-                cache_write: 0,
+                ..CannedReply::plain("answered", &[])
             }))
         };
         let refused = |status, after| Act::Raw(hosted_error(status, after));

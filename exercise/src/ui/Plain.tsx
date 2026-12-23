@@ -486,7 +486,7 @@ function Files({ files }: { readonly files: readonly FileRef[] }) {
 
 /** A picture, small until it is pressed. It has its place before its bytes are here, so that nothing moves when they come. */
 function Picture({ file }: { readonly file: FileRef }) {
-  const { reading, url } = useImage(file);
+  const { reading, url, unopened } = useImage(file);
   const [large, setLarge] = useState(false);
   if (reading.kind !== 'shown' && reading.kind !== 'reading')
     return (
@@ -496,7 +496,7 @@ function Picture({ file }: { readonly file: FileRef }) {
     );
   return (
     <button type="button" className="ex-picture" aria-pressed={large} title={large ? 'Make it small again' : 'Show it at its own size'} disabled={url === undefined} onClick={() => setLarge(!large)}>
-      {url === undefined ? null : <img src={url} alt={file.path} data-sha256={file.sha256} />}
+      {url === undefined ? null : <img src={url} alt={file.path} data-sha256={file.sha256} onError={unopened} />}
     </button>
   );
 }

@@ -131,6 +131,9 @@ const BUILD = new Set(['build_commit', 'build_dirty']);
  * flight (`trunk.waited`, #782). */
 const CLOCK = new Set(['wait_ms']);
 
+/** Fields that are a time on the session's clock, as `t` is: when a line was written, or a queued question was posted. */
+const TIMES = new Set(['t', 'opened', 'queued_at']);
+
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
 /** Which lane each line is in, by its `seq`: the session's own (asks, settlements, rulings, meditations), the trunk's
@@ -162,9 +165,9 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   return laneOf;
 }
 
-/** Each lane's lines, in order, as compared: `seq`, `t`, `opened`, a trunk wait's length and the build left out, and each reference read as
- * its target's lane and place in it. Everything else is compared, sizes and digests among it: a scenario shows its
- * model the same bytes on any machine (#859), so they are the same every run. */
+/** Each lane's lines, in order, as compared: `seq`, each time (`TIMES`), a trunk wait's length and the build left out,
+ * and each reference read as its target's lane and place in it. Everything else is compared, sizes and digests among
+ * it: a scenario shows its model the same bytes on any machine (#859), so they are the same every run. */
 export function byLane(lines: readonly LogLine[]): Record<string, readonly unknown[]> {
   const all = lines as unknown as readonly Line[];
   const laneOf = lanesOf(lines);
@@ -179,7 +182,7 @@ export function byLane(lines: readonly LogLine[]): Record<string, readonly unkno
   for (const line of all) {
     const compared: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(line)) {
-      if (key === 'seq' || key === 't' || key === 'opened' || BUILD.has(key) || CLOCK.has(key)) continue;
+      if (key === 'seq' || TIMES.has(key) || BUILD.has(key) || CLOCK.has(key)) continue;
       const named = key === 'trigger' && typeof value === 'string' ? TRIGGER_AT.exec(value) : null;
       const target = named ? Number(named[2]) : undefined;
       compared[key] =

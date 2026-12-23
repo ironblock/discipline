@@ -600,9 +600,13 @@ pub enum Event {
         hosted: Hosted,
     },
     /// The call hit its output cap (a `finish_reason` in the client's
-    /// [`crate::client::CAPPED_FINISH_REASONS`], `length` among them): what it
+    /// [`crate::client::CAPPED_FINISH_REASONS`], `length` among them, or as
+    /// many tokens as the request allowed): what it
     /// streamed is not an answer, so neither its ask nor `text` is on the
-    /// trunk, and the turn settles `failed`. Written as a `response` with
+    /// trunk, and the turn settles `failed`. Where it made a tool call, it is a
+    /// step whose calls did not run, and the turn goes on, up to
+    /// [`CUT_OFF_IN_A_ROW`] and [`CUT_OFF_IN_A_TURN`] (#1205). Written as a
+    /// `response` with
     /// `capped` (ruled on #290, comment 5969297103; log v3's `capped` settle
     /// word replaces `failed` here once it applies, #297).
     Capped {
@@ -3055,10 +3059,18 @@ struct State {
 impl State {
     /// Whether nothing is running or in flight by the state's own fields
     /// (#756): awaiting or ended, no call, no fork in flight or queued, no
-    /// pre-warm, and no meditation queued or under way. `GET /state`'s
-    /// `idle` adds no prompt waiting and no fork line unsettled.
+    /// pre-warm, and no meditation queued or under way. A question or a
+    /// message that waited for a turn is taken up just after its end
+    /// ([`queued_at_the_gap`]), so a session that holds one is not idle yet,
+    /// unless it has ended. `GET /state`'s `idle` adds no prompt waiting and
+    /// no fork line unsettled.
     fn idle(&self) -> bool {
-        matches!(self.settlement, Settlement::Awaiting | Settlement::Ended)
+        let at_rest = match self.settlement {
+            Settlement::Ended => true,
+            Settlement::Awaiting => self.queued_fork.is_none() && self.steers.is_empty(),
+            Settlement::Turn | Settlement::Capture => false,
+        };
+        at_rest
             && self.flight.is_none()
             && self.forking.is_none()
             && self.queued.is_empty()
@@ -3551,15 +3563,15 @@ impl State {
 
     /// The notes that say this session goes on from another's end, but for
     /// those that its own part of the conversation holds: its messages since
-    /// `resumed_at`, or the running turn's once a step of it ran. So one whose
-    /// ask never joined the conversation, since its turn failed first, is due
-    /// again, and one that the other session was told does not count.
+    /// `resumed_at`, or what of the running turn stays ([`Self::stays`]). So one
+    /// whose ask never joined the conversation, since its turn failed first, is
+    /// due again, and one that the other session was told does not count.
     fn resumed_notes_due(&self) -> Vec<String> {
         let here = self.trunk.get(self.resumed_at..).unwrap_or_default();
-        let running = Some(self.ran.as_slice()).filter(|ran| steps_in(ran) > 0);
+        let running = self.stays(self.ran.clone());
         self.resumed_notes
             .iter()
-            .filter(|note| !tells(here, note) && !tells(running.unwrap_or_default(), note))
+            .filter(|note| !tells(here, note) && !tells(&running, note))
             .cloned()
             .collect()
     }
@@ -3753,7 +3765,7 @@ impl State {
 
     /// The turn is over: back to `awaiting`, and on to `ended` when an
     /// `end` was admitted while it waited on a prompt.
-    /// A turn that settled `failed` or `timeout` after at least one step
+    /// A turn that fails, is cancelled or is stopped after at least one step
     /// keeps those steps on the trunk -- the ask, each call and its results
     /// -- as a `max_steps` settle does (#29): the commands it ran are not
     /// lost. A turn that failed on its first request keeps nothing. When the
@@ -3761,13 +3773,59 @@ impl State {
     /// ([`super::refused`]).
     fn keep_ran_steps(&mut self) {
         let ran = std::mem::take(&mut self.ran);
-        if steps_in(&ran) > 0 {
+        let messages = ran.len();
+        let ran = self.stays(ran);
+        if ran.len() < messages {
+            // What was measured held the rest.
+            self.step_tokens = None;
+        }
+        if !ran.is_empty() {
             self.joins(ran);
             self.trunk_tokens = self.step_tokens.take();
         }
         if self.not_taken(self.turns) {
             self.withhold();
         }
+    }
+
+    /// What stays in the conversation of `ran`, the messages of the latest turn,
+    /// where the turn ends so ([`Self::keep_ran_steps`]): its ask, each step that
+    /// ran, and what the operator said meanwhile. Nothing does where no step ran.
+    ///
+    /// An answer that its output cap ended does not stay, since nothing of it
+    /// ran (#1205). It may have filled the server's window, and then the server
+    /// would refuse every later message with it as too long.
+    fn stays(&self, mut ran: Vec<Message>) -> Vec<Message> {
+        let cut_off = cut_off_calls(&self.log);
+        ran.retain(|message| {
+            let made = message.tool_calls.first().map(|call| &call.id);
+            let of = message.tool_call_id.as_ref().or(made);
+            of.is_none_or(|call| !cut_off.contains(call.as_str()))
+        });
+        // A rebuild may have kept cut answers alone, and compacted the steps
+        // that ran. The ask stays for them.
+        if steps_in(&ran) == 0 && !self.went_on() {
+            ran.clear();
+        }
+        ran
+    }
+
+    /// Whether the latest turn went on from a step that ran: a request of its
+    /// before the last one was answered with calls, and the answer was whole.
+    fn went_on(&self) -> bool {
+        let asked = |logged: &&Logged| matches!(logged.event, Event::Asked { .. });
+        let last = |logged: &&Logged| {
+            matches!(
+                logged.event,
+                Event::Requested {
+                    lane: Lane::Trunk,
+                    ..
+                }
+            )
+        };
+        let turn = self.log.iter().rev().take_while(|logged| !asked(logged));
+        turn.skip_while(|logged| !last(logged))
+            .any(|logged| matches!(logged.event, Event::Called { .. }))
     }
 
     /// The turn that is over joins the conversation, with `exchange`: its ask,
@@ -3782,23 +3840,23 @@ impl State {
     /// close goes back to, where they end alike. No command is told of again
     /// whose output went with it.
     fn withhold(&mut self) {
-        if !self.end_is_unheard() {
+        let unheard = self.unheard();
+        if unheard == 0 {
             return;
         }
         let calls = super::refused::last_calls(&self.trunk);
         if let Some((_, fork_point, _)) = self.tangent.as_mut()
             && super::refused::last_calls(fork_point) == calls
         {
-            super::refused::withhold(fork_point);
+            super::refused::withhold(fork_point, unheard);
         }
-        let said = super::refused::withhold(&mut self.trunk);
+        let said = super::refused::withhold(&mut self.trunk, unheard);
         self.shells.refused(self.turns, &said);
     }
 
-    /// Whether no answered request has held the end of the conversation
-    /// ([`super::refused`]): the results of its last calls, or, where a refill
-    /// has dropped those, what the operator said since.
-    fn end_is_unheard(&self) -> bool {
+    /// How many messages at the end of the conversation no answered request has
+    /// held ([`super::refused::unheard`]).
+    fn unheard(&self) -> usize {
         let trunk = |request: u64| {
             let request = usize::try_from(request).ok();
             let sent = request.and_then(|request| self.log.get(request));
@@ -3813,16 +3871,19 @@ impl State {
             })
         };
         let calls = super::refused::last_calls(&self.trunk);
-        let said = self.trunk.last().is_some_and(|message| message.steered);
         // Read back to the server's last answer: which request was answered with
-        // these calls, and whether anything was said since.
-        let (mut asked, mut said_since) = (BTreeSet::new(), false);
+        // these calls, and how often anything was said since that joined the
+        // conversation. A refused turn's end took out what was said before it.
+        let (mut asked, mut said, mut refused) = (BTreeSet::new(), 0, false);
         for logged in self.log.iter().rev() {
             match &logged.event {
                 Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => {
                     asked.insert(line.request);
                 }
-                Event::Steered { .. } => said_since = true,
+                Event::TurnSettled { turn, .. } => refused |= self.not_taken(*turn),
+                Event::Steered { turn, .. } if self.joined.contains(turn) => {
+                    said += usize::from(!refused);
+                }
                 Event::Cancelled { partial, .. } if partial.is_empty() => {}
                 Event::Answered { request, .. }
                 | Event::Called { request, .. }
@@ -3830,23 +3891,20 @@ impl State {
                 | Event::Cancelled { request, .. }
                     if trunk(*request) =>
                 {
-                    return if calls.is_empty() {
-                        said && said_since
-                    } else {
-                        asked.contains(request)
-                    };
+                    return super::refused::unheard(&self.trunk, asked.contains(request), said);
                 }
                 // All of a resumed turn went out in the session before.
                 Event::Asked {
                     resumed: Some(_), ..
-                } => return false,
+                } => return 0,
                 _ => {}
             }
         }
         // It has answered nothing in this session. What was said at the end that
         // this one goes on from went out before, since the rest came back.
+        let said = self.trunk.last().is_some_and(|message| message.steered);
         let went_out = said && self.turns_before > 0;
-        !(calls.is_empty() || went_out)
+        super::refused::unheard(&self.trunk, !(calls.is_empty() || went_out), 0)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -5311,7 +5369,7 @@ impl<S: Streaming + 'static> Session<S> {
         }
         let because = match state.settlement {
             Settlement::Ended => Refusal::Ended,
-            _ if state.idle() && state.steers.is_empty() => return Ok(state),
+            _ if state.idle() => return Ok(state),
             _ => Refusal::InFlight,
         };
         Err(self.refused(state, command, because))
@@ -7165,8 +7223,8 @@ impl<S: Streaming + 'static> Session<S> {
             .trunk
             .get(self.shared.template.messages.len() + usize::from(state.refilled)..)
             .unwrap_or_default();
-        let tail_tokens = tail_between_turns(&self.shared.template, interview);
-        let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard());
+        let tail_tokens = tail_between_turns(&self.shared.template, &state, interview);
+        let kept = super::refused::tail(turns, tail_tokens, state.unheard());
         let mut after = kept.to_vec();
         let said = state.said();
         if state.settlement == Settlement::Turn {
@@ -8500,6 +8558,7 @@ fn call<S: Streaming + 'static>(
     // steps that completed join it (`State::keep_ran_steps`); cancelled,
     // never (D13).
     let mut exchange = opening;
+    let mut cut_off = CutOff::default();
     shared.lock().ran.clear();
     while let Some((next, a_step)) = step(
         shared,
@@ -8507,12 +8566,31 @@ fn call<S: Streaming + 'static>(
         cancel,
         &mut exchange,
         (turn, request, steps),
+        &mut cut_off,
     ) {
         request = next;
         if a_step {
             steps += 1;
         }
     }
+}
+
+/// The answers in a row that the output cap ends inside their calls before
+/// the turn settles `failed` (#1205): as many as in `OpenCode` 2
+/// (`oc:packages/core/src/session/runner/llm.ts:290`).
+const CUT_OFF_IN_A_ROW: u32 = 3;
+
+/// The same, of all the answers of a turn. A model that runs something after
+/// each cut, and then writes the same long file again, would go on for ever.
+const CUT_OFF_IN_A_TURN: u32 = 10;
+
+/// How many answers of a turn the output cap has ended up to now.
+#[derive(Default)]
+struct CutOff {
+    /// In a row, up to the latest: none where that was not cut off.
+    in_a_row: u32,
+    /// In the whole turn.
+    in_the_turn: u32,
 }
 
 /// The server refused `level`, the effort that `request` asked `model` for
@@ -8544,9 +8622,19 @@ fn level_refused<S>(
     shared.changed.notify_all();
 }
 
-/// Whether `finish_reason` is a cap's.
-fn capped(finish_reason: Option<&str>) -> bool {
+/// Whether an answer was ended by its output cap: the server gives that as its
+/// `finish_reason`, or its own count of the answer, beside it in `hosted`, is
+/// as many tokens as `allowed` by the request (#1205).
+///
+/// vLLM before 0.31 says `tool_calls` of every answer that made a call
+/// (`vllm/entrypoints/openai/chat_completion/serving.py:759` at `v0.30.0`),
+/// and 0.22 closes the JSON of a call that was cut off, so it looks whole.
+fn capped(finish_reason: Option<&str>, hosted: &Hosted, allowed: u32) -> bool {
     finish_reason.is_some_and(|reason| CAPPED_FINISH_REASONS.contains(&reason))
+        || hosted
+            .usage
+            .as_ref()
+            .is_some_and(|usage| usage.completion_tokens == u64::from(allowed))
 }
 
 /// One step's request: stream it into the log, then settle the turn, or run
@@ -8558,6 +8646,7 @@ fn step<S: Streaming + 'static>(
     cancel: &Cancel,
     exchange: &mut Vec<Message>,
     (turn, request, steps): (u32, u64, u32),
+    cut_off: &mut CutOff,
 ) -> Option<(u64, bool)> {
     let deadline = Instant::now() + shared.template.limits.call;
     let mut partial = String::new();
@@ -8631,6 +8720,7 @@ fn step<S: Streaming + 'static>(
     // `llm-chat.ts` only for a finished turn with no native call). The log
     // keeps the answer as the model wrote it; the trunk carries what is left
     // of it, with the recovered calls.
+    let allowed = shape.limits.max_output_tokens;
     let mut said_text = None;
     let mut recovered: BTreeMap<u64, String> = BTreeMap::new();
     if let Ok(StreamEnded::Finished {
@@ -8638,7 +8728,7 @@ fn step<S: Streaming + 'static>(
         ..
     }) = &result
         && calls.is_empty()
-        && !capped(Some(reason.as_str()))
+        && !capped(Some(reason.as_str()), &hosted, allowed)
         && shared
             .tools
             .as_ref()
@@ -8655,6 +8745,23 @@ fn step<S: Streaming + 'static>(
         said_text = Some(recovery.remaining);
     }
     let calls = calls.into_calls(request, &shape.messages);
+    if let Ok(StreamEnded::Finished { finish_reason, .. }) = &result {
+        if capped(finish_reason.as_deref(), &hosted, allowed) {
+            cut_off.in_a_row += 1;
+            cut_off.in_the_turn += 1;
+        } else {
+            cut_off.in_a_row = 0;
+        }
+    }
+    // An answer that its output cap ended inside its calls runs none of them,
+    // and is a step all the same: each is told so, and the turn goes on.
+    let goes_on = (1..CUT_OFF_IN_A_ROW).contains(&cut_off.in_a_row)
+        && cut_off.in_the_turn < CUT_OFF_IN_A_TURN
+        && calls.iter().any(|call| !call.name.is_empty())
+        && shared
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.max_steps.is_none_or(|max| steps < max));
     let mut state = shared.lock();
     state.flight = None;
     state.recovered.extend(
@@ -8667,13 +8774,14 @@ fn step<S: Streaming + 'static>(
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
-        }) if calls.is_empty() || capped(finish_reason.as_deref()) => {
-            // An answer that its output cap ended runs no call. Each that it
-            // had begun leaves its line all the same (#431).
-            let cut = calls
-                .iter()
-                .map(|call| cut_off_line(shared, (turn, request), call))
-                .collect();
+        }) if calls.is_empty() || (cut_off.in_a_row > 0 && !goes_on) => {
+            // Each call that a cut answer had begun leaves its line (#431).
+            let cut = (cut_off.in_a_row > 0).then(|| {
+                calls
+                    .iter()
+                    .map(|call| cut_off_line(shared, (turn, request), call))
+                    .collect()
+            });
             if settle_finished(
                 &mut state,
                 (std::mem::take(exchange), cut),
@@ -8723,8 +8831,10 @@ fn step<S: Streaming + 'static>(
             );
             said.reasoning.clone_from(&reasoning);
             hosted.onto(&mut said);
+            // One that was cut off before its name goes back to no server.
             said.tool_calls = calls
                 .iter()
+                .filter(|call| !call.name.is_empty())
                 .map(|call| ToolCall {
                     id: call.id.clone(),
                     name: call.name.clone(),
@@ -8735,13 +8845,24 @@ fn step<S: Streaming + 'static>(
                 .as_ref()
                 .and_then(trunk_tokens_of)
                 .or_else(|| hosted.trunk_tokens());
-            state.push(Event::Called {
-                request,
-                text: partial,
-                finish_reason,
-                reasoning,
-                timings,
-                hosted,
+            state.push(if goes_on {
+                Event::Capped {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
+            } else {
+                Event::Called {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
             });
             drop(state);
             shared.changed.notify_all();
@@ -8750,7 +8871,7 @@ fn step<S: Streaming + 'static>(
                 (shape, exchange),
                 cancel,
                 said,
-                &calls,
+                (&calls, goes_on),
                 (turn, request, steps),
             )
             .map(|next| (next, true));
@@ -8763,15 +8884,13 @@ fn step<S: Streaming + 'static>(
             if partial.is_empty() {
                 state.keep_ran_steps();
             } else {
-                let mut kept = std::mem::take(&mut state.ran);
-                if kept.is_empty() {
-                    kept.append(exchange);
+                if state.ran.is_empty() {
+                    state.ran.append(exchange);
                 }
-                kept.push(Message::new(Role::Assistant, partial.clone()));
-                state.joins(kept);
-                if let Some(measured) = state.step_tokens.take() {
-                    state.trunk_tokens = Some(measured);
-                }
+                let said = Message::new(Role::Assistant, partial.clone());
+                state.ran.push(said);
+                state.step_tokens = state.step_tokens.or(state.trunk_tokens);
+                state.keep_ran_steps();
             }
             state.push(Event::Cancelled { request, partial });
             state.push(Event::TurnSettled {
@@ -8935,14 +9054,15 @@ pub const UNRECORDED_CALL: &str = "Tool execution result was not recorded — li
 /// the turn goes on with their results, or settles: `cancelled` if a stop
 /// reached it, `failed` if a call named a tool the session did not declare
 /// (T13), `max_steps` if this was the last step (T8, Q12: the calls that ran
-/// stay on the trunk).
+/// stay on the trunk). None runs where the output cap `cut_off` the answer that
+/// made them (#1205).
 #[allow(clippy::too_many_lines)]
 fn run_calls<S: Streaming + 'static>(
     shared: &Arc<Shared<S>>,
     (shape, exchange): (&mut RequestShape, &mut Vec<Message>),
     cancel: &Cancel,
     said: Message,
-    calls: &[Call],
+    (calls, cut_off): (&[Call], bool),
     (turn, request, steps): (u32, u64, u32),
 ) -> Option<u64> {
     let last = shared
@@ -8956,7 +9076,11 @@ fn run_calls<S: Streaming + 'static>(
     // Where a fork the step warrants is cut (#782): its last `tool_call`.
     let mut last_line = request;
     for call in calls {
-        let (mut line, shown) = if stopped || cancel.is_asked() {
+        let (mut line, shown) = if cut_off {
+            let told = tool_loop::cut_off_text(&shared.template.tools);
+            let shown = Some(told).filter(|_| !call.name.is_empty());
+            (cut_off_line(shared, (turn, request), call), shown)
+        } else if stopped || cancel.is_asked() {
             (cancelled_line(shared, (turn, request), call), None)
         } else {
             let sent = Sent {
@@ -8968,7 +9092,8 @@ fn run_calls<S: Streaming + 'static>(
         };
         // A call a cancel reached before it ran is still answered, as every
         // harness answers it (#575).
-        let shown = if line.outcome == log::ToolOutcome::Cancelled && shown.is_none() {
+        let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
+        let shown = if cancelled && shown.is_none() {
             Some(UNRECORDED_CALL.to_owned())
         } else {
             shown
@@ -8982,7 +9107,7 @@ fn run_calls<S: Streaming + 'static>(
         // The one string the result message carries, logged as given.
         line.shown.clone_from(&shown);
         unknown |= line.reason == Some(log::ToolRefusal::UnknownTool);
-        stopped |= line.outcome == log::ToolOutcome::Cancelled;
+        stopped |= cancelled;
         let images = std::mem::take(&mut line.images);
         if let Some(shown) = shown {
             let mut result = Message::tool_result(call.id.clone(), shown);
@@ -9080,12 +9205,11 @@ fn run_calls<S: Streaming + 'static>(
             // Every call of this step answered, the cancelled one included:
             // the turn so far joins the trunk, as the other harnesses keep
             // it (#575).
-            let mut ran = std::mem::take(exchange);
-            ran.push(said);
-            ran.extend(results);
-            state.joins(ran);
-            state.trunk_tokens = measured;
-            state.ran.clear();
+            state.ran = std::mem::take(exchange);
+            state.ran.push(said);
+            state.ran.extend(results);
+            state.step_tokens = measured;
+            state.keep_ran_steps();
         }
         state.push(Event::TurnSettled { turn, reason });
         turn_over(&shared.template, &mut state);
@@ -10593,7 +10717,10 @@ fn one_call<S: Streaming>(
     let Some(command) = tool_loop::command_of(&call.arguments) else {
         return (
             refused(log::ToolRefusal::Unparsable),
-            Some(tool_loop::refusal_text(log::ToolRefusal::Unparsable, "")),
+            Some(tool_loop::refusal_text(
+                log::ToolRefusal::Unparsable,
+                &call.arguments,
+            )),
         );
     };
     // In the background (#614): one bare trailing `&` comes off, as Qwen
@@ -11447,7 +11574,7 @@ fn refilled(
     // regimen's budget as the window holds it, kept after the refill as they
     // sat on the trunk. Under a running turn the budget is the one its steps
     // were split by.
-    let tail_tokens = held_tail.unwrap_or_else(|| tail_between_turns(template, interview));
+    let tail_tokens = held_tail.unwrap_or_else(|| tail_between_turns(template, state, interview));
     let turns = state
         .trunk
         .get(template.messages.len() + usize::from(state.refilled)..)
@@ -11456,7 +11583,7 @@ fn refilled(
     // before it: archived, their outputs carried. So are the results its
     // collapsed steps lose: `lost` holds each such step's own message, which
     // rides on and names their calls, then the results.
-    let kept = super::refused::tail(turns, tail_tokens, state.end_is_unheard()).to_vec();
+    let kept = super::refused::tail(turns, tail_tokens, state.unheard()).to_vec();
     let (carried_turns, newest_turn_tokens) = tail_kept(&kept, turns, tail_tokens);
     let after = [&kept, riding].concat();
     // The render, under the regimen's budget when it declares one (#565).
@@ -12113,15 +12240,34 @@ fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) 
 }
 
 /// The budget a refill between turns keeps whole turns by, in estimated
-/// tokens: the regimen's `meditation_tail_tokens`, held to half of what the
-/// window's line ([`window_line`]) has above the head. No turn goes on here,
-/// so the other half is for the render and the next message. With no window
-/// known, it is as declared.
-fn tail_between_turns(template: &RequestShape, interview: &Interview) -> u64 {
-    let declared = interview.meditations.tail_tokens;
-    window_line(template, Some(interview)).map_or(declared, |line| {
-        declared.min(line.saturating_sub(estimated_head(template)) / 2)
-    })
+/// tokens: the regimen's `meditation_tail_tokens`, held to half of the room
+/// that the next message's prompt has before the context is rebuilt again. No
+/// turn goes on here, so the other half is for the render and the message.
+///
+/// The room is the smaller of two, and each begins at the head. One ends at
+/// the window's line ([`window_line`]). A prompt is held to it before it is
+/// sent, so where no server has measured the prompt, this room begins at the
+/// pad that such a prompt is sized with ([`State::prompt_of`]), if that is
+/// larger. Under `meditation_warm` the refill's own request measures it. The
+/// other ends at the regimen's `meditation_at_context_fraction`, which is
+/// compared with what the server measured ([`State::trunk_tokens`]). With
+/// neither known, the tail is as declared.
+fn tail_between_turns(template: &RequestShape, state: &State, interview: &Interview) -> u64 {
+    let meditations = &interview.meditations;
+    let declared = meditations.tail_tokens;
+    let head = estimated_head(template);
+    let padded = if meditations.warm {
+        0
+    } else {
+        estimate_of(template) + state.estimate_pad
+    };
+    let below_the_line =
+        window_line(template, Some(interview)).map(|line| line.saturating_sub(head.max(padded)));
+    let below_the_share = meditations
+        .at_trunk_tokens
+        .map(|share| share.saturating_sub(head));
+    let room = below_the_line.into_iter().chain(below_the_share).min();
+    room.map_or(declared, |room| declared.min(room / 2))
 }
 
 /// The estimated tokens of what every request of a session begins with: its
@@ -12429,7 +12575,7 @@ fn forked_at(
                 }),
             )
         }
-        Event::Called { request, .. } => {
+        Event::Called { request, .. } | Event::Capped { request, .. } => {
             let ids: Vec<&str> = state
                 .log
                 .iter()
@@ -12652,9 +12798,8 @@ fn stopped_at_the_boundary<S: Streaming + 'static>(
     turn: u32,
 ) {
     state.flight = None;
-    state.joins(std::mem::take(exchange));
-    state.trunk_tokens = state.step_tokens.take();
-    state.ran.clear();
+    state.ran = std::mem::take(exchange);
+    state.keep_ran_steps();
     state.push(Event::TurnSettled {
         turn,
         reason: SettleReason::Cancelled,
@@ -12757,7 +12902,9 @@ fn shadow_place(state: &State, at: u64) -> u64 {
         .log
         .iter()
         .find(|logged| match &logged.event {
-            Event::Called { request, .. } | Event::Answered { request, .. } => *request == at,
+            Event::Called { request, .. }
+            | Event::Capped { request, .. }
+            | Event::Answered { request, .. } => *request == at,
             _ => false,
         })
         .map_or(at, |logged| logged.seq)
@@ -14563,7 +14710,8 @@ fn audit_ended(state: &mut State, fired: &AuditFired, streamed: Aside) -> AuditE
             timings,
         }) => {
             let text = partial.clone();
-            let cut = capped(finish_reason.as_deref());
+            let allowed = fired.shape.limits.max_output_tokens;
+            let cut = capped(finish_reason.as_deref(), &hosted, allowed);
             state.push(Event::Answered {
                 request,
                 text: partial,
@@ -14891,7 +15039,7 @@ fn window_split(
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
-    if super::refused::tail(turns, budgets.0, state.end_is_unheard()).len() == turns.len()
+    if super::refused::tail(turns, budgets.0, state.unheard()).len() == turns.len()
         && split.collapse_from <= split.ask
         && own[split.collapse_from..split.keep_from]
             .iter()
@@ -15114,6 +15262,25 @@ fn compacted_out(state: &mut State, shape: &RequestShape, exchange: &mut Vec<Mes
         .unwrap_or_default()
         .to_vec();
     state.ran.clone_from(exchange);
+}
+
+/// The calls in the conversation whose answer the output cap ended, by id. An
+/// id that a rebuild dropped may come again, and then it is the later call's.
+fn cut_off_calls(log: &[Logged]) -> BTreeSet<&str> {
+    let (mut capped, mut calls) = (BTreeSet::new(), BTreeMap::new());
+    for logged in log {
+        match &logged.event {
+            Event::Capped { request, .. } => {
+                capped.insert(*request);
+            }
+            Event::ToolCalled(line) => {
+                calls.insert(line.id.as_str(), line.request);
+            }
+            _ => {}
+        }
+    }
+    calls.retain(|_, request| capped.contains(request));
+    calls.into_keys().collect()
 }
 
 /// The steps `messages` hold, an assistant message each.
@@ -16482,25 +16649,22 @@ fn trunk_tokens_of(timings: &Timings) -> Option<u64> {
     )
 }
 
-/// A call that finished. One its output cap ended is not an answer: off the
-/// trunk, settled `failed` (#290, ruled 5969297103), as a failed or
-/// cancelled call is (D13), with a line for each tool call that it had begun,
-/// `cut`: none of them ran (#431). On the floor a loop on a literal `</think>`
+/// A call that finished. One its output cap ended, `cut`, is not an answer: off
+/// the trunk, settled `failed` (#290, ruled 5969297103), as a failed or
+/// cancelled call is (D13), with a line for each tool call that it had begun:
+/// none of them ran (#431). On the floor a loop on a literal `</think>`
 /// followed truncated reasoning re-sent as history; whether that was the
 /// cause, the template, or both is unmeasured (#94). Any other is the
 /// turn's answer, and the session moves to `capture`: whether it settled
 /// `final`, and so whether its gap is the caller's to run.
 fn settle_finished(
     state: &mut State,
-    (exchange, cut): (Vec<Message>, Vec<ToolLine>),
+    (exchange, cut): (Vec<Message>, Option<Vec<ToolLine>>),
     (request, turn): (u64, u32),
     (partial, reasoning): (String, String),
     (finish_reason, timings, hosted): (Option<String>, Option<Timings>, Hosted),
 ) -> bool {
-    if finish_reason
-        .as_deref()
-        .is_some_and(|reason| CAPPED_FINISH_REASONS.contains(&reason))
-    {
+    if let Some(cut) = cut {
         state.push(Event::Capped {
             request,
             text: partial,
@@ -18471,7 +18635,8 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
             timings,
         }) => {
             let text = partial.clone();
-            let cut = capped(finish_reason.as_deref());
+            let allowed = forked.shape.limits.max_output_tokens;
+            let cut = capped(finish_reason.as_deref(), &hosted, allowed);
             state.push(if cut {
                 Event::Capped {
                     request,
@@ -18606,8 +18771,9 @@ fn settle_fork(state: &mut State, forked: &Fired, run: ForkRun) -> log::ForkOutc
 /// `decline` when it wrote nothing new -- `NONE`, or a plan that stands as
 /// it is; `unparseable` when it holds no row, drop, `NONE` or plan. Each
 /// part of it that wrote nothing is recorded as written: text `untagged`,
-/// as a drop that names no row shown is; `NONE` `declined`; a row or a plan
-/// working memory would not take, `refused`.
+/// as a drop that names no row shown is; `NONE` `declined`; a row that repeats
+/// the ask's own example `no-value` (#20); a row or a plan working memory
+/// would not take, `refused`.
 fn rows_folded(
     state: &mut State,
     text: &str,
@@ -18639,6 +18805,7 @@ fn rows_folded(
             let why = match why {
                 Unwritten::Text | Unwritten::NoSuchRow => "untagged",
                 Unwritten::None => "declined",
+                Unwritten::Example => "no-value",
                 Unwritten::Refused => "refused",
             };
             region(why, text)
@@ -24065,10 +24232,10 @@ pub(in crate::drive) mod tests {
         );
     }
 
-    /// An answer that its output cap ended inside a call leaves a line for
-    /// each call that it had begun (#431), before the turn's end, in a session
-    /// with tools and in one with none; the log reads, and nothing of the
-    /// answer goes back.
+    /// An answer that its output cap ended inside a call ends the turn where no
+    /// step is left, and in a session with no tools (#1205). It leaves a line
+    /// for each call that it had begun (#431), before the turn's end; the log
+    /// reads, and nothing of the answer goes back.
     #[test]
     fn each_call_of_a_capped_answer_leaves_its_line_and_none_runs() {
         let tree = scratch("capped-calls");
@@ -24083,7 +24250,8 @@ pub(in crate::drive) mod tests {
                 deltas(&["ok"]),
             ])
         };
-        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let (shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        tools.max_steps = Some(1);
         let cancelled = (log::ToolOutcome::Cancelled, None);
         let undeclared = (
             log::ToolOutcome::Refused,
@@ -24119,6 +24287,17 @@ pub(in crate::drive) mod tests {
         }
         assert!(!tree.join("made.txt").exists() && !tree.join("long.txt").exists());
         tidy(&[&tree]);
+    }
+
+    /// What a cut call is told names the tools that write a file where the
+    /// session has them, and none that it has not: a call of one ends the turn.
+    #[test]
+    fn a_cut_off_call_is_told_of_no_tool_that_is_not_there() {
+        let told = |surface: tool_loop::ToolSurface| tool_loop::cut_off_text(&surface.tools());
+        let standard = told(tool_loop::ToolSurface::Standard);
+        assert!(standard.contains("first `write` only") && standard.contains("with `edit`"));
+        let bash = told(tool_loop::ToolSurface::Bash);
+        assert!(!bash.contains('`'), "{bash}");
     }
 
     /// The ids of the calls that the last request carried.
@@ -25369,11 +25548,7 @@ pub(in crate::drive) mod tests {
         }
         // What no answered request has held of what they said comes back to
         // them, and leaves the conversation.
-        let unheard = if state.end_is_unheard() {
-            super::super::refused::unsaid(&mut trunk)
-        } else {
-            Vec::new()
-        };
+        let unheard = super::super::refused::unsaid(&mut trunk, state.unheard());
         assert_eq!(left.standing.unheard, unheard);
         assert_eq!(left.standing.messages, trunk[own_head.min(trunk.len())..]);
         // A carried session does not say that its trunk begins with a refill.
@@ -28871,6 +29046,61 @@ pub(in crate::drive) mod tests {
             settled(log) && !fork_outcomes(log).is_empty()
         });
         session
+    }
+
+    /// A fork's answer with as many tokens as its request allowed was cut off,
+    /// whatever reason the server gives (#1205): an interview's writes nothing,
+    /// and an audit's removes nothing. One that is a token shorter is whole.
+    #[test]
+    fn a_forks_answer_that_ends_at_the_limit_writes_nothing() {
+        use crate::client::stream::HttpStream;
+        use crate::client::stub::{Act, Stub};
+        use crate::client::transport::Endpoint;
+        use log::ForkOutcome::{Truncated, Value};
+
+        let says = |text: &str, tokens: u32| {
+            let answer = serde_json::json!({"choices": [
+                {"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});
+            let counts = serde_json::json!({"choices": [],
+                "usage": {"prompt_tokens": 9, "completion_tokens": tokens}});
+            Act::Raw(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                     data: {answer}\n\ndata: {counts}\n\ndata: [DONE]\n\n"
+                )
+                .into_bytes(),
+            )
+        };
+        let allowed = template().limits.max_output_tokens;
+        for (interview, audit, outcomes, live) in [
+            (allowed - 1, allowed - 1, &[Value, Value][..], 2),
+            (allowed - 1, allowed, &[Value, Truncated], 3),
+            (allowed, allowed - 1, &[Truncated], 0),
+        ] {
+            let stub = Stub::serving(vec![
+                says(SCOPED, 5),
+                says(DECIDED, interview),
+                says("1. REMOVE — gone\n2. KEEP\n3. KEEP\n", audit),
+            ])
+            .expect("loopback");
+            let transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"));
+            let mut asked = interviewing(&[log::Warrant::Scoping]);
+            asked.meditations.audit = true;
+            let session = Session::open_with(transport, template(), None, None, None, Some(asked));
+            session
+                .ask_marked("what are we building?", None, true)
+                .expect("accepted");
+            let mut log = wait_until(&session, "the fork to settle", |log| {
+                settled(log) && !fork_outcomes(log).is_empty()
+            });
+            if outcomes.len() == 2 {
+                session.declare_meditation(None).expect("admitted");
+                log = wait_until(&session, "the meditation", meditated);
+            }
+            assert_eq!(fork_outcomes(&log), outcomes);
+            assert_eq!(live_entries(&session).len(), live, "{outcomes:?}");
+            reads_whole(&session);
+        }
     }
 
     /// The audit's question and its request's output cap.
@@ -37587,6 +37817,48 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
+    /// A suggestion at a step whose answer the output cap ended (#1205) is
+    /// taken as at any other: the fork is cut at that step.
+    #[test]
+    fn a_suggestion_at_a_step_that_was_cut_off_is_taken() {
+        let tree = scratch("shadow-cut-off");
+        let cut = vec![
+            Step::call(0, "call-1", "bash", r#"{"command":"cat"#),
+            Step::FinishReason("length".to_owned()),
+        ];
+        let session = offering(
+            &tree,
+            vec![cut, deltas(&["It is done."])],
+            (&[log::Warrant::Open], true),
+            vec![deltas(&["NONE"])],
+        );
+        let mut state = session.shared.lock();
+        let memory = state.interview.as_mut().expect("memory");
+        memory.shadow_step.open_every_steps = 1;
+        drop(state);
+        session.ask("look around", None).expect("accepted");
+        let log = wait_until(&session, "the turn and its gap", settled);
+        let cut_step = log.iter().find_map(|logged| match logged.event {
+            Event::Capped { request, .. } => Some(request),
+            _ => None,
+        });
+        let (shadow, ..) = shadow_lines(&log).first().cloned().expect("a shadow");
+        let fork = session
+            .suggestion(shadow, SuggestionAnswer::Accept)
+            .expect("taken")
+            .expect("a fork");
+        let log = wait_until(&session, "the fork", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        let forked_at = log.iter().find_map(|logged| match logged.event {
+            Event::Forked { at, .. } if logged.seq == fork => Some(at),
+            _ => None,
+        });
+        assert_eq!(forked_at, cut_step);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
     /// #1031: offered as chips, each shadow is a suggestion the operator
     /// answers. Rejected, it is logged so, and a second answer is refused;
     /// accepted, it fires as the operator's fork at the shadow's trunk
@@ -38490,6 +38762,30 @@ pub(in crate::drive) mod tests {
         assert!(!members.contains_key("queued_fork"));
         reads_whole(&session);
         tidy(&[&tree]);
+    }
+
+    /// #756: a turn's end comes before its thread takes up what waited for
+    /// it, a question or a message of the operator's. The session is not idle
+    /// between the two, or a reader that waits for idle would go on too early.
+    /// An ended session takes up neither, and is idle.
+    #[test]
+    fn a_session_that_holds_what_waited_for_a_turn_is_not_idle() {
+        let session = Session::open(Canned::new(vec![]), template());
+        let mut state = session.shared.lock();
+        assert!(state.idle());
+        let firing = operator_firing(&OperatorAsk::Text("why?".to_owned())).expect("a question");
+        state.queued_fork = Some(QueuedFork {
+            firing,
+            posted_at: 0,
+        });
+        assert!(!state.idle());
+        state.settlement = Settlement::Ended;
+        assert!(state.idle());
+        state.settlement = Settlement::Awaiting;
+        state.queued_fork = None;
+        let attached = crate::drive::attach::Attached::plain("and this");
+        state.steers.push(HeldSteer { seq: 0, attached });
+        assert!(!state.idle());
     }
 
     /// #1021: a fork at a named line is refused while a turn is in flight
@@ -39767,11 +40063,12 @@ pub(in crate::drive) mod tests {
     }
 
     /// A model at work, behind a server that measures each prompt at its
-    /// estimate. It answers the first ask in about 3,500 tokens. Then it
-    /// answers each trunk request with a step, about 800 tokens of thinking
-    /// and a read of `log.txt`, until it has taken `steps`, and ends its
-    /// turn. It answers a meditation's interview with a plan alone.
+    /// estimate. It answers "what is here?" in about `answer` tokens. It
+    /// answers any other trunk request with a step, about 800 tokens of
+    /// thinking and a read of `log.txt`, until it has taken `steps`, and ends
+    /// its turn. It answers a meditation's interview with a plan alone.
     struct Working {
+        answer: usize,
         steps: usize,
         taken: Mutex<usize>,
     }
@@ -39791,7 +40088,7 @@ pub(in crate::drive) mod tests {
             let mut reply = if last.starts_with("Pause before your next step.") {
                 deltas(&["NONE\n\nPLAN\n1. read on"])
             } else if last == "what is here?" {
-                deltas(&[&"a log ".repeat(2_333)])
+                deltas(&[&"a log ".repeat(self.answer * 2 / 3)])
             } else {
                 let mut taken = self.taken.lock().expect("the steps");
                 *taken += 1;
@@ -39835,6 +40132,7 @@ pub(in crate::drive) mod tests {
         interview.meditations.collapsed_tokens = budget;
         let session = Session::open_with(
             Working {
+                answer: 3_500,
                 steps,
                 taken: Mutex::new(0),
             },
@@ -39913,43 +40211,67 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// A meditation between turns holds its tail to half of what the window's
-    /// line has above the head, whose tools here are the app's. Two turns of
-    /// about 3,500 tokens stand on the trunk, within a tail declared at
-    /// 15,000. Over 65,536 tokens and more it stands as declared. Over 32,768,
-    /// whose line is 19,440, it is less, and both turns still ride. Over
-    /// 16,384, whose line is 5,514, it is less than one of them, and neither
-    /// rides, while two turns of about 900 do. In each the next message goes
-    /// out on the context as it was rebuilt: by the declared tail both long
-    /// turns would ride over 16,384 too, above the line, and the context would
-    /// be rebuilt a second time. The meditation line names the tail as held,
-    /// so every head rebuilds, and the preview reads it as held too.
+    /// A session on [`Working`] over a `window`, whose turns are about
+    /// `answer` tokens each, with the app's tools, its tail declared at 15,000
+    /// and its interview on. It sizes a prompt that it has not measured with
+    /// `pad`, and `meditations` says the rest.
+    fn keeping_turns(
+        answer: usize,
+        (window, pad): (u64, u64),
+        meditations: impl FnOnce(&mut crate::meditation::policy::Served),
+    ) -> Session<Working> {
+        let mut shape = template();
+        shape.tools = tool_loop::ToolSurface::Standard.tools();
+        shape.limits.context_window = Some(window);
+        shape.limits.max_output_tokens = 8_192;
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.meditations.tail_tokens = 15_000;
+        meditations(&mut interview.meditations);
+        let working = Working {
+            answer,
+            steps: 0,
+            taken: Mutex::new(0),
+        };
+        let session = Session::open_with(working, shape, None, None, None, Some(interview));
+        session.shared.lock().estimate_pad = pad;
+        session
+    }
+
+    /// The tail's budget as the first meditation in `log` held it, and how many
+    /// turns it kept.
+    fn tail_kept(log: &[Logged]) -> Option<(u64, u64)> {
+        log.iter().find_map(|logged| match &logged.event {
+            Event::Meditated {
+                tail_tokens,
+                carried_turns,
+                ..
+            } => Some((*tail_tokens, *carried_turns)),
+            _ => None,
+        })
+    }
+
+    /// A meditation between turns holds its tail to half of the room that the
+    /// next message has. Two turns of about 3,500 tokens stand on the trunk,
+    /// within a tail declared at 15,000. The app pads a prompt that nobody
+    /// measured by an eighth of the window. Over 65,536 tokens and more its
+    /// tail stands as declared. Over 32,768, whose line is 19,440, it is less,
+    /// and both turns still ride. Over 16,384, whose line is 5,514, it is less
+    /// than one of them, and neither rides, while two turns of about 840 do.
+    /// A registered server's prompt is padded by 20,000: over 49,152, whose
+    /// line is 27,740, one turn rides, and over 32,768 none. A request that
+    /// warms the refill measures it, and then the head alone is counted. In
+    /// each the next message goes out on the context as it was rebuilt. By the
+    /// declared tail it would be above the line, and the context would be
+    /// rebuilt a second time. The meditation line names the tail as held, so
+    /// every head rebuilds, and the preview reads it as held too.
     #[test]
     fn a_meditation_between_turns_holds_its_tail_to_a_small_window() {
-        let kept_over = |window: u64, said: &str| {
-            let mut shape = template();
-            shape.tools = tool_loop::ToolSurface::Standard.tools();
-            shape.limits.context_window = Some(window);
-            shape.limits.max_output_tokens = 8_192;
-            let mut interview = interviewing(&[]);
-            interview.meditations.interview = true;
-            interview.meditations.tail_tokens = 15_000;
-            let session = Session::open_with(
-                Working {
-                    steps: 0,
-                    taken: Mutex::new(0),
-                },
-                shape,
-                None,
-                None,
-                None,
-                Some(interview),
-            );
-            // As the app pads a prompt that it has not measured.
-            session.shared.lock().estimate_pad = crate::drive::own_server::estimate_pad(window);
-            session.ask(said, None).expect("accepted");
+        let kept_over = |answer: usize, sized: (u64, u64), warm: bool| {
+            let session = keeping_turns(answer, sized, |meditations| meditations.warm = warm);
+            session.ask("what is here?", None).expect("accepted");
             wait_until(&session, "turn one", settled);
-            session.ask(said, None).expect("accepted");
+            session.ask("what is here?", None).expect("accepted");
             wait_until(&session, "turn two", two_settled);
             let turns = session.trunk()[template().messages.len()..].to_vec();
             let within = crate::meditation::render::tail(&turns, 15_000);
@@ -39966,36 +40288,70 @@ pub(in crate::drive) mod tests {
                 let ended = |logged: &&Logged| matches!(logged.event, Event::TurnSettled { .. });
                 log.iter().filter(ended).count() == 3 && settled(log)
             });
-            let kept = log
-                .iter()
-                .find_map(|logged| match &logged.event {
-                    Event::Meditated {
-                        tail_tokens,
-                        carried_turns,
-                        ..
-                    } => Some((*tail_tokens, *carried_turns)),
-                    _ => None,
-                })
-                .expect("the meditation");
+            let kept = tail_kept(&log).expect("the meditation");
             every_head_rebuilds(&log);
             reads_whole(&session);
             (kept, preview.contains_key("asks"), meditations_in(&log))
         };
         let once = vec![(2, log::MeditationReason::Operator)];
-        let long = "what is here?".to_owned();
-        let short = "a log ".repeat(600);
-        for (window, said, tail, turns) in [
-            (131_072, &long, 15_000, 2),
-            (65_536, &long, 15_000, 2),
-            (32_768, &long, 8_884, 2),
-            (16_384, &long, 1_921, 0),
-            (16_384, &short, 1_921, 2),
+        let app = |window| (window, crate::drive::own_server::estimate_pad(window));
+        let registered = |window| (window, ESTIMATE_PAD);
+        for (answer, sized, warm, tail, turns) in [
+            (3_500, app(131_072), false, 15_000, 2),
+            (3_500, app(65_536), false, 15_000, 2),
+            (3_500, app(32_768), false, 7_669, 2),
+            (3_500, app(16_384), false, 1_730, 0),
+            (840, app(16_384), false, 1_730, 2),
+            (3_500, registered(49_152), false, 3_867, 1),
+            (3_500, registered(32_768), false, 0, 0),
+            (3_500, registered(32_768), true, 8_884, 2),
         ] {
             assert_eq!(
-                kept_over(window, said),
-                ((tail, turns), turns == 0, once.clone()),
-                "{window}"
+                kept_over(answer, sized, warm),
+                ((tail, turns), turns < 2, once.clone()),
+                "{answer}, {sized:?}, warm {warm}"
             );
+        }
+    }
+
+    /// A meditation at a share of the window holds its tail to that share, so
+    /// that the turns it keeps do not bring the next meditation. At a quarter
+    /// of 32,768 tokens, 26 turns of about 840 bring two. With a tail held to
+    /// the window's line alone they would bring eight: from the first on,
+    /// every second turn would bring one. The share is compared with what the
+    /// server measured, so no pad is counted there. A registered server's pad
+    /// alone is more than a quarter of 65,536, and eight turns ride.
+    #[test]
+    fn a_meditation_at_a_share_of_the_window_holds_its_tail_to_the_share() {
+        let budget = |turn| (turn, log::MeditationReason::Budget);
+        let app = crate::drive::own_server::estimate_pad(32_768);
+        for (window, pad, brought, first) in [
+            (32_768, app, vec![budget(11), budget(19)], (3_260, 3)),
+            (65_536, ESTIMATE_PAD, vec![budget(21)], (7_356, 8)),
+        ] {
+            let session = keeping_turns(840, (window, pad), |meditations| {
+                meditations.at_trunk_tokens = Some(window / 4);
+            });
+            for turn in 1..=26 {
+                session.ask("what is here?", None).expect("accepted");
+                wait_until(&session, "the turn", |log| {
+                    let ended =
+                        |logged: &&Logged| matches!(logged.event, Event::TurnSettled { .. });
+                    let rebuilt = matches!(
+                        log.last(),
+                        Some(Logged {
+                            event: Event::Meditated { .. },
+                            ..
+                        })
+                    );
+                    log.iter().filter(ended).count() == turn && (rebuilt || settled(log))
+                });
+            }
+            let log = session.events_from(0);
+            every_head_rebuilds(&log);
+            reads_whole(&session);
+            assert_eq!(meditations_in(&log), brought, "over {window}");
+            assert_eq!(tail_kept(&log), Some(first), "over {window}");
         }
     }
 
@@ -42248,6 +42604,7 @@ pub(in crate::drive) mod tests {
         const SECOND: &str = "Rows since those lines:\n\n\
                               drop 1 (the loader is gone)\ndrop 4\n\n\
                               found = the cache is keyed by path\nsee = none\n\n\
+                              found = what you found or decided, in one sentence\n\n\
                               PLAN\n1. key the cache by path\n";
         let tree = scratch("interview-twice");
         let session = rebuilding(
@@ -42346,6 +42703,10 @@ pub(in crate::drive) mod tests {
             [
                 ("untagged".to_owned(), "Rows since those lines:".to_owned()),
                 ("untagged".to_owned(), "drop 4".to_owned()),
+                (
+                    "no-value".to_owned(),
+                    "found = what you found or decided, in one sentence".to_owned()
+                ),
             ]
         );
         let render = &rebuilds(&log)[1].2;

@@ -68,8 +68,9 @@
 //! (`capabilities/default.json`).
 //!
 //! The sidecar admits the webview's origin (`--allow-origin`), which `serve`
-//! answers across origins (#719's CORS), and it is killed when the app exits,
-//! by a quit or by a termination signal.
+//! answers across origins (#719's CORS). When the app exits, by a quit or by a
+//! termination signal, it ends the session and leaves `serve` to write its
+//! record ([`quit`]).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -82,7 +83,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -587,18 +588,16 @@ struct Items {
 struct Sidecar(Mutex<Option<Held>>);
 
 /// A running sidecar: the process, which start it is of, where it listens once
-/// it has said so, its `Authorization` value, and whether it has exited, set
-/// when its output says so.
+/// it has said so, and its `Authorization` value.
 struct Held {
     child: CommandChild,
     start: u64,
     listening: Option<String>,
     authorization: Option<String>,
-    exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
-/// How long a quit waits for serve to end its session and exit before it is
-/// killed (the app audit, finding 5).
+/// How long a quit waits for serve to end its session before it is killed (the
+/// app audit, finding 5).
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 /// The `Authorization` value for the drive, when it asks for one: held once
@@ -1061,7 +1060,7 @@ fn main() {
             let shell = app.state::<Shell>();
             let _handover = locked(&shell.handover);
             if let Some(held) = sidecar_held(app) {
-                quit(held, false);
+                quit(held, Instant::now() + QUIT_WAIT);
             }
         }
     });
@@ -1274,8 +1273,8 @@ fn to_settings(app: &AppHandle) {
 /// on the start of one.
 fn start(app: &mut tauri::App) -> Result<(), String> {
     let handle = app.handle().clone();
-    // A SIGTERM, SIGINT or SIGHUP exits as a quit does, so the sidecar is
-    // killed then too; only a SIGKILL leaves it running.
+    // A SIGTERM, SIGINT or SIGHUP exits as a quit does, so the session is
+    // ended then too; only a SIGKILL leaves it running.
     let quit = handle.clone();
     ctrlc::set_handler(move || quit.exit(0)).map_err(|why| why.to_string())?;
     // A click on a notification (#1049) brings the page's window forward.
@@ -1420,7 +1419,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let shell = app.state::<Shell>();
         let _handover = locked(&shell.handover);
         if let Some(held) = sidecar_held(app) {
-            quit(held, true);
+            quit(held, Instant::now() + QUIT_WAIT);
         }
         if now(app).start != mine {
             return Err("another session has taken this one's place".to_owned());
@@ -1760,7 +1759,6 @@ fn spawn(
         start: mine,
         listening: None,
         authorization,
-        exited: Arc::default(),
     });
     Ok(events)
 }
@@ -1779,8 +1777,7 @@ fn sidecar(
     let listening = match (said, ours) {
         (Ok(listening), Some(ours)) => {
             ours.listening = Some(listening.clone());
-            let exited = Arc::clone(&ours.exited);
-            tauri::async_runtime::spawn(hear(app.clone(), mine, events, exited));
+            tauri::async_runtime::spawn(hear(app.clone(), mine, events));
             listening
         }
         (Ok(_), None) => return Err("another session has taken this one's place".to_owned()),
@@ -1831,14 +1828,9 @@ fn listening(events: &mut Receiver<CommandEvent>) -> Result<String, String> {
 }
 
 /// What the sidecar of start MINE says after its first line goes to the shell's
-/// own stderr, so the channel never fills. Its exit is told to a quit waiting on
-/// it, and to the window ([`Now::stopped`]).
-async fn hear(
-    app: AppHandle,
-    mine: u64,
-    mut events: Receiver<CommandEvent>,
-    exited: Arc<(Mutex<bool>, Condvar)>,
-) {
+/// own stderr, so the channel never fills. Its exit is told to the window
+/// ([`Now::stopped`]).
+async fn hear(app: AppHandle, mine: u64, mut events: Receiver<CommandEvent>) {
     let mut why = None;
     while let Some(event) = events.recv().await {
         match event {
@@ -1851,8 +1843,6 @@ async fn hear(
             }
             CommandEvent::Terminated(ended) => {
                 eprintln!("serve: exited ({:?})", ended.code);
-                *locked(&exited.0) = true;
-                exited.1.notify_all();
                 let why = why.take();
                 show(&app, move |now| now.stopped(mine, ended.code, why));
             }
@@ -1870,60 +1860,68 @@ fn stopped(code: Option<i32>) -> String {
     format!("The session's program, diet-drive, stopped {how}.")
 }
 
-/// End a session (the app audit, finding 5), then wait for serve to write its
-/// record and exit, and kill it only if it has not within [`QUIT_WAIT`]. When
-/// LEAVE, one that has ended its session is left to do that by itself, since a
-/// long session's record takes minutes and the next session need not wait for
-/// it. One that does not listen yet has no session, and is killed. No signal
-/// handler: #230's ruling.
-fn quit(held: Held, leave: bool) {
-    let deadline = Instant::now() + QUIT_WAIT;
+/// End a session (the app audit, finding 5), and leave serve to write its
+/// record and exit by itself, since a long session's record takes minutes
+/// (#1183). One that has not ended its session by DEADLINE is killed. So is one
+/// that does not listen yet, which has no session. No signal handler: #230's
+/// ruling.
+fn quit(held: Held, deadline: Instant) {
     let ended = held
         .listening
         .as_deref()
-        .map(|at| end(at, held.authorization.as_deref(), deadline));
-    if leave && ended == Some(true) {
-        return;
-    }
-    let (gone, changed) = &*held.exited;
-    let left = deadline.saturating_duration_since(Instant::now());
-    let exited = ended.is_some()
-        && gone
-            .lock()
-            .ok()
-            .and_then(|guard| changed.wait_timeout_while(guard, left, |gone| !*gone).ok())
-            .is_some_and(|(gone, _)| *gone);
-    if !exited {
+        .is_some_and(|at| end(at, held.authorization.as_deref(), deadline));
+    if !ended {
         let _ = held.child.kill();
     }
 }
 
-/// End the session at LISTENING as the page would -- `end`, and with a turn in
-/// flight, a cancel of it first. Whether serve took it by DEADLINE.
+/// End the session at LISTENING as the page would -- `end`, asked again until
+/// serve takes it, and with a turn in flight, a cancel of it first. Whether the
+/// session is over by DEADLINE. Its state says so, once its log does. That serve
+/// took the `end` is not enough: it may have a call that waits for an answer, or
+/// a fork, to stop first. When serve no longer listens, the session is over too,
+/// since it listens until its record is written.
 fn end(listening: &str, authorization: Option<&str>, deadline: Instant) -> bool {
-    let command = |body: &str| {
-        exchange(listening, &command_request(listening, authorization, body))
-            .as_deref()
-            .and_then(status_of)
-    };
+    let command =
+        |body: &str| exchange(listening, &command_request(listening, authorization, body));
+    let mut taken = false;
     while Instant::now() < deadline {
-        match command(r#"{"kind":"end"}"#) {
-            Some(409) => {
-                if let Some(turn) = turn_of(listening, authorization) {
-                    let _ = command(&format!(r#"{{"kind":"cancel","turn":{turn}}}"#));
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            answered => return answered.is_some_and(|status| (200..300).contains(&status)),
+        if !taken {
+            let Some(reply) = command(r#"{"kind":"end"}"#) else {
+                return true;
+            };
+            taken = status_of(&reply).is_some_and(|status| (200..300).contains(&status));
         }
+        let Some(state) = state_of(listening, authorization) else {
+            return true;
+        };
+        if is_over(&state) {
+            return true;
+        }
+        if !taken && let Some(turn) = running_turn(&state) {
+            let _ = command(&format!(r#"{{"kind":"cancel","turn":{turn}}}"#));
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
     false
 }
 
+/// What the session at LISTENING says that it is doing (`GET /state`), when
+/// serve listens there.
+fn state_of(listening: &str, authorization: Option<&str>) -> Option<String> {
+    let reply = exchange(listening, &get_request(listening, authorization, "/state"))?;
+    let body = reply.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    Some(body.to_owned())
+}
+
+/// Whether `GET /state` says that the session is over.
+fn is_over(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|state| state["session"] == "ended")
+}
+
 /// The turn that the session at LISTENING is on, when one runs.
 fn turn_of(listening: &str, authorization: Option<&str>) -> Option<u64> {
-    let state = exchange(listening, &get_request(listening, authorization, "/state"))?;
-    running_turn(state.split_once("\r\n\r\n")?.1)
+    running_turn(&state_of(listening, authorization)?)
 }
 
 /// A `POST /commands` of `body`, with the credential when there is one, as
@@ -1947,8 +1945,8 @@ fn get_request(listening: &str, authorization: Option<&str>, path: &str) -> Stri
     format!("GET {path} HTTP/1.1\r\nHost: {listening}\r\n{credential}Connection: close\r\n\r\n")
 }
 
-/// One request to serve on loopback, and its whole reply; none when serve
-/// does not answer within a second or two.
+/// One request to serve on loopback, and its whole reply, which is empty when
+/// serve does not answer within two seconds; none when nothing listens there.
 fn exchange(listening: &str, request: &str) -> Option<String> {
     let mut stream = TcpStream::connect(listening).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
@@ -2025,15 +2023,19 @@ fn page_with(said: &[(&str, &str)]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read as _, Write as _};
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use tauri::Manager as _;
+    use tauri::async_runtime::Receiver;
+    use tauri_plugin_shell::ShellExt as _;
+    use tauri_plugin_shell::process::CommandEvent;
 
     use super::{
-        Auth, Drive, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page, Setup,
-        Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive, locked,
-        no_server, old_file, old_log, openable, page, profile_args, remote, running_turn, sessions,
-        shell_page, show, status_of, stopped, turn_of,
+        Auth, Drive, Held, NOT_SHOWN, Now, OF_THE_LIST, OF_THE_SETUP_PAGE, PAGE_HEADER, Page,
+        Setup, Shell, basic, chosen_auth, command_request, counted, csp_admits, end, kept_drive,
+        locked, no_server, old_file, old_log, openable, page, profile_args, quit, remote,
+        running_turn, sessions, shell_page, show, status_of, stopped, turn_of,
     };
 
     fn setup() -> Setup {
@@ -2786,56 +2788,138 @@ mod tests {
     }
 
     /// A `serve` on loopback that gives ANSWERS, one to a request, then is gone:
-    /// its address, and what it was asked.
-    fn serve(answers: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    /// its address, and what it was asked, told before it answers.
+    fn serve(answers: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
         let at = std::net::TcpListener::local_addr(&listener);
         let at = at.expect("an address").to_string();
-        let asked = std::thread::spawn(move || {
-            answers
-                .iter()
-                .map(|answer| {
-                    let (mut stream, _) = listener.accept().expect("a request");
-                    let mut asked = [0_u8; 1024];
-                    let read = stream.read(&mut asked).expect("read");
-                    stream.write_all(answer.as_bytes()).expect("answered");
-                    let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
-                    let line = asked.lines().next().unwrap_or_default().to_owned();
-                    let body = asked.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-                    format!("{line} {body}")
-                })
-                .collect()
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().expect("a request");
+                let mut asked = [0_u8; 1024];
+                let read = stream.read(&mut asked).expect("read");
+                let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
+                let line = asked.lines().next().unwrap_or_default().to_owned();
+                let body = asked.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+                let _ = tell.send(format!("{line} {body}"));
+                stream.write_all(answer.as_bytes()).expect("answered");
+            }
         });
-        (at, asked)
+        (at, told)
     }
 
     const TAKEN: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+    const REFUSED: &str = "HTTP/1.1 409 Conflict\r\n\r\n{\"refused\":\"in-flight\"}";
     const RUNNING: &str = "HTTP/1.1 200 OK\r\n\r\n{\"turn\":{\"number\":3,\"state\":\"running\"}}";
+    const ENDED: &str = "HTTP/1.1 200 OK\r\n\r\n{\"session\":\"ended\"}";
 
-    /// Another session takes this one's place: its turn is cancelled, since serve
-    /// refuses to end with one in flight, and it is over once `end` is taken.
+    /// A session ends with its turn cancelled, since serve refuses to end with one
+    /// in flight, and it is over once it says so.
     #[test]
     fn a_session_is_ended_with_its_running_turn() {
-        let (at, asked) = serve(&[
-            "HTTP/1.1 409 Conflict\r\n\r\n{\"refused\":\"in-flight\"}",
-            RUNNING,
-            TAKEN,
-            TAKEN,
-        ]);
+        let (at, asked) = serve(&[REFUSED, RUNNING, TAKEN, TAKEN, ENDED]);
         assert!(end(&at, None, Instant::now() + Duration::from_secs(5)));
         assert_eq!(
-            asked.join().expect("asked"),
+            asked.try_iter().collect::<Vec<_>>(),
             [
                 r#"POST /commands HTTP/1.1 {"kind":"end"}"#,
                 "GET /state HTTP/1.1 ",
                 r#"POST /commands HTTP/1.1 {"kind":"cancel","turn":3}"#,
                 r#"POST /commands HTTP/1.1 {"kind":"end"}"#,
+                "GET /state HTTP/1.1 ",
             ]
         );
-        // One that is gone, or refuses, did not say that it ended.
-        assert!(!end(&at, None, Instant::now() + Duration::from_secs(5)));
-        let (at, _) = serve(&["HTTP/1.1 401 Unauthorized\r\n\r\n"]);
-        assert!(!end(&at, None, Instant::now() + Duration::from_secs(5)));
+    }
+
+    /// A deadline that has passed when a session was asked once whether it is over.
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_millis(100)
+    }
+
+    /// serve may take an `end` before the session is over, and it refuses one
+    /// after. It may also take longer than a request waits for its answer.
+    #[test]
+    fn a_session_is_over_when_it_says_so_and_not_when_it_takes_the_end() {
+        let later = || Instant::now() + Duration::from_secs(5);
+        // Taken, and a call that waits for an answer is not stopped yet.
+        let (at, _) = serve(&[TAKEN, RUNNING]);
+        assert!(!end(&at, None, soon()));
+        let (at, asked) = serve(&[TAKEN, RUNNING, ENDED]);
+        assert!(end(&at, None, later()));
+        // It is asked to end once, and no turn is cancelled.
+        assert_eq!(
+            asked.try_iter().skip(1).collect::<Vec<_>>(),
+            ["GET /state HTTP/1.1 ", "GET /state HTTP/1.1 "]
+        );
+        // Ended on its page before, and still writing its record.
+        let (at, _) = serve(&[REFUSED, ENDED]);
+        assert!(end(&at, None, later()));
+        // No answer in time, and then too many connections.
+        const BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\n\r\n{}";
+        let (at, _) = serve(&["", BUSY, BUSY, BUSY, TAKEN, ENDED]);
+        assert!(end(&at, None, later()));
+        // It listens until its record is written, so one that is gone is over,
+        // after its answer or before it.
+        let (at, _) = serve(&[TAKEN]);
+        assert!(end(&at, None, later()));
+        assert!(end(&at, None, later()));
+    }
+
+    /// A sidecar whose session is AT, and which is `sh` with SCRIPT, FILE its `$0`.
+    /// And what it will say.
+    fn sidecar_of(at: String, script: &str, file: &Path) -> (Held, Receiver<CommandEvent>) {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let app = mock_builder()
+            .plugin(tauri_plugin_shell::init())
+            .build(mock_context(noop_assets()))
+            .expect("an app");
+        let file = file.to_string_lossy().into_owned();
+        let sh = app.shell().command("sh").args(["-c", script, &file]);
+        let (events, child) = sh.spawn().expect("started");
+        let held = Held {
+            child,
+            start: 1,
+            listening: Some(at),
+            authorization: None,
+        };
+        (held, events)
+    }
+
+    /// The code that a sidecar exits with, and none when it is killed.
+    fn exit_code(mut events: Receiver<CommandEvent>) -> Option<i32> {
+        loop {
+            if let CommandEvent::Terminated(exited) = events.blocking_recv().expect("it exits") {
+                return exited.code;
+            }
+        }
+    }
+
+    /// A long session's record takes minutes, and serve goes on listening then.
+    /// This one writes its record only once the quit has let go of it, so no wait
+    /// is long enough for it.
+    #[test]
+    fn a_quit_does_not_kill_serve_while_it_writes_its_record() {
+        let record = std::env::temp_dir().join(format!("exercise-quit-{}", std::process::id()));
+        // It is asked at most five times in the second that this quit waits.
+        let (at, _) = serve(&[TAKEN, ENDED, ENDED, ENDED, ENDED, ENDED, ENDED, ENDED]);
+        let writes = "cat > /dev/null; echo whole > \"$0\"";
+        let (held, events) = sidecar_of(at, writes, &record);
+        quit(held, Instant::now() + Duration::from_secs(1));
+        assert_eq!(exit_code(events), Some(0));
+        let written = std::fs::read_to_string(&record).expect("the record");
+        assert_eq!(written, "whole\n");
+        std::fs::remove_file(&record).expect("removed");
+    }
+
+    /// One that has not ended its session in time is killed, so that none stays
+    /// behind.
+    #[test]
+    fn a_quit_kills_a_serve_that_does_not_end_its_session() {
+        let (at, _) = serve(&[REFUSED, RUNNING, REFUSED]);
+        let (held, events) = sidecar_of(at, "cat > /dev/null", Path::new("none"));
+        quit(held, soon());
+        assert_eq!(exit_code(events), None);
     }
 
     /// The person is asked before a session ends only while a turn runs.

@@ -463,6 +463,20 @@ export const Picture: Story = {
   },
 };
 
+/** Twelve bytes that begin as a PNG does, and are none. */
+const SKETCH = new Uint8Array([...SCENE_PNG.slice(0, 8), 0x30, 0x30, 0x30, 0x30]);
+const SKETCH_REF = { ...SCENE_REF, sha256: '7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11', bytes: SKETCH.length };
+
+export const NoPicture: Story = {
+  name: 'a picture whose file does not open: said in words, and no broken picture',
+  args: { session: () => new Day().asks('Make the scene look like this.', { files: [SKETCH_REF] }).step({ says: 'The file is no picture.' }).ends().session(), files: async () => ({ kind: 'bytes', bytes: SKETCH }) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-said [title="there was a picture here, and its file does not open"]')?.textContent).toBe('A picture that cannot be shown here.'));
+    await expect(canvasElement.querySelector('.ex-said img')).toBeNull();
+    await plainly(canvasElement);
+  },
+};
+
 /** The server did not answer. The person's message goes again with one press. */
 export const Failed: Story = {
   name: 'an error: the request failed, and can be asked again',

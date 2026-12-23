@@ -375,6 +375,48 @@ fn a_served_drive_streams_a_real_servers_answer_over_sse() {
     );
 }
 
+/// #510: the thinking of a registered server is read from the field that the
+/// dialect in its entry declares. vLLM's is another one than llama.cpp's.
+#[test]
+fn a_served_drive_reads_thinking_from_the_field_of_its_substrates_dialect() {
+    let stub = Stub::serving(vec![
+        Act::Answer(r#"{"data":[{"id":"Inkling-2-Mini","max_model_len":524288}]}"#.to_owned()),
+        warm(),
+        Act::Raw(
+            include_bytes!("../client/fixtures/vllm-a43558787-reasoning-stream.http").to_vec(),
+        ),
+    ])
+    .expect("loopback");
+    let regimen = regimen_registered("ada48-vllm-inkling2mini-nvfp4");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let served = start(&stub.url(), &["--regimen", &path]);
+    let address = served.listening.clone();
+    let reply = post(
+        &address,
+        &address,
+        r#"{"kind":"ask","text":"What is 17 * 23?"}"#,
+    );
+    assert_eq!(status(&reply), 200, "{reply}");
+    let stream = exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains(r#""kind":"turn.settled""#),
+    );
+    let answered = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(log_line_object)
+        .find(|line| line["kind"] == "response")
+        .unwrap_or_else(|| panic!("no answer: {stream}"));
+    assert_eq!(answered["text"], "391", "{answered}");
+    assert!(
+        answered["reasoning"]
+            .as_str()
+            .is_some_and(|reasoning| reasoning.starts_with("The user wants 17 * 23.")),
+        "{answered}"
+    );
+}
+
 #[test]
 fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
@@ -935,8 +977,9 @@ fn a_drive_server_exits_0_after_ended_and_ended_is_its_logs_last_line() {
 }
 
 /// The app audit, finding 5: the native shell quits by posting `end` with
-/// its credential and waiting for serve to exit (no signal handler, #230).
-/// So `end` alone must leave the record written and the process gone.
+/// its credential, and is gone before serve writes its record (no signal
+/// handler, #230). So `end` alone must leave the record written and the
+/// process gone, with nobody left to read its stdout.
 #[test]
 fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     let tree = Dir::new("ended-record-tree");
@@ -955,7 +998,8 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     let auth_path = auth.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let record_path = record.0.to_string_lossy().into_owned();
-    let mut served = start(
+    let (mut child, address, _head) = start_through_sh(
+        ":",
         &stub.url(),
         &[
             "--regimen",
@@ -968,7 +1012,6 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
             &record_path,
         ],
     );
-    let address = served.listening.clone();
     let reply = post_authed(&address, "/commands", r#"{"kind":"ask","text":"hi"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
     events_authed(&address, |read| {
@@ -978,19 +1021,17 @@ fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
     assert_eq!(status(&reply), 200, "{reply}");
     let deadline = Instant::now() + Duration::from_secs(10);
     let exited = loop {
-        if let Some(exited) = served.child.try_wait().expect("the child is waited on") {
-            break Some(exited);
+        if let Some(exited) = child.try_wait().expect("the child is waited on") {
+            break exited.code();
         }
         if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert_eq!(
-        exited.and_then(|exited| exited.code()),
-        Some(0),
-        "serve did not exit"
-    );
+    assert_eq!(exited, Some(0), "serve did not exit");
     let written = std::fs::read_to_string(&record_path).expect("the record");
     assert!(!written.trim().is_empty(), "no record was written");
     let _ = std::fs::remove_file(format!("{record_path}.receipt.json"));
@@ -4738,6 +4779,55 @@ fn a_hosted_session_retries_a_529_and_logs_and_counts_each_attempt() {
         .map(|l| l["reason"].as_str())
         .collect();
     assert_eq!(settled, [Some("final"), Some("api_cap")]);
+}
+
+/// A registered server of our own that limits its requests is waited for as
+/// its regimen says (#555), as a hosted API is and a server nobody registered.
+/// The start row names the policy, and each try is a line. With neither key,
+/// the refusal ends the turn.
+#[test]
+fn a_registered_servers_429_is_waited_out_where_its_regimen_says_so() {
+    let run = |keys: &str| {
+        let refused = diet::drive::canned::refused(false, (429, Some(0)), "one at a time");
+        let stub = Stub::serving_with_props(
+            vec![Act::Raw(refused), saying("Hello.")],
+            &diet::drive::canned::build_info(),
+        )
+        .expect("loopback");
+        let regimen = dev_loop_sampling(keys, "seed = 7\n");
+        let path = regimen.0.to_string_lossy().into_owned();
+        let log_file = file_holding("log", "");
+        let logged = log_file.0.to_string_lossy().into_owned();
+        let served = start(&stub.url(), &["--regimen", &path, "--log", &logged]);
+        let address = served.listening.clone();
+        let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        exchange(
+            &address,
+            &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+            |read| read.contains("turn.settled"),
+        );
+        let reply = post(&address, &address, r#"{"kind":"end"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        std::fs::read_to_string(&log_file.0)
+            .expect("the log")
+            .lines()
+            .map(log_line_object)
+            .collect::<Vec<_>>()
+    };
+    let last = |lines: &[serde_json::Value], kind: &str| {
+        lines.iter().rfind(|line| line["kind"] == kind).cloned()
+    };
+    let waited = run("api_retries = 1\napi_retry_after_max_seconds = 5\n");
+    assert_eq!(waited[0]["api_retries"], 1, "{}", waited[0]);
+    let retried = last(&waited, "request.retried").expect("a line for the try");
+    assert_eq!(retried["status"], 429, "{retried}");
+    let settled = last(&waited, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "final", "{settled}");
+    let ended = run("");
+    assert!(last(&ended, "request.retried").is_none(), "{ended:?}");
+    let settled = last(&ended, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "failed", "{settled}");
 }
 
 /// #555: `pins = "none"` is a hosted API's word, and the `[sampler]`

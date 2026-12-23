@@ -1170,7 +1170,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       }
       case 'tool_call': {
-        since.calls.push(e);
+        // A call that the output cap cut off leaves with its answer.
+        if (generations.get(e.request)?.response?.capped !== true) since.calls.push(e);
         const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {
@@ -1571,7 +1572,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
        * timed-out one keeps its ask and every step a later request followed, as `diet` does since #541 -- only its last
        * request, the failing step, leaves; one that failed on its first request keeps nothing. A cancelled one keeps its
        * ask, every step, and what it had said when the cancel came, as `diet` does since #575: only a generation the
-       * cancel cut before it said anything leaves, and the ask with it when that was the turn's only request.
+       * cancel cut before it said anything leaves, and the ask with it when that was the turn's only request. An answer
+       * that the output cap ended leaves each of them (#1205): nothing of it ran, and it is no step.
        */
       const outOf = (turn: number | undefined, request?: number): OffTrunk | undefined => {
         // A tangent's close rolled the trunk back over every turn asked inside it (#608): ask and answers alike.
@@ -1580,7 +1582,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
         const last = steps.at(-1);
-        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined;
+        const cutOff = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response?.capped === true;
+        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined && !cutOff(seq);
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
         const stepped = steps.slice(0, -1).some(answered);
         // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
@@ -1588,7 +1591,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
         const stays = !failed && (answered(last) || (generations.get(last ?? -1)?.cancelled?.partial ?? '') !== '');
         if (request === undefined) return stepped || stays ? undefined : why;
-        return request === last && !stays ? why : undefined;
+        return cutOff(request) || (request === last && !stays) ? why : undefined;
       };
       const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
       switch (slot.kind) {

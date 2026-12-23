@@ -8,6 +8,7 @@ import { placed, recordedAt } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
 import { cableOf } from './cables.ts';
+import { settled } from './settled.ts';
 
 interface Args {
   /** Session time, ms. */
@@ -18,15 +19,16 @@ interface Args {
 const KITCHEN_SINK = AUTHORED['kitchen-sink'];
 const log = placed(KITCHEN_SINK);
 const forks = log.filter((line) => line.kind === 'fork');
-/** A fork cut at a tool call (#782), the moment its request is sent: it runs in the spare slot. */
-const cut = forks.find((line) => (line as { cut?: number }).cut !== undefined);
+/** The fork cut at a long tool output (#782), the moment its request is sent: it runs in the spare slot. */
+const cut = forks.find((line) => (line as { why?: string }).why === 'evidence');
 const cutSent = log.find((line) => line.kind === 'request' && (line as { fork?: number }).fork === cut?.seq);
 
 /**
- * The kitchen sink: every lever in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned
+ * The kitchen sink: one of everything in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned
  * scenario substrate (#798) -- every line `diet`'s own, the model's replies the scenario's. Where `Session/Recorded` is
- * what a model actually did, this is what the drive does with every lever on. RETIMED: its times are placed on assumed
- * rates (`src/drive/retime.ts`), not measured -- the example's `timing` says so.
+ * what a model actually did, this shows each thing that the drive does. `diet/scenarios/README.md` says what is not in
+ * it. RETIMED: its times are placed on assumed rates (`src/drive/retime.ts`), not measured -- the example's `timing`
+ * says so.
  */
 const meta = {
   title: 'Session/Kitchen sink',
@@ -49,21 +51,16 @@ export const Whole: Story = {
     await expect(canvasElement.querySelectorAll('.ex-era')).toHaveLength(session.eras.length);
     const ids = [...canvasElement.querySelectorAll('.ex-branchcell')].map((c) => c.getAttribute('data-branch') ?? '');
     await expect(ids).toHaveLength(forks.length);
-    await waitFor(async () => expect(ids.filter((id) => cableOf(canvasElement, id) === undefined)).toEqual([]));
     // The layout is a fixed point (#862): a meditation's pad resizes the page, which lays it out again, so pads that a
     // pass changes are padded again on the next -- the trunk ran off the page that way. Once settled, another pass gives
     // the same pads; and none is more than every side call stacked, which a pass pinned at the browser's limit is.
     const pads = () => [...canvasElement.querySelectorAll<HTMLElement>('.ex-era__meditation')].map((m) => parseFloat(m.style.paddingTop) || 0);
-    const settled = await waitFor(async () => {
-      const first = pads();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      await expect(pads()).toEqual(first);
-      return first;
-    });
+    const laidOut = await settled(pads);
+    await expect(ids.filter((id) => cableOf(canvasElement, id) === undefined)).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    await expect(pads()).toEqual(settled);
+    await expect(pads()).toEqual(laidOut);
     const stacked = [...canvasElement.querySelectorAll<HTMLElement>('.ex-branchcell')].reduce((sum, cell) => sum + cell.offsetHeight, 0);
-    await expect(settled.filter((pad) => pad > stacked)).toEqual([]);
+    await expect(laidOut.filter((pad) => pad > stacked)).toEqual([]);
     // And it is a barrier: every side call settled before a meditation is drawn above it -- its audit's chunks among them,
     // stacked in their slot below one another (#854). One still running when a window meditation refilled runs across it.
     const settledAt = new Map(log.flatMap((line) => (line.kind === 'fork.settled' ? [[String(line.fork), line.seq] as const] : [])));
@@ -97,16 +94,19 @@ export const Condensed: Story = {
   },
 };
 
-/** A meditation's audit in two chunks at once (#854, #862): each numbered, each overlapping the other, both answers reconciled. */
+/** A meditation's audit in chunks (#854, #862): each numbered, two at once where they overlap, every answer reconciled. */
 export const AuditChunks: Story = {
   name: '5 · an audit in concurrent chunks',
   play: async ({ canvasElement }) => {
     const chunk = (fork: { readonly seq: number }) => canvasElement.querySelector(`[data-branch="${fork.seq}"] .ex-branch__chunk`)?.textContent;
     await waitFor(async () => expect(chunk(CHUNKED_AUDITS[0]![0]!)).toBe('chunk 1 of 2 · overlapped'));
-    await expect(CHUNKED_AUDITS.map((chunks) => chunks.map(chunk))).toEqual(CHUNKED_AUDITS.map(() => ['chunk 1 of 2 · overlapped', 'chunk 2 of 2 · overlapped']));
+    await expect(CHUNKED_AUDITS.map((chunks) => chunks.map(chunk))).toEqual([
+      ['chunk 1 of 2 · overlapped', 'chunk 2 of 2 · overlapped'],
+      ['chunk 1 of 4', 'chunk 2 of 4', 'chunk 3 of 4', 'chunk 4 of 4'],
+    ]);
     await expect(WHOLE_AUDITS.map(chunk)).toEqual([undefined]);
     const answers = [...canvasElement.querySelectorAll('.ex-meditation__reconcile [data-part="answer"] pre')].map((pre) => pre.textContent ?? '');
-    await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(3);
+    await expect(answers.filter((answer) => answer.includes('chunk 1 of 2\n') && answer.includes('chunk 2 of 2\n'))).toHaveLength(1);
   },
 };
 
@@ -184,8 +184,9 @@ export const AuditMemorySaysEachEntry: Story = {
     const opacity = (e: HTMLElement) => Number(getComputedStyle(e.querySelector('.ex-memory__text')!).opacity);
     for (const e of resolved) await expect(opacity(e)).toBeLessThan(1);
     for (const e of live) await expect(opacity(e)).toBe(1);
-    // An entry you kept says so by its authority, "kept by you", in place of the source word `operator`.
-    const said = (e: HTMLElement) => e.querySelector('.ex-memory__source')?.textContent ?? (e.querySelector('.ex-memory__authority')?.textContent === 'kept by you' ? 'kept by you' : '');
+    // An entry you kept or pinned says so by its authority, "kept by you" or "pinned by you", in place of the source word `operator`.
+    const yours = (word: string) => (word === 'kept by you' || word === 'pinned by you' ? word : '');
+    const said = (e: HTMLElement) => e.querySelector('.ex-memory__source')?.textContent ?? yours(e.querySelector('.ex-memory__authority')?.textContent ?? '');
     const unsourced = entries.filter((e) => said(e) === '').map((e) => e.id);
     await expect(unsourced).toEqual([]);
   },
