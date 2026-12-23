@@ -9,6 +9,7 @@ import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { DEFAULT_EFFORT } from './levels.ts';
 import { FileResults } from './Files.tsx';
+import { earlierGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
@@ -325,7 +326,7 @@ function AssistantBody({
 }
 
 /** What a change of model says of its window: what the server gives, this session's own bound or the default one, or that nobody gives one. */
-function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
+export function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
   if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
   if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
   if (windowBy === 'default') return `this session sends it ${count(window)} tokens at most, which is the default, and the server offers more`;
@@ -397,7 +398,6 @@ export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
 export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
   // `failed` with `capped` is a capped turn (#290, ruled 5969297103), drawn under the settle word #297 proposes for it.
   const settled = settleOf(node.capped ? 'capped' : node.reason);
-  const [last, them] = node.earlierOutputs === 1 ? ['output', 'it'] : [`${node.earlierOutputs} outputs`, 'them'];
   const end = (
     <div
       className="ex-turnend"
@@ -421,9 +421,7 @@ export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
   return (
     <>
       {end}
-      <p className="ex-turnend__earlier">
-        The model no longer has the last {last} of the earlier session, because the server refused {them}. Your next message goes without {them}.
-      </p>
+      <p className="ex-turnend__earlier">{earlierGone(node.earlierOutputs)}</p>
     </>
   );
 }

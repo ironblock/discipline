@@ -7,6 +7,7 @@ import { page } from 'vitest/browser';
 import type { LogLine } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
+import { detailed } from './detailed.tsx';
 import { SessionView, TRUNK_SHOWN } from './SessionView.tsx';
 
 /**
@@ -46,14 +47,14 @@ test('a picker open on the oldest mounted block stays open while TRUNK_SHOWN mor
   document.body.append(host);
   root = createRoot(host);
   const steps = 2 * TRUNK_SHOWN;
-  await act(async () => root!.render(view(steps)));
+  await act(async () => root!.render(detailed(view(steps))));
   // The oldest block mounted: the window holds the newest TRUNK_SHOWN steps' blocks, each step a text and a call.
   const oldest = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Keep from "]')][0]!;
   const name = oldest.getAttribute('aria-label')!;
   // A corner action shows on hover; the click is the button's own.
   await act(async () => oldest.click());
   await expect.poll(() => document.querySelector('dialog[open]') !== null).toBe(true);
-  await act(async () => root!.render(view(steps + TRUNK_SHOWN)));
+  await act(async () => root!.render(detailed(view(steps + TRUNK_SHOWN))));
   expect(document.querySelector('dialog[open]'), 'the picker is still open').not.toBeNull();
   expect(document.querySelector(`button[aria-label="${name}"]`), `${name} is still mounted`).not.toBeNull();
   await expect.element(page.getByRole('dialog')).toBeVisible();

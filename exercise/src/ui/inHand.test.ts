@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { headedByGiven, inBox } from './inHand.ts';
+import { allGiven, headedByGiven, inBox } from './inHand.ts';
 
 describe('a message that an earlier session gave back, and the box', () => {
   it('is in the box when it stands there as whole lines of its own', () => {
@@ -20,5 +20,11 @@ describe('a message that an earlier session gave back, and the box', () => {
     expect(headedByGiven('Never npm.\n\nUse pnpm.', ['Use pnpm.'])).toBe(false);
     expect(headedByGiven('Never npm.', [])).toBe(false);
     expect(headedByGiven('', ['', 'Use pnpm.'])).toBe(false);
+  });
+
+  it('is all that the box holds until the person changes it', () => {
+    expect(allGiven('Use pnpm.\n\nBe brief.\n', ['Use pnpm.', 'Be brief.'])).toBe(true);
+    expect(allGiven('Use pnpm.', ['Use pnpm.', 'Be brief.'])).toBe(true);
+    for (const draft of ['', '\n', 'Use pnpm.\n\nNever npm.', 'Use pnpm, please.', 'Never npm.']) expect(allGiven(draft, ['Use pnpm.', 'Be brief.']), draft).toBe(false);
   });
 });

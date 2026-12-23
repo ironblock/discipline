@@ -1,0 +1,775 @@
+import { act } from 'react';
+import type { ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+
+import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
+import messages from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
+import { App } from '../App.tsx';
+import type { EventSourceLike, Web } from '../drive/http.ts';
+import type { LogLine } from '../drive/log.ts';
+import { placed } from '../drive/recorded.ts';
+import { REPLAY_ONLY } from '../drive/replay-only.ts';
+import { SCENE_PNG, SCENE_REF } from '../drive/screenshot.ts';
+import { nativeShell } from '../drive/shell.ts';
+import type { Ack, Command, Prompt, Refusal } from '../drive/transport.ts';
+import { fold } from '../session/fold.ts';
+import type { Returned, SessionState } from '../session/fold.ts';
+import { PHASE_PROPOSED, PHASE_RULED_CONTINUE } from '../drive/served/phase-proposal.ts';
+import { TANGENT_OPEN } from '../drive/served/tangent.ts';
+import { Day, flag, MADE } from '../stories/day.ts';
+import '../theme/tokens.css';
+import '../theme/themes/index.ts';
+import { Composer } from './Composer.tsx';
+import { PHASES } from './phases.ts';
+import { Preferred } from './Prefs.tsx';
+import { SessionView } from './SessionView.tsx';
+import type { SessionViewProps } from './SessionView.tsx';
+import { ShellPages } from './ShellPages.tsx';
+import { CONFIRM_AFTER_MS } from './typing.ts';
+
+/**
+ * The plain page under the browser's own keys, focus and layout: what its box says and does, where the focus is, and that
+ * nothing which stands on it moves. Its box is today's in other words, so what both do is tested where the details are open.
+ */
+
+let root: Root | undefined;
+let host: HTMLElement;
+beforeEach(async () => {
+  sessionStorage.clear();
+  localStorage.clear();
+  await page.viewport(1280, 800);
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.replaceChildren();
+});
+
+const draw = (node: ReactNode) => act(async () => root!.render(<Preferred>{node}</Preferred>));
+const settle = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The person scrolls the page BY so many pixels, with the scrollbar in hand. */
+async function scroll(by: number): Promise<void> {
+  const scrolled = new Promise((resolve) => window.addEventListener('scroll', resolve, { once: true }));
+  window.dispatchEvent(new PointerEvent('pointerdown'));
+  window.scrollBy(0, by);
+  await scrolled;
+  window.dispatchEvent(new PointerEvent('pointerup'));
+}
+
+/** The page of the session that LOG tells, and what it posts. */
+async function session(log: readonly LogLine[], more: Partial<SessionViewProps> = {}): Promise<Command[]> {
+  const sent: Command[] = [];
+  await draw(
+    <SessionView session={fold(log)} surface={{ curtain: true, gaps: false }} composer={{ phases: PHASES, tangents: true, dispatch: async (command) => (sent.push(command), { ok: true }) }} follow {...more} />,
+  );
+  return sent;
+}
+
+/** The page of a session that goes on as a drive's does: DAY so far, and what each command DOES to it. What it posts, and a way to show what the log says now. */
+async function live(day: Day, does: (command: Command) => Partial<Extract<Ack, { ok: true }>> | void): Promise<{ readonly sent: Command[]; readonly show: () => Promise<unknown> }> {
+  const sent: Command[] = [];
+  const here = root;
+  // What it says once its test has ended is drawn nowhere, and never on the page of the next one.
+  const show = async () => {
+    if (root === here) await session(day.log, { composer: { phases: PHASES, tangents: true, dispatch } });
+  };
+  const dispatch = async (command: Command) => {
+    sent.push(command);
+    const said = does(command);
+    // A drive answers a moment later, and the log says so a moment after that.
+    setTimeout(() => void show(), 20);
+    return { ok: true as const, ...said };
+  };
+  await show();
+  return { sent, show };
+}
+
+/** What a drive does with a message, one that is said meanwhile, and a stop. */
+const asDriven = (day: Day) => (command: Command) => {
+  if (command.kind === 'ask') day.asks(command.text);
+  if (command.kind === 'steer') {
+    day.adds(command.text);
+    return { answer: { steer: day.log.at(-1)!.seq } };
+  }
+  if (command.kind !== 'cancel') return;
+  for (const line of day.session().waiting) day.put({ kind: 'steer.returned', steer: line.steer });
+  day.ends('cancelled');
+};
+
+/** The box alone, in STATE, on a drive that refuses what REFUSES says: what it posts. */
+async function box(state: SessionState, { refuses, returned = [] }: { readonly refuses?: (command: Command) => Refusal | undefined; readonly returned?: readonly Returned[] } = {}): Promise<Command[]> {
+  const sent: Command[] = [];
+  let steer = 10;
+  const dispatch = async (command: Command) => {
+    sent.push(command);
+    const refused = refuses?.(command);
+    return refused === undefined ? { ok: true as const, ...(command.kind === 'steer' ? { answer: { steer: (steer += 1) } } : {}) } : { ok: false as const, refused };
+  };
+  await draw(<Composer state={state} phase="spec" phases={PHASES} dispatch={dispatch} tangents returned={returned} slashCommands={async () => ({ commands: [{ name: 'explain', text: 'Explain this code.', from: 'person' }], left_out: [] })} />);
+  return sent;
+}
+
+const field = () => page.getByRole('textbox', { name: 'your ask' });
+const says = () => document.querySelector('.ex-box__says')?.textContent;
+const focused = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent;
+
+test('the cursor stands in the box as the page opens, and a person who is somewhere else on it stays there', async () => {
+  await session(flag().log);
+  await expect.element(field()).toHaveFocus();
+  act(() => root?.unmount());
+  const other = document.createElement('input');
+  document.body.append(other);
+  other.focus();
+  root = createRoot(host);
+  await session(flag().log);
+  expect(document.activeElement).toBe(other);
+});
+
+test('when the first connection fails, what is typed at once is in the box all the same, and goes once the session is there', async () => {
+  let refuse: (() => void) | undefined;
+  const web: Web = {
+    // A stream that is refused, and a drive that answers nothing.
+    EventSource: class implements EventSourceLike {
+      readyState = 2;
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent<string>) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      constructor() {
+        refuse = () => this.onerror?.(new Event('error'));
+      }
+      addEventListener(): void {}
+      close(): void {}
+    },
+    fetch: async () => Promise.reject(new TypeError('Failed to fetch')),
+  };
+  await draw(<App drive web={web} />);
+  const status = () => document.querySelector('.ex-status')?.textContent;
+  expect(status()).toBe('Connecting…');
+  refuse!();
+  await expect.poll(status).toBe('The page cannot connect: the drive cannot be reached.Connect again');
+  expect(says()).toBe('');
+  await userEvent.keyboard('Add a flag.{Enter}');
+  await expect.element(field()).toHaveValue('Add a flag.');
+  expect(says()).toBe('What you typed is kept.');
+  const sent = await session(new Day().log);
+  await expect.element(field()).toHaveValue('Add a flag.');
+  expect(says()).toBe('');
+  await userEvent.click(field());
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Add a flag.' }]);
+});
+
+test('Esc while a turn runs asks for a second one, from anywhere on the page, and only that stops the turn', async () => {
+  const sent = await box('turn');
+  (document.activeElement as HTMLElement).blur();
+  await userEvent.keyboard('{Escape}');
+  await expect.poll(says).toBe('Press Esc again to stop.');
+  await settle(600);
+  expect(sent).toEqual([]);
+  // The question lets go after three seconds, which a busy machine may need for one key. Then the next Esc asks again.
+  const again = async () => (await userEvent.keyboard('{Escape}'), sent);
+  await expect.poll(again, { interval: 700, timeout: 15_000 }).toEqual([{ kind: 'cancel' }]);
+});
+
+test('Stop and Send never take turns in one place, so a second click on one, fast or slow, is no click on the other', async () => {
+  const day = new Day();
+  const { sent } = await live(day, asDriven(day));
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const middle = (el: Element) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x + width / 2, y + height / 2] as const;
+  };
+  const under = ([x, y]: readonly [number, number]) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label');
+  const send = middle(button('Send').element());
+  await userEvent.keyboard('Explain it.');
+  await userEvent.click(button('Send'));
+  await expect.element(button('Stop')).toBeVisible();
+  const stop = middle(button('Stop').element());
+  // What a person who clicks once more would press now.
+  expect(under(send)).toBe('Send');
+  await expect.element(button('Send')).toBeDisabled();
+  // Something typed moves neither of them.
+  await userEvent.keyboard('Also be brief.');
+  expect([middle(button('Send').element()), middle(button('Stop').element())]).toEqual([send, stop]);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => document.querySelector('.ex-said[data-waiting]')).not.toBeNull();
+  // The message that waited is in the box again. Where Stop stood there is nothing to press.
+  await userEvent.click(button('Stop'));
+  await expect.element(field()).toHaveValue('Also be brief.');
+  expect(under(stop)).toBeUndefined();
+  expect(under(send)).toBe('Send');
+  // Someone who clicks there once more, however slowly, writes on in the box all the same.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(document.querySelector('.ex-box__stop')!);
+  await expect.element(field()).toHaveFocus();
+  expect(sent.map(({ kind }) => kind)).toEqual(['ask', 'steer', 'cancel']);
+});
+
+test('the second half of a double click is no press: it may land on something that was not there at the first', async () => {
+  const day = flag(4);
+  const { sent } = await live(day, () => undefined);
+  await userEvent.dblClick(page.getByRole('button', { name: 'Stop', exact: true }));
+  await settle();
+  expect(sent).toEqual([{ kind: 'cancel' }]);
+});
+
+test('a question takes no answer before it could be read, so a second click, fast or slow, allows no command unseen', async () => {
+  const day = flag(4);
+  const answered: string[] = [];
+  const asks = (id: string): Prompt => ({ request: 3, id, command: `rm ${id}`, cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'rm', verdict: 'prompt', why: 'not_approved' }] });
+  const approving = (id: string): NonNullable<SessionViewProps['approving']> => ({
+    waiting: asks(id),
+    decide: async (call) => {
+      answered.push(call);
+      if (call === 'first') setTimeout(() => void session(day.log, { approving: approving('second') }));
+      return { ok: true };
+    },
+  });
+  await session(day.log, { approving: approving('first') });
+  const once = page.getByRole('button', { name: 'Run it once' });
+  await settle(CONFIRM_AFTER_MS);
+  // The next question stands where this one stood, and the person clicks once more at that very moment.
+  const clicked = new Promise<void>((resolve) => {
+    new MutationObserver((_, watch) => {
+      if (document.querySelector('.ex-question pre')?.textContent !== 'rm second') return;
+      watch.disconnect();
+      (once.element() as HTMLElement).click();
+      resolve();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await userEvent.click(once);
+  await clicked;
+  await settle(CONFIRM_AFTER_MS);
+  expect(answered).toEqual(['first']);
+  await userEvent.click(once);
+  await expect.poll(() => answered).toEqual(['first', 'second']);
+});
+
+test('someone who presses an answer again and again gives it once, as soon as the question could be read', async () => {
+  const answered: string[] = [];
+  const at: number[] = [];
+  const npm: Prompt = { request: 3, id: 'first', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const came = performance.now();
+  await session(flag(4).log, { approving: { waiting: npm, decide: async (call) => (answered.push(call), at.push(performance.now()), { ok: true }) } });
+  const once = page.getByRole('button', { name: 'Run it once' }).element();
+  // Ten presses, four in a second. To the browser that is one double click which goes on and on.
+  for (let press = 1; press <= 10; press += 1) {
+    act(() => void once.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: press })));
+    await settle(250);
+  }
+  expect(answered).toEqual(['first']);
+  expect(at[0]! - came).toBeGreaterThanOrEqual(CONFIRM_AFTER_MS);
+});
+
+test('the second half of a double click on an answer gives it no second time, while the question still stands there', async () => {
+  const sent = await session(PHASE_PROPOSED);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.dblClick(page.getByRole('button', { name: 'Yes, go on' }));
+  await settle();
+  expect(sent.map(({ kind }) => kind)).toEqual(['ratify-phase', 'steer']);
+  // The mouse took the keyboard from nobody.
+  await expect.element(field()).toHaveFocus();
+});
+
+test('a second press of a button is no Enter in the box, where the first one has brought the keyboard', async () => {
+  const enter = () => act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  // The message is in the box to be changed, and the keyboard with it.
+  const failed = await session(flag().asks('Now release it.').fails('server', 'out of memory').ends('failed').log);
+  const change = page.getByRole('button', { name: 'Change it first' }).element() as HTMLElement;
+  change.focus();
+  await act(async () => change.click());
+  await expect.element(field()).toHaveFocus();
+  enter();
+  expect(failed).toEqual([]);
+  await expect.element(field()).toHaveValue('Now release it.');
+  // Half a draft stands in the box, and Stop is gone after the first press.
+  await userEvent.fill(field(), 'Half a draft');
+  const day = flag(4);
+  const { sent } = await live(day, asDriven(day));
+  const once = new Promise<void>((resolve) => field().element().addEventListener('focusin', () => (enter(), resolve()), { once: true }));
+  const stop = page.getByRole('button', { name: 'Stop', exact: true }).element() as HTMLElement;
+  stop.focus();
+  await userEvent.keyboard('{Enter}');
+  await once;
+  await settle(CONFIRM_AFTER_MS);
+  expect(sent).toEqual([{ kind: 'cancel' }]);
+  enter();
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text: 'Half a draft' });
+});
+
+test('the mouse takes the keyboard from nobody: whoever writes in the box writes on after a click', async () => {
+  const day = flag(4);
+  await live(day, () => undefined);
+  await userEvent.keyboard('Also ');
+  // The model is not done with it yet, so the button is still there.
+  await userEvent.click(page.getByRole('button', { name: 'Stop', exact: true }));
+  await userEvent.keyboard('be brief.');
+  await expect.element(field()).toHaveValue('Also be brief.');
+  // The second half of a double click on Send is on a button that is switched off by then.
+  await userEvent.dblClick(page.getByRole('button', { name: 'Send' }));
+  await expect.element(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await settle();
+  await expect.element(field()).toHaveFocus();
+  // Or it is on the bare page, where the button was that is gone since the first. The browser takes the focus away for that.
+  const pressOn = async (...places: readonly Element[]) => {
+    for (const place of places) place.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    act(() => (field().element() as HTMLElement).blur());
+    await settle();
+  };
+  await pressOn(page.getByRole('button', { name: 'Stop', exact: true }).element(), document.body);
+  await expect.element(field()).toHaveFocus();
+  // Later, someone presses there because they want to be there.
+  await settle(CONFIRM_AFTER_MS);
+  await pressOn(document.body);
+  await expect.element(field()).not.toHaveFocus();
+  // From somewhere else on the page, a press on a button of the box is a press in the box.
+  await userEvent.click(page.getByRole('button', { name: /^Ran cargo test/ }));
+  await expect.element(field()).not.toHaveFocus();
+  await userEvent.click(page.getByRole('button', { name: 'Stop', exact: true }));
+  await expect.element(field()).toHaveFocus();
+});
+
+test('the keyboard is in the box again once what was pressed with it is gone or switched off', async () => {
+  const day = new Day();
+  const { sent, show } = await live(day, asDriven(day));
+  /** Press the button NAME by the keyboard, as someone does who came to it with Tab. */
+  const press = async (name: string | RegExp) => {
+    const button = page.getByRole('button', { name, exact: true });
+    await expect.element(button).toBeVisible();
+    (button.element() as HTMLElement).focus();
+    await userEvent.keyboard('{Enter}');
+  };
+  await userEvent.keyboard('Explain it.');
+  await press('Send');
+  await expect.element(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  await expect.element(field()).toHaveFocus();
+  await userEvent.keyboard('Also be brief.{Enter}');
+  await press(/^Take back/);
+  day.put({ kind: 'steer.returned', steer: day.session().waiting[0]!.steer });
+  await show();
+  await expect.element(field()).toHaveFocus();
+  day.ends().asks('Now release it.').fails('server', 'out of memory').ends('failed');
+  await show();
+  await press('Ask again');
+  await expect.poll(() => sent.map(({ kind }) => kind)).toEqual(['ask', 'steer', 'take-back', 'ask']);
+  await expect.element(field()).toHaveFocus();
+  await press('Stop');
+  await expect.poll(() => document.querySelector('[aria-label="Stop"]')).toBeNull();
+  await expect.element(field()).toHaveFocus();
+});
+
+test('an answered question gives the keyboard back to the box, and one that the person opened takes it', async () => {
+  await session(PHASE_PROPOSED);
+  const yes = page.getByRole('button', { name: 'Yes, go on' });
+  // It came by itself, and took nobody away from the box.
+  await expect.element(field()).toHaveFocus();
+  (yes.element() as HTMLElement).focus();
+  await session(PHASE_RULED_CONTINUE);
+  await expect.element(field()).toHaveFocus();
+  await session(TANGENT_OPEN);
+  (page.getByRole('button', { name: 'End it…' }).element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => document.activeElement?.closest('.ex-question')).not.toBeNull();
+});
+
+test('someone who left a button by themselves is not taken to the box when it goes', async () => {
+  const day = flag(4).adds('Also be brief.');
+  await session(day.log);
+  const back = page.getByRole('button', { name: /^Take back/ }).element() as HTMLElement;
+  back.focus();
+  back.blur();
+  await settle(50);
+  day.put({ kind: 'steered', turn: 1, steer: day.session().waiting[0]!.steer });
+  await session(day.log);
+  expect(document.querySelector('[aria-label^="Take back"]')).toBeNull();
+  await settle(50);
+  expect(document.activeElement).toBe(document.body);
+});
+
+test('the box says what Enter does with a command, and why one was not taken', async () => {
+  const sent = await box('awaiting', { refuses: (command) => (command.kind === 'shell' ? 'no-commands' : undefined) });
+  await userEvent.keyboard('!ls');
+  await expect.poll(says).toBe('Enter runs this in the project folder.');
+  await expect.element(page.getByRole('button', { name: 'Run' })).toBeVisible();
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('Not taken: this session has no project folder, so it runs no commands.');
+  await userEvent.clear(page.getByRole('textbox'));
+  await userEvent.keyboard('/exp');
+  await expect.poll(says).toBe('Enter takes it. Esc closes the list.');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('This is the text of /explain. Enter sends it.');
+  await userEvent.clear(field());
+  await userEvent.keyboard('/refill');
+  await expect.poll(says).toBe('Enter takes it. Esc closes the list.');
+  await userEvent.keyboard('{Escape}');
+  await expect.poll(says).toBe('Enter makes room: the model goes on from notes on the older messages.');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'meditation' });
+});
+
+test('/pin keeps a fact for the model, and the box says so until the person writes on', async () => {
+  const sent = await box('awaiting');
+  await userEvent.keyboard('/pin Use pnpm.');
+  await expect.poll(says).toBe('Enter pins this, and the model keeps it.');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'pin', text: 'Use pnpm.' }]);
+  await expect.element(field()).toHaveValue('');
+  await expect.poll(says).toBe('It is pinned. The model gets it with your next message, and keeps it.');
+  await userEvent.keyboard('N');
+  await expect.poll(says).toBe('');
+});
+
+test('a message that the model never read is in the box again, and the box says why until it goes', async () => {
+  const sent = await box('turn');
+  await userEvent.keyboard('Use pnpm.{Enter}');
+  await expect.element(field()).toHaveValue('');
+  const back: readonly Returned[] = [{ steer: 11, text: 'Use pnpm.' }];
+  await draw(<Composer state="awaiting" phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents returned={back} />);
+  await expect.element(field()).toHaveValue('Use pnpm.');
+  await expect.poll(says).toBe('This came back, because the model had not read it.');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent.at(-1)).toEqual({ kind: 'ask', text: 'Use pnpm.' });
+  await expect.poll(says).toBe('');
+});
+
+test('the keyboard opens the details and closes them: the draft stays, the block that is read stays where it is, and the choice is kept', async () => {
+  const { log } = flag();
+  await session(log);
+  await userEvent.keyboard('A draft.');
+  await scroll(-400);
+  const blocks = () => [...document.querySelectorAll<HTMLElement>('.ex-trunk [data-id]')];
+  const read = blocks().find((block) => block.getBoundingClientRect().bottom > 60)!.id;
+  const top = () => Math.round(document.getElementById(read)!.getBoundingClientRect().top);
+  const was = top();
+  document.querySelector<HTMLElement>('[data-details]')!.focus({ preventScroll: true });
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(focused).toBe('close details');
+  expect(document.querySelector('.ex-session[data-plain]')).toBeNull();
+  expect(Math.abs(top() - was)).toBeLessThanOrEqual(1);
+  await expect.element(field()).toHaveValue('A draft.');
+  expect(JSON.parse(localStorage.getItem('exercise.prefs')!)).toMatchObject({ details: 'on' });
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(focused).toBe('Details');
+  expect(Math.abs(top() - was)).toBeLessThanOrEqual(1);
+  await expect.element(field()).toHaveValue('A draft.');
+  expect(JSON.parse(localStorage.getItem('exercise.prefs')!)).toMatchObject({ details: 'off' });
+});
+
+test('by the keyboard alone, everything on the page that can be pressed is reached, and shows that it has the focus', async () => {
+  const day = flag().asks('Now release it.').fails('server', 'The model server failed.').ends('failed');
+  await session(day.log);
+  const pressable = [...document.querySelectorAll<HTMLElement>('button, a[href], textarea, [tabindex="0"]')].filter((el) => !(el as HTMLButtonElement).disabled && el.checkVisibility());
+  expect(pressable.length).toBeGreaterThan(15);
+  const reached = new Set<Element>();
+  // Past the last one the focus leaves the page once, and comes in again at the first.
+  for (let i = 0; i < pressable.length + 1; i += 1) {
+    await userEvent.keyboard('{Tab}');
+    const el = document.activeElement as HTMLElement;
+    if (el === document.body) continue;
+    reached.add(el);
+    // The box has its ring on the edge around it.
+    const ringed = getComputedStyle(el.closest('.ex-box__field:has(textarea:focus)') ?? el);
+    expect(ringed.outlineStyle !== 'none' || ringed.boxShadow !== 'none', `${el.className}: ${focused()}`).toBe(true);
+  }
+  expect(pressable.filter((el) => !reached.has(el)).map((el) => el.textContent)).toEqual([]);
+});
+
+test.each([
+  ['a long turn, a rebuild and another turn', () => flag().refills({ carried_entries: 6, carried_turns: 1 }).asks('Now add the flag to the README.').step({ thinks: 'Under Options.', says: 'I add it.', calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'README.md' }] }).step({ says: 'Done.' }).ends().log],
+  [
+    'a step whose first call fails while the next one waits for it',
+    () => {
+      const calls = [
+        { name: 'bash', args: { command: 'npm test' }, gave: { exit: 1, stdout: 'one\ntwo\nthree\n', stderr: '', shown: '' } },
+        { name: 'bash', args: { command: 'npm run lint' }, gave: 'no problems' },
+        { name: 'read', args: { path: 'src/a.ts' }, gave: 'export {};' },
+      ];
+      return new Day().asks('Check it.').step({ says: 'I run the checks.', calls }).step({ says: 'One test fails.' }).ends().log;
+    },
+  ],
+  ['a recorded session of a hundred requests, with failed commands and a rebuild', () => placed(REPLAY_ONLY['quake-fps'])],
+] as const)('nothing that stands on the page moves as a session goes on: %s', async (_what, told) => {
+  const log = told();
+  const stood = new Map<string, number>();
+  const moved: string[] = [];
+  let foot: number | undefined;
+  for (const [at, line] of log.entries()) {
+    // The page is looked at after each line, but for most pieces of an answer.
+    if (line.kind === 'delta' && at % 400 > 0) continue;
+    await session(log.slice(0, at + 1), { trunkShown: Infinity });
+    const base = document.querySelector('.ex-trunk')!.getBoundingClientRect().top;
+    for (const el of document.querySelectorAll<HTMLElement>('.ex-trunk [data-id]')) {
+      const top = el.getBoundingClientRect().top - base;
+      const was = stood.get(el.id);
+      if (was !== undefined && Math.abs(top - was) > 0.5) moved.push(`${el.className} ${el.id}, by ${top - was} px, at line ${at}: ${line.kind}`);
+      stood.set(el.id, top);
+    }
+    // The box stands at the foot of the window, at one height, whatever the row over it says.
+    const { height } = document.querySelector('.ex-session__composer')!.getBoundingClientRect();
+    foot ??= height;
+    if (Math.abs(height - foot) > 0.5) moved.push(`the box, by ${height - foot} px, at line ${at}: ${line.kind}`);
+  }
+  expect(stood.size).toBeGreaterThan(5);
+  expect(moved).toEqual([]);
+}, 60_000);
+
+test.each([900, 480])('in a window %i pixels wide nothing runs over its edge, and the row on top stays one line', async (width) => {
+  await page.viewport(width, 700);
+  const day = flag().asks('Go on.').step({ says: 'Done.', ends: { usage: { prompt_tokens: 118_000, completion_tokens: 20 } } }).fails('server', 'The model server failed.').ends('failed');
+  await session(day.log);
+  expect(document.documentElement.scrollWidth).toBe(width);
+  const row = [...document.querySelectorAll<HTMLElement>('.ex-top > *')];
+  expect(row.map((el) => el.textContent)).toContain('3 files changed');
+  for (const el of row) expect(el.classList.contains('ex-top__space') || el.getBoundingClientRect().height < 36, `${el.textContent}`).toBe(true);
+});
+
+test('someone who reads further up is left there as new text comes in, and someone at the end stays at the end', async () => {
+  const day = flag(5);
+  await session(day.log);
+  const atEnd = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  expect(document.documentElement.scrollHeight).toBeGreaterThan(window.innerHeight);
+  await expect.poll(atEnd).toBe(true);
+  day.step({ says: 'One more line.\n\n'.repeat(12), calls: [] });
+  await session(day.log);
+  await expect.poll(atEnd).toBe(true);
+  await scroll(-300);
+  const y = window.scrollY;
+  day.step({ says: 'And another.\n\n'.repeat(12), calls: [] });
+  await session(day.log);
+  await settle();
+  expect(window.scrollY).toBe(y);
+});
+
+/** How far the view stands over the end of the page. */
+const overTheEnd = () => Math.round(document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+/** A session some windows long, in a turn that goes on. */
+const long = () => flag().asks('Go on.').step({ says: 'A line of the answer.\n\n'.repeat(60), calls: [] });
+
+test('someone who scrolls up on a page that is busy stays where they went, however late the page hears of it', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  // A wheel whose scroll glides. The page hears of its first bit in one frame, and of the rest in the next, and each of them
+  // comes after almost a second in which it was busy.
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }));
+  for (const step of [-20, -280]) {
+    window.scrollBy(0, step);
+    const from = performance.now();
+    while (performance.now() - from < 900);
+    await frame();
+  }
+  const at = window.scrollY;
+  await session(day.step({ says: 'One more line.\n\n'.repeat(20) }).log);
+  await settle();
+  expect(window.scrollY).toBe(at);
+  expect(overTheEnd()).toBeGreaterThan(600);
+});
+
+test('the page does not go to its end under the hand of someone who goes up, and goes there once the hand is gone', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  const goes = window.scrollTo.bind(window) as (...to: unknown[]) => void;
+  const after: number[] = [];
+  const pressed = performance.now();
+  vi.spyOn(window, 'scrollTo').mockImplementation((...to: unknown[]) => (after.push(performance.now() - pressed), goes(...to)));
+  // A key that scrolls, and a new line before the scroll has begun. WebKit glides, and to move the page would end that.
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+  await session(day.step({ says: 'One more line.' }).log);
+  expect(overTheEnd()).toBeGreaterThan(0);
+  // They did not scroll after all.
+  await expect.poll(overTheEnd).toBe(0);
+  vi.restoreAllMocks();
+  expect(Math.min(...after)).toBeGreaterThan(700);
+});
+
+test('a click is no one who goes up, also where the page gets shorter with it and is moved', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  // The clock stands still, so the hand stays on the page.
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+  // A click on Send: a tall draft goes, and the browser moves the page by what that took. WebKit tells of it late.
+  window.dispatchEvent(new PointerEvent('pointerdown'));
+  window.dispatchEvent(new PointerEvent('pointerup'));
+  window.scrollBy(0, -20);
+  await frame();
+  await session(day.step({ says: 'One more line.' }).log);
+  await expect.poll(overTheEnd).toBe(0);
+  vi.restoreAllMocks();
+});
+
+test('the scrollbar in someone’s hand leaves the end at once, and back at the end the page goes on with it', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  window.dispatchEvent(new PointerEvent('pointerdown'));
+  // So near the end still counts as at it.
+  window.scrollBy(0, -20);
+  await frame();
+  const at = window.scrollY;
+  await session(day.step({ says: 'One more line.' }).log);
+  await settle();
+  expect(window.scrollY).toBe(at);
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  await frame();
+  await session(day.step({ says: 'And one more.' }).log);
+  await expect.poll(overTheEnd).toBe(0);
+  window.dispatchEvent(new PointerEvent('pointerup'));
+});
+
+test('when the connection drops, the page says so where it says what goes on, and nothing moves, now or when it is back', async () => {
+  const day = flag();
+  await session(day.log);
+  await userEvent.keyboard('A draft.');
+  const status = () => document.querySelector('.ex-status')!.textContent;
+  const places = () => [...document.querySelectorAll('.ex-trunk [data-id], .ex-box__field')].map((el) => Math.round(el.getBoundingClientRect().top));
+  const before = places();
+  await session(day.log, { link: 'reconnecting' });
+  expect(status()).toBe('The connection dropped. The page tries again by itself.');
+  expect(says()).toBe('What you typed is kept.');
+  expect(places()).toEqual(before);
+  await session(day.log);
+  expect(status()).toBe('');
+  expect(says()).toBe('');
+  expect(places()).toEqual(before);
+  await expect.element(field()).toHaveValue('A draft.');
+});
+
+test('a request that fails says so once, also where it fails in the middle of a call', async () => {
+  const day = flag(3);
+  const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+  day.put({ kind: 'delta', request, text: 'I write a command.' });
+  day.put({ kind: 'delta', request, tool_call: { index: 0, id: 'half', name: 'bash', arguments: '{"command": "echo' } });
+  day.put({ kind: 'request.failed', request, reason: 'transport', message: 'The line is dead.', partial: 'I write a command.' });
+  await session(day.ends('failed').log);
+  expect([...document.querySelectorAll('.ex-wrong')].map((el) => el.textContent)).toEqual(['The connection to the model server dropped.The line is dead.']);
+  expect(document.querySelector('.ex-trunk')!.textContent).not.toContain('The turn failed.');
+});
+
+test('a session that ends over a draft says so, and the draft can still be read and copied', async () => {
+  const day = flag();
+  await session(day.log);
+  await userEvent.keyboard('One more thing: ');
+  day.put({ kind: 'settlement', from: 'awaiting', to: 'ended' });
+  await session(day.log);
+  expect(says()).toBe('This session has ended. You can still copy what you typed.');
+  await expect.element(field()).toHaveValue('One more thing: ');
+  await expect.element(field()).toBeEnabled();
+  await expect.element(field()).toHaveAttribute('readonly');
+  await expect.element(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+});
+
+test('a long draft is shown whole on whichever page it is looked at', async () => {
+  await session(flag().log);
+  await userEvent.fill(field(), Array.from({ length: 7 }, (_, i) => `Line ${i + 1} of my draft.`).join('\n'));
+  const whole = () => {
+    const box = document.querySelector('textarea')!;
+    return box.clientHeight >= box.scrollHeight && box.clientHeight > 100;
+  };
+  expect(whole()).toBe(true);
+  for (let turn = 0; turn < 3; turn += 1) {
+    await act(async () => document.querySelector<HTMLElement>('[data-details]')!.click());
+    expect(whole(), document.querySelector('textarea')!.className).toBe(true);
+  }
+});
+
+test('a picture stays in its message in a narrow window', async () => {
+  await page.viewport(400, 700);
+  await session(new Day().asks('Make the scene look like this.', { files: [SCENE_REF] }).log, { files: async () => ({ kind: 'bytes', bytes: SCENE_PNG }) });
+  const right = (part: string) => document.querySelector(part)!.getBoundingClientRect().right;
+  expect(right('.ex-picture')).toBeLessThanOrEqual(right('.ex-said__bubble'));
+});
+
+test('the button that copies an answer lies on nothing that comes under it, and nobody can press it while it is not seen', async () => {
+  const answered = (more: Partial<Parameters<Day['step']>[0]> = {}) => new Day().asks('Is it there?').step({ says: 'Yes, it is.', ...more });
+  const cut = { finish_reason: 'length', capped: true };
+  const own = answered().ends();
+  own.put({ kind: 'shell', command: 'ls -la', cwd: '~/projects/tally', isolation: 'none', network: 'host' });
+  const model = answered().ends();
+  model.put({ kind: 'model.changed', from: 'my-model', to: 'a-larger-model' });
+  const under: readonly (readonly [string, Day])[] = [
+    ['.ex-came', flag()],
+    ['.ex-next', answered({ ends: cut }).ends('failed')],
+    ['.ex-did', answered({ ends: cut, calls: [{ name: 'write', args: { path: 'src/long.rs', content: 'x' }, gave: { outcome: 'cancelled' } }] })],
+    ['[aria-label="you ran"]', own],
+    ['.ex-wrong', answered().ends('timeout')],
+    ['.ex-between', model],
+    ['.ex-said', answered().ends().asks('Then use it.')],
+    ['.ex-said[data-waiting]', answered().adds('And use it.')],
+  ];
+  for (const [part, day] of under) {
+    await session(day.log);
+    const copy = [...document.querySelectorAll('.ex-answer__copy button')].at(-1)!;
+    const next = [...document.querySelectorAll(part)].find((el) => copy.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)!;
+    const { left, width, top, height, bottom } = copy.getBoundingClientRect();
+    expect(bottom, part).toBeLessThanOrEqual(next.getBoundingClientRect().top);
+    const pressed = () => document.elementFromPoint(left + width / 2, top + height / 2);
+    expect(pressed(), part).not.toBe(copy);
+    await userEvent.hover(copy.closest('.ex-answer')!);
+    expect(pressed(), part).toBe(copy);
+    await userEvent.hover(field());
+  }
+  // What stands before a call has no such button, and its calls come close under it.
+  await session(flag().log);
+  const before = document.querySelector('.ex-answer')!;
+  expect(before.querySelector('.ex-answer__copy')).toBeNull();
+  expect(document.querySelector('.ex-did')!.getBoundingClientRect().top - before.getBoundingClientRect().bottom).toBeLessThan(10);
+});
+
+test('the list of changed files lies over the box, and its last line can be read and pressed however long it or the draft is', async () => {
+  const day = new Day().asks('Rename it everywhere.');
+  for (let i = 0; i < 60; i += 1) day.step({ calls: [{ name: 'write', args: { path: `src/${'a-long-folder-name/'.repeat(6)}file-${i}.ts`, content: 'x\n' }, gave: MADE(`file-${i}.ts`) }] });
+  await session(day.ends().log);
+  await userEvent.fill(field(), 'A long draft.\n'.repeat(40));
+  await userEvent.click(page.getByRole('button', { name: '60 files changed' }));
+  const panel = document.querySelector<HTMLElement>('.ex-top__panel')!;
+  panel.scrollTo(0, panel.scrollHeight);
+  const { left, width, bottom } = panel.getBoundingClientRect();
+  expect(bottom).toBeLessThanOrEqual(window.innerHeight);
+  expect(panel.scrollWidth).toBe(panel.clientWidth);
+  const last = panel.lastElementChild!.getBoundingClientRect();
+  expect(document.elementFromPoint(left + width / 2, last.top + last.height / 2)?.closest('.ex-top__panel')).toBe(panel);
+});
+
+test('a list that is open over the page closes on Esc, which stops no turn', async () => {
+  const sent = await session(flag(4).log);
+  await userEvent.click(page.getByRole('button', { name: '3 files changed' }));
+  expect(document.querySelector('.ex-top__panel')).not.toBeNull();
+  await userEvent.keyboard('{Escape}');
+  await expect.poll(() => document.querySelector('.ex-top__panel')).toBeNull();
+  expect(focused()).toBe('3 files changed');
+  await settle(600);
+  await userEvent.keyboard('{Escape}');
+  await expect.poll(says).toBe('Press Esc again to stop.');
+  expect(sent).toEqual([]);
+});
+
+test('a session of three hours mounts under 1,500 DOM nodes', async () => {
+  const day = flag(3);
+  for (let i = 0; i < 800; i += 1) day.step({ thinks: `Step ${i}.`, says: `Step ${i}: I list the tree.`, calls: [{ name: 'bash', args: { command: 'ls -R' }, gave: 'a line of the listing\n'.repeat(30) }] });
+  await session(day.log);
+  const nodes = document.querySelectorAll('*').length;
+  expect(nodes, `${nodes} DOM nodes mounted`).toBeLessThan(1_500);
+});
+
+test.each([
+  ['commands in the background', background, 13, '.ex-did > .ex-line', ['Startednpm run devstill ran when the session stopped', 'Startedsleep 600still ran when the session stopped']],
+  ['a message that was held', messages, 7, '[data-waiting] > .ex-mark', ['The model did not get this, because the session ended first.']],
+  ['a command of the person’s own', ownCommands, 4, '[id="3"] .ex-line [data-bad], [id="3"] .ex-mark', ['the session stopped before it ended', 'The model was not told of this, because the session ended first.']],
+] as const)('a past session shows what it left open as over, and has no box: %s', async (_what, log, lines, where, over) => {
+  const stopped = `${log.split('\n').slice(0, lines).join('\n')}\n`;
+  const shell = { ...nativeShell({}), oldLog: async () => new TextEncoder().encode(stopped).buffer as ArrayBuffer };
+  await draw(<ShellPages page={{ kind: 'old', folder: '/projects/my-app', began: Date.now() - 60_000, whyNot: null, back: 'list' }} shell={shell} />);
+  await expect.poll(() => [...document.querySelectorAll(where)].map((el) => el.textContent)).toEqual(over);
+  expect(document.querySelector('textarea, .ex-status, .ex-caret, [data-state="runs"]')).toBeNull();
+});

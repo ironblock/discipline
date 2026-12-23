@@ -9,6 +9,7 @@ import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } fro
 import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
+import { hadBegun } from './plain.ts';
 import { usePromptOf } from './Approval.tsx';
 import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
@@ -94,6 +95,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       ) : null}
     </span>
   ) : undefined;
+  const begun = hadBegun(node);
   const exit = node.exit !== undefined && {
     value: <span className={node.exit === 0 && !policyFailed ? 'ex-exit ex-exit--ok' : 'ex-exit ex-exit--bad'}>exit {node.exit}</span>,
     title: 'the exit status',
@@ -183,7 +185,8 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         ) : refused || capped ? (
           'did not run'
         ) : node.outcome === 'cancelled' || node.outcome === 'cut' ? (
-          'cut off before it finished'
+          // In the words of the plain page: what had not begun was not cut off, and the log may leave it open.
+          begun ? 'cut off before it finished' : begun === false ? 'did not run' : 'did not finish'
         ) : landed === 'failed' ? (
           `no change made in ${took(node.ms ?? 0)}`
         ) : landed === 'landed' && write ? (

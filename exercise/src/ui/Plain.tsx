@@ -1,0 +1,652 @@
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+
+import type { FileRef } from '../drive/log.ts';
+import type { Ack, Command, Link } from '../drive/transport.ts';
+import type { AssistantNode, EffortNode, Folded, MeditationNode, ModelNode, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode, Waiting } from '../session/fold.ts';
+import { usePromptOf } from './Approval.tsx';
+import { Copy } from './Copy.tsx';
+import { diffLines, newlineOnly, withContext } from './diff.ts';
+import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
+import { said, useImage } from './Files.tsx';
+import { count, size } from './format.ts';
+import { holds } from './Message.tsx';
+import { press } from './PlainBox.tsx';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
+import type { Next } from './plain.ts';
+import { Prose } from './Prose.tsx';
+import { projectOf } from './sessions.ts';
+import { callOf, refusalOf } from './sets.ts';
+import { useNow, useTarget } from './surface.tsx';
+import { Titlebar } from './titlebar.ts';
+import { changesIn, changesOf, editOf, landing, writeOf } from './work.ts';
+import type { Change } from './work.ts';
+import './plain.css';
+
+/**
+ * The parts of the plain page, which is a session's page until a person opens its details (`SessionView.tsx`): what they
+ * asked, what the model said, one line for each thing that it did, and the box. A thing that they must know or answer has
+ * its place here. How a thing was done stands behind the details.
+ */
+
+/** A small arrow that says that a line opens, and points down once it has. */
+function Arrow() {
+  return (
+    <svg className="ex-arrow" viewBox="0 0 10 10" aria-hidden="true">
+      <path d="M3.5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+// ------------------------------------------------------------------ the row on top
+
+/** Which session this is, the files that it changed, how full the context is once that matters, and the way to the details. */
+export function PlainHeader({ session, onDetails }: { readonly session: Session; readonly onDetails?: () => void }) {
+  // A piece of an answer leaves working memory the very one that it was, and changes nothing that is read here (`folding`).
+  const { title, project, changes, full } = useMemo(
+    () => ({ title: titleOf(session), project: projectOf(session.folder ?? null), changes: changesOf(session), full: fullness(session) }),
+    [session.memory],
+  );
+  // Under the macOS shell's overlay title bar the row moves the window, and stands clear of its three buttons.
+  const titlebar = useContext(Titlebar);
+  const drag = titlebar === undefined ? {} : { 'data-tauri-drag-region': '' };
+  return (
+    <header className="ex-top" {...drag} style={titlebar === undefined ? undefined : ({ '--ex-titlebar-inset': `${titlebar}px` } as CSSProperties)}>
+      <h1 className="ex-top__title" title={title} {...drag}>
+        {title ?? 'New session'}
+      </h1>
+      {project !== undefined ? (
+        <span title={session.folder} {...drag}>
+          {project}
+        </span>
+      ) : null}
+      <span className="ex-top__space" {...drag} />
+      {full ? (
+        <span className="ex-gauge" tabIndex={0} role="meter" aria-label="context" aria-valuemin={0} aria-valuemax={100} aria-valuenow={full.percent} aria-valuetext={full.said}>
+          Context {full.percent}% full
+          <span className="ex-gauge__why" role="tooltip">
+            {full.said}
+          </span>
+        </span>
+      ) : null}
+      {changes.length > 0 ? <SessionChanged changes={changes} /> : null}
+      {onDetails ? (
+        <button type="button" className="ex-push" data-bare="" data-details="" title="Shows what the plain page leaves out: tokens and times, side calls, working memory and the levers" onClick={onDetails}>
+          Details
+        </button>
+      ) : null}
+    </header>
+  );
+}
+
+/** The files that the session changed, opened from the row on top: under their button, and closed by Esc or a press elsewhere. */
+function SessionChanged({ changes }: { readonly changes: readonly Change[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // It closes the list, and is no answer to a running turn.
+      e.preventDefault();
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [open]);
+  return (
+    <div className="ex-top__changed" ref={box}>
+      <button type="button" ref={button} className="ex-push" data-bare="" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {count(changes.length)} {changes.length === 1 ? 'file' : 'files'} changed
+      </button>
+      {open ? (
+        <div className="ex-top__panel">
+          <ChangedList changes={changes} />
+          <p>Changes that a command made are not in this list.</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Before anything is said: what to type, and what the box knows beside words. */
+export function First({ files, commands, shell }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean }) {
+  const signs = [files ? '@ names a file' : undefined, commands ? '/ lists commands' : undefined, shell ? '! runs a command in the project folder' : undefined].filter((sign) => sign !== undefined);
+  return (
+    <div className="ex-first">
+      <p>What should we work on?</p>
+      {signs.length > 0 ? <p>In the box, {new Intl.ListFormat('en').format(signs)}.</p> : null}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ what was said
+
+/** One node of the trunk, plainly: drawn again only when something in it has changed. */
+export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onPutBack }: {
+  readonly node: TrunkNode;
+  /** The last answer before a turn's end: where its request failed, it says already why the turn ended. */
+  readonly above?: AssistantNode | undefined;
+  readonly over: boolean;
+  readonly act?: (command: Command) => Promise<Ack>;
+  readonly onPutBack?: (node: UserNode) => void;
+}) {
+  switch (node.kind) {
+    case 'user':
+      return <Said node={node} {...(onPutBack ? { onPutBack } : {})} />;
+    case 'assistant':
+      return <Answer node={node} />;
+    case 'tool':
+      return <Did node={node} {...(act ? { onBackground: () => void act({ kind: 'background' }) } : {})} />;
+    case 'shell':
+      return <YouRan node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
+    case 'settled':
+      return <TurnEnded node={node} above={above} />;
+    case 'model':
+      return <Changed node={node} says={modelChanged(node, holds(node))} />;
+    case 'effort':
+      return <Changed node={node} says={effortChanged(node)} />;
+    default: {
+      const unhandled: never = node;
+      return unhandled;
+    }
+  }
+});
+
+/** What the person said. One that the model does not have says so, with the way to say it again. */
+function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly onPutBack?: (node: UserNode) => void }) {
+  const target = useTarget();
+  return (
+    <div className="ex-said" role="group" aria-label="you said" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined}>
+      <div className="ex-said__bubble">
+        <Prose text={node.text} kind="ask" />
+        {node.files ? <Files files={node.files} /> : null}
+      </div>
+      {node.outOfContext ? (
+        <p className="ex-mark" data-lost="">
+          {leftOut(node.outOfContext)}
+          {onPutBack && node.outOfContext !== 'rolled-back' ? (
+            <button type="button" className="ex-push" {...press(() => onPutBack(node))}>
+              Put it back in the box
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the person said while a turn runs, until the model reads it: with the way to take it back. */
+export function PlainWaiting({ node, inTurn, over, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; readonly over: boolean; readonly onTakeBack?: () => void }) {
+  return (
+    <div className="ex-said" role="group" aria-label="you said" data-waiting="">
+      <div className="ex-said__bubble">
+        <Prose text={node.text} kind="ask" />
+        {node.files ? <Files files={node.files} /> : null}
+      </div>
+      <p className="ex-mark">
+        {over ? 'The model did not get this, because the session ended first.' : inTurn ? 'The model gets this after the step that it is on.' : 'The model gets this next.'}
+        {onTakeBack ? (
+          <button type="button" className="ex-push" aria-label={`Take back: ${node.text.slice(0, 60)}`} {...press(onTakeBack)}>
+            Take it back
+          </button>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
+/** What the model said, on the page itself. What it thought is one line, until it is opened. */
+function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
+  const target = useTarget();
+  const live = node.progress === 'prefill' || node.progress === 'streaming';
+  const under = live ? undefined : underAnswer(node);
+  const calls = node.stop === 'tool_calls';
+  if (node.reasoning === '' && node.text === '' && !node.failure && under === undefined) return null;
+  return (
+    <div className="ex-answer" role="group" aria-label="the model" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined} data-calls={calls ? '' : undefined}>
+      {node.reasoning !== '' ? <Thought text={node.reasoning} live={live && node.text === ''} /> : null}
+      {node.text !== '' ? <Prose text={node.text} kind="answer" caret={live} /> : null}
+      {under !== undefined ? (
+        <p className="ex-mark" data-lost={under.lost ? '' : undefined}>
+          {under.says}
+        </p>
+      ) : null}
+      {node.failure ? (
+        <div className="ex-wrong" role="alert">
+          <p>{failedBecause(node.failure.reason)}</p>
+          <p>{node.failure.message}</p>
+        </div>
+      ) : null}
+      {/* What closes a turn is what a person takes with them; what stands before a call seldom is. */}
+      {!live && node.text !== '' && !calls ? (
+        <span className="ex-answer__copy">
+          <Copy text={node.text} label="Copy" />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** How much of a thought its line holds: more than fits in it. */
+const THOUGHT_SHOWN = 240;
+
+/** What the model thought: its first words in one line, and all of it once that is opened. */
+function Thought({ text, live }: { readonly text: string; readonly live: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="ex-line" aria-expanded={open} title={open ? 'Hide what the model thought' : 'Show what the model thought'} onClick={() => setOpen(!open)}>
+        <Arrow />
+        <span className="ex-line__what">{text.slice(0, THOUGHT_SHOWN).replace(/\s+/g, ' ')}</span>
+      </button>
+      {open ? (
+        <div className="ex-under">
+          <Prose text={text} kind="reasoning" caret={live} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost with it. */
+function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: AssistantNode | undefined }) {
+  const said = node.capped || above?.failure !== undefined;
+  if (said && node.earlierOutputs === undefined) return null;
+  return (
+    <div id={node.id} data-id={node.id}>
+      {said ? null : (
+        <p className="ex-wrong" role="note">
+          {endedBecause(node)}
+        </p>
+      )}
+      {node.earlierOutputs === undefined ? null : (
+        <p className="ex-mark" data-lost="" role="note">
+          {earlierGone(node.earlierOutputs)}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Another model, or another level of effort, from here on: which SAYS it, and what the next message costs. */
+function Changed({ node, says: [what, costs] }: { readonly node: Folded<ModelNode> | Folded<EffortNode>; readonly says: readonly [string, string?] }) {
+  return (
+    <div className="ex-changed-to" role="note" id={node.id} data-id={node.id}>
+      <p className="ex-between">
+        <span>{what}</span>
+      </p>
+      {costs !== undefined ? <p>{costs}</p> : null}
+    </div>
+  );
+}
+
+/** Where the context was rebuilt, and SAYS what that left the model (`roomMade`). */
+export function PlainRefill({ node, says }: { readonly node: Folded<MeditationNode>; readonly says: string }) {
+  return (
+    <p className="ex-between" role="note" id={node.id} data-id={node.id}>
+      <span>{says}</span>
+    </p>
+  );
+}
+
+// ------------------------------------------------------------------ what was done
+
+/** How many lines a thing shows once it is opened, before all of it is asked for; and how many of a failure stand under its line. */
+const SHOWN = 12;
+const FAILURE_SHOWN = 3;
+
+/** One thing that the model did, as one line. Opened, it shows the command and what came of it, or the lines that it changed. */
+function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly onBackground?: () => void }) {
+  const target = useTarget() === node.id;
+  const [chosen, choose] = useState<boolean>();
+  const now = useNow();
+  const asks = usePromptOf(node) !== undefined;
+  // What is not begun is not here yet, so that each line comes in at the end and stays where it is.
+  if (node.writing || node.waiting) return null;
+  const deed = deedOf(node, asks);
+  const open = chosen ?? target;
+  const lines = linesOf(changesIn([node]));
+  const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
+  // What went wrong stands in the error stream as often as not, and that comes last.
+  const said = deed.failed ? printed(node) : '';
+  return (
+    <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
+      <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
+        <Arrow />
+        <span>{deed.did}</span>
+        <code className="ex-line__what">{deed.what.split('\n')[0]}</code>
+        {lines && lines.added + lines.removed > 0 ? <Counted {...lines} /> : null}
+        {deed.ended !== undefined ? <span data-bad={deed.failed ? '' : undefined}>{deed.ended}</span> : null}
+        {time >= 1000 && !asks ? <span className="ex-line__time">{lasted(time)}</span> : null}
+      </button>
+      {node.running && node.nearTimeout && onBackground ? (
+        <p className="ex-mark">
+          It is close to {lasted(node.nearTimeout.timeoutMs)}, the longest it may run.
+          <button type="button" className="ex-push" {...press(onBackground)}>
+            Let it run on in the background
+          </button>
+        </p>
+      ) : null}
+      {open ? (
+        <div className="ex-under">
+          <Work node={node} />
+          {node.running && !asks && node.tool === 'bash' && onBackground && !node.nearTimeout ? (
+            <p className="ex-mark">
+              <button type="button" className="ex-push" {...press(onBackground)}>
+                Let it run on in the background
+              </button>
+            </p>
+          ) : null}
+        </div>
+      ) : said !== '' ? (
+        <pre className="ex-under ex-output">{lastOf(said, FAILURE_SHOWN)}</pre>
+      ) : null}
+      {node.files ? <Files files={node.files} /> : null}
+      {node.leftOut ? (
+        <p className="ex-mark" data-lost="">
+          The model does not have what this gave, because the server refused it.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** All that a call gave: its output, and then what it wrote to the error stream. */
+const printed = (node: Pick<ToolNode, 'output' | 'stderr'>): string => [node.output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
+
+/** The last LINES lines of TEXT that hold something: where a command says what went wrong. */
+const lastOf = (text: string, lines: number): string =>
+  text
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .slice(-lines)
+    .join('\n');
+
+/** How many lines went in, and how many went out. */
+function Counted({ added, removed }: { readonly added: number; readonly removed: number }) {
+  return (
+    <span className="ex-counted">
+      <span aria-hidden="true">
+        {added > 0 ? <ins>+{count(added)}</ins> : null} {removed > 0 ? <del>−{count(removed)}</del> : null}
+      </span>
+      <span className="ex-diff__said">{`${added} lines added, ${removed} lines taken out`}</span>
+    </span>
+  );
+}
+
+/** What a call was and what came of it: an edit as the lines it changed, a write as the file, any other as the call and its output. */
+function Work({ node }: { readonly node: Folded<ToolNode> }) {
+  const [all, setAll] = useState(false);
+  const edit = node.tool === 'edit' ? editOf(node.args) : undefined;
+  const write = node.tool === 'write' ? writeOf(node.args) : undefined;
+  const rows = useMemo(() => (edit ? withContext(diffLines(edit.before, edit.after), AROUND) : []), [edit?.before, edit?.after]);
+  const written = useMemo(() => (write ? write.content.replace(/\n$/, '').split('\n') : []), [write?.content]);
+  const became = landing(node);
+  const undone = became === 'failed' || became === 'stopped' ? { notApplied: true } : {};
+  const said = printed(node);
+  if (edit || write) {
+    const total = edit ? rows.length : written.length;
+    return (
+      <>
+        {edit ? <Diff rows={rows} shown={all ? Infinity : FILE_PEEK} path={edit.path} {...undone} /> : <Written lines={written} shown={all ? Infinity : FILE_PEEK} path={write!.path} {...undone} />}
+        {total > FILE_PEEK ? <All lines={total} open={all} onAll={setAll} /> : null}
+        {edit && newlineOnly(edit.before, edit.after) ? <p className="ex-mark">{newlineOnly(edit.before, edit.after)}</p> : null}
+        {became === 'failed' ? <pre className="ex-output">{node.output}</pre> : null}
+      </>
+    );
+  }
+  const call = callOf(node.tool, node.args);
+  const text = node.arguments === '' || Object.keys(node.args).length > 0 ? call.text : `${node.tool}(${node.arguments})`;
+  return (
+    <>
+      {!call.known || text.includes('\n') ? <pre>{text}</pre> : null}
+      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">It printed nothing.</p> : null}
+      <p className="ex-mark">
+        {call.prompt === '$' ? <Copy text={call.text} label="Copy the command" /> : null}
+        {said !== '' ? <Copy text={said} label="Copy the output" /> : null}
+      </p>
+    </>
+  );
+}
+
+/** What a command printed: its first lines, and all of them on asking. */
+function Output({ text }: { readonly text: string }) {
+  const [all, setAll] = useState(false);
+  const lines = useMemo(() => text.replace(/\n$/, '').split('\n'), [text]);
+  return (
+    <>
+      <pre className="ex-output" tabIndex={all ? 0 : undefined}>
+        {(all ? lines : lines.slice(0, SHOWN)).join('\n')}
+      </pre>
+      {lines.length > SHOWN ? <All lines={lines.length} open={all} onAll={setAll} /> : null}
+    </>
+  );
+}
+
+function All({ lines, open, onAll }: { readonly lines: number; readonly open: boolean; readonly onAll: (open: boolean) => void }) {
+  return (
+    <button type="button" className="ex-push" aria-expanded={open} onClick={() => onAll(!open)}>
+      {open ? 'Show less' : `Show all ${count(lines)} lines`}
+    </button>
+  );
+}
+
+/** A command that the person ran in the project folder: with what it printed, since that is why they ran it. */
+function YouRan({ node, over, onStop }: { readonly node: Folded<ShellNode>; readonly over: boolean; readonly onStop?: () => void }) {
+  const target = useTarget();
+  const now = useNow();
+  const ended = endedOf(node);
+  const told = toldOf(node, over);
+  const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
+  return (
+    <div className="ex-did" role="group" aria-label="you ran" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined} data-state={node.running ? 'runs' : ended !== undefined ? 'failed' : 'done'}>
+      <div className="ex-line">
+        <span>You ran</span>
+        <code className="ex-line__what">{node.command}</code>
+        {ended !== undefined ? <span data-bad="">{ended}</span> : null}
+        {time >= 1000 ? <span className="ex-line__time">{lasted(time)}</span> : null}
+        {node.running && onStop ? (
+          <button type="button" className="ex-push" {...press(onStop)}>
+            Stop it
+          </button>
+        ) : null}
+      </div>
+      {node.output ? (
+        <div className="ex-under">
+          <Output text={node.output} />
+        </div>
+      ) : null}
+      {node.files ? <Files files={node.files} /> : null}
+      {told && !node.running ? (
+        <p className="ex-mark" data-lost={told.lost ? '' : undefined}>
+          {told.says}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The files that came with a message or out of a call: the pictures drawn, and a word for any other. */
+function Files({ files }: { readonly files: readonly FileRef[] }) {
+  return (
+    <ul className="ex-kept">
+      {files.map((file) => (
+        <li key={`${file.sha256}/${file.path}`}>
+          {file.media_type.startsWith('image/') ? (
+            <Picture file={file} />
+          ) : (
+            <p className="ex-mark" title={file.path}>
+              The whole of it, {size(file.bytes)}, is kept with the session.
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A picture, small until it is pressed. It has its place before its bytes are here, so that nothing moves when they come. */
+function Picture({ file }: { readonly file: FileRef }) {
+  const { reading, url, unopened } = useImage(file);
+  const [large, setLarge] = useState(false);
+  if (reading.kind !== 'shown' && reading.kind !== 'reading')
+    return (
+      <p className="ex-mark" title={said(reading, file)}>
+        A picture that cannot be shown here.
+      </p>
+    );
+  return (
+    <button type="button" className="ex-picture" aria-pressed={large} title={large ? 'Make it small again' : 'Show it at its own size'} disabled={url === undefined} onClick={() => setLarge(!large)}>
+      {url === undefined ? null : <img src={url} alt={file.path} data-sha256={file.sha256} onError={unopened} />}
+    </button>
+  );
+}
+
+// ------------------------------------------------------------------ what came of it
+
+/** The files that were changed, a line each. Pressed, a line shows what went in and what went out. */
+function ChangedList({ changes }: { readonly changes: readonly Change[] }) {
+  return (
+    <ul className="ex-changed-files" aria-label="files that were changed">
+      {changes.map((change) => (
+        <ChangedFile key={change.path} change={change} />
+      ))}
+    </ul>
+  );
+}
+
+function ChangedFile({ change }: { readonly change: Change }) {
+  const [open, setOpen] = useState(false);
+  const lines = linesOf([change]);
+  return (
+    <li>
+      <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Arrow />
+        <code className="ex-line__what">{change.path}</code>
+        {lines ? <Counted {...lines} /> : <span>{change.overwritten ? 'written anew' : 'changed in every place'}</span>}
+      </button>
+      {open ? (
+        <div className="ex-under">
+          {change.calls.map((call) => (
+            <Work key={call.id} node={call} />
+          ))}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** Under a turn that is over: the files that it changed. */
+export const TurnChanged = memo(
+  function TurnChanged({ changes }: { readonly changes: readonly Change[] }) {
+    const [open, setOpen] = useState(false);
+    const lines = linesOf(changes);
+    return (
+      <div className="ex-came">
+        <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Arrow />
+          <span>
+            Changed {count(changes.length)} {changes.length === 1 ? 'file' : 'files'}
+          </span>
+          {lines ? <Counted {...lines} /> : null}
+        </button>
+        {open ? (
+          <div className="ex-under">
+            <ChangedList changes={changes} />
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+  // The same calls are the same changes, whichever drawing counted them.
+  (was, is) => {
+    const calls = (changes: readonly Change[]) => changes.flatMap((change) => change.calls);
+    const [before, after] = [calls(was.changes), calls(is.changes)];
+    return before.length === after.length && before.every((call, i) => call === after[i]);
+  },
+);
+
+/** After a turn that ended short: what a person is likely to do next, as a button. */
+export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: (node: UserNode) => void }) {
+  const { ask } = next;
+  const [why, setWhy] = useState<string>();
+  const takes = async () => {
+    setWhy(undefined);
+    const ack = await act(next.command);
+    if (ack.ok) return;
+    setWhy(ack.refused === 'nothing-to-meditate' ? 'The model has no notes to go on from yet. Type /pin and what it must keep, and then try again.' : asSentence(refusalOf(ack.refused).label));
+  };
+  return (
+    <p className="ex-next">
+      <button type="button" className="ex-push" title={next.title} {...press(() => void takes())}>
+        {next.label}
+      </button>
+      {ask ? (
+        <button type="button" className="ex-push" title="Puts your message back in the box" {...press(() => onPutBack(ask))}>
+          Change it first
+        </button>
+      ) : null}
+      {why !== undefined ? <span role="alert">{why}</span> : null}
+    </p>
+  );
+}
+
+// ------------------------------------------------------------------ the row over the box
+
+/**
+ * What goes on now, in the row between the page and the box. The row keeps its height when it has nothing to say, so that
+ * nothing above it moves as a turn begins and ends.
+ */
+export function Status({ session, link, why, asks, now, playing, onReconnect }: {
+  readonly session: Session;
+  readonly link: Link;
+  /** Why the connection is not live, when the transport says. */
+  readonly why?: string;
+  /** Something waits for the person's answer. */
+  readonly asks: boolean;
+  readonly now: number;
+  /** A recording plays: nobody waits for it, and nobody's turn comes. */
+  readonly playing: boolean;
+  readonly onReconnect?: () => void;
+}) {
+  const live = link === 'live';
+  const doing = !live ? undefined : asks ? { says: 'Waiting for you' } : doingOf(session, now);
+  const left = !live || doing ? [] : inTheBackground(session);
+  const broken = live ? undefined : linkSays(link, why, session.state !== 'connecting');
+  return (
+    <>
+      <p className="ex-status" data-bad={link === 'lost' ? '' : undefined} data-works={doing && !asks ? '' : undefined}>
+        <span>{broken ?? doing?.says}</span>
+        {doing?.since !== undefined ? <span>{lasted(now - doing.since)}</span> : null}
+        {link === 'lost' && onReconnect ? (
+          <button type="button" className="ex-push" {...press(onReconnect)}>
+            Connect again
+          </button>
+        ) : null}
+        {left.length > 0 ? <a href={`#${left.at(-1)!.id}`}>{left.length === 1 ? 'A command runs in the background' : `${left.length} commands run in the background`}</a> : null}
+      </p>
+      {/* The row's words change with every line that the model writes, and a screen reader would read each of them out. */}
+      <p className="ex-heard" role="status">
+        {playing ? null : (broken ?? heardOf(session, asks))}
+      </p>
+    </>
+  );
+}
+
+/** Beside the nodes, with the details open: nothing of this. */
+const NOTHING_BESIDE: { readonly changed: ReadonlyMap<string, readonly Change[]>; readonly next: Next | undefined } = { changed: new Map(), next: undefined };
+
+/** What stands on the plain page beside the nodes of the trunk: the files that each turn changed, by its last node, and the next step after a turn that ended short. The other page does not wait for it. */
+export function useBeside(session: Session, plain: boolean): typeof NOTHING_BESIDE {
+  return useMemo(() => (plain ? { changed: changedByTurn(session), next: nextOf(session) } : NOTHING_BESIDE), [session.memory, session.state, plain]);
+}

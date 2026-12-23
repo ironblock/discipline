@@ -12,6 +12,7 @@ import served from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { nativeShell } from '../drive/shell.ts';
 import type { KeptSession, Shell } from '../drive/shell.ts';
 import type { ShellPage } from '../drive/shellPage.ts';
+import { detailed } from './detailed.tsx';
 import { ShellPages } from './ShellPages.tsx';
 
 /**
@@ -51,7 +52,7 @@ async function mount(page: ShellPage, over: Partial<Shell> = {}): Promise<string
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(<ShellPages page={page} shell={shell} />));
+  await act(async () => root!.render(detailed(<ShellPages page={page} shell={shell} />)));
   return asked;
 }
 
