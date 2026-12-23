@@ -29,7 +29,7 @@
 {"reply":{"when":"show that something you believed was wrong","text":"","calls":[{"id":"call-refute-1","name":"refute_beliefs","arguments":"{\"refuted\": []}"}]}}
 {"step":"suggestion","answer":"accept"}
 {"reply":{"when":"You just read source","text":"API_SURFACE: totals, main\nLEARNED: totals takes the rows without the header\nSTUCK: NONE"}}
-{"step":"ask","text":"Run it on the real file.","idle":{"read":5200,"compose":3100}}
+{"step":"ask","text":"Run it on the real file."}
 {"reply":{"when":"Run it on the real file","text":"Running it.","calls":[{"id":"call-run","name":"bash","arguments":"{\"command\": \"python3 -B hours.py\"}"}],"prompt_tokens":4600,"cache_read_tokens":4300}}
 {"reply":{"when":"Ada 15,5","text":"Ada has 15,5 hours and Ben has 13,25.","prompt_tokens":4680,"cache_read_tokens":4600}}
 {"step":"keep","from":{"call":"call-run"},"span":"Ben 13,25","tag":"totals","as":"kept"}
@@ -39,7 +39,7 @@
 {"step":"ask","text":"That is only the first week. Wait for the export, export.csv, and add it up too."}
 {"reply":{"when":"show that something you believed was wrong","text":"","calls":[{"id":"call-refute-2","name":"refute_beliefs","arguments":"{\"refuted\": [{\"claim\": \"hours.csv holds all the hours\", \"confidence\": 8, \"because\": \"the user says that it holds only the first week\", \"now\": \"export.csv brings the other weeks\"}]}"}]}}
 {"reply":{"when":"That is only the first week","text":"Waiting for it.","calls":[{"id":"call-wait","name":"bash","arguments":"{\"command\": \"until [ -f export.csv ]; do sleep 1; done\", \"timeout\": 16000}"}],"prompt_tokens":4900,"cache_read_tokens":4680}}
-{"reply":{"when":"timed out","text":"The export did not come within 16 seconds. The totals are those of the first week.","prompt_tokens":5050,"cache_read_tokens":4900}}
+{"reply":{"when":"timed out","text":"The export did not come in time. The totals are those of the first week.","prompt_tokens":5050,"cache_read_tokens":4900}}
 {"reply":{"when":"show that something you believed was wrong","text":"","calls":[{"id":"call-refute-3","name":"refute_beliefs","arguments":"{\"refuted\": []}"}]}}
 {"step":"ask","text":"Then build the report in the background."}
 {"reply":{"when":"Then build the report in the background","text":"Starting it.","calls":[{"id":"call-report","name":"bash","arguments":"{\"command\": \"sleep 4; python3 -B hours.py > report.txt\", \"is_background\": true}"}],"prompt_tokens":5200,"cache_read_tokens":5050}}
@@ -48,7 +48,7 @@
 {"reply":{"when":"Cancellation requested","text":"The report is being built, and the watcher is stopped.","prompt_tokens":5480,"cache_read_tokens":5400}}
 {"step":"wait","until":"background.ended","where":{"status":"completed"},"timeout":60}
 {"step":"ask","text":"What does the report say?"}
-{"reply":{"when":"What does the report say?","text":"The server takes one request at a time. Try again in 2 seconds.","status":429,"retry_after":2}}
+{"reply":{"when":"What does the report say?","text":"The server takes one request at a time. Try again in a second.","status":429,"retry_after":1}}
 {"reply":{"when":"What does the report say?","text":"I read it.","calls":[{"id":"call-read-report","name":"read","arguments":"{\"path\": \"report.txt\"}"}],"prompt_tokens":5700,"cache_read_tokens":5480}}
 {"reply":{"when":"Ada 15,5","text":"The same two lines: Ada 15,5 and Ben 13,25.","prompt_tokens":5780,"cache_read_tokens":5700}}
 {"step":"ask","text":"Try it on a big file, with three thousand rows."}
@@ -56,7 +56,7 @@
 {"reply":{"when":"You just ingested a large piece of material","text":"NONE","delay_ms":6000}}
 {"reply":{"when":"Tool output was too large","text":"Now the script.","calls":[{"id":"call-run-big","name":"bash","arguments":"{\"command\": \"python3 -B hours.py big.csv\"}"}],"prompt_tokens":10500,"cache_read_tokens":6300}}
 {"reply":{"when":"Worker 1 643,5","text":"It adds up all three thousand rows, for seven people.","prompt_tokens":10600,"cache_read_tokens":10500}}
-{"step":"ask","text":"Run the linter on it."}
+{"step":"ask","text":"Run the linter on it.","idle":{"notice":100,"read":500,"compose":600}}
 {"reply":{"when":"Run the linter on it","text":"Running it.","calls":[{"id":"call-lint","name":"run_linter","arguments":"{\"path\": \"hours.py\"}"}],"prompt_tokens":9200,"cache_read_tokens":9100}}
 {"step":"ask","text":"There is no linter here. Look for lines over 80 characters."}
 {"reply":{"when":"There is no linter here","text":"Searching.","calls":[{"id":"call-grep","name":"grep","arguments":"{\"pattern\": \".{81,}\", \"path\": \".\"}"},{"id":"call-glob","name":"glob","arguments":"{\"pattern\": \"*.py\"}"}],"prompt_tokens":9300,"cache_read_tokens":9200}}
@@ -188,7 +188,7 @@
 {"expect":"patch","where":{"lane":"operator","op":"add","entry.text":"Ben 13,25"}}
 {"expect":"patch","where":{"lane":"operator","op":"retire","entry.id":"$edited"}}
 {"expect":"capture","where":{"tool":"resolve_entry","outcome":"resolved"}}
-{"expect":"patch.refused","name":"theirs","where":{"lane":"self-capture","entry":"$edited"}}
+{"expect":"patch.refused","name":"theirs","where":{"lane":"self-capture","op":"resolve","entry~":"user-","reason":"operator-entry"}}
 {"expect":"correction","where":{"outcome":"rejected"},"after":"theirs"}
 {"expect":"recalled","where":{"recall":"literal","turn":"14"}}
 {"expect":"fork","where":{"why":"scoping","ask":"judgment","of_turn":"1"}}
@@ -228,7 +228,7 @@
 {"expect":"turn.settled","where":{"turn":"9","reason":"final"},"after":"limited"}
 {"expect":"request.failed","name":"broken","where":{"status":"500","message~":"The model is being loaded."}}
 {"expect":"turn.settled","where":{"turn":"15","reason":"failed"},"after":"broken"}
-{"expect":"idle.gap","where":{"read":"5200","compose":"3100","ended_by":"ask"}}
+{"expect":"idle.gap","where":{"notice":"100","read":"500","compose":"600","ended_by":"ask"}}
 {"expect":"steer","name":"said","where":{"turn":"21"}}
 {"expect":"fork.queued","name":"queued","where":{"question":"Why Decimal, and not float?"},"after":"said"}
 {"expect":"fork","where":{"why":"operator","timing":"during_turn","question":"Why Decimal, and not float?"},"after":"queued"}
