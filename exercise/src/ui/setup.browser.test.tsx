@@ -121,3 +121,25 @@ test('two tries of the MCP servers never run at once, and a second one of the sa
   await expect.poll(() => started.length).toBe(1);
   expect(tries.length).toBe(2);
 });
+
+test('the place where a block of MCP servers stops being JSON is in view', async () => {
+  const servers = Array.from({ length: 20 }, (_, at) => `  "server-${at}": {\n    "command": "npx",\n    "args": ["-y", "server-${at}-mcp"]${at === 9 ? ',' : ''}\n  }`);
+  const block = `{\n${servers.join(',\n')}\n}`;
+  const at = block.indexOf('}', block.indexOf('server-9-mcp'));
+  const { field, tries } = await withServers(block);
+  for (const from of [0, field.scrollHeight]) {
+    field.scrollTop = from;
+    await press('Try the servers');
+    await act(async () => tries.at(-1)!.answer({ ok: false, error: 'The text is no JSON.', at }));
+    await expect.poll(focused).toBe('ex-setup-servers');
+    expect(field.selectionStart).toBe(at);
+    // No line of it wraps, so each is as high as the others.
+    const lines = (text: string) => text.split('\n').length;
+    const high = field.scrollHeight / lines(block);
+    const top = (lines(block.slice(0, at)) - 1) * high - field.scrollTop;
+    expect(top).toBeGreaterThan(-high);
+    expect(top).toBeLessThan(field.clientHeight);
+    // The same text is tried again.
+    await act(async () => field.blur());
+  }
+});

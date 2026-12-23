@@ -55,10 +55,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
     happen({ kind: 'tried', ask, said });
     const { tried } = now.current;
     const block = form.current?.querySelector('textarea');
-    if (block && tried.state === 'tried' && !tried.said.ok && tried.said.at !== undefined) {
-      block.focus();
-      block.setSelectionRange(tried.said.at, tried.said.at + 1);
-    }
+    if (block && tried.state === 'tried' && !tried.said.ok && tried.said.at !== undefined) pointAt(block, tried.said.at);
   };
 
   useEffect(() => {
@@ -308,6 +305,20 @@ function AskedLine({ asked }: { readonly asked: Asked }) {
       ) : null}
     </span>
   );
+}
+
+/** Select what stands at AT in FIELD and bring its line into view, which the browsers do not do by themselves. */
+function pointAt(field: HTMLTextAreaElement, at: number): void {
+  field.focus();
+  field.setSelectionRange(at, at + 1);
+  // A copy that holds the text before it is as high as the place is deep.
+  const before = field.cloneNode() as HTMLTextAreaElement;
+  before.removeAttribute('id');
+  before.value = field.value.slice(0, at);
+  before.style.cssText = `position: absolute; visibility: hidden; width: ${field.offsetWidth}px; height: 0`;
+  field.after(before);
+  field.scrollTop = before.scrollHeight - field.clientHeight / 2;
+  before.remove();
 }
 
 /** How the block of a server's own page looks. */
