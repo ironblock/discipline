@@ -12,7 +12,7 @@ import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -258,13 +258,23 @@ function Thought({ text, live }: { readonly text: string; readonly live: boolean
   );
 }
 
-/** A turn that did not end by itself, where what stands above does not say why. */
+/** A turn that did not end by itself, where what stands above does not say why. And what of an earlier session the model lost with it. */
 function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: AssistantNode | undefined }) {
-  if (node.capped || above?.failure) return null;
+  const said = node.capped || above?.failure !== undefined;
+  if (said && node.earlierOutputs === undefined) return null;
   return (
-    <p className="ex-wrong" role="note" id={node.id} data-id={node.id}>
-      {endedBecause(node)}
-    </p>
+    <div id={node.id} data-id={node.id}>
+      {said ? null : (
+        <p className="ex-wrong" role="note">
+          {endedBecause(node)}
+        </p>
+      )}
+      {node.earlierOutputs === undefined ? null : (
+        <p className="ex-mark" data-lost="" role="note">
+          {earlierGone(node.earlierOutputs)}
+        </p>
+      )}
+    </div>
   );
 }
 

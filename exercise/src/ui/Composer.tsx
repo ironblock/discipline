@@ -17,7 +17,7 @@ import { usePlain } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
 import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.ts';
-import { headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
+import { allGiven, headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import { CONFIRM_AFTER_MS, composes, sends } from './typing.ts';
@@ -244,7 +244,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     for (const file of back.flatMap(({ given }) => given?.files ?? [])) void shown(file);
   }, [returned, sent]);
   // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
-  const headed = headedByGiven(draft, returned.flatMap(({ text, given }) => (given ? [text] : [])));
+  const given = returned.flatMap(({ text, given }) => (given ? [text] : []));
+  const headed = headedByGiven(draft, given);
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -585,7 +586,9 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (refusal !== undefined) return asSentence(refusal);
       if (shell) return 'Enter runs this in the project folder.';
       if (command) return PLAINLY[command.does](command.name);
-      return note ?? (headed ? 'The first part is a message that got no answer in the earlier session.' : undefined);
+      if (note !== undefined) return note;
+      if (headed) return 'The first part is from the earlier session, and the model does not have it.';
+      return allGiven(draft, given) ? 'This is from the earlier session, and the model does not have it.' : undefined;
     };
     return (
       <form

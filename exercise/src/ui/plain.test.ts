@@ -314,6 +314,7 @@ describe('what a person must know, as a sentence', () => {
     expect(toldOf(ran({}), false)).toEqual({ says: 'The model gets this with your next message.', lost: false });
     expect(toldOf(ran({}), true)).toMatchObject({ lost: false });
     expect(toldOf(ran({ refused: '7' }), false)).toMatchObject({ lost: true });
+    expect(toldOf(ran({ rolledBack: '7' }), false)).toMatchObject({ lost: true });
   });
 });
 

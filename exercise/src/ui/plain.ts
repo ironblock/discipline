@@ -339,6 +339,7 @@ export function leftOut(why: OffTrunk): string {
 export function toldOf(node: ShellNode, over: boolean): { readonly says: string; readonly lost: boolean } | undefined {
   if (node.told !== undefined) return undefined;
   if (node.refused !== undefined) return { says: 'The model does not know of this, because the server refused the message that told it. Say in your own words what it needs to know.', lost: true };
+  if (node.rolledBack !== undefined) return { says: 'The model does not know of this any more, because you ended the tangent that it was told in. Say in your own words what it needs to know.', lost: true };
   if (over) return { says: 'The model was not told of this, because the session ended first.', lost: false };
   return { says: 'The model gets this with your next message.', lost: false };
 }
@@ -371,6 +372,15 @@ const FAILED: Readonly<Record<string, string>> = {
 };
 
 export const failedBecause = (reason: string): string => FAILED[reason] ?? 'The request failed.';
+
+/**
+ * What left the conversation as a turn ended: the last OUTPUTS of the earlier session, which this page does not show. The
+ * server refused what held them twice in a row (log v58, #1214). Both pages say it in these words.
+ */
+export function earlierGone(outputs: number): string {
+  const [last, them] = outputs === 1 ? ['output', 'it'] : [`${outputs} outputs`, 'them'];
+  return `The model no longer has the last ${last} of the earlier session, because the server refused ${them}. Your next message goes without ${them}.`;
+}
 
 /** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
 export function underAnswer(node: Pick<AssistantNode, 'stop' | 'capped' | 'failure' | 'text' | 'outOfContext'>): { readonly says: string; readonly lost: boolean } | undefined {

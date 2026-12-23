@@ -8,6 +8,8 @@ import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-m
 import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import cutOff from '../../../diet/formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl?raw';
 import cutOffAndOn from '../../../diet/formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl?raw';
+import closedCommand from '../../../diet/formats/log/fixtures/valid/a-command-told-in-a-tangent-that-was-closed.jsonl?raw';
+import earlierRefused from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-without-the-end-of-the-one-before.jsonl?raw';
 import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
 import held from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-the-operator-then-refilled-anyway.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
@@ -429,6 +431,16 @@ export const YourCommands: Story = {
   },
 };
 
+/** The model knew of the command in a tangent. Since that was ended, it does not, and no later message tells it. */
+export const YourCommandInATangent: Story = {
+  name: 'your own command, which the model was told of in a tangent that you ended',
+  args: { session: told(closedCommand) },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-did[aria-label="you ran"] .ex-mark[data-lost]')?.textContent).toBe('The model does not know of this any more, because you ended the tangent that it was told in. Say in your own words what it needs to know.');
+    await plainly(canvasElement);
+  },
+};
+
 /** What the server refused is marked, whatever it was: a message, a command of the person's own, and what a call gave. */
 export const Refused: Story = {
   name: 'what the server refused: a message, your command, and an output',
@@ -671,8 +683,41 @@ export const GoesOnFrom: Story = {
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelector('.ex-goes-on')?.textContent).toContain('This session goes on from an earlier one');
     await expect(within(canvasElement).getByRole('button', { name: 'Read the earlier session' })).toBeVisible();
-    // What the earlier one did not get to is in the box again.
+    // What the earlier one did not get to is in the box again, and the box says where it is from.
     await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('Now make it look like this.\n\nAnd use pnpm.');
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This is from the earlier session, and the model does not have it.');
+    await plainly(canvasElement);
+  },
+};
+
+/** The person had a draft in the box. What came back stands over it, and one Enter sends both. */
+export const GoesOnOverADraft: Story = {
+  ...GoesOnFrom,
+  name: 'a session that goes on from an earlier one, over a draft of yours',
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('Now make it look like this.\n\nAnd use pnpm.\n\nNever npm.');
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('The first part is from the earlier session, and the model does not have it.');
+    await plainly(canvasElement);
+  },
+  beforeEach: () => sessionStorage.setItem('exercise.composer.draft', 'Never npm.'),
+};
+
+/** Another server refuses what the earlier session ended with, and does so twice. That leaves the conversation then. This page does not show it, so the end of the turn says so. */
+export const EarlierEndRefused: Story = {
+  name: 'the last output of the earlier session leaves the conversation, because the server refused it',
+  args: { session: told(earlierRefused, 14) },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-trunk .ex-mark[data-lost]')].map((mark) => mark.textContent)).toEqual([
+      'The model does not have this message, because the turn ended before it was answered.Put it back in the box',
+      'The model does not have this message, because the turn ended before it was answered.',
+      'The model no longer has the last output of the earlier session, because the server refused it. Your next message goes without it.',
+    ]);
+    // Why the turn failed is said over it, once.
+    await expect([...canvasElement.querySelectorAll('.ex-wrong')].map((el) => el.textContent)).toEqual(Array.from({ length: 2 }, () => 'The request failed.This content is not allowed here.'));
+    // What the person had said there is in the box again.
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('see that?');
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This is from the earlier session, and the model does not have it.');
+    await expect(within(canvasElement).getByRole('button', { name: 'Ask again' })).toBeVisible();
     await plainly(canvasElement);
   },
 };
