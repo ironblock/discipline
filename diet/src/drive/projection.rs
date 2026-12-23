@@ -1929,6 +1929,7 @@ impl<'a> Walk<'a> {
             | Line::Refused { .. }
             | Line::Progress { .. }
             | Line::BackgroundEnded { .. }
+            | Line::McpEnded { .. }
             | Line::TimeoutNear { .. }
             | Line::ForkSkipped { .. }
             | Line::ForkShadowed { .. }
@@ -3559,6 +3560,7 @@ mod tests {
             cwd: None,
             resumed_from: None,
             worktree_start_sha256: None,
+            mcp_servers: None,
         }
     }
 

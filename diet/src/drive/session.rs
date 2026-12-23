@@ -7353,6 +7353,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             resumed_from,
             worktree_start_sha256,
         } => log::Event::SessionStart {
+            mcp_servers: None,
             carried_from: carried_from.clone(),
             carried_source: carried_source.clone(),
             cwd: cwd.clone(),
@@ -23414,6 +23415,7 @@ pub(in crate::drive) mod tests {
                 cwd: None,
                 resumed_from: None,
                 worktree_start_sha256: None,
+                mcp_servers: None,
             },
             log::Event::Ask {
                 turn: 1,

@@ -1,0 +1,2 @@
+{"compaction_persists":true,"head":[{"content":"you are the trunk","role":"system"}],"kind":"session.start","mcp_servers":[{"failed":"It stopped before it listed its tools.","name":"old notes","said":"The notes are locked."}],"model":"a-model","notes_in_the_ask":true,"opened":1790000000000,"seq":0,"t":0,"tools":["bash"],"version":60}
+{"kind":"mcp.ended","seq":1,"server":"old notes","t":5}

@@ -378,6 +378,8 @@ export type AskReturned = V0.AskReturnedLine;
 export type Shell = V0.ShellLine;
 /** How that command ended, and what it printed as the model is told of it. */
 export type ShellEnded = V0.ShellEndedLine;
+/** An MCP server stopped while the session ran (#1184): no call reaches it from here on. */
+export type McpEnded = V0.McpEndedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -438,6 +440,7 @@ export type LogLine =
   | AskReturned
   | Shell
   | ShellEnded
+  | McpEnded
   | Correction
   | RequestRetried
   | Grade

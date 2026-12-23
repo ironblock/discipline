@@ -1323,6 +1323,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'background.ended':
         backgroundEnds.set(e.job, e);
         break;
+      // An MCP server stopped (#1184), not drawn yet.
+      case 'mcp.ended':
+        break;
       // A call near its timeout (#613): the surface's warning, which the model never sees -- onto the running call.
       case 'timeout.near': {
         const warned = callNamed(e.request, e.call);
