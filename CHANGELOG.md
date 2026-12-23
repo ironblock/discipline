@@ -26,6 +26,7 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 ### Added
 
 - **A session on any server that speaks the OpenAI API.** Nothing has to be registered, and no file has to be written. ([#1189](https://github.com/ironblock/discipline/pull/1189), [#1190](https://github.com/ironblock/discipline/pull/1190))
+- **A context window of at most 131,072 tokens.** You can type a larger number, if your server has it. ([#1202](https://github.com/ironblock/discipline/pull/1202))
 - **A rebuilt context that keeps the work.** Before the context is full, the session asks the model what it knows that stands nowhere else. The new context holds those notes, your messages, the model's last steps, and older steps without their long outputs. ([#1167](https://github.com/ironblock/discipline/pull/1167), [#1188](https://github.com/ironblock/discipline/pull/1188))
 - **In the ask box,** `@` completes the name of a file in the project, and `/` opens your own commands from the folder `.opencode`. A message that you send while the model works reaches it after its current step. ([#1193](https://github.com/ironblock/discipline/pull/1193), [#1194](https://github.com/ironblock/discipline/pull/1194), [#1191](https://github.com/ironblock/discipline/pull/1191))
 - **Within a session,** you can pin a fact so that no rebuild loses it, and change to another model of the same server. ([#1191](https://github.com/ironblock/discipline/pull/1191), [#1196](https://github.com/ironblock/discipline/pull/1196))
@@ -38,6 +39,10 @@ The model's commands run in a sandbox, and the app does not ask before each one.
 
 - A rebuild keeps each of your messages word for word, and names the files that the model changed. ([#1126](https://github.com/ironblock/discipline/pull/1126), [#1135](https://github.com/ironblock/discipline/pull/1135))
 - Each sandboxed session has a temporary folder of its own. ([#836](https://github.com/ironblock/discipline/pull/836))
+
+### Fixed
+
+- A message that the server refused does not come back when the context is rebuilt. Before, such a message could block the session for good. ([#1203](https://github.com/ironblock/discipline/pull/1203))
 
 ### Removed
 
