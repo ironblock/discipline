@@ -59,9 +59,9 @@ export function SystemMessage({ node }: { readonly node: Folded<SystemNode> }) {
 }
 
 /**
- * The mark of a turn that ended without an answer -- cancelled, failed (a capped one among them), timed out -- on its
- * ask and on what answered it (#289): the words are the surface's, the fact the log's -- `diet` sends the model only
- * finished turns, so such a turn is gone from what it reads next.
+ * The mark of a turn that ended without an answer, however it ended, on its ask and on what answered it (#289): the words
+ * are the surface's, the fact the log's -- `diet` sends the model only finished turns, so such a turn is gone from what it
+ * reads next.
  */
 const outOfContext = (why: OffTrunk) => ({
   value: <span className="ex-context-out">not in the model's context</span>,
@@ -72,7 +72,7 @@ const outOfContext = (why: OffTrunk) => ({
       ? 'the server refused the request that held this, so it left the conversation: say it again if the refusal had another cause (#1200)'
       : why === 'cancelled'
       ? 'this turn was cancelled before it said anything: the drive keeps nothing of it, and the model will not read this ask or its answer (#575)'
-      : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',
+      : 'this turn ended without an answer, and the model will not read this: the drive keeps only the steps that finished, with the ask before them (#541)',
 });
 
 /**
