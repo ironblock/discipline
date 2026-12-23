@@ -308,6 +308,7 @@ pub(super) fn left(
     for line in lines {
         words.line(line, gone, recording);
     }
+    words.settled();
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
     let (ended, left_running) = background(lines, gone, recording);
@@ -413,16 +414,22 @@ struct Words {
     /// line.
     held: BTreeMap<u64, Said>,
     /// What came back to them since they last said anything, by the same: it
-    /// was in the box when the log stopped.
+    /// was in the box when the log stopped, or the server had refused it in a
+    /// turn that stays without it.
     back: BTreeMap<u64, Said>,
     /// The same, of what an earlier session gave back.
     given_back: Vec<Said>,
     /// The notes told with what the conversation holds.
     noted: BTreeSet<String>,
-    /// Where the words of the running turn begin in `said`, while it has
-    /// finished no step, and the trunk's latest request, with whether the
-    /// server refused it.
+    /// Whether a turn that finished a step kept what the server refused in
+    /// it, as before log v56.
+    kept_whole: bool,
+    /// Where what no answered request has held begins in `said`, unless the
+    /// turn keeps it whatever becomes of it, and what they sent of that while
+    /// the turn ran, by the same as `held`.
     unheard: Option<usize>,
+    joined: BTreeMap<u64, Said>,
+    /// The trunk's latest request, with whether the server refused it.
     latest: Option<u64>,
     refused: bool,
 }
@@ -434,6 +441,7 @@ impl Words {
             (text.to_owned(), files.cloned().unwrap_or_default())
         };
         match &line.event {
+            Event::SessionStart { version, .. } => self.kept_whole = *version < 56,
             Event::AskReturned { text, files } => {
                 self.given_back.push(with(text, files.as_ref()));
             }
@@ -481,7 +489,8 @@ impl Words {
                     if gone == Some(*turn) {
                         self.unsaid.push(said);
                     } else {
-                        self.said.push((*turn, said.0));
+                        self.said.push((*turn, said.0.clone()));
+                        self.joined.insert(*steer, said);
                     }
                 }
             }
@@ -498,7 +507,8 @@ impl Words {
                 ..
             } => (self.latest, self.refused) = (Some(line.seq), false),
             Event::Response { to_request, .. } if Some(*to_request) == self.latest => {
-                self.unheard = None;
+                self.unheard = (!self.kept_whole).then_some(self.said.len());
+                self.joined.clear();
             }
             Event::RequestFailed { request, .. } if Some(*request) == self.latest => {
                 self.refused = log::not_taken(&line.event);
@@ -508,15 +518,18 @@ impl Words {
         }
     }
 
-    /// A turn is over. What the server refused before the turn had finished a
-    /// step is left out of what they said (#1200), as a session leaves it out
-    /// of what a refill lists.
+    /// A turn is over, or the log stops in it. What only its last request held
+    /// is left out of what they said where the server refused that request
+    /// (#1200), as a session leaves it out of what a refill lists. It comes
+    /// back to them, unless they said something since.
     fn settled(&mut self) {
         if self.refused
             && let Some(from) = self.unheard
         {
             self.said.truncate(from);
+            self.back.append(&mut self.joined);
         }
+        self.joined.clear();
         (self.unheard, self.refused) = (None, false);
     }
 

@@ -1215,8 +1215,6 @@ struct Walk<'a> {
     turn_of: BTreeMap<u64, u32>,
     /// The turns whose last trunk request the server would not take.
     not_taken: BTreeSet<u32>,
-    /// What each `notice` told of a command of the operator's.
-    shell_notes: BTreeSet<String>,
     /// The trunk's last request: its logged digest, and its head rebuilt
     /// from the log when that gave the same digest.
     last_head: Option<(String, Option<Head>)>,
@@ -1546,7 +1544,6 @@ impl<'a> Walk<'a> {
             asks: BTreeMap::new(),
             turn_of: BTreeMap::new(),
             not_taken: BTreeSet::new(),
-            shell_notes: BTreeSet::new(),
             last_head: None,
             forks: BTreeSet::new(),
             captures: BTreeMap::new(),
@@ -1842,14 +1839,9 @@ impl<'a> Walk<'a> {
             Line::Delivered { turn, text, .. }
             | Line::Recalled { turn, text, .. }
             | Line::Reminded { turn, text }
-            | Line::Notice { turn, text, shell: None }
+            | Line::Notice { turn, text, .. }
             // A phase's ground rules (v8, #787), entered with no meditation.
             | Line::PhaseNoted { turn, text } => self.noted(*turn, text),
-            // What the operator's own commands printed: a notice too.
-            Line::Notice { turn, text, shell: Some(_) } => {
-                self.shell_notes.insert(text.clone());
-                self.noted(*turn, text);
-            }
             // Facts the record has no row for at all, named once per kind.
             Line::IdleGap { .. }
             | Line::Refused { .. }
@@ -2904,8 +2896,8 @@ impl<'a> Walk<'a> {
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
     /// the user message, then its first `steps` tool steps (#472). A final
     /// answer keeps every step; a `max_steps` settle keeps all but the last.
-    /// What the operator's commands printed stays out where the server would
-    /// not take it ([`super::shell::withhold`]).
+    /// What its last request alone held stays out where the server would not
+    /// take it ([`super::refused::withhold`]).
     fn onto_the_trunk(&mut self, turn: u32, steps: usize) {
         self.kept.insert(turn);
         let asked = self.user_message(turn).unwrap_or_else(|why| {
@@ -2942,9 +2934,18 @@ impl<'a> Walk<'a> {
             }
             self.trunk.extend(step.messages());
         }
-        if self.not_taken.contains(&turn) {
-            super::shell::withhold(&mut self.trunk, |note| self.shell_notes.contains(note));
+        // Before log v56 a turn kept what the server had refused.
+        if self.version >= 56 && self.not_taken.contains(&turn) && self.stepped(turn) {
+            super::refused::withhold(&mut self.trunk);
         }
+    }
+
+    /// Whether turn `turn` took a step in this log: a resumed one has steps
+    /// that the log it was carried from asked for.
+    fn stepped(&self, turn: u32) -> bool {
+        self.turn_of.iter().any(|(request, of)| {
+            *of == turn && matches!(self.outcome.get(request), Some(Line::Response { .. }))
+        })
     }
 
     /// A fork's settling: the record's fork row carries no outcome, so a

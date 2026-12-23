@@ -116,6 +116,7 @@ pub mod paths;
 pub mod probe;
 pub mod profile;
 pub mod projection;
+pub mod refused;
 pub mod regimen;
 pub mod registry;
 pub mod resume;

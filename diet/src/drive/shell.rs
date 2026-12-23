@@ -17,10 +17,8 @@
 //! conversation, because its turn failed on its first request, told the
 //! model nothing, so the next message tells it again.
 //!
-//! **What the server would not take is not sent again** ([`log::not_taken`]),
-//! or it would take no later message either. The note is not told again, and
-//! one that joined a turn which had already taken steps is taken out of the
-//! message that carried it ([`withhold`]), whose words stay.
+//! **What the server would not take is not told again** ([`log::not_taken`]),
+//! or it would take no later message either.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -180,16 +178,6 @@ impl Shells {
             let told = shell.told.is_some();
             !(told && shell.note.as_ref().is_some_and(|note| holds(trunk, note)))
         });
-    }
-}
-
-/// Take each note that `tells` of a command out of the messages that joined
-/// the conversation `trunk` last: a turn ended on a request that the server
-/// would not take, and no other had carried them.
-pub fn withhold(trunk: &mut [Message], tells: impl Fn(&String) -> bool) {
-    let joined = trunk.iter_mut().rev().take_while(|message| message.steered);
-    for message in joined {
-        message.notes.retain(|note| !tells(note));
     }
 }
 

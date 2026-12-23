@@ -276,13 +276,14 @@
 //! the model is `shown` it, and the `files` that hold the whole when that is
 //! capped. A command may start and end while a turn runs, and each has ended
 //! before the session does. The model is told with the operator's next
-//! message, in a `notice` that names the command as its `shell`. Where a turn
-//! that took steps ends on a request that the server would not take, the
-//! conversation keeps the messages which only that request carried, and not
-//! these notices of theirs. The commands
+//! message, in a `notice` that names the command as its `shell`. The commands
 //! `shell` and `stop-shell` arrive, and the refusal `no-commands`. Each is
 //! refused in an older log. For a reader of earlier logs, the migration is
-//! nothing: no session ran one.
+//! nothing: no session ran one. And a turn that took steps and ends on a
+//! request that the server would not take ([`not_taken`]) leaves out of the
+//! conversation what that request alone held (#1200): the messages that joined
+//! the turn since its last step, and that step's results, each of which gives
+//! way to a line. A turn of an older log kept them all.
 //!
 //! v55 goes on from another session's end (`serve --resume`). The start's
 //! `resumed_from` names that session's log by its digest and by when it
