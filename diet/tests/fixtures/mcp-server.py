@@ -9,8 +9,10 @@ Its first argument may be another way to be:
 * `bare` has no tools.
 
 Its environment may ask for more. `HEARD` names a file that each line it reads is added to, and a last one once its
-input has ended. `MORE` names one more tool. `CHILD` names a file for its process id and that of a child, and both then
-ignore the wish that they end. It repeats `NOTES_KEY`, a key, wherever it says something.
+input has ended. `MORE` names one more tool, whose description has `LONG` characters: `write` writes the text that it is
+given in the place of an answer, with the call's id for each `ID`, and `orphan` ends this server and leaves a child that
+holds its output open. `CHILD` names a file for its process id and that of a child, and both then ignore the wish that
+they end. It repeats `NOTES_KEY`, a key, wherever it says something.
 """
 
 import json
@@ -69,8 +71,8 @@ def text(*parts):
     return [{"type": "text", "text": part} for part in parts]
 
 
-def called(name, arguments):
-    """The answer to a call, or nothing for one that is never answered."""
+def called(name, arguments, call):
+    """The answer to a call, whose id is `call`, or nothing for one that is never answered."""
     if name == "echo":
         if "text" not in arguments:
             return wrong(-32602, "There is no text to give back. " + KEY)
@@ -89,7 +91,14 @@ def called(name, arguments):
     if name == "leave":
         print("The notes are locked, and the key was " + given(), file=sys.stderr, flush=True)
         os._exit(3)
-    if name == "wait":
+    if name == "write":
+        # A byte that is no UTF-8 can be asked for by its number.
+        sys.stdout.buffer.write((arguments["text"].replace("ID", str(call)) + "\n").encode("latin-1"))
+        sys.stdout.buffer.flush()
+    if name == "orphan":
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"], start_new_session=True)
+        os._exit(4)
+    if name in ("wait", "write"):
         return None
     return {"result": {"content": text("There is no such note."), "isError": True}}
 
@@ -110,11 +119,12 @@ def answered(message, way):
         if "cursor" not in params:
             return {"result": {"tools": TOOLS[:2], "nextCursor": "more"}}
         if params["cursor"] == "more":
-            more = [{"name": os.environ["MORE"]}] if "MORE" in os.environ else []
+            described = "x" * int(os.environ.get("LONG", "0"))
+            more = [{"name": os.environ["MORE"], "description": described}] if "MORE" in os.environ else []
             return {"result": {"tools": TOOLS[2:] + more, "nextCursor": ""}}
         return wrong(-32602, "There is no such page.")
     if method == "tools/call":
-        return called(params["name"], params["arguments"])
+        return called(params["name"], params["arguments"], message["id"])
     return wrong(-32601, "There is no such method.")
 
 

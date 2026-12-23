@@ -40,7 +40,7 @@
 //!
 //! **A server's arguments and its environment may hold keys.** Nothing here
 //! writes the block of a server. Where the server repeats a key of it,
-//! `[hidden]` stands in its place ([`is_a_key`]): in what it says of itself, in
+//! `[hidden]` stands in its place ([`keys_in`]): in what it says of itself, in
 //! its tools and in their results. What else it was given may show there. A
 //! tool could not work with a folder hidden, and a person could not see what
 //! keeps a server from starting.
@@ -80,6 +80,13 @@ const DEEPEST: usize = 28;
 
 /// How many characters are kept of a line that a server says of itself.
 const SAID: usize = 500;
+
+/// How long a key is at the least. A shorter word would be hidden wherever it
+/// stands in a sentence.
+const SHORTEST_KEY: usize = 8;
+
+/// How long a run of letters and digits is at the least that looks like a key.
+const SHORTEST_RUN: usize = 16;
 
 /// The media type that a server's definitions are kept under: one to a line.
 const KEPT_AS: &str = "application/x-ndjson";
@@ -254,17 +261,168 @@ impl Keys {
     }
 }
 
-/// Whether `value`, which a server is given as `name`, is a key: its name says
-/// so, and it is long enough for one, or it is an address with a password in
-/// it.
-fn is_a_key((name, value): &(&str, &str)) -> bool {
-    let name = name.to_ascii_uppercase();
-    let says = ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL"];
-    let host = value
-        .split_once("://")
-        .map(|(_, rest)| rest.split('/').next());
-    (value.len() >= 8 && says.iter().any(|word| name.contains(word)))
-        || host.flatten().is_some_and(|host| host.contains('@'))
+/// Add to `keys` each key in `value`, which a server is given as `name`. It is
+/// judged by its name ([`says_a_key`]) and by its look ([`looks_like_a_key`]).
+/// Each text in a JSON value is judged by its own name, since a server's
+/// headers may be given in one. A path stays, and so does an address but for
+/// the keys in it: a tool's results name both.
+fn keys_in(name: &str, value: &str, keys: &mut Vec<String>) {
+    let value = value.trim();
+    if let Ok(json @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(value) {
+        return keys_in_json(name, &json, keys);
+    }
+    if is_a_path(value) {
+        return;
+    }
+    let a_key = |name: &str, value: &str| says_a_key(name) && value.len() >= SHORTEST_KEY;
+    if a_key(name, value) && !value.contains("://") {
+        keys.push(value.to_owned());
+    }
+    // It may have parts with names of their own: `Authorization: Bearer KEY`,
+    // `host=db;password=KEY`.
+    let divides = |c: char| c.is_whitespace() || "\"';,".contains(c);
+    let mut before = "";
+    for part in value.split(divides).filter(|part| !part.is_empty()) {
+        if part.contains("://") {
+            keys_in_an_address(part, keys);
+            before = part;
+            continue;
+        }
+        let pair = part.split_once(['=', ':']);
+        let pair = pair.filter(|(_, held)| !held.trim_matches('=').is_empty());
+        let names = before.ends_with([':', '=']) || before.eq_ignore_ascii_case("bearer");
+        let own = pair.map(|(own, _)| own).or(Some(before).filter(|_| names));
+        let held = pair.map_or(part, |(_, held)| held);
+        let looks = looks_like_a_key(held) && !says_an_id(own.unwrap_or(name));
+        if !is_a_path(held) && (looks || own.is_some_and(|own| a_key(own, held))) {
+            keys.push(held.to_owned());
+        }
+        // A scheme stands between a header's name and its key.
+        let schemes = ["bearer", "basic", "token"];
+        if !(names
+            && schemes
+                .iter()
+                .any(|scheme| part.eq_ignore_ascii_case(scheme)))
+        {
+            before = part;
+        }
+    }
+}
+
+/// [`keys_in`], for each text in `value`, which is JSON, by its own name.
+fn keys_in_json(name: &str, value: &Value, keys: &mut Vec<String>) {
+    match value {
+        Value::String(text) => keys_in(name, text, keys),
+        Value::Array(items) => items.iter().for_each(|item| keys_in_json(name, item, keys)),
+        Value::Object(members) => {
+            for (name, value) in members {
+                keys_in_json(name, value, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Add to `keys` each key in `address`: its password, and what looks like a key
+/// in its path or is one in its query.
+fn keys_in_an_address(address: &str, keys: &mut Vec<String>) {
+    let (_, rest) = address.split_once("://").unwrap_or_default();
+    let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, path) = place.split_once('/').unwrap_or((place, ""));
+    let person = host.rsplit_once('@').map_or("", |(person, _)| person);
+    if let Some((user, password)) = person.split_once(':') {
+        keys.push(person.to_owned());
+        // A password that is the user's name would hide the name everywhere.
+        if password.len() >= SHORTEST_KEY && password != user {
+            keys.push(password.to_owned());
+        }
+    }
+    let pairs = query
+        .split(['&', '#'])
+        .filter_map(|pair| pair.split_once('='));
+    let of_the_query = pairs
+        .filter(|(name, value)| {
+            looks_like_a_key(value) || (says_a_key(name) && value.len() >= SHORTEST_KEY)
+        })
+        .map(|(_, value)| value);
+    let of_the_path = path.split('/').chain([person]);
+    let looks = of_the_path.filter(|part| looks_like_a_key(part));
+    keys.extend(looks.chain(of_the_query).map(str::to_owned));
+}
+
+/// The words of `name`, in capitals: `apiKey` has two, as `API_KEY` has.
+fn words(name: &str) -> Vec<String> {
+    let mut spaced = String::with_capacity(name.len());
+    let mut before = ' ';
+    for letter in name.chars() {
+        if before.is_lowercase() && letter.is_uppercase() {
+            spaced.push(' ');
+        }
+        spaced.push(letter.to_ascii_uppercase());
+        before = letter;
+    }
+    let words = spaced.split(|c: char| !c.is_alphanumeric());
+    words
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `name` says that what it names is a key.
+fn says_a_key(name: &str) -> bool {
+    words(name).iter().any(|word| {
+        let one = word.strip_suffix('S').unwrap_or(word);
+        let ends = [
+            "KEY",
+            "TOKEN",
+            "SECRET",
+            "PASS",
+            "PASSWORD",
+            "PASSWD",
+            "PASSPHRASE",
+            "AUTH",
+            "AUTHORIZATION",
+            "CREDENTIAL",
+        ];
+        ends.iter()
+            .any(|end| one.ends_with(end) || word.ends_with(end))
+            || ["PAT", "PWD", "JWT", "COOKIE", "BEARER"].contains(&one)
+    })
+}
+
+/// Whether `name` says that what it names is an id, which results name.
+fn says_an_id(name: &str) -> bool {
+    let words = words(name);
+    words
+        .last()
+        .is_some_and(|last| ["ID", "IDS", "UUID"].contains(&last.as_str()))
+}
+
+/// Whether `text` holds a run of letters and digits that looks drawn by
+/// chance. One such character in three follows one of another kind: a digit, a
+/// capital or a small letter. In a name they stand in words.
+fn looks_like_a_key(text: &str) -> bool {
+    let kind = |c: char| (c.is_ascii_digit(), c.is_ascii_uppercase());
+    let mut runs = text.split(|c: char| !c.is_ascii_alphanumeric());
+    runs.any(|run| {
+        let pairs = run.chars().zip(run.chars().skip(1));
+        let changes = pairs.filter(|(one, next)| kind(*one) != kind(*next));
+        run.len() >= SHORTEST_RUN
+            && run.contains(|c: char| c.is_ascii_digit())
+            && changes.count() * 3 >= run.len()
+    })
+}
+
+/// Whether `value` is a path. A key may begin with `/` too, but no folder of
+/// the machine has its name.
+fn is_a_path(value: &str) -> bool {
+    let first = value
+        .strip_prefix('/')
+        .and_then(|rest| rest.split('/').next());
+    ["~/", "./", "../"]
+        .iter()
+        .any(|start| value.starts_with(start))
+        || first.is_some_and(|first| Path::new("/").join(first).exists())
 }
 
 impl Named {
@@ -310,33 +468,21 @@ impl Named {
         Ok(guard)
     }
 
-    /// Each value that the server is given, and what it is given as: a
-    /// variable of its environment, or an option before it or in the same
-    /// argument (`--key VALUE`, `--key=VALUE`, `KEY=VALUE`, `Header: VALUE`).
-    fn given(&self) -> impl Iterator<Item = (&str, &str)> {
-        let option = |argument: &&str| argument.starts_with('-');
-        let arguments = self.arguments.iter().map(String::as_str);
-        let before = std::iter::once("").chain(arguments.clone());
-        let arguments = before.zip(arguments).flat_map(move |(before, argument)| {
-            let before = Some(before).filter(option).unwrap_or_default();
-            let whole = Some((before, argument)).filter(|_| !option(&argument));
-            let parts = [argument.split_once('='), argument.split_once(':')];
-            let parts = parts.into_iter().flatten();
-            whole
-                .into_iter()
-                .chain(parts.map(|(name, value)| (name, value.trim_start())))
-        });
-        let environment = self.environment.iter();
-        environment
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .chain(arguments)
-    }
-
-    /// The keys of it.
+    /// The keys that the server is given: in its environment, and in its
+    /// arguments, where the option before one names it.
     fn keys(&self) -> Keys {
-        Keys(repeated(
-            self.given().filter(is_a_key).map(|(_, value)| value),
-        ))
+        let mut keys = Vec::new();
+        for (name, value) in &self.environment {
+            keys_in(name, value, &mut keys);
+        }
+        let option = |argument: &str| argument.starts_with('-');
+        let mut before = "";
+        for argument in &self.arguments {
+            let named = option(before) && !option(argument);
+            keys_in(if named { before } else { "" }, argument, &mut keys);
+            before = argument;
+        }
+        Keys(repeated(keys.iter().map(String::as_str)))
     }
 }
 
@@ -581,6 +727,11 @@ impl Servers {
                 server.name,
                 in_words(self.to_answer)
             )),
+            Err(Unanswered::Unreadable) => failed(format!(
+                "(the MCP server `{}` answered this call, and its answer cannot be read. What the \
+                 call was to do may be done.)\n",
+                server.name
+            )),
             Err(Unanswered::TooLong) => failed(format!(
                 "(the MCP server `{}` answered this call with more than {} MiB, which is not \
                  read.)\n",
@@ -750,6 +901,7 @@ fn unlisted(why: Unanswered, within: Duration) -> String {
         Unanswered::TooLong => {
             format!("It sent more than {} MiB at once.", LONGEST / (1024 * 1024))
         }
+        Unanswered::Unreadable => "Its answer cannot be read.".to_owned(),
         Unanswered::Refused { message, .. } => format!("It refused to start: {message}"),
     }
 }
@@ -800,24 +952,23 @@ fn base36(mut number: u32) -> String {
 /// A tool's parameters as a request declares them: the server's own schema,
 /// an object's with its properties, in the values that a log can hold. That
 /// leaves a `null` out, which a schema has where a parameter may be left out,
-/// and writes a number without an exponent.
+/// and writes a number without an exponent. A schema of anything but an object
+/// is no tool's, and a model server may refuse each request that has one, so
+/// the tool takes no parameters then.
 fn parameters(schema: &Value, keys: &Keys) -> spelled::Value {
-    let mut schema = match schema {
-        Value::Object(_) => spelling(schema, keys, 0),
-        _ => None,
+    let of_an_object = match &schema["type"] {
+        Value::Null => true,
+        Value::Array(kinds) => kinds.iter().any(|kind| kind == "object"),
+        kind => kind == "object",
     };
-    if !matches!(schema, Some(spelled::Value::Object(_))) {
-        schema = Some(spelled::Value::Object(BTreeMap::new()));
-    }
-    let Some(spelled::Value::Object(mut members)) = schema else {
-        unreachable!("it is an object now");
+    let schema = Some(schema).filter(|schema| schema.is_object() && of_an_object);
+    let mut members = match schema.and_then(|schema| spelling(schema, keys, 0)) {
+        Some(spelled::Value::Object(members)) => members,
+        _ => BTreeMap::new(),
     };
-    let missing = |key: &str, members: &BTreeMap<_, _>| !members.contains_key(key);
-    if missing("type", &members) {
-        let object = spelled::Value::String("object".to_owned());
-        members.insert("type".to_owned(), object);
-    }
-    if missing("properties", &members) {
+    let object = spelled::Value::String("object".to_owned());
+    members.insert("type".to_owned(), object);
+    if !matches!(members.get("properties"), Some(spelled::Value::Object(_))) {
         let none = spelled::Value::Object(BTreeMap::new());
         members.insert("properties".to_owned(), none);
     }
@@ -848,7 +999,16 @@ fn spelling(value: &Value, keys: &Keys, deep: usize) -> Option<spelled::Value> {
         Value::Object(members) => spelled::Value::Object(
             members
                 .iter()
-                .filter_map(|(key, value)| Some((keys.hidden(key), next(value)?)))
+                .filter_map(|(key, value)| {
+                    let value = match value {
+                        // As PHP writes an object with no members.
+                        Value::Array(none) if key == "properties" && none.is_empty() => {
+                            Some(spelled::Value::Object(BTreeMap::new()))
+                        }
+                        value => next(value),
+                    };
+                    Some((keys.hidden(key), value?))
+                })
                 .collect(),
         ),
         Value::Array(items) => spelled::Value::Array(items.iter().filter_map(next).collect()),
@@ -1244,9 +1404,24 @@ mod tests {
             r#"{"properties":{"at":{"type":["string","null"]},"of":{"default":7,"enum":["a"],"maximum":1000.0,"minimum":-0.5}},"required":["at"],"type":"object"}"#
         );
         let bare = r#"{"properties":{},"type":"object"}"#;
-        for schema in [Value::Null, json!({}), json!("text"), json!({"type": null})] {
+        for schema in [
+            Value::Null,
+            json!({}),
+            json!("text"),
+            json!({"type": null}),
+            json!({"type": "string", "maxLength": 9}),
+            json!({"type": ["array", "null"], "items": {}}),
+            json!({"type": "object", "properties": []}),
+            json!({"type": "object", "properties": "none"}),
+        ] {
             assert_eq!(written(&schema), bare, "{schema}");
         }
+        assert_eq!(
+            written(&json!({"type": ["object", "null"], "properties": {
+                "in": {"type": "object", "properties": []},
+            }})),
+            r#"{"properties":{"in":{"properties":{},"type":"object"}},"type":"object"}"#
+        );
         let deep = (0..200).fold(
             json!({"type": "string"}),
             |inner, _| json!({"items": inner}),
@@ -1323,39 +1498,97 @@ mod tests {
         }
     }
 
-    /// A value that is a key by its name is hidden, however the block gives it,
-    /// and so is an address with a password. Nothing else is.
+    /// A value that is a key by its name is hidden, however the block gives it:
+    /// after an option, in a header, in JSON or in an address.
     #[test]
     fn a_key_is_hidden_however_a_block_gives_it() {
-        let password = ["postgres://me:", "a-password", "@db.test/notes"].concat();
+        let address = |user: &str, password: &str| {
+            ["postgres://", user, ":", password, "@db.test/notes"].concat()
+        };
+        let headers = json!({"Authorization": "Bearer sk-a-tenth", "Version": "2022-06-28"});
         let servers = block(&json!({"notes": {
             "command": "notes",
             "args": ["-y", "--api-key", "sk-a-first", "--token=sk-a-second", "-e",
-                "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", password,
-                "https://a.test/mcp?apiKey=sk-a-fourth", "--header",
-                "Authorization: Bearer sk-a-fifth", "--header", "X-Auth-Token:sk-a-sixth"],
-            "env": {"NOTES_KEY": "sk-\"a\"-seventh", "LEVEL": "verbose", "AUTH": "on",
-                "MAX_TOKENS": "4096"},
+                "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", address("me", "sk-a-fourth"),
+                "https://a.test/mcp?apiKey=sk-a-fifth", "--header",
+                "Authorization: Bearer sk-a-sixth", "--header", "X-Auth-Token:sk-a-seventh"],
+            "env": {"NOTES_KEY": "sk-\"an\"-eighth", "GITHUB_PAT": "sk-a-ninth",
+                "OPENAPI_MCP_HEADERS": headers.to_string(), "DB_PWD": "sk-an-eleventh",
+                "DSN": "host=db.test;user=somebody;password=sk-a-twelfth",
+                "LEVEL": "verbose", "AUTH": "on", "MAX_TOKENS": "4096",
+                "GIT_AUTHOR_NAME": "A. Somebody", "PATH": "/usr/bin:/bin",
+                "DB_USER_AND_NAME": address("postgres", "postgres")},
         }}));
         let keys = servers[0].keys();
-        for value in [
-            "sk-a-first",
-            "sk-a-second",
-            "sk-a-third",
-            &password,
-            "sk-a-fourth",
-            "sk-a-fifth",
-            "sk-a-sixth",
-            "sk-\"a\"-seventh",
+        for number in [
+            "a-first",
+            "a-second",
+            "a-third",
+            "a-fourth",
+            "a-fifth",
+            "a-sixth",
+            "a-seventh",
+            "\"an\"-eighth",
+            "a-ninth",
+            "a-tenth",
+            "an-eleventh",
+            "a-twelfth",
         ] {
-            assert_eq!(keys.hidden(value), "[hidden]", "{value}");
+            let key = format!("sk-{number}");
+            assert_eq!(keys.hidden(&key), "[hidden]", "{key}");
+            let sentence = format!("the token {key} was refused");
+            assert_eq!(keys.hidden(&sentence), "the token [hidden] was refused");
         }
         assert_eq!(
-            keys.hidden(r#"{"a":"sk-\"a\"-seventh"}"#),
+            keys.hidden(r#"{"a":"sk-\"an\"-eighth"}"#),
             r#"{"a":"[hidden]"}"#
         );
-        let others = "on: 4096 verbose lines of https://a.test/mcp in /srv/notes, --api-key";
+        assert_eq!(
+            keys.hidden(&address("me", "sk-a-fourth")),
+            "postgres://[hidden]@db.test/notes"
+        );
+        let others = "on: 4096 verbose lines of https://a.test/mcp in /srv/notes, by A. Somebody \
+                      and somebody, --api-key, 2022-06-28, db.test, postgres";
         assert_eq!(keys.hidden(others), others);
+    }
+
+    /// A key that no name tells of is known by its look, a long run of letters
+    /// and digits with no words in it. A path stays whatever its name says, and
+    /// so does an id. Of an address only the part that is a key goes.
+    #[test]
+    fn a_key_is_known_by_its_look_and_a_path_stays() {
+        let drawn = "k7Hq2ZpX9vRt4LmW8sBn";
+        let found = |name: &str, value: &str| {
+            let mut keys = Vec::new();
+            keys_in(name, value, &mut keys);
+            keys
+        };
+        let none: [String; 0] = [];
+        for value in [
+            drawn.to_owned(),
+            format!("part-{drawn}_and.more"),
+            "3f2a9c01b7de4458a6c0e1f29b84d7aa".to_owned(),
+        ] {
+            assert_eq!(found("NOTES_SETTING", &value), [value.as_str()]);
+        }
+        let hook = format!("https://hooks.a.test/services/T0/{drawn}");
+        assert_eq!(found("NOTES_HOOK", &hook), [drawn]);
+        for (name, value) in [
+            ("MODEL", "claude-sonnet-4-5-20250929"),
+            ("MODEL", "Qwen3-235B-A22B-Instruct-2507-FP8"),
+            ("SPACE", "123e4567-e89b-12d3-a456-426614174000"),
+            ("CLUSTER", "my-company-production-cluster-2"),
+            ("DATABASE_ID", "3f2a9c01b7de4458a6c0e1f29b84d7aa"),
+            ("NOTES", "Use the notes of today, and no others."),
+            ("CREDENTIALS_FILE", "/usr/local/share/notes/service.json"),
+            ("KEY_FOLDER", "~/3f2a9c01b7de4458a6c0e1f29b84d7aa/keys"),
+            ("API_KEY_SERVER", "https://keys.a.test/v1/lookup"),
+        ] {
+            assert_eq!(found(name, value), none, "{name}={value}");
+        }
+        // No folder of the machine begins this one.
+        let secret = "/k7Hq2Zp/X9vRt4";
+        assert_eq!(found("SECRET", secret), [secret]);
     }
 
     /// The last twenty lines of a server's standard error are kept, with none
@@ -1538,6 +1771,68 @@ mod tests {
                 true
             ))
         );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// An answer is read as other clients read it: with half of a character,
+    /// which JavaScript writes where a text was cut inside one, or with a byte
+    /// that is no UTF-8. An error counts beside an empty result. One that
+    /// cannot be read ends its call, and a line that is no answer does not.
+    #[test]
+    fn an_answer_is_read_as_others_read_it_or_ends_the_call() {
+        let folder = folder("written");
+        let given = [("MORE", "write")];
+        let servers = started(&json!({"notes": stand_in(&[], &given)}), &folder, LONG);
+        let write = |line: &str| {
+            let given = json!({"text": line}).to_string();
+            servers.call("mcp__notes__write", &given, &never)
+        };
+        let shows = |text: &str, wrong: bool| Some(Called::Shown(text.to_owned(), wrong));
+        let result = |text: &str| {
+            let content = [r#"{"content":[{"type":"text","text":""#, text, r#""}]}"#].concat();
+            format!(r#"{{"jsonrpc":"2.0","id":ID,"result":{content}}}"#)
+        };
+        assert_eq!(
+            write(&result(r"good morning \ud83d")),
+            shows("good morning \u{fffd}", false)
+        );
+        assert_eq!(write(&result("Gr\u{fc}n")), shows("Gr\u{fffd}n", false));
+        assert_eq!(
+            write(r#"{"id":ID,"result":null,"error":{"code":-1,"message":"It is locked."}}"#),
+            shows("MCP tool 'write' reported an error: It is locked.", true)
+        );
+        let both = r#"{"id":ID,"error":null,"result":{"content":[]}}"#;
+        assert_eq!(write(both), shows("", false));
+        let unreadable = "(the MCP server `notes` answered this call, and its answer cannot be \
+                          read. What the call was to do may be done.)\n";
+        assert_eq!(
+            write(r#"{"id":ID,"result":{"structuredContent":{"mean":NaN}}}"#),
+            shows(unreadable, true)
+        );
+        let logged = format!("called with {{\"id\":ID, and more\n{}", result("here"));
+        assert_eq!(write(&logged), shows("here", false));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A server that has ended is gone, though a program that it started holds
+    /// its output open: the call ends then, and not with that program.
+    #[test]
+    fn a_servers_end_is_seen_while_its_child_holds_its_output() {
+        let folder = folder("orphan");
+        let given = [("MORE", "orphan")];
+        let servers = started(&json!({"notes": stand_in(&[], &given)}), &folder, LONG);
+        let asked = Instant::now();
+        let called = servers.call("mcp__notes__orphan", "{}", &never);
+        let Some(Called::Shown(text, true)) = called else {
+            panic!("{called:?}");
+        };
+        assert!(
+            text.contains("stopped before it answered this call"),
+            "{text}"
+        );
+        assert!(asked.elapsed() < Duration::from_secs(10), "{asked:?}");
+        let gone = servers.stopped("mcp__notes__echo").expect("it is gone");
+        assert_eq!(gone.exit, Some(4));
         let _ = std::fs::remove_dir_all(folder);
     }
 

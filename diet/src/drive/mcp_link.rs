@@ -17,12 +17,14 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::client::arguments::without_halves;
 
 /// The longest message that is read from a server, `OpenCode` 2's.
 pub const LONGEST: usize = 16 * 1024 * 1024;
@@ -56,6 +58,8 @@ pub enum Unanswered {
     Stopped,
     /// It sent a message longer than [`LONGEST`].
     TooLong,
+    /// Its answer cannot be read.
+    Unreadable,
     /// It answered with an error, and said this.
     Refused {
         /// The error's code.
@@ -80,6 +84,8 @@ struct Heard {
     silent: bool,
     /// The drive let go of it.
     let_go: bool,
+    /// How its [`guard`] exited, once it has.
+    exit: Option<ExitStatus>,
 }
 
 /// What the link's threads share.
@@ -136,11 +142,13 @@ impl Ends {
         }
         let id = &message["id"];
         let id = id.as_u64().or_else(|| id.as_str()?.parse().ok());
-        let answer = match message.get("result") {
+        // Some write both, with a `null` for the one that is not there.
+        let error = &message["error"];
+        let answer = match message.get("result").filter(|_| error.is_null()) {
             Some(result) => Ok(result.clone()),
             None => Err(Unanswered::Refused {
-                code: message["error"]["code"].as_i64().unwrap_or_default(),
-                message: message["error"]["message"]
+                code: error["code"].as_i64().unwrap_or_default(),
+                message: error["message"]
                     .as_str()
                     .unwrap_or("it gave no reason")
                     .to_owned(),
@@ -153,12 +161,41 @@ impl Ends {
             }
         });
     }
+
+    /// `line`, which is no JSON. Where it is an object that names the request
+    /// that waits, it is the answer to it, and no other will come. Any other
+    /// is something that the server's program prints there.
+    fn unread(&self, line: &str) {
+        self.hear(|heard| {
+            let waits = heard.waits.filter(|_| line.starts_with('{'));
+            if waits.is_some_and(|id| names(line, id)) {
+                heard.answer = Some(Err(Unanswered::Unreadable));
+            }
+        });
+    }
+}
+
+/// `line` as the message that it is, read as other clients read it: U+FFFD
+/// stands for half of a character ([`without_halves`]).
+fn message_in(line: &str) -> Option<Value> {
+    let read = serde_json::from_str(line);
+    read.or_else(|_| serde_json::from_str(&without_halves(line)))
+        .ok()
+}
+
+/// Whether `line`, which is no JSON, has an `id` that is `id`.
+fn names(line: &str, id: u64) -> bool {
+    line.split("\"id\"").skip(1).any(|after| {
+        let value = after.trim_start().strip_prefix(':').unwrap_or_default();
+        let value = value.trim_start_matches([' ', '"']);
+        let digits = value.split(|c: char| !c.is_ascii_digit()).next();
+        digits.and_then(|digits| digits.parse().ok()) == Some(id)
+    })
 }
 
 /// A server that runs.
 pub struct Link {
     ends: Arc<Ends>,
-    process: Mutex<Child>,
     asked: AtomicU64,
 }
 
@@ -217,9 +254,12 @@ impl Link {
         thread("diet-mcp-from").spawn(move || {
             lines(output, LONGEST, |line, whole| {
                 if !whole {
-                    from.hear(|heard| heard.answer = Some(Err(Unanswered::TooLong)));
-                } else if let Ok(message) = serde_json::from_slice::<Value>(line) {
-                    from.message(&message);
+                    return from.hear(|heard| heard.answer = Some(Err(Unanswered::TooLong)));
+                }
+                let line = String::from_utf8_lossy(line);
+                match message_in(&line) {
+                    Some(message) => from.message(&message),
+                    None => from.unread(&line),
                 }
             });
             // One that says nothing more is let go of, if it runs or not.
@@ -241,9 +281,22 @@ impl Link {
             });
             from.hear(|heard| heard.silent = true);
         })?;
+        // One that has exited is gone, though a program that it started may
+        // hold its output open. An answer that it wrote before is still read.
+        let from = Arc::clone(&ends);
+        thread("diet-mcp-exit").spawn(move || {
+            let exit = process.wait().ok();
+            from.hear(|heard| heard.exit = exit);
+            let more = |heard: &mut Heard| !heard.gone;
+            let waited = from
+                .changed
+                .wait_timeout_while(from.heard(), LAST_WORDS, more);
+            drop(waited);
+            from.close();
+            from.hear(|heard| heard.gone = true);
+        })?;
         Ok(Self {
             ends,
-            process: Mutex::new(process),
             asked: AtomicU64::new(0),
         })
     }
@@ -327,17 +380,14 @@ impl Link {
 
     /// How the server exited, once it is gone.
     pub fn exit(&self) -> Option<u64> {
-        let until = Instant::now() + LAST_WORDS;
-        loop {
-            let mut process = self.process.lock().unwrap_or_else(PoisonError::into_inner);
-            match process.try_wait() {
-                Ok(Some(status)) => return status.code().and_then(|code| u64::try_from(code).ok()),
-                Ok(None) if Instant::now() < until => {}
-                _ => return None,
-            }
-            drop(process);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let runs = |heard: &mut Heard| heard.exit.is_none();
+        let heard = self.ends.heard();
+        let heard = self
+            .ends
+            .changed
+            .wait_timeout_while(heard, LAST_WORDS, runs);
+        let exit = heard.unwrap_or_else(PoisonError::into_inner).0.exit;
+        u64::try_from(exit?.code()?).ok()
     }
 
     /// Let go of the server: its input ends, and its [`guard`] ends it.
@@ -461,6 +511,21 @@ fn signal(what: &str, group: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answer to a request is known by its id, however it is written. An id
+    /// inside another number is another one.
+    #[test]
+    fn a_line_that_cannot_be_read_names_a_request_by_its_id() {
+        for line in [
+            r#"{"jsonrpc":"2.0","id":12,"result":{"mean":NaN}}"#,
+            r#"{"result": {"mean": NaN}, "jsonrpc": "2.0", "id" : 12}"#,
+            r#"{"id": "12", "result": {"id": 7, "mean": NaN}}"#,
+        ] {
+            assert!(names(line, 12), "{line}");
+            assert!(!names(line, 1) && !names(line, 2) && !names(line, 123));
+        }
+        assert!(!names(r#"{"ids": 12, "text": "id 12"}"#, 12));
+    }
 
     /// A line is read whole up to the longest one, and one that is longer is
     /// told as cut, with the next one whole again.

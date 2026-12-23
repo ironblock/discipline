@@ -104,6 +104,22 @@ fn string(rest: &mut Chars<'_>, read: &mut String) {
     read.push('"');
 }
 
+/// `json`, with U+FFFD in the place of each half of a character that stands
+/// alone in it, as [`string`] has it. JavaScript escapes each half by itself,
+/// so a text that was cut between them ends in one (`"\ud83d"`). Its own
+/// reader takes that, and `serde_json` does not.
+#[must_use]
+pub fn without_halves(json: &str) -> String {
+    let (mut read, mut rest) = (String::with_capacity(json.len()), json);
+    while let Some((before, after)) = rest.split_once('\\') {
+        let (escape, length) = escaped(after);
+        read.push_str(before);
+        read.push_str(&escape);
+        rest = &after[length..];
+    }
+    read + rest
+}
+
 /// What goes in the place of a backslash with `after` behind it, and how much
 /// of `after` that takes: an escape as it is, U+FFFD for half of one that
 /// stands for a character with another, and nothing where the text breaks off.
@@ -133,6 +149,30 @@ mod tests {
     use super::super::shape::{Limits, Message, RequestShape, Role, SamplerCard, ToolCall};
     use super::super::{anthropic, compatible, wire};
     use super::*;
+
+    /// Half of a character alone reads as U+FFFD. A pair, an escaped backslash
+    /// and all that is no escape stay as they are.
+    #[test]
+    fn json_with_half_of_a_character_can_be_read() {
+        for (json, read) in [
+            (r#"{"a":"morning \ud83d"}"#, "morning \u{fffd}"),
+            (
+                r#"{"a":"\ude00 and \ud83d\ude00"}"#,
+                "\u{fffd} and \u{1f600}",
+            ),
+            (
+                r#"{"a":"\ud83d\n\\ud83d \u00e9"}"#,
+                "\u{fffd}\n\\ud83d \u{e9}",
+            ),
+        ] {
+            assert!(serde_json::from_str::<serde_json::Value>(json).is_err());
+            let whole: serde_json::Value =
+                serde_json::from_str(&without_halves(json)).expect("it reads");
+            assert_eq!(whole["a"], read, "{json}");
+        }
+        let whole = r#"{"a":"\ud83d\ude00 \"b\" \\ c","d":[1,2]}"#;
+        assert_eq!(without_halves(whole), whole);
+    }
 
     /// Each kind of server is sent the object, in the head and in the last
     /// message alike.
