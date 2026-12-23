@@ -35,7 +35,7 @@ export function FileResults({ files, label = 'the files it wrote' }: { readonly 
 type Reading = { readonly kind: 'reading' } | { readonly kind: 'unreadable' } | { readonly kind: 'unopened' } | Checked;
 
 /** What the surface says of a file it does not draw: the word, and the digest where the digest is the point. */
-function said(reading: Exclude<Reading, { readonly kind: 'shown' }>, file: FileRef): string {
+export function said(reading: Exclude<Reading, { readonly kind: 'shown' }>, file: FileRef): string {
   switch (reading.kind) {
     case 'reading':
       return 'reading…';

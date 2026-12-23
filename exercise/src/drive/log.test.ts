@@ -502,7 +502,9 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(ends(upTo(5))).toEqual([[2, undefined]]);
     expect(upTo(5).returned).toEqual([]);
     expect(ends(upTo(12))).toEqual([[2, undefined], [3, 1]]);
-    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [] } }]);
+    const sha256 = 'f'.repeat(64);
+    const picture = { path: `files/${sha256}`, sha256, media_type: 'image/png', bytes: 48213 };
+    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [picture] } }]);
     expect(upTo(14).returned).toEqual([]);
     expect([...fold(log).unknown.keys()]).toEqual([]);
     const carried = fold(logOf('a-carried-session-that-goes-on-without-two-outputs.jsonl'));

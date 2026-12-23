@@ -1696,7 +1696,7 @@ fn a_turn_that_had_run_nothing_comes_back_unsent() {
         .map(|said| (&*said.text, said.files.len()))
         .collect();
     assert_eq!(back, [("make it look like this", 1), ("and use pnpm", 0)]);
-    assert_eq!(read.returned[0].files[0], (picture.file.clone(), png));
+    assert_eq!(read.returned[0].files[0], (picture.file.clone(), Some(png)));
     session
         .approve("call-1", Decision::Decline)
         .expect("answered");
@@ -2472,10 +2472,36 @@ fn left_out_here(session: &Session<Canned>) -> Vec<(u32, u64, Vec<String>)> {
             turn,
             outputs,
             said,
+            ..
         } => Some((turn, outputs, said)),
         _ => None,
     });
     left.collect()
+}
+
+/// A small picture in `shade`, kept in `dir` as one that is posted.
+fn picture_in(dir: &Path, shade: u8) -> attach::Upload {
+    let picture = image::RgbImage::from_pixel(8, 8, image::Rgb([shade; 3]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    let encoded = picture.write_to(&mut png, image::ImageFormat::Png);
+    encoded.expect("a PNG");
+    attach::uploaded(png.into_inner(), Some(dir)).expect("kept")
+}
+
+/// The operator says `text` with `picture` while a turn of `session` runs.
+fn held_with(session: &Session<Canned>, text: &str, picture: &attach::Upload) {
+    let pictures = std::slice::from_ref(picture);
+    let attached = attach::attached_with(text, pictures, &Attaching::default());
+    let said = session.steer(attached.expect("attached")).expect("taken");
+    assert!(matches!(said, Said::Held { .. }), "{said:?}");
+}
+
+/// What comes back to the operator: `text`, with `picture`.
+fn with_picture(text: &str, picture: &attach::Upload) -> resume::Returned {
+    resume::Returned {
+        text: text.to_owned(),
+        files: vec![(picture.file.clone(), Some(picture.bytes.to_vec()))],
+    }
 }
 
 /// What `session` lists at a rebuild of what the operator said.
@@ -2726,13 +2752,17 @@ fn a_carried_session_gives_back_the_message_of_a_turn_that_its_rebuild_cut() {
 fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
     for steps in [true, false] {
         let dir = scratch("cut-turn");
+        let picture = picture_in(&dir, 90);
         let mut riding = vec![Message::new(Role::User, "look")];
         if steps {
             riding.extend(ridden_step("call-0"));
         } else {
+            let attaching = Attaching::default();
+            let pictures = std::slice::from_ref(&picture);
+            let said = attach::attached_with("and here", pictures, &attaching);
             riding.push(Message {
                 steered: true,
-                ..Message::new(Role::User, "and here")
+                ..said.expect("attached").message
             });
         }
         let summary = Message::new(Role::User, "what the summary holds");
@@ -2750,6 +2780,8 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         // The page has the ask, and what was said after it comes back.
         let said = (!steps).then(|| (1, 0, vec!["and here".to_owned()]));
         assert_eq!(left_out_here(&session), Vec::from_iter(said));
+        let back = session.given_back(&picture.file.sha256);
+        assert_eq!(back, (!steps).then(|| picture.clone()));
         let sent = asked(&session, "go on");
         assert_eq!(holding(&sent, "and here"), 0);
         assert_eq!(holding(&sent, "look"), usize::from(steps));
@@ -3016,7 +3048,8 @@ fn what_was_said_in_a_cut_turn_comes_back_with_its_message() {
     asked(&first, "look");
     first.ask("write it", None).expect("accepted");
     assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
-    let _ = held(&first, "see that?");
+    let picture = picture_in(&dirs[0], 90);
+    held_with(&first, "see that?", &picture);
     gate.open();
     wait_until(&first, "the turn", |log| {
         turns_settled(log) == 2 && settled(log)
@@ -3032,6 +3065,7 @@ fn what_was_said_in_a_cut_turn_comes_back_with_its_message() {
     let carry = carry_from(&next, &dirs[1], None);
     let given: Vec<&str> = carry.returned.iter().map(|back| &*back.text).collect();
     assert_eq!(given, ["write it", "see that?"]);
+    assert_eq!(carry.returned[1], with_picture("see that?", &picture));
     tidy(&[&tree]);
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
@@ -3081,6 +3115,56 @@ fn a_carried_session_gives_back_what_had_joined_a_cut_turn_with_no_answer() {
     assert!(notes.any(|note| note.contains("printed by hand")));
     projects(&next.events_from(0), &second);
     tidy(&[&tree, &dir, &second]);
+}
+
+/// Two pictures were sent alone in a cut turn. The first had joined it before its
+/// rebuild, and the second was held still. Neither has any words to tell it by.
+/// Where no answer followed, both come back (#1209). Where one did, the first
+/// rides on, and the second comes back.
+#[test]
+fn pictures_that_were_sent_alone_in_a_cut_turn_each_come_back() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let (tree, dir) = (scratch("wordless-tree"), scratch("wordless-1"));
+    let pictures = [90, 180].map(|shade| picture_in(&dir, shade));
+    for answered in [false, true] {
+        let gates = [Gate::new(), Gate::new()];
+        let mut step = reads(&tree, 1, 2_000);
+        step.insert(0, Step::Hold(gates[0].clone()));
+        let too_long = Step::Reject(400, TYPED.to_owned());
+        let too_long = vec![Step::Hold(gates[1].clone()), too_long];
+        let then = if answered {
+            deltas(&["Yes."])
+        } else {
+            refuses(503)
+        };
+        // What is held still is the next message, where the turn is answered.
+        let acts = vec![deltas(&["Yes."]), step, too_long, then, deltas(&["Yes."])];
+        let first = at_work(&tree, &dir, acts, None);
+        first.pin("the port is 5182").expect("pinned");
+        asked(&first, "hello");
+        first.ask("look", None).expect("accepted");
+        for (gate, picture) in gates.iter().zip(&pictures) {
+            let waits = gate.wait_for_a_waiter(Duration::from_secs(10));
+            assert!(waits, "a request");
+            held_with(&first, "", picture);
+            gate.open();
+        }
+        let log = wait_until(&first, "the turn", |log| turns_settled(log) > 1);
+        let at = *mid_turn_refills(&log).first().expect("a refill");
+        // The log may stop there too.
+        for (log, followed) in [(&log[..=at], false), (&log[..], answered)] {
+            let path = dir.join("session.log");
+            std::fs::write(&path, text_of(log)).expect("the log");
+            let carry = crate::drive::carry::read_at(&path, &[], Some(log[at].seq));
+            let carry = carry.expect("a carry");
+            let rode = carry.riding.iter().flat_map(|message| &message.images);
+            assert_eq!(rode.count(), usize::from(followed));
+            let back = pictures.iter().skip(usize::from(followed));
+            let back: Vec<_> = back.map(|picture| with_picture("", picture)).collect();
+            assert_eq!(carry.returned, back);
+        }
+    }
+    tidy(&[&tree, &dir]);
 }
 
 /// What a carried session starts with stays when the server refuses its first
@@ -3407,6 +3491,88 @@ fn what_was_said_after_an_output_that_goes_comes_back_to_the_operator() {
         assert_eq!(listed(&next), ["look", "go on"]);
         reads_whole(&next);
         projects(&next.events_from(0), &dirs[1]);
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
+/// A picture that goes so comes back with its words, or alone where it was sent
+/// without any. Its line names it and its copy stands beside the log, so the
+/// next message can attach it again, and another session gives it back too.
+/// Where that copy is gone, the picture is still named, for the page to say so.
+#[test]
+fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
+    let tree = scratch("shown-tree");
+    let dirs = ["1", "2", "3"].map(|name| scratch(&format!("shown-{name}")));
+    let alone = |text: &&str| resume::Returned {
+        text: (*text).to_owned(),
+        files: Vec::new(),
+    };
+    // It was sent with the last of these, which may have no words.
+    let all_said = [&["like this"][..], &[""], &["use pnpm", ""]];
+    for (said, carries) in all_said
+        .iter()
+        .flat_map(|said| [(said, false), (said, true)])
+    {
+        let picture = picture_in(&dirs[0], 90);
+        let (last, before) = said.split_last().expect("a message");
+        let first = stepped((&tree, &dirs[0]), vec![cut_short()], |session| {
+            for text in before {
+                let _ = held(session, text);
+            }
+            held_with(session, last, &picture);
+        });
+        let acts = vec![refuses(400), refuses(400)];
+        let next = if carries {
+            first.pin("the port is 5182").expect("pinned");
+            first.declare_meditation(None).expect("declared");
+            wait_until(&first, "the rebuild", meditated);
+            carried_at_work((&tree, &dirs[1]), acts, carry_from(&first, &dirs[0], None))
+        } else {
+            at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])))
+        };
+        asked(&next, "not this");
+        assert_eq!(next.given_back(&picture.file.sha256), None);
+        asked(&next, "nor this");
+        let log = next.events_from(0);
+        let mut lines = log.iter().enumerate();
+        let left = lines.find_map(|(at, logged)| match &logged.event {
+            Event::EarlierLeftOut { said, files, .. } => Some((at, said, files)),
+            _ => None,
+        });
+        let (at, texts, files) = left.expect("its line");
+        assert_eq!(texts, said);
+        assert_eq!(files, std::slice::from_ref(&picture.file));
+        assert_eq!(next.given_back(&picture.file.sha256), Some(picture.clone()));
+        reads_whole(&next);
+        projects(&log, &dirs[1]);
+        // A log that stops right before that line still has each by itself. The
+        // line does not say which message had the picture.
+        let own = before
+            .iter()
+            .map(alone)
+            .chain([with_picture(last, &picture)]);
+        let own = own.chain([alone(&"nor this")]).collect();
+        let by_the_line = vec![with_picture(said[0], &picture), alone(&"nor this")];
+        for (log, back) in [(&log[..at], own), (&log[..], by_the_line)] {
+            let read = read_as(&text_of(log), &dirs[1]).expect("it reads");
+            assert_eq!(read.returned, back);
+        }
+        for gone in [false, true] {
+            if gone {
+                std::fs::remove_file(dirs[1].join(&picture.file.path)).expect("removed");
+            }
+            let read = left_by(&next, &dirs[1]);
+            let third = at_work(&tree, &dirs[2], Vec::new(), Some(read));
+            let mut log = third.events_from(0).into_iter();
+            let back = log.find_map(|logged| match logged.event {
+                Event::AskReturned { text, files } => Some((text, files)),
+                _ => None,
+            });
+            assert_eq!(back, Some((said[0].to_owned(), vec![picture.file.clone()])));
+            let held = third.given_back(&picture.file.sha256);
+            assert_eq!(held, (!gone).then(|| picture.clone()));
+        }
     }
     tidy(&[&tree]);
     tidy(&dirs.iter().collect::<Vec<_>>());

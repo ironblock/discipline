@@ -1108,7 +1108,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
       case 'earlier.left_out':
-        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: [] } });
+        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: e.files ?? [] } });
         earlierOutputs = e.outputs;
         break;
       case 'ask':

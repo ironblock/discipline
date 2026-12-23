@@ -7,7 +7,7 @@ import type { FileRef } from '../drive/log.ts';
 import type { PhaseDocument, PhaseEvidence, Returned, SessionState } from '../session/fold.ts';
 import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
 import { Choices } from './Choices.tsx';
-import { FilesContext } from './Files.tsx';
+import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
@@ -177,11 +177,13 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // The pictures of what was sent that way, by its `steer` line: they come back with it.
   const handed = useRef(new Map<number, readonly Attached[]>());
   const [sent, setSent] = useState(0);
-  // A picture that an earlier session gave back: the drive holds it, for the next ask to name.
+  // A picture that an earlier session gave back: the drive holds it, for the next ask to name. Of one that it does not
+  // hold, the box says so, until something is sent.
   const source = useContext(FilesContext);
+  const [unshown, setUnshown] = useState<ReadonlyMap<string, string>>(new Map());
   const shown = async (file: FileRef) => {
-    const picture = source && (await read(file, source));
-    if (picture?.kind !== 'shown') return;
+    const picture = source ? await read(file, source) : ({ kind: 'unreadable' } as const);
+    if (picture.kind !== 'shown') return setUnshown((now) => new Map(now).set(file.sha256, said(picture, file)));
     const url = URL.createObjectURL(new Blob([picture.bytes as Uint8Array<ArrayBuffer>], { type: file.media_type }));
     urls.current.add(url);
     setAttached((now) => (now.some((a) => a.sha256 === file.sha256) ? now : [...now, { sha256: file.sha256, name: 'returned image', url }]));
@@ -191,7 +193,15 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   const box = useRef(draft);
   box.current = draft;
   const head = useRef('');
+  // The draft outlives the page, and its pictures do not. So each page puts them in, by the line that gave them back.
+  const pictured = useRef(new Set<string>());
   useEffect(() => {
+    for (const { steer, given } of returned) {
+      const line = `${given?.session}/${steer}`;
+      if (!given || pictured.current.has(line)) continue;
+      pictured.current.add(line);
+      for (const file of given.files) void shown(file);
+    }
     const back = returned.filter(({ steer, text, given }) => (given ? takeGiven(given.session, steer) : letGo(steer, text)));
     if (back.length === 0) return;
     const joined = (texts: readonly string[]) => asMessage(texts.filter((text) => text.trim() !== '').join('\n\n'));
@@ -205,7 +215,6 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
     if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
-    for (const file of back.flatMap(({ given }) => given?.files ?? [])) void shown(file);
   }, [returned, sent]);
   // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
   const headed = headedByGiven(draft, returned.flatMap(({ text, given }) => (given ? [text] : [])));
@@ -328,6 +337,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     answer(ack);
     if (ack.ok) {
       taken();
+      setUnshown(new Map());
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
@@ -549,6 +559,13 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
                 ×
               </button>
             </li>
+          ))}
+        </ul>
+      ) : null}
+      {unshown.size > 0 ? (
+        <ul className="ex-composer__unshown" aria-label="pictures that did not come back">
+          {[...unshown].map(([sha256, why]) => (
+            <li key={sha256}>{why}</li>
           ))}
         </ul>
       ) : null}

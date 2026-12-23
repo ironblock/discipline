@@ -279,13 +279,15 @@
 //! tangent's close goes back to (#1214). An `earlier.left_out` line says what
 //! had come with the conversation and left it in this session: how many
 //! `outputs` of its last calls gave way to a line, and what the operator had
-//! `said` with them, which comes back to them. A server may refuse for good
-//! what another one had answered. So an end that had an answer goes at the
-//! second refusal in a row, and one that had none at the first. The key, the
-//! line, and an `ask.returned` in a carried session are refused in an older
-//! log. For a reader of earlier logs:
-//! a carried session's next refill kept the one before it as a turn, and a
-//! tangent's close brought back the result as it was before its wrap.
+//! `said` with them, which comes back to them with its `files`. A server may
+//! refuse for good what another one had answered. So an end that had an answer
+//! goes at the second refusal in a row, and one that had none at the first. The
+//! key, the line, and an `ask.returned` in a carried session are refused in an
+//! older log. A file that comes back is named even where the earlier recording
+//! has no copy of it, so that the surface can say so. For a reader of earlier
+//! logs: a carried session's next refill kept the one before it as a turn, a
+//! tangent's close brought back the result as it was before its wrap, and an
+//! `ask.returned` line left out a file that had no copy.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -2755,8 +2757,12 @@ pub enum Event {
         /// How many results of calls gave way to a line.
         outputs: u64,
         /// What the operator had said, which comes back to them, in the order
-        /// they said it. Absent when it was nothing.
+        /// they said it. One is blank where they had sent a picture alone.
+        /// Absent when it was nothing.
         said: Option<Vec<String>>,
+        /// The files that they had attached to it, in that order, as the model
+        /// was sent them.
+        files: Option<Vec<RecordedFile>>,
     },
     /// A command the operator runs in the project folder, as the model's own
     /// `bash` runs: it starts.
@@ -4932,6 +4938,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 turn,
                 outputs,
                 said,
+                ..
             } => {
                 let faults = [
                     (
@@ -6596,6 +6603,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             turn: fields.turn("turn")?,
             outputs: fields.count("outputs")?,
             said: fields.optional_strings("said")?,
+            files: fields.optional_files("files")?,
         },
         Kind::Shell => Event::Shell {
             command: match fields.string("command")? {
@@ -9297,6 +9305,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must("turn", Count),
                 must("outputs", Count),
                 may("said", Holds::Strings),
+                may("files", Holds::Files),
             ];
             F
         }
@@ -10879,6 +10888,7 @@ fn to_value(line: &Line) -> Value {
             turn,
             outputs,
             said,
+            files,
         } => {
             put("turn", count(u64::from(*turn)));
             put("outputs", count(*outputs));
@@ -10887,6 +10897,9 @@ fn to_value(line: &Line) -> Value {
                     "said",
                     Value::Array(said.iter().map(|one| text(one)).collect()),
                 );
+            }
+            if let Some(files) = files {
+                put("files", files_value(files));
             }
             Kind::EarlierLeftOut
         }

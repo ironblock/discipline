@@ -1210,6 +1210,8 @@ pub enum Event {
         outputs: u64,
         /// What they had said, in the order they said it.
         said: Vec<String>,
+        /// The files that they had attached to it, by reference.
+        files: Vec<log::RecordedFile>,
     },
     /// Something the operator said in the session this one goes on from,
     /// which the conversation does not hold: the surface puts it back in the
@@ -2862,6 +2864,9 @@ struct State {
     /// what stood beside them, of a session that goes on from another's end or
     /// is carried. A reader of this log rebuilds its heads from them.
     kept_at_start: Vec<(Vec<u8>, String)>,
+    /// The pictures of what came back to the operator from the session before,
+    /// which their next message may attach by digest, as it does an upload.
+    given_back: Vec<super::attach::Upload>,
     /// How many turns the conversation had before this session went on with
     /// it: its own are counted on from there.
     turns_before: u32,
@@ -3034,7 +3039,7 @@ struct State {
     shells: super::shell::Shells,
     /// What the operator had said in the resumed turn, after its ask, before
     /// it was carried here ([`Session::resume`]): this log has no line of it.
-    rode: Vec<String>,
+    rode: Vec<Message>,
     /// How many times the trunk has been refilled: a fork cut before the
     /// latest shares no prefix with the trunk now.
     refills: u64,
@@ -3211,6 +3216,7 @@ impl State {
             riding_prompt: None,
             riding_steps: 0,
             kept_at_start: Vec::new(),
+            given_back: Vec::new(),
             turns_before: 0,
             said_before: Vec::new(),
             answered_before: None,
@@ -3591,18 +3597,30 @@ impl State {
     }
 
     /// Give the operator back what they said in another session that this one
-    /// does not hold: a line for each, its files kept beside the log.
+    /// does not hold: a line for each, its files kept beside the log. One whose
+    /// copy is gone is named all the same.
     fn gives_back(&mut self, returned: Vec<super::resume::Returned>) {
         for super::resume::Returned { text, files } in returned {
-            let files = files
-                .into_iter()
-                .map(|(file, bytes)| {
-                    self.kept_at_start.push((bytes, file.media_type.clone()));
-                    file
-                })
-                .collect();
+            let files = files.into_iter().map(|(file, bytes)| {
+                if let Some(bytes) = bytes {
+                    let media_type = file.media_type.clone();
+                    self.kept_at_start.push((bytes.clone(), media_type));
+                    self.holds_picture(&file, bytes);
+                }
+                file
+            });
+            let files = files.collect();
             self.push(Event::AskReturned { text, files });
         }
+    }
+
+    /// The operator's next message may attach `file` again, a picture that came
+    /// back to them.
+    fn holds_picture(&mut self, file: &log::RecordedFile, bytes: Vec<u8>) {
+        self.given_back.push(super::attach::Upload {
+            file: file.clone(),
+            bytes: Arc::new(bytes),
+        });
     }
 
     /// The notes that say this session goes on from another's end, but for
@@ -3830,7 +3848,7 @@ impl State {
             // The turn leaves nothing. The page has its ask, and not what the
             // operator had said in it before it went on here.
             let said = std::mem::take(&mut self.rode);
-            self.earlier_leaves(0, said);
+            self.earlier_leaves(0, &said);
         }
         if self.not_taken(self.turns) {
             self.withhold();
@@ -3937,21 +3955,32 @@ impl State {
                     self.said_before.pop();
                 }
             }
-            let said = said.into_iter().map(|message| message.content);
-            self.earlier_leaves(outputs, said.collect());
+            self.earlier_leaves(outputs, &said);
         }
     }
 
     /// The turn that ends takes `outputs` results and what the operator `said`
-    /// along, which this session had from the one before.
-    fn earlier_leaves(&mut self, outputs: u64, said: Vec<String>) {
-        if outputs > 0 || !said.is_empty() {
-            self.push(Event::EarlierLeftOut {
-                turn: self.turns,
-                outputs,
-                said,
-            });
+    /// along, which this session had from the one before. Their pictures are
+    /// kept beside the log, as an ask's are.
+    fn earlier_leaves(&mut self, outputs: u64, said: &[Message]) {
+        if outputs == 0 && said.is_empty() {
+            return;
         }
+        let pictures = said.iter().flat_map(super::attach::pictures);
+        let files = pictures.map(|(file, bytes)| {
+            if let Some(dir) = &self.recording {
+                let _ = super::attach::kept_whole(dir, &bytes, &file.media_type);
+            }
+            self.holds_picture(&file, bytes);
+            file
+        });
+        let files = files.collect();
+        self.push(Event::EarlierLeftOut {
+            turn: self.turns,
+            outputs,
+            said: said.iter().map(|message| message.content.clone()).collect(),
+            files,
+        });
     }
 
     /// The trunk request that `logged` is the server's answer to, if it is one:
@@ -4987,9 +5016,10 @@ impl<S: Streaming + 'static> Session<S> {
         // as a trunk is, so a reader of this log rebuilds the turn's heads
         // from them.
         let steps_json = crate::client::shape::messages_json(&riding[1..]);
-        state.rode = user_texts(&riding[1..])
-            .into_iter()
-            .map(str::to_owned)
+        let rode = riding[1..].iter();
+        state.rode = rode
+            .filter(|message| message.role == Role::User)
+            .cloned()
             .collect();
         let steps_sha256 = state
             .recording
@@ -6037,6 +6067,15 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
+    }
+
+    /// The picture of `digest` that came back to the operator from the session
+    /// before, for their next message to attach again.
+    #[must_use]
+    pub fn given_back(&self, digest: &str) -> Option<super::attach::Upload> {
+        let state = self.shared.lock();
+        let mut held = state.given_back.iter();
+        held.find(|picture| picture.file.sha256 == digest).cloned()
     }
 
     /// Close the open tangent (#22): `dispositions` rules on every entry it
@@ -8229,10 +8268,12 @@ pub fn line_of(logged: &Logged) -> log::Line {
             turn,
             outputs,
             said,
+            files,
         } => log::Event::EarlierLeftOut {
             turn: *turn,
             outputs: *outputs,
             said: (!said.is_empty()).then(|| said.clone()),
+            files: (!files.is_empty()).then(|| files.clone()),
         },
         Event::AskReturned { text, files } => log::Event::AskReturned {
             text: text.clone(),
@@ -12063,7 +12104,7 @@ fn user_texts(messages: &[Message]) -> Vec<&str> {
 /// after it refused.
 fn said_by_the_operator<'a>(
     log: &'a [Logged],
-    rode: &'a [String],
+    rode: &'a [Message],
     joined: &BTreeSet<u32>,
 ) -> Vec<(u32, &'a str)> {
     let mut said = Vec::new();
@@ -12082,7 +12123,7 @@ fn said_by_the_operator<'a>(
                 began = said.len();
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
-                    said.extend(rode.iter().map(|text| (*turn, text.as_str())));
+                    said.extend(rode.iter().map(|message| (*turn, &*message.content)));
                     // An answer had followed what is left of it.
                     unheard = said.len();
                 }
@@ -23582,6 +23623,7 @@ pub(in crate::drive) mod tests {
                 turn: 2,
                 outputs: 1,
                 said,
+                files: Vec::new(),
             });
         }
         events.push(Event::ShellStarted {
@@ -24316,6 +24358,7 @@ pub(in crate::drive) mod tests {
                 turn: 2,
                 outputs: 1,
                 said,
+                files: None,
             });
         }
         lines.push(log::Event::Shell {
@@ -40785,7 +40828,7 @@ pub(in crate::drive) mod tests {
             let log: Vec<Logged> = logged
                 .map(|(event, seq)| Logged { seq, t: 0, event })
                 .collect();
-            let rode = ["use pnpm".to_owned()];
+            let rode = [Message::new(Role::User, "use pnpm")];
             let joined = joins.then_some(1).into_iter().collect();
             let said = said_by_the_operator(&log, &rode, &joined);
             let said: Vec<&str> = said.iter().map(|(_, text)| *text).collect();
@@ -41394,7 +41437,7 @@ pub(in crate::drive) mod tests {
                 text: "and be brief".to_owned(),
             },
         });
-        let rode = ["use pnpm".to_owned()];
+        let rode = [Message::new(Role::User, "use pnpm")];
         let carried = |on_trunk: &[&str]| {
             compacted_asks(
                 said_by_the_operator(&log, &rode, &BTreeSet::new()),

@@ -7,7 +7,7 @@ import { page, userEvent } from 'vitest/browser';
 
 import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
 import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
-import { sha256 } from '../drive/files.ts';
+import { type FileSource, sha256 } from '../drive/files.ts';
 import type { LogLine } from '../drive/log.ts';
 import { respelled } from '../drive/spelling.ts';
 import type { Command } from '../drive/transport.ts';
@@ -271,10 +271,11 @@ async function goingOn() {
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
+  const holds: FileSource = async (sha256) => (sha256 === digest ? { kind: 'bytes', bytes } : { kind: 'not-found' });
   const show = (key: string, returned: readonly Returned[]) =>
     act(async () =>
       root!.render(
-        <FilesContext.Provider value={async () => ({ kind: 'bytes', bytes })}>
+        <FilesContext.Provider value={holds}>
           <Composer key={key} state="awaiting" phase="spec" phases={PHASES} dispatch={post} returned={returned} />
         </FilesContext.Provider>,
       ),
@@ -301,6 +302,25 @@ test('what an earlier session gave back goes in the box once, with its picture, 
   await userEvent.fill(box, 'Something else.');
   await show('the page again', back);
   await expect.element(box).toHaveValue('Something else.');
+});
+
+test('a picture that came back without words is in the box on every page, and one whose file is gone is named there', async () => {
+  const { sent, show, digest, file, box } = await goingOn();
+  const gone = { ...file, path: `files/${'a'.repeat(64)}`, sha256: 'a'.repeat(64) };
+  const back = [{ steer: 3, text: '', given: { session: 7, files: [file, gone] } }];
+  const named = () => [...document.querySelectorAll('.ex-composer__unshown li')].map((line) => line.textContent);
+  // The page is loaded again before anything is said: the box had no words to keep, and no picture outlives its page.
+  for (const key of ['a page', 'the page again']) {
+    await show(key, back);
+    await expect.element(page.getByRole('img', { name: 'returned image' })).toBeVisible();
+    await expect.poll(named).toEqual([`there was a picture here, and its file is missing: ${gone.sha256}`]);
+  }
+  await expect.element(box).toHaveValue('');
+  await userEvent.fill(box, 'Like this.');
+  await userEvent.click(box);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Like this.', files: [digest] }]);
+  await expect.poll(named).toEqual([]);
 });
 
 test('gone on with again, an earlier session does not double its message, and over a draft the page says which part it is', async () => {

@@ -239,9 +239,6 @@ pub struct Config {
     /// The folder of the person's own slash commands ([`super::slash`]).
     /// `None` reads the project's alone.
     pub slash: Option<std::path::PathBuf>,
-    /// The PNGs of what an earlier session gives back, which an ask of this
-    /// one may name as it names an upload.
-    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -308,6 +305,26 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The bytes that `text`, standard base64, spells: what [`base64`] was given.
+pub(crate) fn unbase64(text: &str) -> Vec<u8> {
+    let sextet = |spelled: u8| match spelled {
+        b'A'..=b'Z' => Some(spelled - b'A'),
+        b'a'..=b'z' => Some(spelled - b'a' + 26),
+        b'0'..=b'9' => Some(spelled - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let sextets: Vec<u8> = text.bytes().filter_map(sextet).collect();
+    let groups = sextets.chunks(4).flat_map(|group| {
+        let of = |at: usize| u32::from(group.get(at).copied().unwrap_or(0));
+        let bits = (of(0) << 18) | (of(1) << 12) | (of(2) << 6) | of(3);
+        let [_, bytes @ ..] = bits.to_be_bytes();
+        bytes.into_iter().take(group.len().saturating_sub(1))
+    });
+    groups.collect()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -323,7 +340,6 @@ impl Default for Config {
             ui: None,
             own_server: None,
             slash: None,
-            uploads: Vec::new(),
         }
     }
 }
@@ -370,13 +386,7 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
-            uploads: Arc::new(Mutex::new(
-                config
-                    .uploads
-                    .iter()
-                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
-                    .collect(),
-            )),
+            uploads: Arc::default(),
             config,
             render,
             stopping: Arc::clone(&stopping),
@@ -1062,16 +1072,12 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
-    /// `GET /files/<sha256>`: an upload's bytes as `image/png`, else the
-    /// recording's copy of that digest (a PNG attached by path), or `404`.
+    /// `GET /files/<sha256>`: the bytes of an upload, or of a picture that came
+    /// back, as `image/png`, else the recording's copy of that digest (a PNG
+    /// attached by path), or `404`.
     fn file(&self, stream: &mut TcpStream, request: &Request) {
         let digest = request.path.strip_prefix("/files/").unwrap_or_default();
-        let held = self
-            .uploads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(digest)
-            .map(|upload| Arc::clone(&upload.bytes));
+        let held = self.picture(digest).map(|picture| picture.bytes);
         // A PNG attached by path was never posted here; with a recording,
         // its copy is.
         let held = held.or_else(|| {
@@ -1272,12 +1278,23 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// The picture of `digest`, as it was posted to `/files`, or as it came back
+    /// to the operator from the session that this one goes on from.
+    fn picture(&self, digest: &str) -> Option<Upload> {
+        let posted = self
+            .uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(digest)
+            .cloned();
+        posted.or_else(|| self.session.given_back(digest))
+    }
+
     fn uploads_named(&self, files: &[String]) -> Result<Vec<Upload>, Unattachable> {
-        let held = self.uploads.lock().unwrap_or_else(PoisonError::into_inner);
         files
             .iter()
             .map(|digest| {
-                held.get(digest).cloned().ok_or_else(|| Unattachable {
+                self.picture(digest).ok_or_else(|| Unattachable {
                     path: digest.clone(),
                     check: attach::Check::NotUploaded,
                     why: "no PNG with this digest was posted to /files in this session".to_owned(),
@@ -3297,7 +3314,10 @@ mod tests {
             ("foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(base64(plain.as_bytes()), encoded, "{plain:?}");
+            assert_eq!(unbase64(encoded), plain.as_bytes(), "{encoded:?}");
         }
+        let every: Vec<u8> = (0..=u8::MAX).collect();
+        assert_eq!(unbase64(&base64(&every)), every);
     }
 
     /// #716: with the surface's bundle, `GET /` is its page and `GET` of a

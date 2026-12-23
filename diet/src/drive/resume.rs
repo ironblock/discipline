@@ -97,9 +97,9 @@ pub struct Window {
 pub struct Returned {
     /// What they said.
     pub text: String,
-    /// The files they attached to it, each with its bytes; one whose copy is
-    /// gone is left out.
-    pub files: Vec<(log::RecordedFile, Vec<u8>)>,
+    /// The files they attached to it, each with its bytes; without, where its
+    /// copy is gone, for the surface to say so.
+    pub files: Vec<(log::RecordedFile, Option<Vec<u8>>)>,
 }
 
 /// What stands beside a conversation and its working memory, and is in
@@ -430,17 +430,18 @@ pub(super) fn answered(recording: &Path, sha256: &str) -> Option<bool> {
 /// and what the operator said that the new session does not hold, which comes
 /// back to them as it does where a session goes on from another's end. That is
 /// the message of a turn that the meditation cut, unless the turn is a `ride`:
-/// what rode on, with whether an answer followed it. And it is what they said at
-/// the end of either with no answer to it, which is taken out of there: the
-/// server may refuse it (#1200). A clear or a wrap of theirs that no request had
-/// carried yet is put into `trunk`.
+/// what rode on, with the `steer` lines of what joined it after the meditation,
+/// and whether an answer followed it. And it is what they said at the end of
+/// either with no answer to it, which is taken out of there: the server may
+/// refuse it (#1200). A clear or a wrap of theirs that no request had carried yet
+/// is put into `trunk`.
 ///
 /// A log that does not walk leaves nothing but what the next message tells.
 pub(super) fn carried(
     lines: &[log::Line],
     recording: &Path,
     trunk: &mut Vec<Message>,
-    ride: Option<(&mut Vec<Message>, bool)>,
+    ride: Option<(&mut Vec<Message>, Vec<u64>, bool)>,
 ) -> (Beside, Vec<Returned>) {
     let rides = ride.is_some();
     let Some((standing, nothing)) =
@@ -463,7 +464,7 @@ pub(super) fn carried(
         notices.extend(told_with(&standing.unheard));
     }
     let mut answered = standing.answered;
-    if let Some((riding, followed)) = ride {
+    if let Some((riding, joined, followed)) = ride {
         if followed || !super::refused::last_calls(riding).is_empty() {
             answered = followed;
         }
@@ -473,13 +474,19 @@ pub(super) fn carried(
             super::refused::unsaid(riding, riding.len())
         };
         notices.extend(told_with(&unsaid));
-        // What was held still rides where it had joined the turn by then.
-        let joined = |said: &Said| riding.iter().any(|message| message.content == said.0);
-        words.held.retain(|_, said| !joined(said));
-        let held = |text: &str| words.held.values().any(|said| said.0 == text);
-        let unsaid = unsaid.into_iter().map(|message| message.content);
-        let unsaid: Vec<String> = unsaid.filter(|text| !held(text)).collect();
-        words.without_a_line(unsaid);
+        // What was held at the meditation joined the turn last. It rides on, or
+        // comes back by its own line.
+        let held = |steer: &&u64| words.held.contains_key(steer);
+        let first = unsaid.len().saturating_sub(joined.len());
+        let by_a_line = first..first + joined.iter().filter(held).count();
+        let unsaid = unsaid.iter().enumerate();
+        let unsaid = unsaid.filter(|(at, _)| !by_a_line.contains(at));
+        words
+            .given_back
+            .extend(unsaid.map(|(_, said)| as_sent(said)));
+        if followed {
+            words.held.retain(|steer, _| !joined.contains(steer));
+        }
     }
     let said = std::mem::take(&mut words.said).into_iter();
     let beside = Beside {
@@ -578,8 +585,17 @@ fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
         .flatten()
 }
 
-/// A message of the operator's: its words, and the files attached to it.
-type Said = (String, Vec<log::RecordedFile>);
+/// A message of the operator's: its words, and the files attached to it. The
+/// bytes of one that a line names are in the recording. A message with no line
+/// at hand has them itself, as the model was sent them.
+type Said = (String, Vec<(log::RecordedFile, Option<Vec<u8>>)>);
+
+/// `message`, of which no line is at hand.
+fn as_sent(message: &Message) -> Said {
+    let pictures = super::attach::pictures(message).into_iter();
+    let files = pictures.map(|(file, bytes)| (file, Some(bytes)));
+    (message.content.clone(), files.collect())
+}
 
 /// What the operator said in a log, and what became of it.
 #[derive(Default)]
@@ -645,7 +661,9 @@ impl Words {
     fn line(&mut self, line: &log::Line, standing: &Standing, recording: &Path) {
         let gone = standing.gone;
         let with = |text: &str, files: Option<&Vec<log::RecordedFile>>| -> Said {
-            (text.to_owned(), files.cloned().unwrap_or_default())
+            let files = files.into_iter().flatten().cloned();
+            let files = files.map(|file| (file, None)).collect();
+            (text.to_owned(), files)
         };
         match &line.event {
             Event::SessionStart { version, .. } => self.kept_whole = *version < 56,
@@ -653,7 +671,9 @@ impl Words {
                 self.given_back.push(with(text, files.as_ref()));
             }
             Event::EarlierLeftOut {
-                said: Some(said), ..
+                said: Some(said),
+                files,
+                ..
             } => {
                 // It was the last that they had said, unless its turn left nothing.
                 let held = self.said.len().saturating_sub(said.len());
@@ -661,7 +681,9 @@ impl Words {
                     self.said.truncate(held);
                     self.unheard = self.unheard.min(held);
                 }
-                let said = said.iter().map(|text| with(text, None));
+                // The line does not say which of them had which file.
+                let mut files = files.as_ref();
+                let said = said.iter().map(|text| with(text, files.take()));
                 self.given_back.extend(said);
             }
             Event::Ask {
@@ -690,7 +712,7 @@ impl Words {
                 if gone == Some(*turn) {
                     let at = steer.unwrap_or(line.seq);
                     self.unsaid.insert(at, with(text, files.as_ref()));
-                    self.rode = rode.map(|message| (message.content, Vec::new())).collect();
+                    self.rode = rode.map(|message| as_sent(&message)).collect();
                     return;
                 }
                 // A turn that left nothing had the page's mark (#1200).
@@ -779,18 +801,11 @@ impl Words {
         let began_with = standing.unheard.len().saturating_sub(self.joined.len());
         self.unheard = self.unheard.saturating_sub(began_with);
         let began_with = standing.unheard[..began_with].iter();
-        self.without_a_line(began_with.map(|message| message.content.clone()));
+        self.given_back.extend(began_with.map(as_sent));
         if self.refused || !standing.unheard.is_empty() {
             self.said.truncate(self.unheard);
             self.unsaid.append(&mut self.joined);
         }
-    }
-
-    /// `texts` come back too, which they said in words that this log holds no
-    /// line of at hand.
-    fn without_a_line(&mut self, texts: impl IntoIterator<Item = String>) {
-        let texts = texts.into_iter().map(|text| (text, Vec::new()));
-        self.given_back.extend(texts);
     }
 
     /// They said something, so what had come back before it was in the box
@@ -813,13 +828,19 @@ impl Words {
             .chain(resumed.flatten())
             .chain(self.rode)
             .chain(unsent)
+            // A blank one had a picture alone, which stands with another here.
+            .filter(|(text, files)| !text.trim().is_empty() || !files.is_empty())
             .map(|(text, files)| Returned {
                 text,
                 files: files
                     .into_iter()
-                    .filter_map(|file| {
-                        let bytes = std::fs::read(recording.join(&file.path)).ok()?;
-                        (crate::digest::sha256_hex(&bytes) == file.sha256).then_some((file, bytes))
+                    .map(|(file, bytes)| {
+                        let kept = || {
+                            let bytes = std::fs::read(recording.join(&file.path)).ok()?;
+                            (crate::digest::sha256_hex(&bytes) == file.sha256).then_some(bytes)
+                        };
+                        let bytes = bytes.or_else(kept);
+                        (file, bytes)
                     })
                     .collect(),
             })

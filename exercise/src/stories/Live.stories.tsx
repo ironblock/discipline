@@ -160,6 +160,12 @@ function posting(log: string): Web {
   };
 }
 
+/** `posting`, with no file that the log names. */
+function keepingNoFile(log: string): Web {
+  const web = posting(log);
+  return { ...web, fetch: async (url, init) => (/(^|\/)files\//.test(String(url)) ? new Response(null, { status: 404 }) : web.fetch(url, init)) };
+}
+
 /** `posting`, and what a wrap of the result at line CALL has the server read again: TOKENS (#1035). */
 function costing(log: string, call: number, tokens: number): Web {
   const web = posting(log);
@@ -1781,13 +1787,17 @@ export const ServedCommandToldInATangent: Story = {
  * conversation then. The page does not show it, so the turn's end says so, and what was said there is in the box (#1214). */
 export const ServedEarlierEndRefused: Story = {
   name: '?drive: a turn says that it took the end of the earlier session out of the conversation',
-  args: { drive: true, web: posting(commandedTo(13, leftOut)) },
+  args: { drive: true, web: keepingNoFile(commandedTo(13, leftOut)) },
   play: async ({ canvasElement }) => {
     await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-turnend')).toHaveLength(2), { timeout: 5_000 });
     const notes = [...canvasElement.querySelectorAll<HTMLElement>('.ex-turnend__earlier')];
     await expect(notes.map((note) => note.textContent)).toEqual(['The model no longer has the last output of the earlier session, because the server refused it. Your next message goes without it.']);
     await expect(contrast(notes[0]!)).toBeGreaterThanOrEqual(4.5);
     await waitFor(async () => expect(canvasElement.querySelector('.ex-composer textarea')).toHaveValue('see that?'));
+    // The picture that was sent with it is named, since its file is gone.
+    const named = () => canvasElement.querySelector<HTMLElement>('.ex-composer__unshown li')!;
+    await waitFor(async () => expect(named()).toHaveTextContent(`there was a picture here, and its file is missing: ${'f'.repeat(64)}`));
+    await expect(contrast(named())).toBeGreaterThanOrEqual(4.5);
   },
 };
 

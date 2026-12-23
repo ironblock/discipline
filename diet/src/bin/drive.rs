@@ -1013,16 +1013,6 @@ fn serve(args: &[String]) -> ExitCode {
             .named
             .map(|tokens| (tokens, own_server::RESUMED));
     }
-    // The pictures of what it gives back, for the next ask to name.
-    let uploads = going_on
-        .iter()
-        .flat_map(|earlier| &earlier.returned)
-        .flat_map(|returned| &returned.files)
-        .map(|(file, bytes)| diet::drive::attach::Upload {
-            file: file.clone(),
-            bytes: std::sync::Arc::new(bytes.clone()),
-        })
-        .collect();
     // The flag, else the regimen's, else the default (#569).
     let (max_output_tokens, _) = read_at_start.as_ref().map_or_else(
         || diet::drive::regimen::output_cap(max_output_tokens, None),
@@ -1612,7 +1602,6 @@ fn serve(args: &[String]) -> ExitCode {
         ui,
         own_server: own,
         slash: diet::drive::slash::persons(),
-        uploads,
         ..Config::default()
     };
     let running = match started(
