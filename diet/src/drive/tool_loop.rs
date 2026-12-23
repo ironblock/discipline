@@ -1635,7 +1635,8 @@ fn free_read(words: &[String]) -> Vec<String> {
     run
 }
 
-/// What a refused call shows the model, in the ordinary register.
+/// What a refused call shows the model, in the ordinary register: `detail` is
+/// the denylist's entry, or the call's arguments.
 #[must_use]
 pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
     match reason {
@@ -1646,10 +1647,18 @@ pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
         log::ToolRefusal::Declined => {
             "(the drive did not run this command: the user declined it.)\n".to_owned()
         }
-        log::ToolRefusal::Unparsable => format!(
-            "(the drive did not run this call: its arguments are not the JSON object \
-             {{\"command\": \"...\"}} the `{BASH}` tool takes.)\n"
-        ),
+        // With the parser's own error: the model finds its call in the
+        // conversation as what could be read of it, which looks right.
+        log::ToolRefusal::Unparsable => {
+            let read = serde_json::from_str::<serde_json::Value>(detail);
+            let why = read
+                .err()
+                .map_or_else(String::new, |why| format!(": {why}"));
+            format!(
+                "(the drive did not run this call: its arguments are not the JSON object \
+                 {{\"command\": \"...\"}} the `{BASH}` tool takes{why}.)\n"
+            )
+        }
         _ => format!("(the drive did not run this call: {}.)\n", reason.tag()),
     }
 }

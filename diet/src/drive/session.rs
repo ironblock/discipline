@@ -10299,7 +10299,10 @@ fn one_call<S: Streaming>(
     let Some(command) = tool_loop::command_of(&call.arguments) else {
         return (
             refused(log::ToolRefusal::Unparsable),
-            Some(tool_loop::refusal_text(log::ToolRefusal::Unparsable, "")),
+            Some(tool_loop::refusal_text(
+                log::ToolRefusal::Unparsable,
+                &call.arguments,
+            )),
         );
     };
     // In the background (#614): one bare trailing `&` comes off, as Qwen

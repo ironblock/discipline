@@ -3257,8 +3257,9 @@ fn a_drive_servers_answer_that_is_cut_off_before_a_calls_name_leaves_a_record_th
 }
 
 /// A model may write arguments that are no JSON. The call does not run, and
-/// the model is told why. What goes back for it parses all the same: as much
-/// as can be read of it, or an empty object. A server that has to parse it
+/// the model is told why in the parser's own words, since what it finds of its
+/// call looks right. That parses all the same: it is as much as can be read of
+/// what the model wrote, or an empty object. A server that has to parse it
 /// would refuse every later request of the session otherwise. The log keeps
 /// what the model wrote, and another session goes on from there.
 #[test]
@@ -3270,15 +3271,25 @@ fn a_drive_server_is_sent_back_what_can_be_read_of_arguments_that_are_no_json() 
         (
             "{\"command\":\"echo one\n\"}",
             json!({"command": "echo one\n"}),
+            "control character",
         ),
-        (r#"{"command":"echo two"#, json!({"command": "echo two"})),
-        ("echo three", json!({})),
-        ("", json!({})),
+        (
+            r#"{"command":"echo two"#,
+            json!({"command": "echo two"}),
+            "EOF while parsing a string",
+        ),
+        (
+            r#"{"command":"ls"}{"command":"pwd"}"#,
+            json!({"command": "ls"}),
+            "trailing characters",
+        ),
+        ("echo three", json!({}), "expected value"),
+        ("", json!({}), "EOF while parsing a value"),
     ];
     let server = giving(
         wrote
             .iter()
-            .map(|(written, _)| (vec![a_call(0, None, "bash", written)], "tool_calls"))
+            .map(|(written, ..)| (vec![a_call(0, None, "bash", written)], "tool_calls"))
             .collect(),
     );
     let endpoint = format!("http://{}/v1", server.address);
@@ -3296,7 +3307,11 @@ fn a_drive_server_is_sent_back_what_can_be_read_of_arguments_that_are_no_json() 
     let sent = messages(server.chats().last().expect("a request"));
     let back = made_in(&sent);
     assert_eq!((logged.len(), back.len()), (wrote.len(), wrote.len()));
-    for ((written, read), (line, call)) in wrote.iter().zip(logged.iter().zip(&back)) {
+    let told = sent.iter().filter(|message| message["role"] == "tool");
+    for ((_, _, why), told) in wrote.iter().zip(told) {
+        assert!(told.to_string().contains(why), "{why}: {told}");
+    }
+    for ((written, read, _), (line, call)) in wrote.iter().zip(logged.iter().zip(&back)) {
         assert_eq!(line["outcome"], "refused", "{line}");
         assert_eq!(line["arguments"], *written);
         let arguments = call["function"]["arguments"].as_str().expect("a text");
