@@ -370,6 +370,8 @@ export type Steered = V0.SteeredLine;
 export type SteerReturned = V0.SteerReturnedLine;
 /** The operator changed the model (#1182): every later request asks `to`, in the window it names. */
 export type ModelChanged = V0.ModelChangedLine;
+/** The level of effort changed (#1182): the operator asked for another, or the server refused the one that `request` asked for. */
+export type EffortChanged = V0.EffortChangedLine;
 /** It was said in the session this one goes on from, whose conversation does not hold it (v55). */
 export type AskReturned = V0.AskReturnedLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
@@ -425,6 +427,7 @@ export type LogLine =
   | OperatorNote
   | ForkQueued
   | ModelChanged
+  | EffortChanged
   | Steer
   | Steered
   | SteerReturned

@@ -54,6 +54,9 @@ pub struct Resume {
     pub model: String,
     /// The context window it ran in.
     pub window: Window,
+    /// The level of effort that it asked for last (#1182): none is the
+    /// server's own default.
+    pub effort: Option<String>,
     /// Each fork's change that waited to be told with the next ask, where a
     /// session tells them so: its op, the entry and the entry's text.
     pub undelivered: Vec<(log::PatchOp, String, String)>,
@@ -255,8 +258,8 @@ impl Beside {
 /// # Errors
 ///
 /// A sentence for the operator: the log cannot be read, nothing was asked in
-/// it, or this build cannot rebuild its conversation, with the last refill in
-/// it to start from instead when it kept one.
+/// it, or this build cannot rebuild its conversation. It names no flag, since
+/// the desktop app shows it to a person who gives none.
 pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
     let shown = path.display();
     let bytes = std::fs::read(path).map_err(|why| format!("{shown} cannot be read: {why}."))?;
@@ -271,18 +274,8 @@ pub fn read(path: &Path, regime: Option<&Regime>) -> Result<Resume, String> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let read = left(&lines, recording, regime).map_err(|why| {
-        let instead = super::carry::read(path, &[]).map_or_else(
-            |_| String::new(),
-            |_| {
-                format!(
-                    " What it had at its last rebuild of the context can go on: start with \
-                     --carry {shown} in place of --resume."
-                )
-            },
-        );
-        format!("This session cannot go on from where {shown} stops: {why}.{instead}")
-    })?;
+    let read = left(&lines, recording, regime)
+        .map_err(|why| format!("This session cannot go on from where {shown} stops: {why}."))?;
     Ok(Resume {
         log_sha256: crate::digest::sha256_hex(&bytes),
         ..read
@@ -361,6 +354,7 @@ pub(super) fn left(
         phase: super::carry::carried_phase(lines, u64::MAX),
         model: asked_last(lines).unwrap_or(model).to_owned(),
         window: window(levers.as_ref(), lines),
+        effort: log::effort_at_the_end(lines).map(str::to_owned),
         undelivered,
         recorded: recorded(lines),
         worktree_at_start: worktree_start_sha256

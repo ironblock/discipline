@@ -51,12 +51,13 @@ The app is signed ad hoc, and it is not notarized. A copy that you made on the s
 
 ## The first launch, and after
 
-With no settings the app opens on a setup page. The page asks for five things:
+With no settings the app opens on a setup page. The page asks for six things:
 
 - **The project folder.** You pick it in the system's own folder panel.
 - **The address of the model server**, for example `http://localhost:8000/v1`.
 - **The API key.** Leave it empty for a server that asks for none.
 - **The model.** You choose it from the list that the server gives, or you type its name.
+- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
 
 **Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
@@ -65,7 +66,7 @@ With no settings the app opens on a setup page. The page asks for five things:
 |---|---|---|
 | File, New Session | Cmd-N | It ends this session and starts another in the same folder. |
 | File, Open Folder… | Cmd-O | It does the same in a folder that you pick. The next launch opens that folder. |
-| File, Sessions… | Cmd-Shift-O | It lists the sessions that the app has kept, and you open one to read. Cancel goes back to the session that runs. |
+| File, Sessions… | Cmd-Shift-O | It lists the sessions that the app has kept. You open one to read, or go on with it. Cancel goes back to the session that runs. |
 | exercise, Settings… | Cmd-, | It opens the setup page, filled in with what is kept. Cancel goes back to the session. |
 | Help, Show Session Folder | | It opens the folder that holds this session's log and record. |
 
@@ -73,7 +74,9 @@ The app asks you first when the model is working on a turn, because that turn is
 
 The list has the newest session first. Each entry shows the first words that you asked, the project, the day, the model and the number of turns. Type a word of any of these, and the list keeps the sessions that hold it. The arrow keys go through the list, and Enter opens a session. An old session is drawn as it was, from its log. No program runs behind it, so it has no box to ask in. The session that runs now is marked, and opening it goes back to it. A session that you ended is an old one like the others, and Cancel then says that the session has ended. A session in which nothing was asked is not listed.
 
-A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
+**Go on** starts a new session from where an old one stopped. It ends the session that is running, as New Session does. The button is on each entry of the list, and on the page of an old session. The new session works in the old one's project folder, and the next launch opens that folder. It uses the server and the model that Settings holds now, which may be others than before. When you typed no context window in Settings, the session has at least the one that the conversation had, up to what the server offers now. The model has the conversation, its notes and what you pinned, and it is told that files may have changed since then. The old session stays as it was. The new session's page shows what comes after it, and says at its top which session it goes on from, with a button to read that one. When the app can see that a session cannot go on, the list says why. The list reads only the two ends of a log, so it does not see damage between them. `serve` then refuses the start, the window says why, and your settings stay as they were. You can still read such a session. The app never goes on with a session by itself.
+
+A start that fails says why, in the sentence that `serve` gave. **Try again** and **Settings…** are under it. When a session has run and then stopped, **Try again** starts a new one in the same folder, and the one that stopped is in the list. When a profile's session has run and stopped, only **Settings…** is there, because another start would empty the profile's log.
 
 The model's commands run with the `PATH` of your own shell, so they find the tools that you installed. macOS gives an app that is opened from the Finder a `PATH` of the system's folders alone. So the app asks your login shell for its `PATH`, once, before it first runs `diet-drive`. If the shell does not answer within five seconds, the app adds Homebrew's folders to the `PATH` that it has. In the same question it asks for the proxy that your shell's files set, by the names that `diet-drive` reads: `HTTPS_PROXY` and `NO_PROXY`, and the same names in lower case. A proxy that the app's own environment names stays as it is. The app takes nothing else from the shell, and it shows and logs none of the values. An app that is started from a terminal keeps the terminal's environment.
 
@@ -99,11 +102,11 @@ The first of these that is set:
 - `EXERCISE_PROFILE`: a `serve` profile in the per-user config (`diet-drive serve --profile`), run as the sidecar with that origin admitted.
 - `settings.json` (**Where things are kept**, above). It names exactly one of these:
   - `{"drive": "<url>"}` or `{"profile": "<name>"}`, which you write by hand, and optionally `"auth_file"` or `"auth": "keychain"`.
-  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` when you typed one, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
+  - `{"serve": {…}}`, which the setup page writes. It holds `worktree`, `endpoint` and `model`, and `context_window` and `effort` when you named one, each named as `serve`'s flag is, as in a profile. For a gateway that asks for headers of its own, add `header_file` by hand, the full path of a file of `Name: value` lines, and the setup page keeps it while the server stays the same.
 
 When none is set, the app opens on the setup page. A start from that page takes the place of a `drive` or a `profile` in `settings.json`, and the page says so first. An environment variable still comes first at the next launch.
 
-New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first.
+New Session and Open Folder… work for a session that the setup page started. With a profile they are off. A profile names one log file for all of its sessions, so a second session would empty the log of the first. Go on needs a model server from Settings, and says so.
 
 ## The credential
 
@@ -127,7 +130,7 @@ The page renders model output and holds a credential, so its CSP (`tauri.conf.js
 
 When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does. The sidecar then has ten seconds to write its record before the app kills it. A `SIGKILL` of the app leaves the sidecar running. When another session takes its place, the sidecar writes its record in its own time.
 
-The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell refuses them to every other page. The page that draws the model's output can neither start a session, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone.
+The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell refuses them to every other page. The page of the session that runs, which draws the model's output, can neither start a session, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
 
 A command counts only from the page that the shell shows now. Two things decide that, and both are needed:
 
@@ -138,7 +141,7 @@ A command that goes on for a while has the token looked at again when it takes a
 
 A token is good for one load. The page that is sent away can also write the next address in the place of its own, and **Back** would then bring that page to life at the new address. So when the window moves by itself, as it does for **Reload** and for **Back**, the shell shows its page again with a new token.
 
-The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs.
+The list of sessions gets the facts of each session from the shell, which has `diet-drive sessions` read them from the logs. It names a session by an id that the shell gave it, and it can ask the shell to open that session or its folder, or to go on with it. The page of an old session draws what a model wrote, as a session's page does. So the shell gives it the log and the pictures of that one session. It gives it neither the list, nor another session, nor the credential of the session that runs. The page can ask to go on with the session that it shows, and it names no session, no folder, no server and no model: the shell takes the folder from the session's log and the rest from the settings. The page of a session that goes on from another one can ask the shell to open that one to read, and it does not name it either.
 
 ## Notifications
 

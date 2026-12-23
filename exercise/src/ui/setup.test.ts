@@ -12,6 +12,7 @@ const KEPT: Kept = {
   endpoint: 'http://localhost:8000/v1',
   model: 'my-model',
   contextWindow: 65_536,
+  effort: null,
   keyFor: 'http://localhost:8000',
   back: true,
   instead: null,
@@ -66,6 +67,13 @@ describe('the setup page’s fields', () => {
     // It stays the person's until they choose another model, whatever the server then says of it.
     expect(after(answered(TWO), typed('65536')).contextWindow).toBe('65536');
     expect(entered(after([{ kind: 'model', model: 'other' }], typed('65536'))).contextWindow).toBe('');
+  });
+
+  it('hold the level of effort that is kept, and pass on what is chosen: nothing for the server’s own default', () => {
+    expect(entered(after([])).effort).toBe('');
+    const kept: Happening = { kind: 'opened', kept: { ...KEPT, effort: 'xhigh' } };
+    expect(entered(after([kept, ...answered(TWO), { kind: 'model', model: 'other' }])).effort).toBe('xhigh');
+    expect(entered(after([kept, { kind: 'effort', effort: '' }])).effort).toBe('');
   });
 
   it('do not pass on, or keep, what another start of the server or another server said', () => {
@@ -142,6 +150,6 @@ describe('the key that the shell is given', () => {
   });
 
   it('goes with everything else that a session is started from', () => {
-    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536' });
+    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536', effort: '' });
   });
 });

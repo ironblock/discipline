@@ -160,6 +160,8 @@ struct Written<'a> {
     /// Whether a call's arguments go as an object ([`arguments`]), or as the
     /// model wrote them.
     objects: bool,
+    /// The chat template's arguments, where they are not the shape's own.
+    template: Option<&'a BTreeMap<String, crate::formats::record::json::Value>>,
 }
 
 /// How every request's head is written.
@@ -169,6 +171,7 @@ const CANONICAL: Written<'static> = Written {
     joined: false,
     images: true,
     objects: true,
+    template: None,
 };
 
 /// [`body`], its messages as `written` and its output cap in `cap`, left out
@@ -246,24 +249,41 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 
 /// [`streaming_body`] for a server nobody registered: the fields it `takes`
 /// and no other ([`super::compatible`]), so no `return_progress`, which is
-/// llama.cpp's own.
+/// llama.cpp's own, and `level`, the level of effort that it takes.
 ///
 /// [`head`] stays the canonical one, and is what the log hashes: these bytes
 /// differ from it only where this server is sent an earlier answer's
-/// thinking in another field or in none, a message's texts as one string, or
-/// words in an image's place.
+/// thinking in another field or in none, a message's texts as one string,
+/// words in an image's place, no arguments for its chat template, or another
+/// level than one that it refused.
 ///
 /// # Panics
 ///
 /// Never, as [`streaming_body`].
 #[must_use]
-pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
+pub fn compatible_body(
+    shape: &RequestShape,
+    (takes, level): (
+        super::compatible::Takes,
+        Option<super::compatible::Level<'_>>,
+    ),
+) -> String {
+    let mut at_level = shape.template_kwargs.clone();
+    at_level.remove(super::shape::EFFORT);
+    if let Some(level) = level {
+        let level = crate::formats::record::json::Value::String(level.name.to_owned());
+        at_level.insert(super::shape::EFFORT.to_owned(), level);
+    }
+    if !takes.template {
+        at_level.clear();
+    }
     let written = Written {
         thinking: takes.thinking_field(),
         owed: takes.thinking_with_each(),
         joined: true,
         images: takes.images,
         objects: true,
+        template: Some(&at_level),
     };
     let whole = body_as(shape, written, takes.cap_field());
     let open = whole
@@ -274,7 +294,12 @@ pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) ->
     } else {
         ""
     };
-    format!("{open},\"stream\":true{usage}}}")
+    let mut effort = String::new();
+    if let Some(level) = level.filter(|level| level.at_the_top) {
+        effort.push_str(",\"reasoning_effort\":");
+        string(level.name, &mut effort);
+    }
+    format!("{open},\"stream\":true{usage}{effort}}}")
 }
 
 /// The FROZEN HEAD of `shape`: everything a server can reuse from its cache.
@@ -374,10 +399,11 @@ fn head_over(
     // No key at all when nothing is set. An empty `chat_template_kwargs` is
     // a field this program added to a request that had nothing to say with
     // it.
-    if !template_kwargs.is_empty() {
+    let template = written.template.unwrap_or(template_kwargs);
+    if !template.is_empty() {
         out.push_str(",\"chat_template_kwargs\":");
         crate::formats::record::json::render(
-            &crate::formats::record::json::Value::Object(template_kwargs.clone()),
+            &crate::formats::record::json::Value::Object(template.clone()),
             &mut out,
         );
     }

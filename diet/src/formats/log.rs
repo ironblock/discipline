@@ -268,6 +268,21 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v57 (#1182) changes how much the model is asked to think within a session,
+//! on a server that nobody registered. An `effort.changed` line names the
+//! level before it, `from`, and the one that every later `request` asks for,
+//! `to`: a reader rebuilds every later head with it as the
+//! `reasoning_effort` that `session.start`'s `template_kwargs` begin with.
+//! Either is absent for the server's own default, which sends nothing. The
+//! operator's change is made between turns. A line that names a `request` is
+//! the server's refusal of the level that this request carried, in the words
+//! `said`: the request went again at `to`, and so does every later one. A
+//! refusal is one model's, so where the request's `fork` names another `model`
+//! than the session's, the session's level stands. The command `change-effort`
+//! arrives, with the refusal `effort-fixed` for a session on any other server.
+//! Each is refused in a log that declares an earlier version. For a reader of
+//! earlier logs, the migration is nothing: the level stood for the session.
+//!
 //! v55 goes on from another session's end (`serve --resume`). The start's
 //! `resumed_from` names that session's log by its digest and by when it
 //! `opened`, and says how far it was read (`last_seq`) and how many `turns`
@@ -287,6 +302,7 @@
 //! that a refill's changed-files line counts from. Each is refused in a log
 //! that declares 54 or less. For a reader of earlier logs, the migration is
 //! nothing: no session went on from another's end.
+//!
 //! v54 (#1182) changes the model within a session, between turns, on a server
 //! that nobody registered. A `model.changed` line names the model that was
 //! asked before it, `from`, and the one that every later `request` asks,
@@ -636,13 +652,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 55;
+pub const VERSION: i64 = 57;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55,
+    50, 51, 52, 53, 54, 55, 57,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -651,6 +667,10 @@ const CHANGED_MODEL: i64 = 54;
 
 /// The version a session that goes on from another's end arrived in.
 const RESUMED_IN: i64 = 55;
+
+/// The version a change of effort arrived in (#1182): its line, its command
+/// and its refusal.
+const CHANGED_EFFORT: i64 = 57;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -733,6 +753,8 @@ vocabulary! {
         SteerReturned => "steer.returned",
         /// The operator changed the model that the session asks (v54, #1182).
         ModelChanged => "model.changed",
+        /// The level of effort that the session asks for changed (v57, #1182).
+        EffortChanged => "effort.changed",
         /// Something the operator said in the session this one goes on from,
         /// which the conversation does not hold (v55).
         AskReturned => "ask.returned",
@@ -1048,6 +1070,8 @@ vocabulary! {
         TakeBack => "take-back",
         /// The operator picked another of the server's models (v54, #1182).
         ChangeModel => "change-model",
+        /// The operator asked for another level of effort (v57, #1182).
+        ChangeEffort => "change-effort",
     }
 }
 
@@ -1151,6 +1175,9 @@ vocabulary! {
         /// A model with no room for the conversation, in a session that makes
         /// no rebuild with it (v54, #1182).
         TooLong => "too-long",
+        /// Another effort asked for in a session that is not on the operator's
+        /// own server, and keeps the one it started with (v57, #1182).
+        EffortFixed => "effort-fixed",
     }
 }
 
@@ -2613,6 +2640,20 @@ pub enum Event {
         /// Who said it: `reported`, `default`, `flag`, `regimen`, `resumed`
         /// or `kept`.
         window_by: String,
+    },
+    /// The level of effort changed (v57, #1182). None is the server's own
+    /// default.
+    EffortChanged {
+        /// The level before it: the one that `request` carried, where the
+        /// server refused it.
+        from: Option<String>,
+        /// The one that every later request asks for.
+        to: Option<String>,
+        /// The request whose level the server refused, by `seq`: it went again
+        /// at `to`. None where the operator made the change.
+        request: Option<u64>,
+        /// What the server said as it refused.
+        said: Option<String>,
     },
     /// Something the operator said in the session this one goes on from
     /// (v55), which the conversation does not hold: the ask of a turn that
@@ -4676,6 +4717,8 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
     // The models asked so far, the one in force last (v54, #1182).
     let mut models: Vec<&str> = Vec::new();
+    // The levels of effort asked for (v57, #1182).
+    let mut efforts = Efforts::default();
     let mut claimed = false;
     let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
@@ -4684,6 +4727,7 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             return Err(at(index, why));
         }
         last_t = line.t;
+        efforts.asked(line);
         match &line.event {
             Event::ForkQueued { question } => {
                 queued_forks.insert(line.t, question.clone());
@@ -4767,6 +4811,21 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ));
                 }
                 claimed = claim.is_some();
+            }
+            Event::EffortChanged {
+                from,
+                to,
+                request,
+                said,
+            } => {
+                let between_turns = state == State::Awaiting && steers.held.is_empty();
+                efforts
+                    .changed(
+                        (from.as_deref(), to.as_deref()),
+                        (*request, said.is_some()),
+                        between_turns,
+                    )
+                    .map_err(|why| at(index, why))?;
             }
             Event::ModelChanged { from, to, .. } => {
                 if state != State::Awaiting || !steers.held.is_empty() {
@@ -6299,6 +6358,12 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             window: fields.count("window")?,
             window_by: fields.string("window_by")?,
         },
+        Kind::EffortChanged => Event::EffortChanged {
+            from: fields.optional_string("from")?,
+            to: fields.optional_string("to")?,
+            request: fields.optional_count("request")?,
+            said: fields.optional_string("said")?,
+        },
         Kind::AskReturned => Event::AskReturned {
             text: fields.string("text")?,
             files: fields.optional_files("files")?,
@@ -7592,6 +7657,121 @@ const fn must_v53(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// The levels of effort that a session asked for (v57, #1182): none is the
+/// server's own default.
+#[derive(Default)]
+struct Efforts<'a> {
+    /// The one that the next request asks for.
+    in_force: Option<&'a str>,
+    /// What each request carried, by its `seq`, and whether it asked another
+    /// model than the session's.
+    carried: BTreeMap<u64, (Option<&'a str>, bool)>,
+    /// The forks that ask another model.
+    elsewhere: BTreeSet<u64>,
+}
+
+impl<'a> Efforts<'a> {
+    /// What `line` asks for, when it is a request, and what decides it.
+    fn asked(&mut self, line: &'a Line) {
+        match &line.event {
+            Event::SessionStart {
+                template_kwargs: Some(kwargs),
+                ..
+            } => self.in_force = kwargs.reasoning_effort.as_deref(),
+            Event::Fork { model: Some(_), .. } => {
+                self.elsewhere.insert(line.seq);
+            }
+            Event::Request { fork, .. } => {
+                let elsewhere = fork.is_some_and(|fork| self.elsewhere.contains(&fork));
+                self.carried.insert(line.seq, (self.in_force, elsewhere));
+            }
+            _ => {}
+        }
+    }
+
+    /// An `effort.changed` line: the operator's, between turns and from the
+    /// level in force; or the server's refusal of what a request carried.
+    fn changed(
+        &mut self,
+        (from, to): (Option<&'a str>, Option<&'a str>),
+        (request, said): (Option<u64>, bool),
+        between_turns: bool,
+    ) -> Result<(), String> {
+        let named = |level: Option<&str>| {
+            level.map_or_else(
+                || "the server's default".to_owned(),
+                |level| format!("`{level}`"),
+            )
+        };
+        if from == to {
+            return Err(format!(
+                "a change of effort from {} to the same",
+                named(from)
+            ));
+        }
+        let Some(request) = request else {
+            if said {
+                return Err("a change of effort that a server said, for no request".to_owned());
+            }
+            if !between_turns {
+                return Err(
+                    "a change of effort while a turn runs, or while a message waits".to_owned(),
+                );
+            }
+            if from != self.in_force {
+                return Err(format!(
+                    "a change of effort from {}, where it is {}",
+                    named(from),
+                    named(self.in_force)
+                ));
+            }
+            self.in_force = to;
+            return Ok(());
+        };
+        match self.carried.get_mut(&request) {
+            Some((carried, elsewhere)) if from.is_some() && from == *carried => {
+                // It went again at the other, which can be refused too.
+                *carried = to;
+                // Another request can have met the same refusal first.
+                if !*elsewhere && self.in_force == from {
+                    self.in_force = to;
+                }
+                Ok(())
+            }
+            carried => Err(format!(
+                "a refusal of the effort {} of request {request}, which carried {}",
+                named(from),
+                carried.map_or_else(|| "none".to_owned(), |(level, _)| named(*level))
+            )),
+        }
+    }
+}
+
+/// The level of effort that the session of the log `lines` asks for where it
+/// stops (#1182): none is the server's own default.
+#[must_use]
+pub fn effort_at_the_end(lines: &[Line]) -> Option<&str> {
+    let mut efforts = Efforts::default();
+    for line in lines {
+        efforts.asked(line);
+        if let Event::EffortChanged {
+            from,
+            to,
+            request,
+            said,
+        } = &line.event
+        {
+            // A log that reads holds none that is refused.
+            let _ = efforts.changed(
+                (from.as_deref(), to.as_deref()),
+                (*request, said.is_some()),
+                true,
+            );
+        }
+    }
+    efforts.in_force
+}
+
 /// A key that arrived with a change of model, [`CHANGED_MODEL`].
 const fn of_a_change(key: &'static str, holds: Holds, required: bool) -> Field {
     Field {
@@ -8190,6 +8370,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::ForkQueued => 48,
         Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
         Kind::ModelChanged => CHANGED_MODEL,
+        Kind::EffortChanged => CHANGED_EFFORT,
         Kind::AskReturned => RESUMED_IN,
         _ => 0,
     }
@@ -8272,6 +8453,12 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         )
     {
         return 53;
+    }
+    // The operator's change of effort (#1182).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::ChangeEffort))
+        || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::EffortFixed))
+    {
+        return CHANGED_EFFORT;
     }
     // The operator's change of model (#1182).
     if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::ChangeModel))
@@ -8765,6 +8952,23 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 of_a_change("to", Text, true),
                 of_a_change("window", Count, true),
                 of_a_change("window_by", Text, true),
+            ];
+            F
+        }
+        Kind::EffortChanged => {
+            const fn may(key: &'static str, holds: Holds) -> Field {
+                Field {
+                    key,
+                    holds,
+                    required: false,
+                    since: CHANGED_EFFORT,
+                }
+            }
+            const F: &[Field] = &[
+                may("from", Text),
+                may("to", Text),
+                may("request", Count),
+                may("said", Text),
             ];
             F
         }
@@ -10298,6 +10502,22 @@ fn to_value(line: &Line) -> Value {
             put("window", count(*window));
             put("window_by", text(window_by));
             Kind::ModelChanged
+        }
+        Event::EffortChanged {
+            from,
+            to,
+            request,
+            said,
+        } => {
+            for (key, level) in [("from", from), ("to", to), ("said", said)] {
+                if let Some(level) = level {
+                    put(key, text(level));
+                }
+            }
+            if let Some(request) = request {
+                put("request", count(*request));
+            }
+            Kind::EffortChanged
         }
         Event::AskReturned { text: said, files } => {
             put("text", text(said));
@@ -11961,6 +12181,26 @@ mod tests {
         .expect("the fixture")
     }
 
+    /// The level that a session asks for where its log stops (#1182): the
+    /// start's, then each that the operator changed to, and after one that the
+    /// server refused the one that was taken.
+    #[test]
+    fn the_effort_at_the_end_is_the_last_one_that_was_taken() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl");
+        let lines = parse(&std::fs::read_to_string(fixture).expect("the fixture")).expect("a log");
+        let mut levels = vec![super::effort_at_the_end(&lines[..1])];
+        for (at, line) in lines.iter().enumerate() {
+            if matches!(line.event, Event::EffortChanged { .. }) {
+                levels.push(super::effort_at_the_end(&lines[..=at]));
+            }
+        }
+        assert_eq!(
+            levels,
+            [Some("low"), Some("high"), Some("low"), None, Some("medium")]
+        );
+    }
+
     /// #1200: what the server refused is told from what it was too busy for,
     /// wanted a key for or never saw, where serve inferred an overflow too.
     #[test]
@@ -12243,18 +12483,17 @@ mod tests {
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
-    /// (audit 9), the session's stop (#1151), the operator's pins, what they
-    /// say while a turn runs, a change of model (#1182), and a session that
-    /// goes on from another's end: this module writes v55.
+    /// say while a turn runs, a change of model or of effort (#1182), and a
+    /// session that goes on from another's end: this module writes v57.
     #[test]
-    fn this_module_writes_v55_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 55);
+    fn this_module_writes_v57_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 57);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 57
             ]
         );
     }
@@ -13181,14 +13420,14 @@ mod tests {
             carried: None,
         });
         // v54 (#1182): another model, and a fork that the one before it
-        // answers.
+        // answers. v57: another effort, which turn 6's request is refused.
         let settled = usize::try_from(accepted).expect("an index") + 1;
         let [mut fork, mut settled] = [settled, settled + 1].map(|at| events[at].clone());
         if let (Event::Fork { model, .. }, Event::ForkSettled { fork: of, .. }) =
             (&mut fork, &mut settled)
         {
             *model = Some("a-model".to_owned());
-            *of = events.len() as u64 + 1;
+            *of = events.len() as u64 + 2;
         }
         events.extend([
             Event::ModelChanged {
@@ -13196,6 +13435,12 @@ mod tests {
                 to: "another-model".to_owned(),
                 window: 32_768,
                 window_by: "reported".to_owned(),
+            },
+            Event::EffortChanged {
+                from: None,
+                to: Some("high".to_owned()),
+                request: None,
+                said: None,
             },
             fork,
             settled,
@@ -13271,6 +13516,12 @@ mod tests {
                 steer: asked + 5,
             },
         ]);
+        events.push(Event::EffortChanged {
+            from: Some("high".to_owned()),
+            to: None,
+            request: Some(asked + 2),
+            said: Some("Unexpected reasoning effort high.".to_owned()),
+        });
         events
             .into_iter()
             .enumerate()
@@ -14648,7 +14899,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed ask.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -14657,7 +14908,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),

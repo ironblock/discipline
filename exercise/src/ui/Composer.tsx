@@ -13,7 +13,7 @@ import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
 import { asMessage, foundPaths, pathFor, putIn } from './completion.ts';
-import { hold, letGo, takeGiven } from './inHand.ts';
+import { headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
 import { composes, sends } from './typing.ts';
@@ -64,6 +64,8 @@ export interface ComposerProps {
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
+  /** Whether anything follows the turn of a message that is marked as the scope answer. Where nothing does, the mark is not offered. */
+  readonly scopes?: boolean;
   /** What came back unsent: this page's, and what the session this one goes on from gave back, go in the box. */
   readonly returned?: readonly Returned[];
 }
@@ -124,7 +126,7 @@ const CANCEL_ARMED_MS = 3_000;
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', scopes = true, returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -188,12 +190,19 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (back.length === 0) return;
     const joined = (texts: readonly string[]) => asMessage(texts.filter((text) => text.trim() !== '').join('\n\n'));
     const before = head.current !== '' && `${box.current}\n\n`.startsWith(`${head.current}\n\n`) ? head.current : '';
-    head.current = joined([before, ...back.map(({ text }) => text)]);
-    setDraft(joined([head.current, box.current.slice(before.length).replace(/^\n\n/, '')]));
+    const rest = box.current.slice(before.length).replace(/^\n\n/, '');
+    // Gone on with again, an earlier session gives back what it gave before, and the box may hold it since then.
+    const missing = back.filter(({ text, given }) => !given || !inBox(rest, text)).map(({ text }) => text);
+    if (missing.length > 0) {
+      head.current = joined([before, ...missing]);
+      setDraft(joined([head.current, rest]));
+    }
     const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
     if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
     for (const file of back.flatMap(({ given }) => given?.files ?? [])) void shown(file);
   }, [returned, sent]);
+  // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
+  const headed = headedByGiven(draft, returned.flatMap(({ text, given }) => (given ? [text] : [])));
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -551,6 +560,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
                 : list.found && list.choices.length > 0
                   ? list.found.keys
                   : (refusal ?? slash.says(draft) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+          {headed ? ' · the first part is a message that the earlier session never sent' : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
@@ -649,7 +659,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         <button
           type="button"
           className="ex-composer__scope"
-          hidden={running}
+          hidden={running || !scopes}
           aria-pressed={scoping}
           disabled={!idle || !dispatch}
           title="mark this ask the scope answer: its turn warrants the interview fork"

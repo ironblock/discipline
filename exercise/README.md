@@ -121,7 +121,8 @@ this file keeps no recipe of its own.
 starts `serve` itself. On its first launch it asks for a project folder and a
 model server. [`src-tauri/README.md`](src-tauri/README.md) says how to build
 it, what its menu does, and where it keeps settings, keys and sessions. It
-lists the sessions that it kept, and opens an old one to read.
+lists the sessions that it kept, opens an old one to read, and goes on with
+one in a new session.
 
 `npx --yes pnpm@11.20.0 -C exercise perf` (`scripts/perf.mjs`) drives a production build in headless
 Chromium through three sessions -- the kitchen sink, `first-drive` and
@@ -158,6 +159,14 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   start. The model in use can be taken again. The session then reads again how
   much it can take. While a turn runs the list says when a model can be taken.
   On any other session, and on a replay, the name is only a name.
+- **The level of effort** stands beside the model in a session on a person's
+  own server. It is how much the model is asked to think. It opens a list in
+  the same way: the server's own default, `low`, `medium` and `high`, and any
+  other level that a person types. The next message asks for the level that is
+  taken. The page marks where the level was changed, and says until a message
+  has gone that the server may read the whole conversation again. When a server
+  refuses a level, the page says so before the answer that came without it, and
+  repeats what the server said.
 - **`@` in the box completes the name of a project file.** Typed at the start
   of the text or after a space, it opens a list of the project's files and
   folders, and the letters after it narrow the list. Enter or Tab takes the
@@ -235,7 +244,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/drive/transport.ts` | The drive interface: subscribe to the session's log; send an ask, cancel, declare a meditation. |
 | `src/drive/http.ts` | The transport against `diet`'s served session: `/events` as server-sent events, `/commands` as JSON. A closed stream asks, once, what it was answered with (finding 17, #117): 410 rebuilds from a new session's first line, anything else is shown to the author with its reason. |
 | `src/drive/shell.ts`, `src/drive/shellPage.ts`, `src/ui/ShellPages.tsx`, `src/ui/Setup.tsx` | The desktop app's own pages, while its window has no session: the setup page, a start under way, and why there is no session. What the setup page's fields hold is a pure function of what happened to them (`src/ui/setup.ts`). The app keeps the settings and starts the session, and the page asks it to by name. A browser never shows these pages. |
-| `src/ui/Sessions.tsx`, `src/ui/sessions.ts`, `src/ui/OldSession.tsx`, `src/session/old.ts` | The sessions that the desktop app kept: a list that a person narrows by typing, and one of them open to read. An old session's log comes whole from the app, and is folded once by the same `fold()` as a live one, with no transport and no composer. A log of 50 MB opens in about a second, since the surface mounts only the trunk's newest blocks until a person asks for more. |
+| `src/ui/Sessions.tsx`, `src/ui/sessions.ts`, `src/ui/OldSession.tsx`, `src/ui/goOn.ts`, `src/ui/GoesOn.tsx`, `src/session/old.ts` | The sessions that the desktop app kept: a list that a person narrows by typing, one of them open to read, and the way to go on with it. A session that goes on from another one (its start line's `resumed_from`) says so at the top of its trunk, in the app and in a browser, and in the app it leads to that one. An old session's log comes whole from the app, and is folded once by the same `fold()` as a live one, with no transport and no composer. A log of 50 MB opens in about a second, since the surface mounts only the trunk's newest blocks until a person asks for more. |
 | `src/drive/specimen.ts` | **Authored, not recorded.** One session walking the definition of done, as a script. Deleted when a recorded session replaces it. |
 | `src/drive/canned.ts` | A transport that plays the specimen with real timing, and `snapshot()`, the same session stopped at any moment. |
 | `src/drive/recorded/` | **Recorded, not authored** -- adapter-shaped inputs: foreign logs through a PII-scrubbed migration, allowed as stand-ins by #31's fixture rule as amended (Planning, #25, 2026-09-28); the migration is an adapter, not a second parser of `diet`. Sessions the predecessor recorded against a real model, migrated once by `scripts/migrate-recorded.py` (each file's `migration` header says what the migration decided) and scrubbed of names and paths. `?session=first-drive` replays one (also `cancelled-capture`, `step-limit`); `Session/Recorded` stops each where it went wrong. `voxel-stress` is an OpenCode session (`scripts/migrate-opencode.py`): native tool calls, several a step, six tools -- its side calls did not run, and are stitched on by `scripts/stitch-sides.py`, their answers written by a model from the trunk's own text; a stand-in until a drive's recording replaces it. A kind the vocabulary lacks is carried under its own name, never dropped. Deltas and progress frames are synthesized from each response's timings, since neither was recorded. |
@@ -247,7 +256,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/ui/` | The parts. `Block` is the session event; messages, tool calls and lane bars refine it. |
 | `src/ui/FileWork.tsx`, `diff.ts`, `work.ts` | The standard file tools drawn as file work (`tool_surface = "standard"`). An `edit` is a diff of its `old_string` and `new_string` -- the lines taken out and put in, with the unchanged lines its strings hold around them, signed as well as coloured -- and a `write` is the file it made. `read`, `grep` and `glob` are one line each (`sets.ts`). The log does not say whether a standard tool's call failed, so a call counts as landed only when its result begins with the tool's success sentence (`work.ts`); any other result is drawn as a failure with the tool's error under it. |
 | `src/ui/Changed.tsx`, `Gauge.tsx`, `gauge.ts` | In the header: the files this session changed, from the `edit` and `write` calls that landed (a `bash` call's changes are not guessed, and the list says so), each linking to its last call (one file is one row when the paths agree after `./`, `/./` and a closing slash are folded and, where a call's `cwd` is in the log, an absolute path under it is made relative; `cwd` is logged for `bash`, so a `write` or `edit` named by an absolute path, or by `~/`, is its own row unless the log names the directory); and the context gauge, the prompt of the last answered trunk request (`timings`, or `usage`) out of the window `session.start` names in `step_and_output_limits`, with a tick at the size a meditation's line says the context is rebuilt at. |
-| `src/stories/` | `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: every lever, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list and open to read. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
+| `src/stories/` | `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: every lever, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list, open to read and gone on with. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
 
 Theme tokens (`src/theme/tokens.css`) are named for kinds of text and
 meanings, never for faces or hues; several resolve to the same value on

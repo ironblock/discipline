@@ -1235,8 +1235,9 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
 /// server answering as the floor does (config r2's captured `/v1/model`, and
 /// a warm reply), with BEGIN's empty worktree and auth file -- starts with no
 /// refusal, naming today's floor; and (#721) with the product on: the model's
-/// commands under the sandbox with approvals off, the gated fork on a read
-/// or a scoping ask in ask set t2 through the record tools, self-capture on.
+/// commands under the sandbox with approvals off, self-capture on, and the
+/// question before a meditation. No fork follows a read or a scoping ask
+/// (#1163).
 #[test]
 fn begins_floor_regimen_starts_against_the_floors_tabbyapi() {
     let floor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("drive/floor.toml");
@@ -1293,17 +1294,11 @@ fn begins_floor_regimen_starts_against_the_floors_tabbyapi() {
         ("isolation", "sandbox"),
         ("approval", "none"),
         ("tool_surface", "bash"),
-        ("fork_warrant", "one-per-gap-gated:read+scoping"),
-        ("capture_modality", "tools"),
+        ("fork_warrant", "none"),
+        ("meditation_interview", "on"),
     ] {
         assert_eq!(levers[lever], word, "{lever}: {levers}");
     }
-    assert!(
-        levers["fork_asks"]
-            .as_str()
-            .is_some_and(|set| set.starts_with("t2:")),
-        "{levers}"
-    );
     assert!(
         levers["self_capture"]
             .as_str()
@@ -3474,13 +3469,21 @@ fn sampler_fields(body: &str) -> serde_json::Map<String, serde_json::Value> {
 
 /// The dev loop's regimen with its `[sampler]` table replaced by `sampler`,
 /// and `top` added at the top level: one source for the substrate, the
-/// engine check and the confinement, so only the sampler differs.
+/// engine check and the confinement, so only the sampler differs. A
+/// meditation asks nothing first, as each of the stub's replies answers one
+/// request, and it is the total refill. So working memory is kept only where
+/// `top` says something that keeps it.
 fn dev_loop_sampling(top: &str, sampler: &str) -> HeadFile {
     let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
     let (before, _) = whole
         .split_once("\n[sampler]\n")
         .expect("the dev loop declares a sampler table last");
-    file_holding("regimen", &format!("{before}\n{top}\n[sampler]\n{sampler}"))
+    let refill = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n\
+                  meditation_collapsed_tokens = 0\n";
+    file_holding(
+        "regimen",
+        &format!("{before}\n{refill}{top}\n[sampler]\n{sampler}"),
+    )
 }
 
 #[test]

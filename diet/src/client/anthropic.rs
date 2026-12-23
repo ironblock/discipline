@@ -1260,6 +1260,7 @@ pub(crate) mod tests {
                         retry_after,
                         attempt,
                         wait_ms,
+                        ..
                     } => format!("retried {status} {retry_after:?} {attempt} {wait_ms}"),
                 });
             },

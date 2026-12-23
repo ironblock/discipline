@@ -160,7 +160,7 @@ mod tests {
         let of = |body: &str| -> serde_json::Value { serde_json::from_str(body).expect("JSON") };
         for body in [
             wire::streaming_body(&shape),
-            wire::compatible_body(&shape, compatible::Takes::default()),
+            wire::compatible_body(&shape, (compatible::Takes::default(), None)),
         ] {
             for message in of(&body)["messages"].as_array().expect("messages") {
                 let sent = &message["tool_calls"][0]["function"]["arguments"];

@@ -4,6 +4,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, Shell } from '../drive/shell.ts';
 import { count } from './format.ts';
+import { USUAL } from './levels.ts';
 import { byHand, EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
 import type { Asked, Fields, Happening } from './setup.ts';
 
@@ -155,6 +156,10 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <ModelField fields={fields} onModel={(model) => happen({ kind: 'model', model })} />
       </Field>
 
+      <Field name="effort" label="Effort" hint="How much the model is asked to think. Not every model has levels of effort.">
+        <EffortField effort={fields.effort} onEffort={(effort) => happen({ kind: 'effort', effort })} />
+      </Field>
+
       <Field name="context" label="Context window" hint={windowHint(fields)}>
         <input
           id="ex-setup-context"
@@ -271,6 +276,48 @@ function ModelField({ fields, onModel }: { readonly fields: Fields; readonly onM
       aria-describedby="ex-setup-model-hint"
       onChange={(e) => onModel(e.target.value)}
     />
+  );
+}
+
+/** The value of the choice that opens a field, which no level has. */
+const ANOTHER = '…';
+
+/** The level of effort: the server's own default, a usual one, or one that is typed, since no server lists its levels. */
+function EffortField({ effort, onEffort }: { readonly effort: string; readonly onEffort: (effort: string) => void }) {
+  const [typing, setTyping] = useState(effort !== '' && !USUAL.some((level) => level === effort));
+  return (
+    <>
+      <select
+        id="ex-setup-effort"
+        value={typing ? ANOTHER : effort}
+        aria-describedby="ex-setup-effort-hint"
+        onChange={(e) => {
+          setTyping(e.target.value === ANOTHER);
+          onEffort(e.target.value === ANOTHER ? '' : e.target.value);
+        }}
+      >
+        <option value="">The server’s default</option>
+        {USUAL.map((level) => (
+          <option key={level} value={level}>
+            {level}
+          </option>
+        ))}
+        <option value={ANOTHER}>Another level…</option>
+      </select>
+      {typing ? (
+        <input
+          type="text"
+          aria-label="Another level of effort"
+          value={effort}
+          placeholder="xhigh"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => onEffort(e.target.value)}
+        />
+      ) : null}
+    </>
   );
 }
 

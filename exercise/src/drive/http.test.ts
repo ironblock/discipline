@@ -376,6 +376,14 @@ describe('HttpTransport: commands', () => {
     expect(bodies).toEqual([{ kind: 'change-model', model: 'other' }]);
   });
 
+  it('posts a change of effort as serve takes it, with none for the server’s own default (#1182)', async () => {
+    const bodies: unknown[] = [];
+    const { transport } = stand({ commands: (body) => (bodies.push(body), new Response('{}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'change-effort', effort: 'low' })).resolves.toMatchObject({ ok: true });
+    await expect(transport.dispatch({ kind: 'change-effort' })).resolves.toMatchObject({ ok: true });
+    expect(bodies).toEqual([{ kind: 'change-effort', effort: 'low' }, { kind: 'change-effort' }]);
+  });
+
   it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"entry":"user-pin-3"}', { status: 200 })) });

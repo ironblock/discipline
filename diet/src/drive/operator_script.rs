@@ -604,6 +604,14 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                      regimen is played on",
                 ));
             }
+            // The server's refusal of a level is no move of the operator's.
+            "effort.changed" if line.get("request").is_none() => {
+                return Err(refused(
+                    line,
+                    "a change of effort has no step: a script runs at the effort that its regimen \
+                     names",
+                ));
+            }
             "refused" => {
                 if text(line, "command") != Some("ask") {
                     return Err(refused(
@@ -1209,6 +1217,11 @@ mod tests {
         assert_eq!(
             (changed.seq, changed.kind.as_deref()),
             (Some(1), Some("model.changed"))
+        );
+        let changed = refusal(&[json!({"kind": "effort.changed", "to": "low"})]);
+        assert_eq!(
+            (changed.seq, changed.kind.as_deref()),
+            (Some(1), Some("effort.changed"))
         );
         let stop = refusal(&[json!({"kind": "stop.asked", "turn": 1})]);
         assert_eq!(

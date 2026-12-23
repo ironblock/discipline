@@ -49,7 +49,11 @@ meditation_at_context_fraction = 0.1276
 meditation_every_turns = 6
 meditation_audit = "on"
 meditation_warm = "on"
+# Nothing is asked before a rebuild, because no reply is written for a
+# question, and no older step rides collapsed.
+meditation_interview = "off"
 meditation_tail_tokens = 400
+meditation_collapsed_tokens = 0
 meditation_tool_outputs = "reference"
 render_budget_tokens = 120
 archive_recall = "literal"

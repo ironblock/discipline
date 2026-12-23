@@ -831,6 +831,34 @@ pub struct RequestShape {
     pub template_kwargs: BTreeMap<String, crate::formats::record::json::Value>,
 }
 
+/// The template variable that holds how much the model is asked to think.
+pub const EFFORT: &str = "reasoning_effort";
+
+impl RequestShape {
+    /// The level of effort that the request asks for: none leaves it to the
+    /// server.
+    #[must_use]
+    pub fn effort(&self) -> Option<&str> {
+        match self.template_kwargs.get(EFFORT) {
+            Some(crate::formats::record::json::Value::String(level)) => Some(level),
+            _ => None,
+        }
+    }
+
+    /// The same request at `level`.
+    pub fn at_effort(&mut self, level: Option<&str>) {
+        match level {
+            Some(level) => {
+                let level = crate::formats::record::json::Value::String(level.to_owned());
+                self.template_kwargs.insert(EFFORT.to_owned(), level);
+            }
+            None => {
+                self.template_kwargs.remove(EFFORT);
+            }
+        }
+    }
+}
+
 // `RequestShape::prefix()` USED TO BE HERE, and #79 removed it. It rendered
 // its own second spelling of the frozen head -- role, newline, content,
 // newline -- which was a weaker answer to "what is the prefix" than the bytes
