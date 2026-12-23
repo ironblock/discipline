@@ -9085,10 +9085,11 @@ fn step<S: Streaming + 'static>(
             // #617: an overflow meditates once and goes again; under a native
             // summary (#936), its request first, waited for.
             if overflow.is_some() && state.overflow_retried != Some(turn) {
-                let (again, summary) = window_summary(shared, state, shape, Forced::Overflow);
+                let (again, summary) =
+                    window_summary(shared, state, shape, Forced::Overflow, cancel);
                 state = again;
                 let Ok(summary) = summary else {
-                    summary_failed(&mut state, turn);
+                    summary_failed(&mut state, turn, cancel);
                     drop(state);
                     shared.changed.notify_all();
                     return None;
@@ -9136,10 +9137,11 @@ fn step<S: Streaming + 'static>(
             // #617: an overflow meditates once and goes again; under a native
             // summary (#936), its request first, waited for.
             if overflow.is_some() && state.overflow_retried != Some(turn) {
-                let (again, summary) = window_summary(shared, state, shape, Forced::Overflow);
+                let (again, summary) =
+                    window_summary(shared, state, shape, Forced::Overflow, cancel);
                 state = again;
                 let Ok(summary) = summary else {
-                    summary_failed(&mut state, turn);
+                    summary_failed(&mut state, turn, cancel);
                     drop(state);
                     shared.changed.notify_all();
                     return None;
@@ -9443,9 +9445,9 @@ fn run_calls<S: Streaming + 'static>(
             Forced::No,
         )
         .is_some();
-    let (mut state, summary) = window_summary(shared, state, shape, Forced::when(due));
+    let (mut state, summary) = window_summary(shared, state, shape, Forced::when(due), cancel);
     let Ok(summary) = summary else {
-        summary_failed(&mut state, turn);
+        summary_failed(&mut state, turn, cancel);
         drop(state);
         shared.changed.notify_all();
         return None;
@@ -13909,7 +13911,7 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
     // render is never carried in its place.
     let summary = if carries_native(&state) {
         let history = state.trunk.clone();
-        let (again, summary) = summarize(shared, state, &history);
+        let (again, summary) = summarize(shared, state, &history, &Cancel::new());
         state = again;
         let Ok(summary) = summary else {
             state.meditating = None;
@@ -13967,14 +13969,15 @@ fn meditation_work<S: Streaming>(shared: &Shared<S>) {
 /// A turn's first request under a native summary (#936), when a window
 /// meditation was due before it: the summary made and waited for, the trunk
 /// refilled with it, then the request opened as [`trunk_opening`] opens it;
-/// `None` when the summary failed and the turn settled `summary_failed`.
+/// `None` when the summary failed or was stopped, and the turn settled.
 fn native_opening<S: Streaming>(
     shared: &Shared<S>,
     turn: u32,
     shape: &mut RequestShape,
 ) -> Option<(u64, Cancel)> {
     let state = shared.lock();
-    let (mut state, summary) = window_summary(shared, state, shape, Forced::No);
+    let cancel = Cancel::new();
+    let (mut state, summary) = window_summary(shared, state, shape, Forced::No, &cancel);
     let opened = if let Ok(summary) = summary {
         window_meditation(
             &shared.template,
@@ -13985,7 +13988,7 @@ fn native_opening<S: Streaming>(
         );
         trunk_opening(&shared.template, &mut state, turn, shape)
     } else {
-        summary_failed(&mut state, turn);
+        summary_failed(&mut state, turn, &cancel);
         None
     };
     drop(state);
@@ -13994,15 +13997,17 @@ fn native_opening<S: Streaming>(
 }
 
 /// A turn whose window meditation's native summary failed (#936), settled
-/// `summary_failed`: the steps it ran kept, and the render never carried in
-/// the summary's place.
-fn summary_failed(state: &mut State, turn: u32) {
+/// `summary_failed`, or `cancelled` where a stop reached it by `cancel`: the
+/// steps it ran kept, and the render never carried in the summary's place.
+fn summary_failed(state: &mut State, turn: u32, cancel: &Cancel) {
     state.flight = None;
     state.keep_ran_steps();
-    state.push(Event::TurnSettled {
-        turn,
-        reason: SettleReason::SummaryFailed,
-    });
+    let reason = if cancel.is_asked() {
+        SettleReason::Cancelled
+    } else {
+        SettleReason::SummaryFailed
+    };
+    state.push(Event::TurnSettled { turn, reason });
     state.move_to(Settlement::Awaiting);
     state.ended_if_stopped();
 }
@@ -14050,18 +14055,19 @@ fn carries_native(state: &State) -> bool {
 /// lane, logged like any request, the lock let go while it is in flight and
 /// taken back; then its answer, the analysis stripped, and Pi's lists of
 /// the files `history`'s file tools and the latest native refill named
-/// appended (#1012). `Err` naming why when the request fails or the
-/// summary is empty -- the render is never carried in its place.
+/// appended (#1012). `Err` naming why when the request fails, when a stop
+/// reaches it by `cancel`, or when the summary is empty -- the render is never
+/// carried in its place.
 fn summarize<'a, S: Streaming>(
     shared: &'a Shared<S>,
     mut state: MutexGuard<'a, State>,
     history: &[Message],
+    cancel: &Cancel,
 ) -> (
     MutexGuard<'a, State>,
     Result<crate::meditation::native::Summary, String>,
 ) {
     let shape = crate::meditation::native::request(&shared.template, history);
-    let cancel = Cancel::new();
     let turn = state.turns;
     let request = state.push(Event::Requested {
         turn,
@@ -14072,6 +14078,11 @@ fn summarize<'a, S: Streaming>(
         max_tokens: shape.limits.max_output_tokens,
         beside: None,
     });
+    let before = state.flight.replace(Flight {
+        turn,
+        request,
+        cancel: cancel.clone(),
+    });
     drop(state);
     shared.changed.notify_all();
     let deadline = Instant::now() + shared.template.limits.call;
@@ -14079,7 +14090,7 @@ fn summarize<'a, S: Streaming>(
     let mut hosted = Hosted::default();
     let ended = shared
         .transport
-        .stream(&shape, deadline, &cancel, &mut |piece: Piece<'_>| {
+        .stream(&shape, deadline, cancel, &mut |piece: Piece<'_>| {
             if hosted.took(&piece) {
                 return;
             }
@@ -14106,6 +14117,7 @@ fn summarize<'a, S: Streaming>(
             }
         });
     let mut state = shared.lock();
+    state.flight = before;
     let finished = matches!(ended, Ok(StreamEnded::Finished { .. }));
     let answer = text.clone();
     // Its outcome is logged as the pre-warm's is, against its request.
@@ -14137,6 +14149,7 @@ fn window_summary<'a, S: Streaming>(
     state: MutexGuard<'a, State>,
     shape: &RequestShape,
     forced: Forced,
+    cancel: &Cancel,
 ) -> (
     MutexGuard<'a, State>,
     Result<Option<crate::meditation::native::Summary>, String>,
@@ -14144,7 +14157,7 @@ fn window_summary<'a, S: Streaming>(
     if !carries_native(&state) || window_split(&shared.template, &state, shape, forced).is_none() {
         return (state, Ok(None));
     }
-    let (state, summary) = summarize(shared, state, &shape.messages);
+    let (state, summary) = summarize(shared, state, &shape.messages, cancel);
     (state, summary.map(Some))
 }
 
@@ -39544,6 +39557,95 @@ pub(in crate::drive) mod tests {
         );
         assert!(carries(&log).is_empty(), "no meditation: {log:#?}");
         reads_whole(&session);
+    }
+
+    /// A stop reaches the request for a native summary, wherever a rebuild waits
+    /// for one: between turns, before a turn's first request, between two of its
+    /// steps, and after a request that was too long. No rebuild is made. The turn
+    /// settles `cancelled` with the steps that ran, and nothing of the summary
+    /// is said to the model. The next message is answered. After a summary that
+    /// was not stopped, a stop reaches the turn's next request.
+    #[test]
+    fn a_stop_reaches_the_summary_that_a_rebuild_waits_for() {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        const SNAPSHOT: &str = "<state_snapshot>the parser drops blank lines</state_snapshot>";
+        let (past, below) = (90_000, 1_000);
+        let summary = || deltas(&[SNAPSHOT]);
+        // The tokens that turn one's answer and turn two's step were measured
+        // at, whether the server then refuses a request as too long, and whether
+        // the summary comes, so that the stop is for the request after it.
+        for (place, first, step, refused, comes) in [
+            ("between turns", below, None, false, false),
+            ("before the first request", past, None, false, false),
+            ("between two steps", below, Some(past), false, false),
+            ("after a too long request", below, Some(below), true, false),
+            ("after a summary", below, Some(past), false, true),
+        ] {
+            let gate = Gate::new();
+            let mut acts = two_turns_measuring(step.unwrap_or(below));
+            acts.truncate(if step.is_some() { 3 } else { 2 });
+            let measured = Timings {
+                prompt_n: Some(first),
+                cache_n: Some(0),
+                ..Timings::default()
+            };
+            acts[1] = vec![Step::Delta("done".to_owned()), Step::Timings(measured)];
+            if refused {
+                acts.push(vec![Step::Reject(400, TYPED.to_owned())]);
+            }
+            if comes {
+                acts.push(summary());
+            }
+            acts.push(vec![
+                Step::Delta("half of it".to_owned()),
+                Step::Hold(gate.clone()),
+            ]);
+            // The next message is past the line too.
+            if first == past || step == Some(past) {
+                acts.push(summary());
+            }
+            acts.push(deltas(&["Yes."]));
+            let served = crate::meditation::policy::Served {
+                carry: log::MeditationCarry::NativeSummary,
+                ..crate::meditation::policy::Served::default()
+            };
+            let session = windowed(acts, 100_000, served);
+            session.ask("one", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            let turn = if place == "between turns" {
+                session.declare_meditation(None).expect("admitted");
+                1
+            } else {
+                session.ask("second", None).expect("accepted");
+                2
+            };
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "{place}");
+            assert_eq!(session.cancel(turn, None), Ok(()), "{place}");
+            let log = wait_until(&session, "the stop", |log| {
+                let ended = |logged: &Logged| matches!(logged.event, Event::Cancelled { .. });
+                log.iter().any(ended) && settled(log)
+            });
+            let settles = log.iter().filter_map(|logged| match logged.event {
+                Event::TurnSettled { reason, .. } => Some(reason),
+                _ => None,
+            });
+            let settles: Vec<_> = settles.skip(1).collect();
+            let cancelled = [SettleReason::Cancelled];
+            assert_eq!(settles, cancelled[..usize::from(turn == 2)], "{place}");
+            assert_eq!(carries(&log).len(), usize::from(comes), "{place}");
+            assert!(session.shared.lock().flight.is_none(), "{place}");
+            let said = |text: &str| session.trunk().iter().any(|said| said.content == text);
+            assert_eq!(said("second"), step.is_some(), "{place}");
+            assert_eq!(said("Reading it now."), step.is_some(), "{place}");
+            assert_eq!(said("half of it"), comes, "{place}");
+            session.ask("and now?", None).expect("accepted");
+            let log = wait_until(&session, "the next turn", |log| {
+                turns_settled(log) == turn as usize + 1 && settled(log)
+            });
+            assert_eq!(settled_as(&log), Some(SettleReason::Final), "{place}");
+            reads_whole(&session);
+            heads_rebuild(&log);
+        }
     }
 
     /// #931: the reserve is Qwen Code's native one -- a 100,000 window keeps
