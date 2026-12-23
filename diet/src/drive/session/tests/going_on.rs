@@ -658,6 +658,82 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A message that the server refused is nothing that the person said in the
+/// conversation (#1200). A session that goes on from there does not list it
+/// at a rebuild either, where the server would refuse it again with every
+/// message after it.
+#[test]
+fn a_message_that_the_server_refused_is_not_listed_by_the_next_session() {
+    let (tree, dir) = (scratch("refused-tree"), scratch("refused-recording"));
+    let second = scratch("refused-second");
+    // Each answer is more than a rebuild keeps whole of the last turns.
+    let at_length = |word: &str| says(&format!("{word} ").repeat(12_000), 1_000);
+    let acts = vec![
+        at_length("hello"),
+        vec![Step::Reject(413, "Request Entity Too Large".to_owned())],
+        at_length("yes"),
+    ];
+    let session = at_work(&tree, &dir, acts, None);
+    session.pin("use pnpm").expect("pinned");
+    for (turn, ask) in (1..).zip(["hello", "a very long text", "is it there?"]) {
+        session.ask(ask, None).expect("accepted");
+        wait_until(&session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+    }
+    reads_whole(&session);
+    let from = left_by(&session, &dir);
+    let next = at_work(&tree, &second, vec![deltas(&[ROWS])], Some(from));
+    next.declare_meditation(None).expect("admitted");
+    let log = wait_until(&next, "the rebuild", meditated);
+    let refill = next.trunk()[1].content.clone();
+    assert!(refill.contains("\n## turn 1\nhello\n"), "{refill}");
+    assert!(!refill.contains("a very long text"), "{refill}");
+    projects(&log, &second);
+    reads_whole(&next);
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// A resumed turn (#1151) whose request is too long for the server, before a
+/// rebuild and after it. What was said in it is still among what the operator
+/// said, since all of it went out before, with the steps that ride (#1200).
+#[test]
+fn a_resumed_turn_refused_by_the_server_is_still_among_what_was_said() {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let dir = scratch("refused-resumed");
+    let mut riding = vec![Message::new(Role::User, "look")];
+    riding.extend(ridden_step("call-0"));
+    riding.push(Message {
+        steered: true,
+        ..Message::new(Role::User, "use pnpm")
+    });
+    let summary = Message::new(Role::User, "what the summary holds");
+    let trunk = vec![Message::new(Role::System, HEAD), summary];
+    let kept = crate::client::shape::messages_json(&trunk);
+    let mut carry = carrying(trunk, riding);
+    carry.from.trunk_sha256 = crate::digest::sha256_hex(kept.as_bytes());
+    let mut shape = template();
+    shape.limits.context_window = Some(100_000);
+    let too_long = || vec![Step::Reject(400, TYPED.to_owned())];
+    let acts = Canned::new([too_long(), too_long(), deltas(&["done"])]);
+    let interview = Some(interviewing(&[]));
+    let session = Session::open_with(acts, shape, None, None, None, interview)
+        .with_carry(carry)
+        .expect("it carries");
+    session.keep_recording_in(dir.clone());
+    session.pin("the port is 5182").expect("pinned");
+    session.resume().expect("the cut turn resumes");
+    let log = wait_until(&session, "the refusal", settled);
+    assert_eq!(window_meditations(&log).len(), 1, "it was sent again");
+    session.ask("go on", None).expect("accepted");
+    wait_until(&session, "turn two", |log| turns_settled(log) == 2);
+    let said = left_by(&session, &dir).beside.said;
+    let said: Vec<&str> = said.iter().map(|(_, text)| &**text).collect();
+    assert_eq!(said, ["look", "use pnpm", "go on"]);
+    reads_whole(&session);
+    tidy(&[&dir]);
+}
+
 /// A server may send a call's later pieces under an empty id and name, or
 /// under others: the call is the one that the first pieces name, as the
 /// session ran it. So where the log stops in the request after it, it goes on

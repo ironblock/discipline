@@ -466,6 +466,12 @@ struct Words {
     given_back: Vec<Said>,
     /// The notes told with what the conversation holds.
     noted: BTreeSet<String>,
+    /// Where the words of the running turn begin in `said`, while it has
+    /// finished no step, and the trunk's latest request, with whether the
+    /// server refused it.
+    unheard: Option<usize>,
+    latest: Option<u64>,
+    refused: bool,
 }
 
 impl Words {
@@ -498,6 +504,8 @@ impl Words {
                     self.unsaid.push(with(text, files.as_ref()));
                     return;
                 }
+                // A resumed turn had finished steps, which ride with it.
+                self.unheard = resumed.is_none().then_some(self.said.len());
                 self.said.push((*turn, text.clone()));
                 // What they had said in a resumed turn (#1151), of which this
                 // log has no line.
@@ -533,8 +541,31 @@ impl Words {
             Event::Notice { turn, text } if standing.joined.contains(turn) => {
                 self.noted.insert(text.clone());
             }
+            Event::Request {
+                lane: log::Lane::Trunk,
+                ..
+            } => (self.latest, self.refused) = (Some(line.seq), false),
+            Event::Response { to_request, .. } if Some(*to_request) == self.latest => {
+                self.unheard = None;
+            }
+            Event::RequestFailed { request, .. } if Some(*request) == self.latest => {
+                self.refused = log::not_taken(&line.event);
+            }
+            Event::TurnSettled { .. } => self.settled(),
             _ => {}
         }
+    }
+
+    /// A turn is over. What the server refused before the turn had finished a
+    /// step is left out of what they said (#1200), as a session leaves it out
+    /// of what a refill lists.
+    fn settled(&mut self) {
+        if self.refused
+            && let Some(from) = self.unheard
+        {
+            self.said.truncate(from);
+        }
+        (self.unheard, self.refused) = (None, false);
     }
 
     /// They said something, so what had come back before it was in the box
