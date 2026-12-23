@@ -2668,8 +2668,9 @@ fn a_drive_server_goes_on_in_the_window_that_the_earlier_session_had() {
 
 /// The level of effort of a session that goes on, where its person names none:
 /// the one that the earlier session asked for last, which is not one that the
-/// server refused. The log says `resumed`. A level that is named now stands,
-/// and where the earlier one was at the server's own default, none is sent.
+/// server refused. The log says `resumed`. A level that is named now stands, by
+/// the flag or by the regimen, as the help says, and where the earlier one was at
+/// the server's own default, none is sent.
 #[test]
 fn a_drive_server_goes_on_at_the_effort_that_the_earlier_session_had() {
     if !sandboxed() {
@@ -2701,8 +2702,20 @@ fn a_drive_server_goes_on_at_the_effort_that_the_earlier_session_had() {
     change(&session, &json!({"kind": "change-effort"}));
     session.ask("three", &at_the_default);
     assert_eq!(session.end(), Some(0));
+    let (mine, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.md"));
+    std::fs::write(&mine, naming_a_level("medium")).expect("the regimen");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    let (help, _) = ran(DRIVE, &["serve", "--help"]);
+    let says = "With no --effort, and none in the regimen, it asks for the level that\nLOG's";
+    assert!(help.contains(says), "{help}");
     for (at, (from, more, level, by)) in [
         (&first, &[][..], json!("low"), "off:effort:low:resumed"),
+        (
+            &first,
+            &["--regimen", mine.as_str(), "--head", &head][..],
+            json!("medium"),
+            "on:effort:medium",
+        ),
         (
             &first,
             &["--effort", "medium"][..],

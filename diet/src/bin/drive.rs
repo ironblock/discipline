@@ -188,7 +188,10 @@ fn resume_usage(out: &mut String) {
         "the window that was named for LOG's. When none was, it takes LOG's last window\n",
     );
     out.push_str("or the one of a new session, whichever is larger, up to what the server\n");
-    out.push_str("reports. With no --effort, it asks for the level that LOG's asked for last.\n");
+    out.push_str(
+        "reports. With no --effort, and none in the regimen, it asks for the level that\n",
+    );
+    out.push_str("LOG's asked for last.\n");
     out.push_str("When LOG cannot be gone on with, serve says why and starts nothing.\n");
     out.push_str("`diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
 }
