@@ -58,6 +58,7 @@ describe('how full the context is', () => {
     expect(said(table('reported'))).toBe(' of the 131,072 the model can take.');
     expect(said(table('default', 'none:in_force:131072:default;reported:262144'))).toBe(' of 131,072, the default. The server offers 262,144.');
     expect(said(table('assumed', 'none:in_force:131072:assumed;served:none'))).toBe(' of an assumed 131,072. The server does not say how much the model can take.');
+    expect(said(table('resumed', 'none:in_force:131072:resumed;reported:262144'))).toBe(' of the 131,072 that the earlier session had.');
     for (const by of ['flag', 'regimen']) expect(said(table(by, `131072:in_force:131072:${by};reported:262144`))).toBe(' of the 131,072 that this session was given.');
     // After a change of model the log says who gave the window, and not what the server offers.
     const changed = { ...(session(LIMITS, { nodes: [answered(10)] }) as object), window: 131_072, windowBy: 'default' } as never;

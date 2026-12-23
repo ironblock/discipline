@@ -39,7 +39,7 @@ You need [Rust](https://rustup.rs), Node, and a folder for the model to work in.
 
 To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that moment.
 
-**To go on with that session later,** start it again as in step 4 with `--resume ~/drives/my-app.log`, and give `--log` a new name. You can name another model. The model then has the conversation, its own notes and what you kept, as they stood when the session stopped. It works in your project's folder as the folder is now, and it is told that files may have changed since then. If the session was killed while the model worked, what the model had already done stays in the conversation. A message that it had not begun to work on comes back to the box. The earlier log is only read. What a log's session started from and the pictures in it are in the folder `files` beside the log, so keep the two together. `target/debug/diet-drive sessions ~/drives` lists the sessions whose logs are in a folder, and says which of them can go on.
+**To go on with that session later,** start it again as in step 4 with `--resume ~/drives/my-app.log`, and give `--log` a new name. You can name another model. When you name no context window, the session has at least the one that the earlier session had, up to what your server holds now. The model then has the conversation, its own notes and what you kept, as they stood when the session stopped. It works in your project's folder as the folder is now, and it is told that files may have changed since then. If the session was killed while the model worked, what the model had already done stays in the conversation. A message that it had not begun to work on comes back to the box. The earlier log is only read. What a log's session started from and the pictures in it are in the folder `files` beside the log, so keep the two together. `target/debug/diet-drive sessions ~/drives` lists the sessions whose logs are in a folder, and says which of them can go on.
 
 **What you get.** The model reads, searches, edits and runs commands in your project's folder.
 
@@ -57,7 +57,7 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 
 **When the server limits how fast it is asked,** the session waits and asks again by itself, up to five times. That outlasts a limit that is counted by the minute. When it does not help, or when the server asks for a wait of more than a minute, the turn ends and the page says so. Your message and the work so far are kept.
 
-**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, `default`, or `assumed`). `default` means that your server offers more than the session takes. It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
+**The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, `default`, `assumed`, or `resumed`). `default` means that your server offers more than the session takes. `resumed` means that the session goes on with the number of the earlier one. It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
 
 **To start with one word,** write these flags into a profile once ([A profile, and the first-run check](#a-profile-and-the-first-run-check)):
 
