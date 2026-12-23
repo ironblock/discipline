@@ -74,8 +74,9 @@ pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long the read of one attachment may take before its reader is killed
 /// and the file refused [`Check::Unreadable`]: a FIFO named `x.png` would
-/// otherwise hold the connection open forever (#461 F2).
-const READ_PATIENCE: Duration = Duration::from_secs(10);
+/// otherwise hold the connection open forever (#461 F2). Long, since a busy
+/// machine can need more than ten seconds to start the reader.
+const READ_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The eight bytes every PNG begins with (the PNG specification, 5.2).
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
