@@ -1539,19 +1539,89 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
     );
     // A busy server can come to that write, and stop, before it replies.
     let _ = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
+    assert_eq!(
+        exit_of(&mut child),
+        Some(3),
+        "a log that stopped stops the server"
+    );
+}
+
+/// `child`'s exit code, or `None` if it was still running after
+/// [`PATIENCE`], when it is killed.
+fn exit_of(child: &mut Child) -> Option<i32> {
     let give_up = Instant::now() + PATIENCE;
-    let exited = loop {
+    while Instant::now() < give_up {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
-            break exited.code();
-        }
-        if Instant::now() >= give_up {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
+            return exited.code();
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Where the log cannot be written, serve stops at once, and nobody could stop
+/// its commands after that. So it ends them first: one in the background, and
+/// one that a call left running. Seatbelt's alone, since `bwrap` ends a command
+/// with serve by itself.
+#[test]
+fn a_drive_server_whose_log_cannot_be_written_ends_its_commands_first() {
+    if !cfg!(target_os = "macos") || !sandbox_runner_on_path() {
+        eprintln!("not run: needs a Mac with Seatbelt");
+        return;
+    }
+    // Each writes its count into a file, for some two minutes.
+    let counts = |file: &str| {
+        format!("trap '' TERM; for n in $(seq 1200); do echo $n > {file}; sleep 0.1; done")
     };
-    assert_eq!(exited, Some(3), "a log that stopped stops the server");
+    let left = format!("({}) > /dev/null 2>&1 &", counts("left"));
+    let stub = Stub::serving_with_props(
+        vec![
+            a_background_call(&counts("background")),
+            a_call(&left),
+            Act::Raw(ANSWERED.to_vec()),
+        ],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let top = "allowed_commands = []\napproval = \"none\"\napproval_policy = \"off\"\n";
+    let regimen = commands_regimen(top, "isolation = \"sandbox\"", "[limits]\nmax_steps = 4\n");
+    let (tree, auth) = (
+        Dir::new("unwritten"),
+        file_holding("auth", "author:s3cret\n"),
+    );
+    let log_file = file_holding("log", "");
+    let named = [&regimen, &auth, &log_file].map(|file| file.0.to_string_lossy().into_owned());
+    let (mut child, address, _head) = start_through_sh(
+        "ulimit -f 64; trap '' XFSZ",
+        &stub.url(),
+        &[
+            "--regimen",
+            &named[0],
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &named[1],
+            "--log",
+            &named[2],
+        ],
+    );
+    let _ = post_authed(&address, "/commands", r#"{"kind":"ask","text":"go"}"#);
+    let count = |file: &str| std::fs::read_to_string(tree.0.join(file)).unwrap_or_default();
+    let give_up = Instant::now() + PATIENCE;
+    while count("background").is_empty() || count("left").is_empty() {
+        assert!(Instant::now() < give_up, "the commands do not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Its line is longer than the log's file may be.
+    let long = format!("echo {}", "x".repeat(100_000));
+    let long = serde_json::json!({"kind": "shell", "command": long});
+    let _ = post_authed(&address, "/commands", &long.to_string());
+    assert_eq!(exit_of(&mut child), Some(3));
+    let counted = ["background", "left"].map(count);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(["background", "left"].map(count), counted, "they run on");
 }
 
 #[test]

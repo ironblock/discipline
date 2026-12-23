@@ -1758,13 +1758,18 @@ fn created(path: &str) -> Result<(std::fs::File, bool), String> {
 /// append returns, so a kill tears at most the line being written (#230,
 /// ruled: no signal handler). Unbuffered, one write per line. A write that
 /// fails stops the process: a log that quietly stopped would be a shorter
-/// log claiming to be the session's.
+/// log claiming to be the session's. The session's commands are ended first,
+/// as at its end: nobody would stop them any more, or limit what they print.
 fn keep_log(
     session: &Session<HttpStream>,
     render: diet::drive::serve::Render,
     file: std::fs::File,
 ) {
-    diet::drive::serve::write_through(session, render, file, |why| {
+    let confinement = session.confinement();
+    diet::drive::serve::write_through(session, render, file, move |why| {
+        if let Some(confinement) = &confinement {
+            confinement.end_session();
+        }
         let _ = fail(EXIT_OUTPUT, &format!("the log could not be written: {why}"));
         std::process::exit(i32::from(EXIT_OUTPUT));
     });

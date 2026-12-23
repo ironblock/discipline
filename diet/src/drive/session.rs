@@ -6978,6 +6978,16 @@ impl<S: Streaming + 'static> Session<S> {
         ))
     }
 
+    /// What the session's commands run under, where it runs any. The writer of
+    /// its log ends them with it ([`crate::isolation::Confinement::end_session`]):
+    /// that runs under the session's lock, where [`Self::end_commands`] would
+    /// wait for ever.
+    #[must_use]
+    pub fn confinement(&self) -> Option<crate::isolation::Confinement> {
+        let tools = self.shared.tools.as_ref()?;
+        Some(tools.confinement.clone())
+    }
+
     /// End what the session's commands left running: every process group a
     /// command led, under Seatbelt. Called once, at the end.
     pub fn end_commands(&self) {
