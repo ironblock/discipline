@@ -1674,6 +1674,9 @@ pub struct HostedStart {
     /// The pad on a prompt that is wholly estimated, where it is not
     /// [`ESTIMATE_PAD`].
     pub estimate_pad: Option<u64>,
+    /// Who gave the context window, where the operator can change the model
+    /// (#1182).
+    pub window_by: Option<&'static str>,
 }
 
 /// The phase graph `interview` runs under, as `session.start` names it
@@ -2820,6 +2823,8 @@ struct State {
     /// What a prompt that is wholly estimated is padded by
     /// ([`State::prompt_of`]).
     estimate_pad: u64,
+    /// Who gave the context window in force ([`HostedStart::window_by`]).
+    window_by: Option<&'static str>,
     /// The latest tool-calling step's measurement, the trunk's only once
     /// that step's exchange joins it (a `max_steps` settling).
     step_tokens: Option<u64>,
@@ -3026,6 +3031,7 @@ impl State {
             proposal: None,
             measured_prompt: None,
             estimate_pad: ESTIMATE_PAD,
+            window_by: None,
             step_tokens: None,
             ran: Vec::new(),
             opened_at: Instant::now(),
@@ -4026,6 +4032,7 @@ impl<S: Streaming + 'static> Session<S> {
         if let Some(pad) = hosted.as_ref().and_then(|hosted| hosted.estimate_pad) {
             state.estimate_pad = pad;
         }
+        state.window_by = hosted.as_ref().and_then(|hosted| hosted.window_by);
         // The evidence counts the trunk's growth from its head (#788).
         state.phase_floor = estimate_of(&template);
         state.meditation_floor = state.phase_floor;
@@ -4705,7 +4712,7 @@ impl<S: Streaming + 'static> Session<S> {
     /// no message between them are one. A context too long for the window is
     /// rebuilt before the next request, as any is. The model that the session
     /// asks already is taken too: its window is read again, and nothing is
-    /// logged where that is the one in force.
+    /// logged where that is the one in force, given by whoever gave that.
     ///
     /// # Errors
     ///
@@ -4730,7 +4737,8 @@ impl<S: Streaming + 'static> Session<S> {
         let mut shape = self.shared.template.clone();
         let from = std::mem::replace(&mut shape.model, model.to_owned());
         let in_force = shape.limits.context_window;
-        if from == model && reported.is_none_or(|(window, _)| Some(window) == in_force) {
+        let as_it_is = |(window, by)| (Some(window), Some(by)) == (in_force, state.window_by);
+        if from == model && reported.is_none_or(as_it_is) {
             return Ok(());
         }
         let (window, window_by) = reported.unwrap_or_else(|| {
@@ -4751,6 +4759,7 @@ impl<S: Streaming + 'static> Session<S> {
             state.estimate_pad = pad;
             return Err(self.refused(state, CommandKind::ChangeModel, because));
         }
+        state.window_by = Some(window_by);
         state.admit_within_the_gap();
         state.push(Event::ModelChanged {
             from,
@@ -39256,7 +39265,8 @@ pub(in crate::drive) mod tests {
     /// conversation. The log names both models and the window, every head
     /// after it rebuilds, and the request is sized for the new window: a small
     /// one is padded by an eighth. The model in use can be picked again: its
-    /// window is read again, and only another one is logged.
+    /// window is read again, and logged only where the number is another or
+    /// somebody else gives it.
     #[test]
     fn the_next_request_asks_the_model_the_operator_changed_to() {
         let session = Session::open(
@@ -39283,9 +39293,10 @@ pub(in crate::drive) mod tests {
         assert_eq!(change(&session, "another-model", None), Ok(()));
         for (window, logged) in [
             (None, 2),
-            (Some(16_384), 2),
-            (Some(32_768), 3),
-            (Some(32_768), 3),
+            (Some(16_384), 3),
+            (Some(16_384), 3),
+            (Some(32_768), 4),
+            (Some(32_768), 4),
         ] {
             assert_eq!(change(&session, "another-model", window), Ok(()));
             assert_eq!(changes(&session.events_from(0)).len(), logged);
@@ -39297,6 +39308,7 @@ pub(in crate::drive) mod tests {
             [
                 named("a-model", "small-model", 16_384, "reported"),
                 named("small-model", "another-model", 16_384, "kept"),
+                named("another-model", "another-model", 16_384, "reported"),
                 named("another-model", "another-model", 32_768, "reported"),
             ]
         );

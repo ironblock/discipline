@@ -1693,6 +1693,45 @@ fn a_drive_server_takes_the_default_window_where_the_server_offers_more() {
     }
 }
 
+/// A server that is started again with a larger window: the person takes the
+/// same model again. The session takes no more tokens than before, and says
+/// that the number is now the default and no more the server's. Taken once more
+/// it says nothing.
+#[test]
+fn a_drive_servers_same_model_taken_again_says_who_gives_its_window_now() {
+    if !sandboxed() {
+        return;
+    }
+    let starts = AtomicUsize::new(0);
+    let server = StandIn::answering(move |asked| {
+        let (status, kind, body) = like_vllm(asked);
+        let listed = asked.head.starts_with("GET ");
+        let again = listed && starts.fetch_add(1, Ordering::SeqCst) > 0;
+        let window = if again { "262144" } else { "131072" };
+        (status, kind, body.replace("65536", window))
+    });
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let endpoint = format!("http://{}/v1", server.address);
+    let session = Served::start(&desk, &endpoint, &["--log", &log]);
+    assert_eq!(session.announced["context_window_from"], "reported");
+    for _ in 0..2 {
+        let reply = change(&session, "my-model");
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    }
+    let lines = session.ask("make the files", &log);
+    let said: Vec<Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "model.changed")
+        .map(|line| json!([line["from"], line["to"], line["window"], line["window_by"]]))
+        .collect();
+    assert_eq!(
+        said,
+        [json!(["my-model", "my-model", 131_072, "default"])],
+        "{lines:#?}"
+    );
+}
+
 /// The window: `--context-window` first, then the regimen's, then the
 /// server's report.
 #[test]
