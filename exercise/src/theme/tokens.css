@@ -235,12 +235,23 @@ body {
 
 .ex-root {
   background-color: var(--page);
-  background-image: var(--field), var(--texture);
-  background-attachment: fixed;
+  isolation: isolate;
   color: var(--ink);
   font: var(--size-chrome) / 1.5 var(--font-chrome);
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
+}
+
+/* The page's field and grain stand still behind it, on a layer of their own. As a fixed background of the root they are
+   painted again, over the whole window, at every step of a scroll. */
+.ex-root::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--page);
+  background-image: var(--field), var(--texture);
 }
 
 .ex-root *,

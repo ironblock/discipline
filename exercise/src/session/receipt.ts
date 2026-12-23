@@ -37,7 +37,9 @@ type Span = readonly [number, number];
 
 /** Everything but live entries, which come from the fold's working memory. */
 export function receiptOf(lines: readonly LogLine[]): Omit<Receipt, 'liveEntries'> {
-  const of = <K extends LogLine['kind']>(kind: K) => lines.filter((e): e is LineOf<K> => e.kind === kind);
+  // The pieces of the answers count for nothing here, and are nearly all of a long log.
+  const told: readonly LogLine[] = lines.filter((e) => e.kind !== 'delta');
+  const of = <K extends LogLine['kind']>(kind: K) => told.filter((e): e is LineOf<K> => e.kind === kind);
   const now = lines.at(-1)?.t ?? 0;
   const asks = of('ask');
   const forks = of('fork');
