@@ -2568,6 +2568,48 @@ fn a_carried_session_hands_on_what_waits_to_be_told() {
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
+/// A step ran, the next answer was cut off inside a call (#1205), and the
+/// server was busy after that. It had taken the step's output, which stays when
+/// it refuses the first message of the next session. What the operator said
+/// after the cut answer had none, so it comes back to them. That holds where
+/// that session goes on from the end (#1214), and from a rebuild (#1209).
+#[test]
+fn an_output_before_a_cut_call_stays_when_the_server_refuses_the_first_message() {
+    let tree = scratch("cut-call-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("cut-call-{name}")));
+    for carries in [false, true] {
+        let gate = Gate::new();
+        let mut cut = cut_off("a");
+        cut.insert(0, Step::Hold(gate.clone()));
+        let acts = vec![reads(&tree, 1, 2_000), cut, refuses(503)];
+        let first = at_work(&tree, &dirs[0], acts, None);
+        first.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "an answer");
+        let _ = held(&first, "see that?");
+        gate.open();
+        wait_until(&first, "the turn", settled);
+        let acts = vec![refuses(400), deltas(&["Yes."])];
+        let next = if carries {
+            first.pin("the port is 5182").expect("pinned");
+            first.declare_meditation(None).expect("declared");
+            wait_until(&first, "the rebuild", meditated);
+            carried_at_work((&tree, &dirs[1]), acts, carry_from(&first, &dirs[0], None))
+        } else {
+            at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])))
+        };
+        assert_eq!(given_back(&next), ["see that?"]);
+        asked(&next, "not this");
+        let sent = asked(&next, "go on");
+        let output = result_in(&sent.messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{output}");
+        assert_eq!(holding(&sent, "see that?"), 0);
+        reads_whole(&next);
+        projects(&next.events_from(0), &dirs[1]);
+    }
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
 /// Carried from a rebuild in the middle of a turn, a session does not hold that
 /// turn's message, which rode on after the rebuild. It comes back to the
 /// operator (#1209). Where the turn is carried too, it does not.
