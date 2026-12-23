@@ -163,8 +163,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   stood. The browser keeps the choice, and `?details=on` in the address makes
   it for one visit.
   - **What a person must know or answer is on the plain page.** A question to
-    them stands over the box. A message, a command of their own or an output
-    that the model does not have is marked. A request that failed says why,
+    them stands over the box. A message, an answer, a command of their own or
+    an output that the model does not have is marked. A call that never began
+    is not said to have run. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. A rebuild of the context is one
     line that says whether the model still has all of the conversation. How

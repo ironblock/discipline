@@ -50,14 +50,14 @@ export function fullness(session: Pick<Session, 'eras' | 'levers' | 'window' | '
 
 // ------------------------------------------------------------------ what a call did
 
-/** The words for a tool: while it runs, once it ran, and where it could not. */
-const WORDS: Readonly<Record<string, readonly [doing: string, done: string, not: string]>> = {
-  bash: ['Running', 'Ran', 'Did not run'],
-  read: ['Reading', 'Read', 'Could not read'],
-  edit: ['Editing', 'Edited', 'Could not edit'],
-  write: ['Writing', 'Wrote', 'Could not write'],
-  grep: ['Searching for', 'Searched for', 'Could not search for'],
-  glob: ['Looking for', 'Looked for', 'Could not look for'],
+/** The words for a tool: while it runs, once it ran, and what "did not" and "could not" go before. */
+const WORDS: Readonly<Record<string, readonly [doing: string, done: string, verb: string]>> = {
+  bash: ['Running', 'Ran', 'run'],
+  read: ['Reading', 'Read', 'read'],
+  edit: ['Editing', 'Edited', 'edit'],
+  write: ['Writing', 'Wrote', 'write'],
+  grep: ['Searching for', 'Searched for', 'search for'],
+  glob: ['Looking for', 'Looked for', 'look for'],
 };
 
 /** Why a call did not run, where the drive refused it. */
@@ -93,7 +93,7 @@ export interface Deed {
 export function deedOf(node: ToolNode, asks = false): Deed {
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : undefined;
   const known = call?.known === true && Object.hasOwn(WORDS, node.tool);
-  const [doing, done, not] = known ? WORDS[node.tool]! : (['Using', 'Used', 'Could not use'] as const);
+  const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
   const file = node.tool === 'edit' ? editOf(node.args) : node.tool === 'write' ? writeOf(node.args) : undefined;
   const what = file?.path ?? (known ? call.text : node.tool);
   if (asks) return { did: 'Wants to run', what, failed: false };
@@ -110,22 +110,28 @@ export function deedOf(node: ToolNode, asks = false): Deed {
     const bad = status === 'failed' || (background.exit !== undefined && background.exit !== 0);
     return { did: 'Started', what, ended: bad && background.exit !== undefined ? `${how}, exit ${background.exit}` : how, failed: bad };
   }
+  // What the drive never began did not happen, and is never said to have. Where the log leaves it open, so does the line.
+  const never = `Did not ${verb}`;
+  const unsure = 'Did not finish';
   switch (node.outcome) {
     case 'refused':
-      return { did: not, what, ended: node.refusal === undefined ? 'it was refused' : (NOT_RUN[node.refusal] ?? callRefusalOf(node.refusal).label), failed: true };
+      return { did: never, what, ended: node.refusal === undefined ? 'it was refused' : (NOT_RUN[node.refusal] ?? callRefusalOf(node.refusal).label), failed: true };
     case 'capped':
-      return { did: not, what, ended: 'the answer was cut off before it could run', failed: true };
+      return { did: never, what, ended: 'the answer was cut off before it could run', failed: true };
     case 'cancelled':
-      return { did: done, what, ended: 'it was stopped', failed: false };
+      // The log says how a command was confined only if it had begun (`outcome_keys`, diet/src/formats/log.rs). A script that
+      // is played says `unrecorded` of one that it stops while it runs. The other tools here do all of their work or none.
+      if (node.confinement?.confined || node.confinement?.isolation === 'unrecorded') return { did: done, what, ended: 'it was stopped', failed: false };
+      return { did: known ? never : unsure, what, ended: 'the turn was stopped', failed: false };
     case 'cut':
-      return { did: done, what, ended: 'the session stopped before it ended', failed: false };
+      return { did: unsure, what, ended: 'the session stopped first', failed: false };
     case 'command_failed':
       return { did: done, what, ended: 'it failed in the sandbox', failed: true };
     case 'output_too_large':
       return { did: done, what, ended: 'what it gave was too large to keep', failed: true };
     default:
   }
-  if (file && landing(node) === 'failed') return { did: not, what, failed: true };
+  if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
@@ -166,8 +172,9 @@ export interface Doing {
 const LONG_READ = 2_000;
 
 /** What the session does now, at NOW on its clock. Nothing where it is the person's turn. */
-export function doingOf(session: Pick<Session, 'state' | 'eras' | 'occupancy' | 'branches' | 'trunkSlot'>, now: number): Doing | undefined {
-  const nodes = session.eras.flatMap((era) => era.nodes);
+export function doingOf(session: Pick<Session, 'state' | 'eras' | 'openTurn' | 'occupancy' | 'branches' | 'trunkSlot'>, now: number): Doing | undefined {
+  // What an earlier turn left open, such as a call that was still being written as it was stopped, is over.
+  const nodes = session.eras.flatMap((era) => era.nodes.filter((node) => 'turn' in node && node.turn === session.openTurn));
   const asked = nodes.findLast((node) => node.kind === 'user' && node.steered === undefined);
   const since = asked?.kind === 'user' ? { since: asked.endedAt } : {};
   const makesRoom = 'Making room for new messages';
@@ -243,11 +250,13 @@ export function linesOf(changes: readonly Change[]): { readonly added: number; r
  * holds, and notes stand in place of the turns before them. A short conversation stays whole.
  */
 export function roomMade(session: Pick<Session, 'eras' | 'goesOnFrom'>, era: number): string {
-  const phase = session.eras[era]?.meditation?.phase;
-  const moved = phase && phase.from !== phase.to ? `The model moved on to ${phase.to}. ` : '';
-  return rodeWhole(session, era)
-    ? `${moved}The context was rebuilt, and the model still has all of this conversation.`
-    : `${moved}To make room, the model now works from notes on the older messages. You can still read them above.`;
+  const made = session.eras[era]?.meditation;
+  const moved = made?.phase && made.phase.from !== made.phase.to ? `The model moved on to ${made.phase.to}. ` : '';
+  if (rodeWhole(session, era)) return `${moved}The context was rebuilt, and the model still has all of this conversation.`;
+  // The notes are what working memory holds, or a summary that the model wrote. There may be neither.
+  return made?.summary || (made?.carried?.entries ?? 0) > 0
+    ? `${moved}To make room, the model now works from notes on the older messages. You can still read them above.`
+    : `${moved}To make room, the model let go of its older work. You can still read it above.`;
 }
 
 /** Whether all that the model had since the session began rode along: each turn whole, and each step of the one that runs. */
@@ -330,6 +339,15 @@ const FAILED: Readonly<Record<string, string>> = {
 
 export const failedBecause = (reason: string): string => FAILED[reason] ?? 'The request failed.';
 
+/** What is said under an answer: why it stopped before its end, and whether the model has it. Nothing where all is well. */
+export function underAnswer(node: Pick<AssistantNode, 'stop' | 'capped' | 'failure' | 'text' | 'outOfContext'>): { readonly says: string; readonly lost: boolean } | undefined {
+  const stopped = node.failure ? undefined : stoppedBecause(node);
+  // Of a tangent that was ended, the message over the answer says it.
+  const lost = node.text !== '' && node.outOfContext !== undefined && node.outOfContext !== 'rolled-back';
+  if (stopped === undefined) return lost ? { says: 'The model does not have this answer.', lost } : undefined;
+  return { says: lost ? `${stopped} The model does not have it.` : stopped, lost };
+}
+
 /** Where an answer stopped before its end, and why. Nothing where it ended by itself. */
 export function stoppedBecause(node: Pick<AssistantNode, 'stop' | 'capped'>): string | undefined {
   const stop = node.capped ? 'length' : (node.stop ?? 'stop');
@@ -374,9 +392,11 @@ export function nextOf(session: Pick<Session, 'state' | 'eras'>): Next | undefin
   const settled = own.findLast((node): node is Folded<SettledNode> => node.kind === 'settled');
   if (last?.failure?.reason === 'context_overflow' && !session.eras.slice(session.eras.findIndex((era) => era.nodes.includes(last)) + 1).some((era) => era.meditation))
     return { label: 'Make room', title: 'The model goes on from notes on the older messages. Then ask again', command: { kind: 'meditation' } };
-  if (last?.capped || last?.stop === 'length' || settled?.reason === 'max_steps') return GO_ON;
-  if (settled === undefined || settled.reason === 'api_cap' || settled.reason === 'stopped' || last?.failure?.reason === 'refusal') return undefined;
-  // What the model has of the turn stays with it. Where it has nothing, the message goes again as it was.
+  // A turn that ended by itself has no mark at its end. An answer may be cut off where one has none.
+  if (settled === undefined && last?.capped !== true && last?.stop !== 'length') return undefined;
+  if (settled?.reason === 'api_cap' || settled?.reason === 'stopped' || last?.failure?.reason === 'refusal' || ask.outOfContext === 'rolled-back') return undefined;
+  // Where the model has the message, it has the steps that it took on it too, and goes on. Where it does not, whatever the
+  // turn ended with, there is nothing to go on from: the message goes again as it was.
   if (ask.outOfContext === undefined) return GO_ON;
   const files = ask.files?.map((file) => file.sha256) ?? [];
   return { label: 'Ask again', title: 'Sends your last message once more', command: { kind: 'ask', text: ask.text, ...(files.length > 0 ? { files } : {}) }, ask };

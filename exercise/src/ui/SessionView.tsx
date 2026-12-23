@@ -695,7 +695,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                             {plain ? (
                               <PlainBlock
                                 node={node}
-                                {...(node.kind === 'settled' ? { above: nodes[i - 1] } : {})}
+                                {...(node.kind === 'settled' ? { above: nodes.slice(0, i).findLast((before) => before.kind === 'assistant') } : {})}
                                 over={session.state === 'ended'}
                                 {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
                                 {...(composer?.dispatch && !playing && session.state !== 'ended' && beside.next?.ask !== node ? { onPutBack: putBack } : {})}

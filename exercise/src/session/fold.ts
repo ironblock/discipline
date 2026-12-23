@@ -442,6 +442,8 @@ export interface MeditationNode extends Provenance {
   readonly warm?: Timings;
   /** What the refill carried (log v6): working-memory entries, and turns of the old trunk. */
   readonly carried?: { readonly entries: number; readonly turns: number };
+  /** The refill carried a summary of the older turns that the model wrote, in place of working memory (log v16, #936). */
+  readonly summary?: true;
   /** An automatic meditation's size (log v7, #633): the prompt it was fired at, and the window that fired it. */
   readonly size?: { readonly promptTokens: number; readonly window: number; /** What it keeps free of the window: the native reserve and, with forks, a fork's room. */ readonly reserve?: number };
   /** What the operator changed in working memory since the last meditation (log v7, #150), and the flags this meditation left open. */
@@ -1807,6 +1809,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           ...(meditationLine.carried_entries !== undefined && meditationLine.carried_turns !== undefined
             ? { carried: { entries: meditationLine.carried_entries, turns: meditationLine.carried_turns } }
             : {}),
+          ...(meditationLine.carry === 'native_summary' ? { summary: true as const } : {}),
           ...(meditationLine.turn_steps_kept !== undefined ? { steps: { kept: meditationLine.turn_steps_kept, collapsed: meditationLine.turn_steps_collapsed ?? 0 } } : {}),
           ...(meditationLine.warm ? { warm: meditationLine.warm } : {}),
           ...(meditationLine.prompt_tokens !== undefined && meditationLine.window !== undefined ? { size: { promptTokens: meditationLine.prompt_tokens, window: meditationLine.window, ...(meditationLine.native_reserve !== undefined ? { reserve: meditationLine.native_reserve + (meditationLine.fork_room ?? 0) } : {}) } } : {}),

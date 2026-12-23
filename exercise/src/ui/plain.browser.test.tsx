@@ -324,6 +324,17 @@ test('when the connection drops, the page says so where it says what goes on, an
   await expect.element(field()).toHaveValue('A draft.');
 });
 
+test('a request that fails says so once, also where it fails in the middle of a call', async () => {
+  const day = flag(3);
+  const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });
+  day.put({ kind: 'delta', request, text: 'I write a command.' });
+  day.put({ kind: 'delta', request, tool_call: { index: 0, id: 'half', name: 'bash', arguments: '{"command": "echo' } });
+  day.put({ kind: 'request.failed', request, reason: 'transport', message: 'The line is dead.', partial: 'I write a command.' });
+  await session(day.ends('failed').log);
+  expect([...document.querySelectorAll('.ex-wrong')].map((el) => el.textContent)).toEqual(['The connection to the model server dropped.The line is dead.']);
+  expect(document.querySelector('.ex-trunk')!.textContent).not.toContain('The turn failed.');
+});
+
 test('a list that is open over the page closes on Esc, which stops no turn', async () => {
   const sent = await session(flag(4).log);
   await userEvent.click(page.getByRole('button', { name: '3 files changed' }));

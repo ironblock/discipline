@@ -335,6 +335,54 @@ export const CutOff: Story = {
   },
 };
 
+/** The first answer to a message was cut off. The model has neither of the two, so the message itself goes again. */
+export const CutOffAtOnce: Story = {
+  name: 'a first answer cut off: the model has neither the message nor the answer',
+  args: { session: () => new Day().asks('Explain the parser.').step({ says: 'It reads one line at a time, and for each', ends: { finish_reason: 'length', capped: true } }).ends('failed').session() },
+  play: async ({ canvasElement }) => {
+    const marks = [...canvasElement.querySelectorAll('.ex-mark[data-lost]')].map((mark) => mark.textContent);
+    await expect(marks).toEqual([
+      'The model does not have this message, because the turn ended before it was answered.',
+      'The answer was cut off here, because it was as long as the model may write at once. The model does not have it.',
+    ]);
+    sent.length = 0;
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Ask again' }));
+    await expect(sent).toEqual([{ kind: 'ask', text: 'Explain the parser.' }]);
+    await plainly(canvasElement);
+  },
+};
+
+/** The person stopped the turn in the first of three calls. The other two never began, and the page does not say that they ran. */
+export const StoppedBefore: Story = {
+  name: 'a turn that was stopped: which command ran, and which never began',
+  args: {
+    session: () =>
+      new Day()
+        .asks('Clean up, and build it again.')
+        .step({
+          says: 'I run three commands.',
+          calls: [
+            { name: 'bash', args: { command: 'npm run build' }, gave: { outcome: 'cancelled', confined: ['bash', '-c', 'npm run build'] }, ms: 4_000 },
+            { name: 'bash', args: { command: 'rm -rf build' }, gave: { outcome: 'cancelled' } },
+            { name: 'edit', args: { file_path: 'src/cli.rs', old_string: 'x', new_string: 'y' }, gave: { outcome: 'cancelled' } },
+          ],
+        })
+        .ends('cancelled')
+        .session(),
+  },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-did > .ex-line')].map((el) => el.textContent)).toEqual([
+      'Rannpm run buildit was stopped4 s',
+      'Did not runrm -rf buildthe turn was stopped',
+      'Did not editsrc/cli.rsthe turn was stopped',
+    ]);
+    await expect(canvasElement.textContent).not.toContain('Changed 1 file');
+    await userEvent.click(line(canvasElement, 'rm -rf build'));
+    await expect(canvasElement.textContent).not.toContain('It printed nothing.');
+    await plainly(canvasElement);
+  },
+};
+
 export const TimedOut: Story = {
   name: 'a command that ran for too long',
   args: { session: told(timedOut) },
@@ -557,6 +605,16 @@ export const RoomMade: Story = {
     const before = canvasElement.querySelector('.ex-answer .ex-prose')!;
     await expect(getComputedStyle(before.closest('.ex-trunk__node')!).opacity).toBe('1');
     await expect(canvasElement.textContent).not.toMatch(/hash|warm|carried|aaaaaaaa/);
+    await plainly(canvasElement);
+  },
+};
+
+/** The rebuild found nothing in working memory. The page does not speak of notes that are not there. */
+export const RoomWithoutNotes: Story = {
+  name: 'the context was rebuilt, and there are no notes',
+  args: { session: () => flag().asks('Is the README right?').step({ says: 'It does not name the flag yet.' }).ends().refills({ carried_entries: 0, carried_turns: 1 }).asks('Add it.').step({ says: 'I add it under Options.' }).ends().session() },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-between')?.textContent).toBe('To make room, the model let go of its older work. You can still read it above.');
     await plainly(canvasElement);
   },
 };

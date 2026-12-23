@@ -11,7 +11,7 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, stoppedBecause, titleOf, toldOf } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -133,8 +133,8 @@ export function First({ files, commands, shell }: { readonly files: boolean; rea
 /** One node of the trunk, plainly: drawn again only when something in it has changed. */
 export const PlainBlock = memo(function PlainBlock({ node, above, over, act, onPutBack }: {
   readonly node: TrunkNode;
-  /** The node before a turn's end: what says already why it ended. */
-  readonly above?: TrunkNode | undefined;
+  /** The last answer before a turn's end: where its request failed, it says already why the turn ended. */
+  readonly above?: AssistantNode | undefined;
   readonly over: boolean;
   readonly act?: (command: Command) => Promise<Ack>;
   readonly onPutBack?: (node: UserNode) => void;
@@ -208,13 +208,17 @@ export function PlainWaiting({ node, inTurn, over, onTakeBack }: { readonly node
 function Answer({ node }: { readonly node: Folded<AssistantNode> }) {
   const target = useTarget();
   const live = node.progress === 'prefill' || node.progress === 'streaming';
-  const stopped = live || node.failure ? undefined : stoppedBecause(node);
-  if (node.reasoning === '' && node.text === '' && !node.failure && stopped === undefined) return null;
+  const under = live ? undefined : underAnswer(node);
+  if (node.reasoning === '' && node.text === '' && !node.failure && under === undefined) return null;
   return (
     <div className="ex-answer" role="group" aria-label="the model" id={node.id} data-id={node.id} data-target={target === node.id ? '' : undefined}>
       {node.reasoning !== '' ? <Thought text={node.reasoning} live={live && node.text === ''} /> : null}
       {node.text !== '' ? <Prose text={node.text} kind="answer" caret={live} /> : null}
-      {stopped !== undefined ? <p className="ex-mark">{stopped}</p> : null}
+      {under !== undefined ? (
+        <p className="ex-mark" data-lost={under.lost ? '' : undefined}>
+          {under.says}
+        </p>
+      ) : null}
       {node.failure ? (
         <div className="ex-wrong" role="alert">
           <p>{failedBecause(node.failure.reason)}</p>
@@ -253,8 +257,8 @@ function Thought({ text, live }: { readonly text: string; readonly live: boolean
 }
 
 /** A turn that did not end by itself, where what stands above does not say why. */
-function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: TrunkNode | undefined }) {
-  if (node.capped || (above?.kind === 'assistant' && above.failure)) return null;
+function TurnEnded({ node, above }: { readonly node: Folded<SettledNode>; readonly above: AssistantNode | undefined }) {
+  if (node.capped || above?.failure) return null;
   return (
     <p className="ex-wrong" role="note" id={node.id} data-id={node.id}>
       {endedBecause(node)}
@@ -394,7 +398,7 @@ function Work({ node }: { readonly node: Folded<ToolNode> }) {
   return (
     <>
       {!call.known || text.includes('\n') ? <pre>{text}</pre> : null}
-      {said !== '' ? <Output text={said} /> : node.running ? null : <p className="ex-mark">It printed nothing.</p>}
+      {said !== '' ? <Output text={said} /> : node.outcome === 'ran' ? <p className="ex-mark">It printed nothing.</p> : null}
       <p className="ex-mark">
         {call.prompt === '$' ? <Copy text={call.text} label="Copy the command" /> : null}
         {said !== '' ? <Copy text={said} label="Copy the output" /> : null}
