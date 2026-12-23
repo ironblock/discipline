@@ -21,8 +21,11 @@ substrate_hardware = "19d9fa21007ab8fef48b62d9d8773ac241fa177b2f8b3de670ddd4128a
 # writes another value into the copy a run is started under.
 context_window = 131072
 
-# This is the task without a rebuild of the context. drafts/long-task-interview.regimen.toml is the task with one.
+# This is the task without a rebuild of the context. drafts/long-task-interview.regimen.toml is the task with one. With
+# none, nothing is kept by the two numbers. They are 0 so that the start line names no tail.
 meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 
 isolation = "sandbox"
 network = "host"

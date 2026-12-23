@@ -1055,9 +1055,14 @@ fn fork_asks_lever(regimen: &Regimen) -> String {
 }
 
 /// The tangent closure lever's word (#22): `operator` where there is
-/// working memory to scope, else [`UNDECLARED`].
+/// working memory to scope, else [`UNDECLARED`]. A question after a step or
+/// a turn keeps one, and so does the question before a meditation.
 fn tangent_closure_lever(regimen: &Regimen) -> String {
-    if crate::drive::session::interview_warrant(regimen).is_ok_and(|rules| !rules.is_empty()) {
+    let interviews = crate::drive::session::interview_warrant(regimen)
+        .is_ok_and(|rules| !rules.is_empty())
+        || crate::meditation::policy::Served::from_regimen(regimen, Some(u64::MAX))
+            .is_ok_and(|served| served.interview);
+    if interviews {
         "operator".to_owned()
     } else {
         UNDECLARED.to_owned()
@@ -1934,6 +1939,25 @@ mod tests {
             "operator-declared+cadence+window"
         );
         assert_eq!(at(&paced, "compaction_depth"), "tail:8000+collapsed:15000");
+    }
+
+    /// The operator closes a tangent where a question keeps working memory
+    /// (#22): the one before a meditation, which is asked unless the regimen
+    /// turns it off, or one after a turn.
+    #[test]
+    fn the_tangent_closure_names_the_operator_where_a_question_keeps_working_memory() {
+        let closure = |text: &str| {
+            serve_levers(&regimen::parse(text).expect("a regimen"), (8192, "default"))
+                ["tangent_closure"]
+                .clone()
+        };
+        let off = "meditation_interview = \"off\"\n";
+        assert_eq!(closure(""), "operator");
+        assert_eq!(closure(off), UNDECLARED);
+        assert_eq!(
+            closure(&format!("{off}interview_warrant = [\"scoping\"]\n")),
+            "operator"
+        );
     }
 
     /// The compaction depth names the tail and the steps that ride collapsed
