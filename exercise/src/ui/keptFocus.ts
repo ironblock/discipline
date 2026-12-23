@@ -24,9 +24,13 @@ export function useKeptFocus(home: RefObject<HTMLElement | null>, on: boolean) {
   useEffect(() => {
     if (!on) return;
     at.current = nowhere() ? undefined : document.activeElement!;
-    let onOneThatIsOff = false;
+    // Whether the last press was meant for nothing that is there: its button is switched off, or gone since the press before.
+    let idle = false;
+    let pressedAt = -Infinity;
     const pressed = (e: PointerEvent) => {
-      onOneThatIsOff = (e.target as Element).closest('button:disabled') !== null;
+      const button = (e.target as Element).closest('button');
+      idle = button ? button.disabled : performance.now() - pressedAt < CONFIRM_AFTER_MS;
+      if (button) pressedAt = performance.now();
     };
     const came = (e: FocusEvent) => {
       at.current = e.target as Element;
@@ -34,12 +38,11 @@ export function useKeptFocus(home: RefObject<HTMLElement | null>, on: boolean) {
     // It is known a moment later whether the person left it, or it left the page.
     const left = (e: FocusEvent) => {
       const el = e.target as Element;
-      const byMistake = onOneThatIsOff && el === home.current;
+      const kept = idle && el === home.current;
       setTimeout(() => {
         if (at.current !== el || !holds(el)) return;
-        // A press on a button that is switched off does nothing, so it does not take the keyboard from the box either. The
-        // second half of a double click on Send is one.
-        if (byMistake && nowhere()) home.current?.focus({ preventScroll: true });
+        // The second half of a double click does nothing, so it does not take the keyboard from the box either.
+        if (kept && nowhere()) home.current?.focus({ preventScroll: true });
         else at.current = undefined;
       });
     };

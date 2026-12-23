@@ -202,6 +202,9 @@ test('Stop and Send never take turns in one place, so a second click on one, fas
   await expect.element(field()).toHaveValue('Also be brief.');
   expect(under(stop)).toBeUndefined();
   expect(under(send)).toBe('Send');
+  // Someone who clicks there once more writes on in the box all the same.
+  await userEvent.click(document.querySelector('.ex-box__stop')!);
+  await expect.element(field()).toHaveFocus();
   expect(sent.map(({ kind }) => kind)).toEqual(['ask', 'steer', 'cancel']);
 });
 
@@ -277,6 +280,18 @@ test('the mouse takes the keyboard from nobody: whoever writes in the box writes
   await expect.element(page.getByRole('button', { name: 'Send' })).toBeDisabled();
   await settle();
   await expect.element(field()).toHaveFocus();
+  // Or it is on the bare page, where the button was that is gone since the first. The browser takes the focus away for that.
+  const pressOn = async (...places: readonly Element[]) => {
+    for (const place of places) place.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    act(() => (field().element() as HTMLElement).blur());
+    await settle();
+  };
+  await pressOn(page.getByRole('button', { name: 'Stop', exact: true }).element(), document.body);
+  await expect.element(field()).toHaveFocus();
+  // Later, someone presses there because they want to be there.
+  await settle(CONFIRM_AFTER_MS);
+  await pressOn(document.body);
+  await expect.element(field()).not.toHaveFocus();
   // From somewhere else on the page, a press on a button of the box is a press in the box.
   await userEvent.click(page.getByRole('button', { name: /^Ran cargo test/ }));
   await expect.element(field()).not.toHaveFocus();

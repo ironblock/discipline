@@ -12,7 +12,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { asSentence } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
-import { HeldQuestion, PhaseQuestion, Round, TangentOpen } from './PlainBox.tsx';
+import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
@@ -649,7 +649,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               {model}
               {/* Each of the two has a place of its own, also while it is away. In one place they would change under the pointer,
                   and whoever clicks twice, fast or slowly, would stop what they just sent, or send again what they just stopped. */}
-              <span className="ex-box__stop">{state === 'turn' ? <Round field={input} type="button" shape="stop" label="Stop" title="Stop the model: or press Esc twice" disabled={!dispatch} onClick={() => run({ kind: 'cancel' })} /> : null}</span>
+              <span className="ex-box__stop" {...press(undefined, input)}>{state === 'turn' ? <Round field={input} type="button" shape="stop" label="Stop" title="Stop the model: or press Esc twice" disabled={!dispatch} onClick={() => run({ kind: 'cancel' })} /> : null}</span>
               <Round
                 field={input}
                 type="submit"
