@@ -256,7 +256,8 @@ pub fn attached(text: &str, attaching: &Attaching) -> Result<Attached, Unattacha
 
 /// [`attached`], with `uploads` -- PNGs posted to `/files` and named by the
 /// ask's `files` (#513) -- attached first, in their order, then the PNGs
-/// `text` names. Each upload is named on the `ask` line before the named
+/// `text` names, but for one that is among the uploads: a message that comes
+/// back unsent has the picture that it names with it. Each upload is named on the `ask` line before the named
 /// files, recording or not; with a recording its copy is kept again (whole,
 /// or refused).
 ///
@@ -280,7 +281,12 @@ pub fn attached_with(
         };
         let (file, bytes) =
             checked(named, attaching).map_err(|(check, why)| refused(check, why))?;
-        found.push((named, file, bytes));
+        if uploads
+            .iter()
+            .all(|upload| upload.file.sha256 != file.sha256)
+        {
+            found.push((named, file, bytes));
+        }
     }
     let mut message = Message::new(Role::User, text);
     for upload in uploads {
@@ -814,8 +820,8 @@ pub(in crate::drive) mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, attached, candidates,
-        read_through,
+        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, attached, attached_with,
+        candidates, read_through, uploaded,
     };
     use crate::drive::tool_loop::tests::scratch;
     use crate::isolation::{Confinement, Isolation, Policy};
@@ -1005,6 +1011,24 @@ pub(in crate::drive) mod tests {
             std::fs::read(fixture.recording.join(FILES).join(&sha256)).expect("the copy"),
             b"tampered"
         );
+    }
+
+    /// A message that names a picture by its path and comes back unsent has
+    /// the picture with it, so sending it again names the same picture twice:
+    /// it goes once. Another picture that the text names goes too.
+    #[test]
+    fn a_picture_that_is_uploaded_and_named_goes_once() {
+        let fixture = Fixture::new("named-twice");
+        let (one, two) = (png("one"), png("two"));
+        write(&fixture.tree.join("one.png"), &one);
+        write(&fixture.tree.join("two.png"), &two);
+        let attaching = fixture.attaching(Policy::merged_usr());
+        let text = "is one.png like two.png?";
+        let sent = attached(text, &attaching).expect("attached");
+        assert_eq!((sent.files.len(), sent.message.images.len()), (2, 2));
+        let upload = uploaded(one, Some(&fixture.recording)).expect("kept");
+        let again = attached_with(text, &[upload], &attaching).expect("attached");
+        assert_eq!(again, sent);
     }
 
     #[test]

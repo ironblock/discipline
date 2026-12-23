@@ -1,8 +1,8 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
-import { tokens, took } from './format.ts';
+import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures.tsx';
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
@@ -305,6 +305,37 @@ function AssistantBody({
         </p>
       ) : null}
     </>
+  );
+}
+
+/** What a change of model says of its window: what the server gives, this session's own bound or the default one, or that nobody gives one. */
+function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
+  if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
+  if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
+  if (windowBy === 'default') return `this session sends it ${count(window)} tokens at most, which is the default, and the server offers more`;
+  return `this session sends it ${count(window)} tokens at most`;
+}
+
+/**
+ * Where the operator changed the model (#1182), drawn across the trunk. Until a message has gone to it, what the change
+ * costs is said under it, once.
+ */
+export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
+  return (
+    <div className="ex-model-change" role="note" id={node.id} data-id={node.id} data-from={node.from.join(' ')} data-needs={node.needs.join(' ')}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        <span>
+          {node.again ? 'the model is still ' : 'the model is '}
+          <strong>{node.to}</strong>
+          {node.again ? '' : ' from here on'} · {holds(node)}
+        </span>
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      {node.unread ? (
+        <p className="ex-model-change__cost">The next message is read from the start by {node.to}, because the server has nothing of the conversation ready for it.</p>
+      ) : null}
+    </div>
   );
 }
 

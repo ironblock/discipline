@@ -20,8 +20,11 @@ const ASK_CHARS: usize = 200;
 /// older one beside its first ask, or on the first command that ran.
 const BEGINNING: u64 = 4 * 1024 * 1024;
 
-/// How much of a log's end is read at first for its latest turn. A line can
-/// be longer, and then twice as much is read, and so on.
+/// How much of a log's end is read at first for its latest turn, and for a
+/// change of model since. A line can be longer, and then twice as much is
+/// read, and so on. A change that stands further from the end is not seen: no
+/// line after it names the model, and to look for it would be to read on
+/// through the whole of a long log.
 const END: u64 = 64 * 1024;
 
 /// What one log says of its session.
@@ -36,7 +39,9 @@ pub struct Kept {
     /// The folder its commands ran in, absolute; `None` when it ran none, or
     /// its log does not say.
     pub worktree: Option<String>,
-    /// The model it asked for.
+    /// The model it asked for: the last one that its operator changed to
+    /// (#1182), where what is read of the log's end shows the change, and else
+    /// the one that it began with.
     pub model: String,
     /// The first words of its first ask.
     pub ask: Option<String>,
@@ -124,7 +129,8 @@ fn facts(
     let (ask, worktree) = beginning(reader, start["cwd"].as_str().map(str::to_owned));
     // Before its first ask, a session that goes on from another has that
     // one's turns.
-    let turns = match latest_turn(&mut file)? {
+    let (latest, changed_to) = ending(&mut file)?;
+    let turns = match latest {
         0 => start["resumed_from"]["turns"].as_u64().unwrap_or(0),
         turns => turns,
     };
@@ -138,7 +144,7 @@ fn facts(
             .as_u64()
             .or_else(|| start["carried_from"]["log_opened"].as_u64()),
         worktree: worktree.map(|label| super::profile::expanded(&label, home)),
-        model: start["model"].as_str().unwrap_or_default().to_owned(),
+        model: changed_to.unwrap_or_else(|| start["model"].as_str().unwrap_or_default().to_owned()),
         ask,
         turns,
         why_not,
@@ -218,8 +224,9 @@ fn first_words(text: &str) -> String {
 
 /// The number of the latest turn a log names, read back from its end: its
 /// last line of an ask, of a request on the trunk, or of a turn's end. 0 when
-/// nothing was asked.
-fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
+/// nothing was asked. And the model that its operator last changed to, where
+/// what was read shows it.
+fn ending(file: &mut (impl Read + Seek)) -> std::io::Result<(u64, Option<String>)> {
     let length = file.seek(SeekFrom::End(0))?;
     let mut read = END;
     loop {
@@ -227,7 +234,8 @@ fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
         file.by_ref().take(length - from).read_to_end(&mut bytes)?;
-        let turn = String::from_utf8_lossy(&bytes)
+        let text = String::from_utf8_lossy(&bytes);
+        let turn = text
             .rsplit('\n')
             .filter(|line| line.contains("\"turn\":"))
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -237,11 +245,13 @@ fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
                 _ => false,
             })
             .find_map(|line| line["turn"].as_u64());
-        if let Some(turn) = turn {
-            return Ok(turn);
-        }
-        if from == 0 {
-            return Ok(0);
+        if turn.is_some() || from == 0 {
+            let changed = text
+                .rsplit('\n')
+                .filter(|line| line.contains("\"model.changed\""))
+                .find_map(|line| of_kind(line, "model.changed"))
+                .and_then(|line| line["to"].as_str().map(str::to_owned));
+            return Ok((turn.unwrap_or(0), changed));
         }
         read *= 2;
     }
@@ -384,6 +394,30 @@ mod tests {
         let ask = kept.ask.expect("an ask");
         assert_eq!(ask.chars().count(), ASK_CHARS);
         assert!(ask.starts_with("word word "), "{ask}");
+    }
+
+    /// The model is the last one that the operator changed to, where the
+    /// change stands in what is read of the end. A log that is no longer than
+    /// that shows each.
+    #[test]
+    fn the_model_is_the_last_one_that_the_logs_end_shows() {
+        let changed = |to: &str| {
+            json!({"seq": 9, "t": 9, "kind": "model.changed", "from": "a", "to": to,
+                   "window": 65536, "window_by": "reported"})
+            .to_string()
+        };
+        let mut lines = vec![start(log::VERSION, 7)];
+        lines.extend(asked("Build it."));
+        let model = |lines: &[String]| read(&text(lines)).expect("a session").model;
+        assert_eq!(model(&lines), "my-model");
+        lines.extend([changed("small"), changed("large")]);
+        lines.extend(asked("And test it."));
+        assert_eq!(model(&lines), "large");
+        // Far from the end, it is not seen.
+        let piece = json!({"seq": 9, "t": 9, "kind": "delta", "request": 4, "text": "a word "});
+        lines.extend(vec![piece.to_string(); 2_000]);
+        lines.extend(asked("Again."));
+        assert_eq!(model(&lines), "my-model");
     }
 
     /// A session that goes on from another says when that one began. It has

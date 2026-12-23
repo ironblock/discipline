@@ -1,0 +1,105 @@
+name: release
+
+# A push to the release branch that raises the version becomes a draft release
+# on GitHub: the desktop app for both processors, with that version's entry in
+# `CHANGELOG.md` as its notes. Only people who can write here see a draft.
+# Publishing it makes the tag, and that is the maintainer's.
+#
+# A push whose version has a tag already ends after the first job. GitHub may
+# refuse the draft when the default branch's workflow files changed since this
+# commit. Then merge that branch into this one again.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Two runs at once would make two drafts of one version.
+concurrency: release
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read the version that every package names
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version exercise/package.json)"
+          for file in diet/Cargo.toml diet/wasm/Cargo.toml exercise/src-tauri/Cargo.toml; do
+            if ! grep -qx "version = \"$version\"" "$file"; then
+              echo "::error::$file does not name $version, the version in exercise/package.json"
+              exit 1
+            fi
+          done
+          if [ "$(jq -r .version exercise/src-tauri/tauri.conf.json)" != "$version" ]; then
+            echo "::error::exercise/src-tauri/tauri.conf.json does not name $version, the version in exercise/package.json"
+            exit 1
+          fi
+          new=true
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then new=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "version $version, new: $new"
+
+      - name: Take the notes from CHANGELOG.md
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v head="## [$VERSION] - " '
+            index($0, head) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no entry for $VERSION"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.new == 'true'
+        with:
+          name: notes
+          path: notes.md
+
+  app:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/build-app.yml
+
+  draft:
+    needs: [version, app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      # An older draft of the version makes room. A published release never does:
+      # it can appear while this builds, or before a failed job is run again.
+      - name: Draft the release
+        run: |
+          set -euo pipefail
+          mv exercise-aarch64.tar.gz "exercise-$VERSION-apple-silicon.tar.gz"
+          mv exercise-x86_64.tar.gz "exercise-$VERSION-intel.tar.gz"
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)" in
+            true) gh release delete "$TAG" --yes ;;
+            false) echo "$TAG is published already"; exit 0 ;;
+          esac
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md \
+            "exercise-$VERSION-apple-silicon.tar.gz" "exercise-$VERSION-intel.tar.gz"

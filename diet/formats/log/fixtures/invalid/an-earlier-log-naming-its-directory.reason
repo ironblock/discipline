@@ -1,0 +1,1 @@
+A `session.start` names the directory its commands run in from v55 on. In a v54 log only a `tool_call` line says it.

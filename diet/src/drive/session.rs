@@ -144,6 +144,9 @@ vocabulary! {
         Steer => "steer",
         /// Take back what was said while a turn ran and is not sent yet.
         TakeBack => "take-back",
+        /// Ask another of the server's models from the next request on
+        /// (#1182).
+        ChangeModel => "change-model",
     }
 }
 
@@ -244,6 +247,14 @@ vocabulary! {
         /// A keep by anchors whose start or end anchor is in its line more
         /// than once (#1038).
         AnchorNotUnique => "anchor-not-unique",
+        /// Another model asked for in a session that is not on the operator's
+        /// own server (#1182): it keeps the one it started with.
+        ModelFixed => "model-fixed",
+        /// A model that the server's list does not name (#1182).
+        NoSuchModel => "no-such-model",
+        /// A model with no room for the conversation, in a session that makes
+        /// no rebuild with it (#1182).
+        TooLong => "too-long",
     }
 }
 
@@ -741,6 +752,10 @@ pub enum Event {
         /// under a set whose operator forks carry the fields route's
         /// imperative (v6). Absent, `question` was sent alone.
         imperative: Option<String>,
+        /// The model it asks, when that is not the session's (#1182): the
+        /// one that last read the conversation, where the present one's
+        /// window cannot hold it ([`fitted`]).
+        model: Option<String>,
     },
     /// A meditation's audit (#504): a fork off the warm trunk on the `audit` lane,
     /// the dogma's pinned ask after it, before the refill.
@@ -1173,6 +1188,22 @@ pub enum Event {
     SteerReturned {
         /// Its [`Event::Steer`], by sequence number.
         steer: u64,
+    },
+    /// The operator changed the model (#1182): every later request asks `to`,
+    /// where the ones before it asked `from`. The two are one where they picked
+    /// the model in use again, and its window is another now.
+    ModelChanged {
+        /// The model asked so far.
+        from: String,
+        /// The one asked from here on.
+        to: String,
+        /// The context window in force from here, in tokens.
+        window: u64,
+        /// Who said it: the server for that model (`reported`), the
+        /// operator's own bound (`flag` or `regimen`) or the default one
+        /// (`default`), or nobody, so that it is the one that the conversation
+        /// was last read in (`kept`).
+        window_by: &'static str,
     },
     /// The operator's wrap, accepted (#1030): applied at the next trunk
     /// request, or never, when the session ends first.
@@ -1663,6 +1694,9 @@ pub struct HostedStart {
     /// The pad on a prompt that is wholly estimated, where it is not
     /// [`ESTIMATE_PAD`].
     pub estimate_pad: Option<u64>,
+    /// Who gave the context window, where the operator can change the model
+    /// (#1182).
+    pub window_by: Option<&'static str>,
 }
 
 /// The phase graph `interview` runs under, as `session.start` names it
@@ -2824,6 +2858,8 @@ struct State {
     /// What a prompt that is wholly estimated is padded by
     /// ([`State::prompt_of`]).
     estimate_pad: u64,
+    /// Who gave the context window in force ([`HostedStart::window_by`]).
+    window_by: Option<&'static str>,
     /// The latest tool-calling step's measurement, the trunk's only once
     /// that step's exchange joins it (a `max_steps` settling).
     step_tokens: Option<u64>,
@@ -2944,6 +2980,10 @@ struct State {
     /// The worktree's files at the session's start (N5), by path to digest:
     /// what a refill's line of the files the model changed counts from.
     worktree_at_start: Option<BTreeMap<String, String>>,
+    /// The same of when the conversation began, in a session that goes on
+    /// from another's end: what changed by the time this one started is said
+    /// apart, since nothing says who changed it.
+    worktree_earlier: Option<BTreeMap<String, String>>,
     /// Who vouches for the note the latest self-capture call wrote, under a
     /// contract whose `update_record` takes no field kind (#1016): read by
     /// its result and its `patch` lines, and taken.
@@ -3030,6 +3070,7 @@ impl State {
             proposal: None,
             measured_prompt: None,
             estimate_pad: ESTIMATE_PAD,
+            window_by: None,
             step_tokens: None,
             ran: Vec::new(),
             opened_at: Instant::now(),
@@ -3131,6 +3172,7 @@ impl State {
             // to their placeholders (path-free scenario outputs).
             start_cwd: tools.map(|tools| start_cwd_note(&tools.shown_roots.text(&tools.cwd))),
             worktree_at_start: tools.and_then(|tools| super::carry::digests(&tools.worktree).ok()),
+            worktree_earlier: None,
             vouched: None,
             confirmed: None,
             jobs: BTreeMap::new(),
@@ -3438,7 +3480,8 @@ impl State {
     /// that goes on from this one's end. `None` where nothing is recorded.
     fn keep_worktree_start(&mut self) -> Option<String> {
         self.recording.as_ref()?;
-        let text = serde_json::to_string(self.worktree_at_start.as_ref()?).ok()?;
+        let begun = self.worktree_earlier.as_ref();
+        let text = serde_json::to_string(begun.or(self.worktree_at_start.as_ref())?).ok()?;
         let sha256 = crate::digest::sha256_hex(text.as_bytes());
         self.kept_at_start.push(kept_json(text));
         Some(sha256)
@@ -3547,7 +3590,8 @@ impl State {
                 | CommandKind::Correction
                 | CommandKind::RetireEntry
                 | CommandKind::Steer
-                | CommandKind::TakeBack => {
+                | CommandKind::TakeBack
+                | CommandKind::ChangeModel => {
                     unreachable!("a tangent, background or phase ruling carries no idle gap")
                 }
             };
@@ -3814,9 +3858,57 @@ impl State {
     }
 }
 
+/// Every request's shape, and each one it was before the operator changed
+/// the model (#1182). It reads as the latest: a change adds one, between
+/// turns, and replaces none, so what another thread holds of it stays.
+struct Template {
+    shape: RequestShape,
+    next: std::sync::OnceLock<Box<Template>>,
+}
+
+impl Template {
+    fn of(shape: RequestShape) -> Self {
+        Self {
+            shape,
+            next: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Each shape, the first to the latest.
+    fn each(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |at| at.next.get().map(|next| &**next))
+    }
+
+    fn latest(&self) -> &Self {
+        self.each().last().unwrap_or(self)
+    }
+
+    /// The shape that asked `model`, the latest that did.
+    fn asking(&self, model: &str) -> Option<&RequestShape> {
+        self.each()
+            .map(|at| &at.shape)
+            .filter(|shape| shape.model == model)
+            .last()
+    }
+
+    /// `shape` from here on. The caller holds the session's lock, so no
+    /// other change comes between.
+    fn change_to(&self, shape: RequestShape) {
+        let _ = self.latest().next.set(Box::new(Self::of(shape)));
+    }
+}
+
+impl std::ops::Deref for Template {
+    type Target = RequestShape;
+
+    fn deref(&self) -> &RequestShape {
+        &self.latest().shape
+    }
+}
+
 struct Shared<S> {
     transport: S,
-    template: RequestShape,
+    template: Template,
     state: Mutex<State>,
     changed: Condvar,
     /// What a call runs under, when the session runs commands.
@@ -4022,6 +4114,7 @@ impl<S: Streaming + 'static> Session<S> {
         if let Some(pad) = hosted.as_ref().and_then(|hosted| hosted.estimate_pad) {
             state.estimate_pad = pad;
         }
+        state.window_by = hosted.as_ref().and_then(|hosted| hosted.window_by);
         // The evidence counts the trunk's growth from its head (#788).
         state.phase_floor = estimate_of(&template);
         state.meditation_floor = state.phase_floor;
@@ -4074,7 +4167,7 @@ impl<S: Streaming + 'static> Session<S> {
         });
         Self::sharing(Shared {
             transport,
-            template,
+            template: Template::of(template),
             state: Mutex::new(state),
             changed: Condvar::new(),
             tools,
@@ -4291,7 +4384,7 @@ impl<S: Streaming + 'static> Session<S> {
             let super::resume::Resume {
                 standing,
                 object,
-                beside,
+                mut beside,
                 returned,
                 ..
             } = other;
@@ -4317,11 +4410,10 @@ impl<S: Streaming + 'static> Session<S> {
             state.notices.clone_from(&beside.notices);
             state.carried_calls.clone_from(&beside.calls);
             state.undelivered = other.undelivered;
-            // Sized from what the server measured of it, when the same model
-            // is asked again (#588).
-            if other.model == template.model {
-                state.measured_prompt = other.measured;
-            }
+            // Sized from what the server measured of it, when the model that
+            // was asked last is asked again (#588).
+            beside.measured = beside.measured.filter(|_| other.model == template.model);
+            state.measured_prompt = beside.measured;
             // A reminder that came round with the last turn is due still
             // (#609).
             for (turn, recorded) in &other.recorded {
@@ -4369,19 +4461,24 @@ impl<S: Streaming + 'static> Session<S> {
             if state.trunk.len() > from_head {
                 state
                     .resumed_notes
-                    .push(resumed_note(standing.cut_short, other.left_running));
+                    .push(resumed_note(beside.cut_short, beside.left_running));
             }
             state.resumed_notes.extend(elsewhere.map(str::to_owned));
             state.resumed_at = state.trunk.len();
-            // The files the model changed are counted from when the
-            // conversation began, where it was in this same worktree.
+            // What changed in this worktree since the conversation began is
+            // counted from then, for this session and for the next, where the
+            // other's log lists the files of this one.
+            let theirs = other.cwd.as_deref().map(start_cwd_note);
+            let the_same = theirs
+                .zip(here.as_deref())
+                .is_some_and(|(theirs, here)| same_cwd(&theirs, here));
             let mut counted_from = None;
             if let Some(files) = other
                 .worktree_at_start
-                .filter(|_| elsewhere.is_none() && state.worktree_at_start.is_some())
+                .filter(|_| the_same && state.worktree_at_start.is_some())
             {
                 state.kept_at_start.clear();
-                state.worktree_at_start = Some(files);
+                state.worktree_earlier = Some(files);
                 counted_from = state.keep_worktree_start();
             }
             state.trunk_tokens = None;
@@ -4893,6 +4990,108 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
+    }
+
+    /// Ask `model` from the next request on (#1182): the conversation, the
+    /// working memory and the project folder stay. `reported` asks the server
+    /// about it, with the session's lock let go, and only where the change can
+    /// be made: the context window for it, in tokens, and who gives that
+    /// (`reported`, or the bound on it, `flag`, `regimen` or `default`). `None`
+    /// keeps the window that the conversation was last read in, so changes with
+    /// no message between them are one. A context too long for the window is
+    /// rebuilt before the next request, as any is. The model that the session
+    /// asks already is taken too: its window is read again, and nothing is
+    /// logged where that is the one in force, given by whoever gave that.
+    ///
+    /// # Errors
+    ///
+    /// Refused, and logged unless the session has ended: [`Refusal::Ended`];
+    /// [`Refusal::InFlight`] while a turn, a side call or a rebuild runs, or
+    /// while a message is held for the next turn; what `reported` refuses; and
+    /// a smaller window that the conversation does not fit in, where it would
+    /// not be rebuilt ([`no_room_for`]).
+    pub fn change_model(
+        &self,
+        model: &str,
+        reported: impl FnOnce() -> Result<Option<(u64, &'static str)>, Refusal>,
+    ) -> Result<(), Rejected> {
+        drop(self.between_turns()?);
+        let reported = reported();
+        // Whatever began while the server was asked goes first.
+        let mut state = self.between_turns()?;
+        let reported = match reported {
+            Ok(reported) => reported,
+            Err(because) => return Err(self.refused(state, CommandKind::ChangeModel, because)),
+        };
+        let mut shape = self.shared.template.clone();
+        let from = std::mem::replace(&mut shape.model, model.to_owned());
+        let in_force = shape.limits.context_window;
+        let as_it_is = |(window, by)| (Some(window), Some(by)) == (in_force, state.window_by);
+        if from == model && reported.is_none_or(as_it_is) {
+            return Ok(());
+        }
+        let (window, window_by) = reported.unwrap_or_else(|| {
+            let read_in = last_reader(&state.log)
+                .and_then(|(reader, _)| self.shared.template.asking(reader))
+                .map_or(shape.limits.context_window, |read| {
+                    read.limits.context_window
+                });
+            let kept = read_in.unwrap_or(super::own_server::DEFAULT_CONTEXT_WINDOW);
+            (kept, "kept")
+        });
+        shape.limits.context_window = Some(window);
+        // Sized for the new window, as the next request is.
+        let pad = super::own_server::estimate_pad(window);
+        let pad = std::mem::replace(&mut state.estimate_pad, pad);
+        let smaller = in_force.is_none_or(|in_force| window < in_force);
+        if let Some(because) = no_room_for(&state, &shape).filter(|_| smaller) {
+            state.estimate_pad = pad;
+            return Err(self.refused(state, CommandKind::ChangeModel, because));
+        }
+        state.window_by = Some(window_by);
+        state.admit_within_the_gap();
+        state.push(Event::ModelChanged {
+            from,
+            to: model.to_owned(),
+            window,
+            window_by,
+        });
+        self.shared.template.change_to(shape);
+        drop(state);
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    /// The session held between turns, for a change of model: a pre-warm in
+    /// flight is cancelled, as an ask cancels it.
+    fn between_turns(&self) -> Result<MutexGuard<'_, State>, Rejected> {
+        let mut state = self.shared.lock();
+        while let Some(warm) = state.warming.as_ref() {
+            warm.ask();
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let because = match state.settlement {
+            Settlement::Ended => Refusal::Ended,
+            _ if state.idle() && state.steers.is_empty() => return Ok(state),
+            _ => Refusal::InFlight,
+        };
+        Err(self.refused(state, CommandKind::ChangeModel, because))
+    }
+
+    /// A change of model refused, and logged, in a session that keeps the one
+    /// it started with (#1182): a registered substrate names it, and its record
+    /// can back a claim.
+    #[must_use]
+    pub fn refuse_another_model(&self) -> Rejected {
+        self.refused(
+            self.shared.lock(),
+            CommandKind::ChangeModel,
+            Refusal::ModelFixed,
+        )
     }
 
     /// Ask the call of `turn` to stop.
@@ -6478,6 +6677,29 @@ impl<S: Streaming + 'static> Session<S> {
         object(status)
     }
 
+    /// The session's project folder, when it has one.
+    #[must_use]
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.shared
+            .tools
+            .as_ref()
+            .map(|tools| tools.worktree.as_path())
+    }
+
+    /// The files of the session's project
+    /// ([`super::standard::project_files`]): none in a session with no
+    /// project folder.
+    ///
+    /// # Errors
+    ///
+    /// Why they could not be listed.
+    pub fn project_files(&self, stop: &dyn Fn() -> bool) -> Result<super::paths::Listed, String> {
+        self.shared.tools.as_ref().map_or_else(
+            || Ok(super::paths::Listed::default()),
+            |tools| super::standard::project_files(tools, stop),
+        )
+    }
+
     /// Working memory as the session holds it, as `GET /memory` answers it
     /// (#756): `entries`, each as the object's dump writes it (`id`,
     /// `content`, `state`, `provenances`, and its links), the live ones
@@ -7174,7 +7396,9 @@ pub fn line_of(logged: &Logged) -> log::Line {
             offered,
             queued_at,
             imperative,
+            model,
         } => log::Event::Fork {
+            model: model.clone(),
             imperative: imperative.clone(),
             offered: offered.clone(),
             queued_at: *queued_at,
@@ -7213,6 +7437,7 @@ pub fn line_of(logged: &Logged) -> log::Line {
             after_meditation,
             chunk,
         } => log::Event::Fork {
+            model: None,
             offered: None,
             queued_at: None,
             imperative: None,
@@ -7415,6 +7640,17 @@ pub fn line_of(logged: &Logged) -> log::Line {
             steer: *steer,
         },
         Event::SteerReturned { steer } => log::Event::SteerReturned { steer: *steer },
+        Event::ModelChanged {
+            from,
+            to,
+            window,
+            window_by,
+        } => log::Event::ModelChanged {
+            from: from.clone(),
+            to: to.clone(),
+            window: *window,
+            window_by: (*window_by).to_owned(),
+        },
         Event::AskReturned { text, files } => log::Event::AskReturned {
             text: text.clone(),
             files: (!files.is_empty()).then(|| files.clone()),
@@ -7796,6 +8032,7 @@ fn command_of(command: CommandKind) -> log::Command {
         CommandKind::RetireEntry => log::Command::RetireEntry,
         CommandKind::Steer => log::Command::Steer,
         CommandKind::TakeBack => log::Command::TakeBack,
+        CommandKind::ChangeModel => log::Command::ChangeModel,
     }
 }
 
@@ -7837,6 +8074,9 @@ fn refusal_of(refusal: Refusal) -> log::Refusal {
         Refusal::NotTheOperators => log::Refusal::NotTheOperators,
         Refusal::WrappedAlready => log::Refusal::WrappedAlready,
         Refusal::AnchorNotUnique => log::Refusal::AnchorNotUnique,
+        Refusal::ModelFixed => log::Refusal::ModelFixed,
+        Refusal::NoSuchModel => log::Refusal::NoSuchModel,
+        Refusal::TooLong => log::Refusal::TooLong,
     }
 }
 
@@ -8159,6 +8399,7 @@ fn step<S: Streaming + 'static>(
                     shared.changed.notify_all();
                     return None;
                 };
+                state = asked_of_the_model_before(shared, state, shape, (turn, cancel));
                 if let Some(next) = retried(
                     &shared.template,
                     &mut state,
@@ -8209,6 +8450,7 @@ fn step<S: Streaming + 'static>(
                     shared.changed.notify_all();
                     return None;
                 };
+                state = asked_of_the_model_before(shared, state, shape, (turn, cancel));
                 if let Some(next) = retried(
                     &shared.template,
                     &mut state,
@@ -9051,6 +9293,27 @@ fn mechanically_captured<S>(
     lines
 }
 
+/// What the entries that `call` of `request` writes are named by. A served
+/// call's id is the model's, and the model may reuse one across turns; the
+/// request's sequence number makes the entry's id the record's. A session that
+/// goes on from another's end holds entries that were named by another log's
+/// numbers: where one has this name, the call takes the first that is free.
+fn call_named(state: &State, request: u64, call: &Call) -> String {
+    let object = state.interview.as_ref().map(|interview| &interview.object);
+    let taken = |name: &str| {
+        let mut entries = object.into_iter().flat_map(WorkingObject::entries);
+        entries.any(|entry| {
+            let after = entry.id.as_str().strip_prefix(name);
+            after.is_some_and(|after| after.starts_with(['/', '.']))
+        })
+    };
+    let name = format!("r{request}/{}", call.id);
+    std::iter::once(name.clone())
+        .chain((2..=u32::MAX).map(|n| format!("{name}-{n}")))
+        .find(|name| !taken(name))
+        .unwrap_or(name)
+}
+
 /// A self-capture call's patches (#609): its arguments through the contract
 /// and, for `update_record`, the groundedness gate against what the model
 /// saw by turn `turn` (`capture::tools::apply_call`), each stamped with an
@@ -9063,9 +9326,7 @@ fn capture_patches(
     let index = state.captures_this_turn;
     state.captures_this_turn += 1;
     let seen = seen_by(&state.log, turn);
-    // A served call's id is the model's, and the model may reuse one across
-    // turns; the request's sequence number makes the entry's id the record's.
-    let id = format!("r{request}/{}", call.id);
+    let id = call_named(state, request, call);
     // Under the contract set the session offered (#1016): its parameters
     // admit the call, and its `update_record` says what is grounded.
     let set = state
@@ -10928,7 +11189,8 @@ fn refill_outputs(
 
 /// `render` as a refill sends it and its meditation line logs it, when the
 /// session has tools: the files the model changed since the session started
-/// (N5), counted from the worktree as it stands, then the working directory
+/// (N5), counted from the worktree as it stands, and the ones that had changed
+/// before, in a session that goes on from another's end; then the working directory
 /// said again, the last of its computed lines (#1112). A `native` refill
 /// carries Pi's own `<modified-files>` list in the changed line's place
 /// (#1012).
@@ -10939,12 +11201,19 @@ fn refill_outputs(
 /// rows, the plan, the changed-files line, and -- `said` -- the user's
 /// messages, which follow the render in the same summary.
 fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> String {
-    let changed = state
+    let (changed, earlier) = state
         .worktree
         .as_deref()
         .filter(|_| !native)
         .zip(state.worktree_at_start.as_ref())
-        .and_then(|(worktree, before)| super::carry::changed_line(worktree, before));
+        .map_or((None, None), |(worktree, started)| {
+            super::carry::changed_lines(worktree, started, state.worktree_earlier.as_ref())
+        });
+    let named = match (&changed, &earlier) {
+        (_, Some(_)) => Some(crate::meditation::rows::CHANGED),
+        (Some(_), None) => Some(crate::meditation::rows::CHANGED_BY_YOU),
+        (None, None) => None,
+    };
     // Until the model has been told that the session goes on from another's
     // end, nothing says that the files stand as it knew them.
     let sure = state.resumed_notes_due().is_empty();
@@ -10952,17 +11221,15 @@ fn render_as_sent(state: &State, render: String, native: bool, said: bool) -> St
         .interview
         .as_ref()
         .filter(|interview| interview.meditations.asks_first())
-        .map(|interview| {
-            crate::meditation::rows::standing(&interview.object, changed.is_some(), said, sure)
-        });
-    let render = match standing {
+        .map(|interview| crate::meditation::rows::standing(&interview.object, named, said, sure));
+    let mut render = match standing {
         Some(standing) => format!("{standing}\n\n{render}"),
         None => render,
     };
-    let render = match changed {
-        Some(line) => format!("{render}\n\n{}", state.shown_roots.text(&line)),
-        None => render,
-    };
+    for line in changed.iter().chain(&earlier) {
+        render.push_str("\n\n");
+        render.push_str(&state.shown_roots.text(line));
+    }
     match state.start_cwd.as_deref() {
         Some(cwd) => format!("{render}\n\n{cwd}"),
         None => render,
@@ -10990,9 +11257,15 @@ fn user_texts(messages: &[Message]) -> Vec<&str> {
 /// Everything the operator said, each with its turn, in the order they said
 /// it: `log`'s asks, and what they said while a turn ran. A resumed turn's
 /// ask is followed by `rode`, what they said in that turn before it was
-/// carried, which `log` holds no line of ([`Session::resume`]).
+/// carried, which `log` holds no line of ([`Session::resume`]). A turn that
+/// the server refused before it had finished a step is left out (#1200):
+/// nothing of it stands in the conversation, and a refill that lists what was
+/// said in it would be refused with every message after it.
 fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, &'a str)> {
     let mut said = Vec::new();
+    // Where the words of the running turn begin, while it has finished no
+    // step, and the trunk's latest request, with whether it was refused.
+    let (mut unheard, mut latest, mut refused) = (None, None, false);
     for logged in log {
         match &logged.event {
             Event::Asked {
@@ -11001,12 +11274,36 @@ fn said_by_the_operator<'a>(log: &'a [Logged], rode: &'a [String]) -> Vec<(u32, 
                 resumed,
                 ..
             } => {
+                unheard = Some(said.len());
                 said.push((*turn, text.as_str()));
                 if resumed.is_some() {
+                    // It had finished steps, which ride with it.
+                    unheard = None;
                     said.extend(rode.iter().map(|text| (*turn, text.as_str())));
                 }
             }
             Event::Steered { turn, text, .. } => said.push((*turn, text.as_str())),
+            Event::Requested {
+                lane: Lane::Trunk, ..
+            } => (latest, refused) = (Some(logged.seq), false),
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+                if Some(*request) == latest =>
+            {
+                unheard = None;
+            }
+            Event::Rejected { request, .. } | Event::Failed { request, .. }
+                if Some(*request) == latest =>
+            {
+                refused = log::not_taken(&line_of(logged).event);
+            }
+            Event::TurnSettled { .. } => {
+                if refused && let Some(from) = unheard {
+                    said.truncate(from);
+                }
+                refused = false;
+            }
             _ => {}
         }
     }
@@ -13961,6 +14258,45 @@ struct WindowSplit {
     prompt: u64,
 }
 
+/// What a session whose window can rebuild its context rebuilds it with. None
+/// where the regimen turns that off, while a tangent is open, and where there
+/// is nothing to refill from: a native summary needs no working memory (#936),
+/// nor does a meditation that asks its interview first.
+fn rebuilt_by_the_window(state: &State) -> Option<&Interview> {
+    let interview = state.interview.as_ref()?;
+    let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
+        && interview.object.live().next().is_none()
+        && !interview.meditations.interview;
+    (!interview.meditations.meditating.window_off() && state.tangent.is_none() && !nothing_held)
+        .then_some(interview)
+}
+
+/// Why the operator cannot change to the model that `shape` asks (#1182): the
+/// conversation as it stands is past that model's line, and nothing would
+/// rebuild it before the next request, so every message would be refused as
+/// too long. Nothing does while a tangent is open, nor where
+/// [`rebuilt_by_the_window`] says so. A native summary is written by the model
+/// that the session asks, which has no room for what it would sum up.
+fn no_room_for(state: &State, shape: &RequestShape) -> Option<Refusal> {
+    let window = shape.limits.context_window?;
+    let mut next = shape.clone();
+    next.messages.clone_from(&state.trunk);
+    // Where nothing is rebuilt no room is kept free for a rebuild, only for an answer.
+    let reserve = if state.tangent.is_none() && carries_native(state) {
+        let (native, fork_room) = reserve_of(window, shape, state.interview.as_ref());
+        native.saturating_add(fork_room.unwrap_or(0))
+    } else {
+        CLAMP_FLOOR
+    };
+    if state.prompt_of(&next) <= window.saturating_sub(reserve) {
+        return None;
+    }
+    if state.tangent.is_some() {
+        return Some(Refusal::TangentOpen);
+    }
+    (rebuilt_by_the_window(state).is_none() || carries_native(state)).then_some(Refusal::TooLong)
+}
+
 /// The window meditation due on `shape`, when one is ([`window_meditation`]'s
 /// conditions): `None` when it is not.
 fn window_split(
@@ -13970,17 +14306,8 @@ fn window_split(
     forced: Forced,
 ) -> Option<WindowSplit> {
     let window = shape.limits.context_window?;
-    let interview = state.interview.as_ref()?;
-    // A native summary needs no working memory to refill from (#936), nor
-    // does a meditation that asks its interview first.
-    let nothing_held = interview.meditations.carry == log::MeditationCarry::Render
-        && interview.object.live().next().is_none()
-        && !interview.meditations.interview;
-    if interview.meditations.meditating.window_off()
-        || state.tangent.is_some()
-        || nothing_held
-        || !shape.messages.starts_with(&state.trunk)
-    {
+    let interview = rebuilt_by_the_window(state)?;
+    if !shape.messages.starts_with(&state.trunk) {
         return None;
     }
     let turns = state
@@ -14328,7 +14655,8 @@ fn retried(
     // The session's stop (#1151) sends no retry, and makes no refill for one
     // once its Nth call is made. The retry's meditation asks no interview,
     // so an empty working memory stops it under `meditation_interview` too:
-    // there is nothing to refill from.
+    // there is nothing to refill from. Only the model before a change can
+    // still be asked, and was ([`asked_of_the_model_before`]).
     let nothing_held = state.interview.as_ref().is_some_and(|interview| {
         interview.meditations.carry == log::MeditationCarry::Render
             && interview.object.live().next().is_none()
@@ -15887,20 +16215,14 @@ fn fire_on<S>(
         Role::User,
         imperative.map_or_else(|| question.clone(), |line| format!("{line}\n{question}")),
     ));
-    // Its tail: the regimen's, or the default (#826), clamped as the trunk's
-    // is (#588); refused unsent when its window leaves less than the floor.
-    let ceiling = fork_ceiling(
-        state
-            .interview
-            .as_ref()
-            .and_then(|interview| interview.fork_tail),
-        shared.template.limits.max_output_tokens,
-    );
+    // Refused unsent when its window leaves less than the floor.
+    let ceiling = tail_of(&shared.template, state);
+    let (fit, model) = fitted(shared, state, &mut shape, (why, ceiling));
     let ForkFit {
         prompt,
         displaces,
         refused,
-    } = state.fork_fit(&shape, ceiling);
+    } = fit;
     let fork = state.push(Event::Forked {
         own_words,
         of_turn: turn,
@@ -15919,6 +16241,7 @@ fn fire_on<S>(
         offered,
         queued_at,
         imperative: imperative.map(str::to_owned),
+        model,
     });
     // Beside the forks cut during the turn still in flight (#782), each
     // prompt holds its own part of the pool.
@@ -15977,6 +16300,148 @@ fn fire_on<S>(
         shape,
         cancel,
     })
+}
+
+/// The question before the rebuild of a context that the server refused as
+/// longer than the window of a model that the operator changed to (#1182):
+/// asked of the model that read the conversation ([`fitted`]), before the turn
+/// that met the refusal goes on ([`retried`]). The new window was not known to
+/// be too small, so no rebuild was due and nothing was asked. It is asked on the
+/// turn's own thread, which waits for it, and the turn's stop reaches it.
+/// Nothing is asked where there is no other model to ask, since the present
+/// one has just refused this length: none was changed since the trunk was last
+/// answered, or the one before has no room for the question either. Nor where
+/// the regimen asks no question before a rebuild, or where a rebuild has
+/// nothing to drop.
+fn asked_of_the_model_before<'a, S: Streaming>(
+    shared: &'a Shared<S>,
+    mut state: MutexGuard<'a, State>,
+    shape: &RequestShape,
+    (turn, cancel): (u32, &Cancel),
+) -> MutexGuard<'a, State> {
+    let asked = state.log.iter().rev().find_map(|logged| {
+        matches!(logged.event, Event::Asked { turn: asked, .. } if asked == turn)
+            .then_some(logged.seq)
+    });
+    if state.stop_due() || window_split(&shared.template, &state, shape, Forced::Overflow).is_none()
+    {
+        return state;
+    }
+    let firing = interview_firing(&state, crate::meditation::Reason::Window);
+    let Some((asked, firing)) = asked.zip(firing) else {
+        return state;
+    };
+    let mut asking = shared.template.clone();
+    asking.messages.clone_from(&shape.messages);
+    let question = Message::new(Role::User, firing.question.clone());
+    asking.messages.push(question);
+    let ceiling = tail_of(&shared.template, &state);
+    let (_, elsewhere) = fitted(shared, &state, &mut asking, (firing.why, ceiling));
+    if elsewhere.is_none() {
+        return state;
+    }
+    let conversation = Some(shape.messages.clone());
+    let place = (conversation, Timing::Arrival, None);
+    let Some(mut fired) = fire_on(shared, &mut state, (turn, asked), firing, place, None) else {
+        return state;
+    };
+    fired.cancel = cancel.clone();
+    if let Some(flight) = state.flight.as_mut() {
+        flight.cancel = cancel.clone();
+    }
+    drop(state);
+    shared.changed.notify_all();
+    let run = stream_fork(shared, &fired);
+    let mut state = shared.lock();
+    state.flight = None;
+    state.forking = None;
+    state.aside_sizing(|state| settle_fork(state, &fired, run));
+    state
+}
+
+/// The most a fork may write: the regimen's tail, or the default (#826),
+/// clamped as the trunk's cap is (#588).
+fn tail_of(template: &RequestShape, state: &State) -> u32 {
+    let declared = state.interview.as_ref().and_then(|asks| asks.fork_tail);
+    fork_ceiling(declared, template.limits.max_output_tokens)
+}
+
+/// How the fork `shape` fits its window ([`State::fork_fit`]), and the model
+/// it asks where that is not the session's (#1182). What the question before a
+/// rebuild is answered with is all that a rebuilt context keeps of the
+/// conversation, so it must fit: where the present model's window cannot hold
+/// it, or its server refused a request since the change as too long, the
+/// model that last read the conversation is asked, in its own window, and
+/// `shape` then names that one.
+fn fitted<S>(
+    shared: &Shared<S>,
+    state: &State,
+    shape: &mut RequestShape,
+    (why, ceiling): (log::Warrant, u32),
+) -> (ForkFit, Option<String>) {
+    let fit = state.fork_fit(shape, ceiling);
+    if why != log::Warrant::Meditation {
+        return (fit, None);
+    }
+    let before = last_reader(&state.log)
+        .filter(|(_, overflowed)| fit.refused || *overflowed)
+        .and_then(|(model, _)| shared.template.asking(model));
+    let Some(before) = before else {
+        return (fit, None);
+    };
+    let mut there = shape.clone();
+    there.model.clone_from(&before.model);
+    there.limits.context_window = before.limits.context_window;
+    let fits = state.fork_fit(&there, ceiling);
+    if fits.refused || there.model == shape.model {
+        return (fit, None);
+    }
+    *shape = there;
+    (fits, Some(shape.model.clone()))
+}
+
+/// The model that answered the trunk last, where the operator has changed it
+/// since (#1182), and whether the server refused a request on the trunk as
+/// longer than the window since the change.
+fn last_reader(log: &[Logged]) -> Option<(&str, bool)> {
+    let on_the_trunk = |request: &u64| {
+        let asked = usize::try_from(*request).ok().and_then(|at| log.get(at));
+        asked.is_some_and(|asked| {
+            matches!(
+                asked.event,
+                Event::Requested {
+                    lane: Lane::Trunk,
+                    ..
+                }
+            )
+        })
+    };
+    let mut reader = None;
+    let mut overflowed = false;
+    for logged in log.iter().rev() {
+        match &logged.event {
+            Event::ModelChanged { from, .. } => reader = Some(from.as_str()),
+            Event::Rejected {
+                request,
+                overflow: Some(_),
+                ..
+            }
+            | Event::Failed {
+                request,
+                overflow: Some(_),
+                ..
+            } if on_the_trunk(request) => overflowed |= reader.is_none(),
+            Event::Answered { request, .. }
+            | Event::Called { request, .. }
+            | Event::Capped { request, .. }
+                if on_the_trunk(request) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    reader.map(|model| (model, overflowed))
 }
 
 /// The gap's fork, on the turn's own thread: its one call streamed into the
@@ -17122,6 +17587,7 @@ fn fire_cut<S>(shared: &Shared<S>, state: &mut State, cut: Cut) -> Launched {
         // A fork cut during the turn is a warrant's; the operator's waits
         // for the boundary and fires through `fire_on`.
         imperative: None,
+        model: None,
     });
     if short {
         state.push(Event::ForkSettled {
@@ -18036,17 +18502,16 @@ fn refute_patches(
             .map(|(tangent, ..)| tangent.id().to_owned()),
         index: 0,
     };
+    let named = call_named(state, request, call);
     let mut patches = Vec::new();
     let mut refused = Vec::new();
     let mut voided = Vec::new();
     for (at, item) in items.iter().enumerate() {
         let n = at + 1;
         let read = match item {
-            Value::Object(item) => {
-                crate::object::EntryId::new(&format!("r{request}/{}.{n}", call.id))
-                    .map_err(|why| why.to_string())
-                    .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided))
-            }
+            Value::Object(item) => crate::object::EntryId::new(&format!("{named}.{n}"))
+                .map_err(|why| why.to_string())
+                .and_then(|id| refuted_item(object, item, id, (&provenance, pointer), &voided)),
             _ => Err("not an object".to_owned()),
         };
         match read {
@@ -20006,6 +20471,30 @@ pub(in crate::drive) mod tests {
         );
     }
 
+    /// A session that goes on from another's end may hold entries under the
+    /// name that a call's own would have. They stand, and the call's take the
+    /// next name that is free.
+    #[test]
+    fn a_refute_calls_entries_take_a_name_that_is_free() {
+        let session = refuting(&["the loader reads ./config.toml"], 1);
+        let mut state = session.shared.lock();
+        let mut named = Vec::new();
+        for port in [8080, 8081] {
+            let asks = refute(&format!(
+                r#"{{"refuted":[{{"claim":"the port is {port}","confidence":3,"because":"it did not answer","now":"{port} is free"}}]}}"#
+            ));
+            let read = refute_patches(&state, (2, 9), &asks, ("call c", "interview"));
+            let object = &mut state.interview.as_mut().expect("memory").object;
+            for patch in read.expect("it reads").0 {
+                object.apply(&patch).expect("it is written");
+                if let Patch::Supersede { id, .. } = patch {
+                    named.push(id.as_str().to_owned());
+                }
+            }
+        }
+        assert_eq!(named, ["r9/c.1", "r9/c-2.1"]);
+    }
+
     /// #878: each item is checked on its own. A confidence of 0 or 11, or
     /// one that is no integer, is refused; so is an item naming both a note
     /// and a claim, or neither, a note that is not live or that an item
@@ -21814,6 +22303,7 @@ pub(in crate::drive) mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: Some("a-model".to_owned()),
             },
             Event::Requested {
                 turn: 1,
@@ -22139,6 +22629,13 @@ pub(in crate::drive) mod tests {
             text: "use pnpm".to_owned(),
         });
         events.push(Event::SteerReturned { steer: 91 });
+        // The operator's change of model (#1182).
+        events.push(Event::ModelChanged {
+            from: "a-model".to_owned(),
+            to: "another-model".to_owned(),
+            window: 32_768,
+            window_by: "reported",
+        });
         // What the session this one goes on from gave back.
         events.push(Event::AskReturned {
             text: "build it".to_owned(),
@@ -22206,10 +22703,11 @@ pub(in crate::drive) mod tests {
                 Event::Steer { .. } => 58,
                 Event::Steered { .. } => 59,
                 Event::SteerReturned { .. } => 60,
-                Event::AskReturned { .. } => 61,
+                Event::ModelChanged { .. } => 61,
+                Event::AskReturned { .. } => 62,
             });
         }
-        assert_eq!(kinds.len(), 60, "a variant has no sample");
+        assert_eq!(kinds.len(), 61, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -22496,6 +22994,7 @@ pub(in crate::drive) mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: Some("a-model".to_owned()),
             },
             log::Event::Request {
                 turn: 1,
@@ -22666,6 +23165,7 @@ pub(in crate::drive) mod tests {
                 offered: None,
                 queued_at: None,
                 imperative: None,
+                model: None,
             },
             log::Event::Flag {
                 turn: 2,
@@ -22819,6 +23319,12 @@ pub(in crate::drive) mod tests {
         });
         lines.push(log::Event::Steered { turn: 2, steer: 90 });
         lines.push(log::Event::SteerReturned { steer: 91 });
+        lines.push(log::Event::ModelChanged {
+            from: "a-model".to_owned(),
+            to: "another-model".to_owned(),
+            window: 32_768,
+            window_by: "reported".to_owned(),
+        });
         lines.push(log::Event::AskReturned {
             text: "build it".to_owned(),
             files: None,
@@ -23290,12 +23796,12 @@ pub(in crate::drive) mod tests {
             ),
             "ask cancel declare-meditation end open-tangent close-tangent background ratify-phase \
              edit-entry flag-entry refill-anyway start-phase propose-phase move-phase grade keep pin fork \
-             suggestion wrap correction retire-entry steer take-back"
+             suggestion wrap correction retire-entry steer take-back change-model"
         );
         assert_eq!(
             tags(&Refusal::ALL.iter().map(|it| it.tag()).collect::<Vec<_>>()),
             "in-flight ended nothing-in-flight nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
         );
         assert_eq!(
             tags(
@@ -24153,12 +24659,22 @@ pub(in crate::drive) mod tests {
             }
         ) {
             assert_eq!(left.standing.refilled, state.refilled, "refilled");
+            // An audit between turns moves the session's own to the prompt that
+            // the audit sent, which is not the conversation's.
+            let audits = |line: &log::Line| {
+                let lane = log::Lane::Audit;
+                matches!(&line.event, log::Event::Request { lane: of, .. } if *of == lane)
+            };
+            if !lines.iter().any(audits) {
+                assert_eq!(left.beside.measured, state.measured_prompt, "its length");
+            }
         }
         // A last turn of which nothing stands goes back to the operator, and
         // the next is that turn again.
         let gone = left.standing.gone;
         assert_eq!(left.turns, state.turns - u32::from(gone.is_some()), "turns");
         assert_eq!(left.phase, state.phase, "the phase");
+        assert_eq!(left.model, session.shared.template.model, "the model");
         let said: Vec<(u32, String)> = state
             .said()
             .into_iter()
@@ -24167,8 +24683,24 @@ pub(in crate::drive) mod tests {
             .collect();
         assert_eq!(left.beside.said, said, "what the operator said");
         assert_eq!(left.beside.changes, state.operator_pending, "their changes");
-        // Every entry that a line wrote. A test may write one of its own into
-        // working memory, which no log knows of.
+        // What no message of it has told of where the session before stopped.
+        let due = state.resumed_notes_due().concat();
+        assert_eq!(
+            left.beside.cut_short,
+            left.standing.cut_short || due.contains("cut short"),
+            "{due}"
+        );
+        assert!(
+            left.beside.left_running || !due.contains("background"),
+            "{due}"
+        );
+        holds_the_same(left.object.as_ref(), &state, &lines);
+    }
+
+    /// Working memory as it was `brought` from the log `lines` is the live
+    /// session's, entry by entry: every one that a line wrote. A test may write
+    /// one of its own into working memory, which no log knows of.
+    fn holds_the_same(brought: Option<&WorkingObject>, state: &State, lines: &[log::Line]) {
         let written: std::collections::BTreeSet<&str> = lines
             .iter()
             .filter_map(|line| match &line.event {
@@ -24184,7 +24716,7 @@ pub(in crate::drive) mod tests {
             .interview
             .as_ref()
             .map_or_else(BTreeMap::new, |interview| as_logged(&interview.object));
-        let brought = left.object.as_ref().map_or_else(BTreeMap::new, as_logged);
+        let brought = brought.map_or_else(BTreeMap::new, as_logged);
         for (id, mut held) in held {
             if !written.contains(id.as_str()) {
                 continue;
@@ -37887,6 +38419,263 @@ pub(in crate::drive) mod tests {
         reads_whole(&session);
     }
 
+    /// #1200: what a turn's refused request alone carried is not listed. What
+    /// was said in a turn that was stopped is, and so is the ask of a resumed
+    /// turn, which went out before with the steps that ride after it.
+    #[test]
+    fn of_what_was_said_only_what_was_refused_by_the_server_is_left_out() {
+        let went_on = log::Resumed {
+            meditation_seq: 9,
+            turn_steps_kept: 1,
+            steps_sha256: "a".repeat(64),
+        };
+        let refused = Event::Rejected {
+            request: 2,
+            status: 400,
+            body: "a filter blocked the content".to_owned(),
+            class: None,
+            partial: String::new(),
+            overflow: None,
+        };
+        let stopped = Event::Cancelled {
+            request: 2,
+            partial: String::new(),
+        };
+        let both: &[&str] = &["look", "use pnpm"];
+        for (resumed, ended, listed) in [
+            (None, &refused, &[][..]),
+            (None, &stopped, &["look"]),
+            (Some(went_on.clone()), &refused, both),
+            (Some(went_on), &stopped, both),
+        ] {
+            let events = [
+                Event::Asked {
+                    turn: 1,
+                    text: "look".to_owned(),
+                    scoping: false,
+                    files: Vec::new(),
+                    task: None,
+                    resumed,
+                    steer: None,
+                },
+                Event::Requested {
+                    turn: 1,
+                    lane: Lane::Trunk,
+                    head_sha256: "b".repeat(64),
+                    fork: None,
+                    max_tokens: 100,
+                    beside: None,
+                    sized_tokens: 100,
+                },
+                ended.clone(),
+                Event::TurnSettled {
+                    turn: 1,
+                    reason: SettleReason::Failed,
+                },
+            ];
+            let logged = events.into_iter().zip(1..);
+            let log: Vec<Logged> = logged
+                .map(|(event, seq)| Logged { seq, t: 0, event })
+                .collect();
+            let rode = ["use pnpm".to_owned()];
+            let said = said_by_the_operator(&log, &rode);
+            let said: Vec<&str> = said.iter().map(|(_, text)| *text).collect();
+            assert_eq!(said, listed, "{ended:?}");
+        }
+    }
+
+    /// A server that ends each request whose last message begins with `JUDGED`
+    /// as `end` says, or leaves it open when that is `None`. It answers `take a
+    /// step` with a command, once `gate` is open, and `at length` in about
+    /// 16,000 tokens.
+    struct Judge {
+        end: Option<Step>,
+        gate: Gate,
+        sent: Mutex<Vec<RequestShape>>,
+    }
+
+    impl Streaming for Judge {
+        fn stream(
+            &self,
+            shape: &RequestShape,
+            deadline: Instant,
+            cancel: &Cancel,
+            on_delta: &mut dyn FnMut(Piece<'_>),
+        ) -> Result<StreamEnded, TransportFailure> {
+            self.sent.lock().expect("sent").push(shape.clone());
+            let last = shape.messages.last().map_or("", |last| &*last.content);
+            let reply = match last {
+                _ if last.starts_with("JUDGED") => {
+                    vec![self.end.clone().unwrap_or(Step::Hold(Gate::new()))]
+                }
+                "take a step" => vec![Step::Hold(self.gate.clone()), bash("call-1", "cat a.md")],
+                "at length" => vec![Step::Delta("word ".repeat(12_800))],
+                _ => deltas(&["All right."]),
+            };
+            Canned::new([reply]).stream(shape, deadline, cancel, on_delta)
+        }
+
+        fn describes(&self) -> String {
+            "a server that judges what it is sent (in memory)".to_owned()
+        }
+    }
+
+    /// Each way that a request can end without an answer: its name, the step
+    /// that ends it so, or none for a cancel, and whether the server refused
+    /// what the request held.
+    fn ways_to_end() -> Vec<(&'static str, Option<Step>, bool)> {
+        const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+        let says = |status, body: &str| Some(Step::Reject(status, body.to_owned()));
+        let dropped = Some(Step::Fail(TransportFailure::Connect("reset".to_owned())));
+        vec![
+            ("a length refused in the stream", says(200, TYPED), true),
+            ("400", says(400, "no"), true),
+            ("401", says(401, "no"), false),
+            ("403", says(403, "no"), true),
+            ("404", says(404, "no"), false),
+            ("413", says(413, "no"), true),
+            ("422", says(422, "no"), true),
+            ("429", says(429, "no"), false),
+            ("500", says(500, "no"), false),
+            ("503", says(503, "no"), false),
+            ("a dropped connection", dropped, false),
+            ("a cancel", None, false),
+        ]
+    }
+
+    /// What two refills later the model is not told once of what the operator
+    /// said, for each way that a request can end: a message alone in its turn
+    /// ends so, and one that was sent while a turn worked, after a step of it.
+    /// The refills keep a tail of `tail` tokens, over a `window`. Only a
+    /// message that the server refused alone in its turn is to be left out.
+    fn told_wrong(tail: u64, window: Option<u64>) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let tree = scratch(&format!("judged-{tail}-{window:?}"));
+        std::fs::write(tree.join("a.md"), "a note\n").expect("a note");
+        for (why, end, refused) in ways_to_end() {
+            let gate = Gate::new();
+            let judge = Judge {
+                end: end.clone(),
+                gate: gate.clone(),
+                sent: Mutex::default(),
+            };
+            let mut shape = looping();
+            shape.limits.context_window = window;
+            shape.limits.max_output_tokens = 8_192;
+            let tools = tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            );
+            let mut interview = interviewing(&[]);
+            interview.meditations.tail_tokens = tail;
+            let session =
+                Session::open_with(judge, shape, None, Some(tools), None, Some(interview));
+            session.pin("use pnpm").expect("pinned");
+            let over = |turn: u32| {
+                wait_until(&session, "the turn", |log| {
+                    turns_settled(log) == turn as usize && settled(log)
+                });
+            };
+            // A request that is left open is cancelled: the one after what
+            // was said in the turn, when something `joined` it.
+            let judged = |turn: u32, joined: bool| {
+                if end.is_none() {
+                    wait_until(&session, "the request", |log| {
+                        let said = |logged: &Logged| matches!(logged.event, Event::Steered { .. });
+                        let last = log.last().map(|logged| &logged.event);
+                        matches!(last, Some(Event::Requested { .. }))
+                            && log.iter().any(said) == joined
+                    });
+                    session.cancel(turn, None).expect("it is cancelled");
+                }
+                over(turn);
+            };
+            let refill = || {
+                let made = |log: &[Logged]| {
+                    let made = |logged: &&Logged| matches!(logged.event, Event::Meditated { .. });
+                    log.iter().filter(made).count()
+                };
+                let before = made(&session.events_from(0));
+                session.declare_meditation(None).expect("declared");
+                wait_until(&session, "the refill", |log| {
+                    made(log) > before && meditated(log)
+                });
+            };
+            session.ask("the first", None).expect("accepted");
+            over(1);
+            session.ask("JUDGED alone", None).expect("accepted");
+            judged(2, false);
+            session.ask("take a step", None).expect("accepted");
+            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            let _ = held(&session, "JUDGED in a turn");
+            gate.open();
+            judged(3, true);
+            session.ask("go on", None).expect("accepted");
+            over(4);
+            refill();
+            // What no tail keeps that turn behind.
+            let past_the_tail = if tail > 0 { "at length" } else { "again" };
+            for (turn, text) in [(5, past_the_tail), (6, "and then")] {
+                session.ask(text, None).expect("accepted");
+                over(turn);
+            }
+            refill();
+            session.ask("the last", None).expect("accepted");
+            over(7);
+            let sent = session.shared.transport.sent.lock().expect("sent");
+            let messages = &sent.last().expect("a request").messages;
+            for (text, listed) in [
+                ("the first", 1),
+                ("JUDGED alone", usize::from(!refused)),
+                ("take a step", 1),
+                ("JUDGED in a turn", 1),
+                ("go on", 1),
+                ("and then", 1),
+            ] {
+                let times = |message: &Message| message.content.matches(text).count();
+                let told: usize = messages.iter().map(times).sum();
+                if told != listed {
+                    wrong.push(format!("{why}: {text:?}, {told} times"));
+                }
+            }
+            drop(sent);
+            reads_whole(&session);
+            heads_rebuild(&session.events_from(0));
+        }
+        tidy(&[&tree]);
+        wrong
+    }
+
+    /// #1200: a refill lists everything the operator said, but a message that
+    /// the server refused in a turn that had finished no step. Nothing of that
+    /// turn stands in the conversation, and every message after the refill
+    /// would be refused with it. What was said in a turn that had finished a
+    /// step stands there, and the server may take it with the next message, so
+    /// it is listed once a refill drops the turn. A server that is busy, wants
+    /// a key or is gone has refused nothing.
+    #[test]
+    fn a_refill_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(0, None), Vec::<String>::new());
+    }
+
+    /// The same where a refill keeps the newest turns whole, as with the
+    /// built-in regimen: the first of the two keeps them all, and the second
+    /// drops the turn that something was said in.
+    #[test]
+    fn a_refill_with_a_tail_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(15_000, None), Vec::<String>::new());
+    }
+
+    /// The same where the window is so small that serve takes each failure for
+    /// an overflow, rebuilds the context and sends the request again.
+    #[test]
+    fn a_refill_on_a_small_window_lists_all_but_a_message_refused_by_the_server() {
+        assert_eq!(told_wrong(0, Some(32_768)), Vec::<String>::new());
+    }
+
     /// N3: the asks on the trunk after a refill are counted by the asks
     /// themselves, newest first, never by role -- a user-role message that is
     /// no ask (a notice, say) pushes no ask out of the section -- and each
@@ -39471,6 +40260,709 @@ pub(in crate::drive) mod tests {
         crate::formats::record::parse(&record)
             .unwrap_or_else(|why| panic!("the record does not read: {why:?}\n{record}"));
         tidy(&[&tree]);
+    }
+
+    // -----------------------------------------------------------------------
+    // the operator's change of model (#1182)
+    // -----------------------------------------------------------------------
+
+    use crate::formats::record::{PrefixDelta, PrefixReason};
+
+    /// `session` changed to `model`, for which its server reports `window`.
+    fn change<S: Streaming + 'static>(
+        session: &Session<S>,
+        model: &str,
+        window: Option<u64>,
+    ) -> Result<(), Rejected> {
+        session.change_model(model, || Ok(window.map(|window| (window, "reported"))))
+    }
+
+    /// Each change of model `log` holds: from, to, the window and who said it.
+    fn changes(log: &[Logged]) -> Vec<(String, String, u64, &'static str)> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::ModelChanged {
+                    from,
+                    to,
+                    window,
+                    window_by,
+                } => Some((from.clone(), to.clone(), *window, *window_by)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The model each request of `session` was sent to, in order.
+    fn asked_models(session: &Session<Canned>) -> Vec<String> {
+        let sent = session.shared.transport.sent();
+        sent.into_iter().map(|shape| shape.model).collect()
+    }
+
+    /// The model each interview fork of `log` names, in order.
+    fn elsewhere(log: &[Logged]) -> Vec<Option<String>> {
+        log.iter()
+            .filter_map(|logged| match &logged.event {
+                Event::Forked { model, .. } => Some(model.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The next message goes to the model that was picked, with the whole
+    /// conversation. The log names both models and the window, every head
+    /// after it rebuilds, and the request is sized for the new window: a small
+    /// one is padded by an eighth. The model in use can be picked again: its
+    /// window is read again, and logged only where the number is another or
+    /// somebody else gives it.
+    #[test]
+    fn the_next_request_asks_the_model_the_operator_changed_to() {
+        let session = Session::open(
+            Canned::new([deltas(&["one"]), deltas(&["two"]), deltas(&["three"])]),
+            template(),
+        );
+        session.ask("first", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(change(&session, "small-model", Some(16_384)), Ok(()));
+        assert_eq!(session.shared.lock().estimate_pad, 2_048);
+        session.ask("second", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        let sent = session.shared.transport.sent();
+        assert_eq!(sent[0].model, "a-model");
+        assert_eq!(sent[1].model, "small-model");
+        assert_eq!(sent[1].limits.context_window, Some(16_384));
+        let said: Vec<&str> = sent[1]
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(said, [HEAD, "first", "one", "second"]);
+        // A model whose server gives no window keeps the number in force.
+        assert_eq!(change(&session, "another-model", None), Ok(()));
+        for (window, logged) in [
+            (None, 2),
+            (Some(16_384), 3),
+            (Some(16_384), 3),
+            (Some(32_768), 4),
+            (Some(32_768), 4),
+        ] {
+            assert_eq!(change(&session, "another-model", window), Ok(()));
+            assert_eq!(changes(&session.events_from(0)).len(), logged);
+        }
+        let log = session.events_from(0);
+        let named = |from: &str, to: &str, window, by| (from.to_owned(), to.to_owned(), window, by);
+        assert_eq!(
+            changes(&log),
+            [
+                named("a-model", "small-model", 16_384, "reported"),
+                named("small-model", "another-model", 16_384, "kept"),
+                named("another-model", "another-model", 16_384, "reported"),
+                named("another-model", "another-model", 32_768, "reported"),
+            ]
+        );
+        session.ask("third", None).expect("accepted");
+        wait_until(&session, "turn three", |log| {
+            settled(log) && own_requests(log, 3).len() == 1
+        });
+        assert_eq!(
+            asked_models(&session),
+            ["a-model", "small-model", "another-model"]
+        );
+        let last = session.shared.transport.sent().pop().expect("a request");
+        assert_eq!(last.limits.context_window, Some(32_768));
+        reads_whole(&session);
+        let log = session.events_from(0);
+        every_head_rebuilds(&log);
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let named = crate::drive::projection::project(&lines, &regime(), None);
+        let named = named.expect("projected").unspellable;
+        let again = "`another-model` is asked in 32768 tokens from here on";
+        let again = named.iter().filter(|named| named.why.contains(again));
+        assert_eq!(again.count(), 1, "{named:#?}");
+        // The record's rows name one substrate, and say at which request the
+        // model moved.
+        let moved: Vec<(String, String)> = prefix_moves(&log)
+            .into_iter()
+            .flat_map(|(_, diff)| diff)
+            .filter_map(|delta| match delta {
+                PrefixDelta::ModelChanged { was, now } => Some((was, now)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            [("a-model", "small-model"), ("small-model", "another-model")]
+                .map(|(was, now)| (was.to_owned(), now.to_owned()))
+        );
+    }
+
+    /// What the record of `log` says of each head that moved: why, and what
+    /// moved.
+    fn prefix_moves(log: &[Logged]) -> Vec<(PrefixReason, Vec<PrefixDelta>)> {
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        crate::drive::projection::project(&lines, &regime(), None)
+            .expect("projected")
+            .events
+            .into_iter()
+            .filter_map(|event| match event {
+                RecordEvent::PrefixChanged { reason, diff, .. } => Some((reason, diff)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A rebuild that the operator asks for right after the change: the
+    /// question goes to the model that read the conversation, and its head
+    /// rebuilds with that model's name, so the record says what moved it.
+    #[test]
+    fn a_question_asked_of_the_model_before_rebuilds_its_head_with_that_name() {
+        let tree = scratch("model-asked-before");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                deltas(&[ROWS]),
+                vec![Step::Delta("done".to_owned()), measured(60_000)],
+                deltas(&["NONE\n\nPLAN\n1. run the tests\n"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.declare_meditation(None).expect("admitted");
+        wait_until(&session, "the meditation", meditated);
+        session.ask("now build it", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        assert_eq!(change(&session, "small-model", Some(32_768)), Ok(()));
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the second meditation", meditations_logged(2));
+        assert_eq!(elsewhere(&log), [None, Some("a-model".to_owned())]);
+        assert_eq!(asked_models(&session), ["a-model"; 4]);
+        // The record's row for the fork names no model, so its sidecar does.
+        let lines: Vec<log::Line> = log.iter().map(line_of).collect();
+        let named = crate::drive::projection::project(&lines, &regime(), None)
+            .expect("projected")
+            .unspellable;
+        let asked = named
+            .iter()
+            .filter(|named| named.kind == "fork" && named.why.contains("it asked `a-model`"));
+        assert_eq!(asked.count(), 1, "{named:#?}");
+        let moves = prefix_moves(&log);
+        assert!(
+            !moves.is_empty()
+                && moves
+                    .iter()
+                    .all(|(reason, _)| *reason != PrefixReason::Unattributed),
+            "{moves:#?}"
+        );
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        tidy(&[&tree]);
+    }
+
+    /// A change is refused while a turn runs, before the server is asked
+    /// about the model, and once the session has ended. What the server
+    /// refuses is refused and logged. The model in force is taken, and
+    /// nothing is logged.
+    #[test]
+    fn a_change_of_model_waits_for_the_turn_and_a_refused_one_changes_nothing() {
+        let gate = Gate::new();
+        let session = Session::open(
+            Canned::new([
+                vec![Step::Hold(gate.clone()), Step::Delta("one".to_owned())],
+                deltas(&["two"]),
+            ]),
+            template(),
+        );
+        let unasked = |model: &str| session.change_model(model, || panic!("the server was asked"));
+        session.ask("first", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert_eq!(
+            unasked("another-model"),
+            Err(Rejected::Refused(Refusal::InFlight))
+        );
+        // A message held for the next turn is ahead of the change too, and
+        // still is once the turn is over.
+        let and = || crate::drive::attach::Attached::plain("and");
+        assert!(matches!(session.steer(and()), Ok(Said::Held { .. })));
+        gate.open();
+        wait_until(&session, "turn two", two_settled);
+        // Between a turn's end and the ask that such a message becomes.
+        let held = HeldSteer {
+            seq: 0,
+            attached: and(),
+        };
+        session.shared.lock().steers.push(held);
+        assert_eq!(
+            unasked("another-model"),
+            Err(Rejected::Refused(Refusal::InFlight))
+        );
+        session.shared.lock().steers.clear();
+        assert_eq!(
+            session.change_model("no-model", || Err(Refusal::NoSuchModel)),
+            Err(Rejected::Refused(Refusal::NoSuchModel))
+        );
+        assert_eq!(
+            session.refuse_another_model(),
+            Rejected::Refused(Refusal::ModelFixed)
+        );
+        session.end(None).expect("ended");
+        assert_eq!(
+            unasked("another-model"),
+            Err(Rejected::Refused(Refusal::Ended))
+        );
+        assert_eq!(asked_models(&session), ["a-model", "a-model"]);
+        let log = session.events_from(0);
+        assert!(changes(&log).is_empty(), "{log:#?}");
+        let refused: Vec<(CommandKind, Refusal)> = log
+            .iter()
+            .filter_map(|logged| match logged.event {
+                Event::Refused {
+                    command, because, ..
+                } => Some((command, because)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                Refusal::InFlight,
+                Refusal::InFlight,
+                Refusal::NoSuchModel,
+                Refusal::ModelFixed
+            ]
+            .map(|because| (CommandKind::ChangeModel, because))
+        );
+        reads_whole(&session);
+    }
+
+    /// A turn that began while the server was asked about the model goes
+    /// first, and the change is refused.
+    #[test]
+    fn a_turn_that_begins_while_the_server_is_asked_goes_first() {
+        let gate = Gate::new();
+        let session = Session::open(
+            Canned::new([vec![
+                Step::Hold(gate.clone()),
+                Step::Delta("one".to_owned()),
+            ]]),
+            template(),
+        );
+        let meanwhile = || {
+            session.ask("first", None).expect("accepted");
+            Ok(None)
+        };
+        let changed = session.change_model("another-model", meanwhile);
+        assert_eq!(changed, Err(Rejected::Refused(Refusal::InFlight)));
+        gate.open();
+        wait_until(&session, "turn one", settled);
+        assert_eq!(asked_models(&session), ["a-model"]);
+    }
+
+    /// A conversation that the new window does not hold, by far: the context
+    /// is rebuilt before the next request. The question before the rebuild is
+    /// asked of the model that read the conversation, in its own window, since
+    /// the new one could not be sent it, and the log says so. The new model is
+    /// then sent the rebuilt context.
+    #[test]
+    fn a_question_the_new_window_cannot_hold_is_asked_of_the_model_before_it() {
+        let tree = scratch("model-smaller-window");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(60_000),
+                ],
+                deltas(&[ROWS]),
+                vec![Step::Delta("done".to_owned()), measured(2_000)],
+                deltas(&["NONE\n\nPLAN\n1. run the tests\n"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(change(&session, "small-model", Some(32_768)), Ok(()));
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        let sent = session.shared.transport.sent();
+        let asked: Vec<(&str, Option<u64>)> = sent
+            .iter()
+            .map(|shape| (shape.model.as_str(), shape.limits.context_window))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("a-model", Some(100_000)),
+                ("a-model", Some(100_000)),
+                ("small-model", Some(32_768)),
+            ]
+        );
+        assert_eq!(elsewhere(&log), [Some("a-model".to_owned())]);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Value]);
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        assert!(sent[2].messages[1].content.contains(ROWS_KEPT));
+        assert_eq!(sent[2].messages.len(), 3, "{:#?}", sent[2].messages);
+        // The new model has read the conversation now, so it is asked the
+        // next question.
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the second meditation", meditations_logged(2));
+        assert_eq!(elsewhere(&log), [Some("a-model".to_owned()), None]);
+        assert_eq!(asked_models(&session)[3], "small-model");
+        reads_whole(&session);
+        every_head_rebuilds(&session.events_from(0));
+        tidy(&[&tree]);
+    }
+
+    /// A model that has no room for the conversation, in a session that would
+    /// not rebuild it: while a tangent is open, where the regimen turns the
+    /// rebuild off, and where the new model would have to write the summary.
+    /// Each message would be refused as too long, so the change is. A model with
+    /// room is taken, and so is a larger one than the one in use.
+    #[test]
+    fn a_model_with_no_room_is_refused_where_nothing_would_rebuild_the_context() {
+        use crate::meditation::policy::{Meditating, Served};
+        type Lay = fn(&Session<Canned>);
+        fn meditates(session: &Session<Canned>, how: fn(&mut Served)) {
+            let mut state = session.shared.lock();
+            how(&mut state.interview.as_mut().expect("it keeps some").meditations);
+        }
+        let cases: [(&str, Lay, Option<Refusal>); 4] = [
+            ("rebuilt", |_| {}, None),
+            (
+                "tangent",
+                |session| session.open_tangent("t/1").expect("opened"),
+                Some(Refusal::TangentOpen),
+            ),
+            (
+                "window-off",
+                |session| meditates(session, |asks| asks.meditating = Meditating::WindowOff),
+                Some(Refusal::TooLong),
+            ),
+            (
+                "native",
+                |session| {
+                    meditates(session, |asks| {
+                        asks.carry = log::MeditationCarry::NativeSummary;
+                    });
+                },
+                Some(Refusal::TooLong),
+            ),
+        ];
+        for (name, lay, refused) in cases {
+            let tree = scratch(&format!("model-no-room-{name}"));
+            // Past the line of the window in use as well.
+            let long = vec![
+                Step::Delta("the cache is in src/cache.rs".to_owned()),
+                measured(97_000),
+            ];
+            let session = rebuilding(&tree, true, vec![long]);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            lay(&session);
+            let pad = || session.shared.lock().estimate_pad;
+            let padded = pad();
+            let small = change(&session, "small-model", Some(32_768));
+            assert_eq!(
+                small,
+                refused.map_or(Ok(()), |why| Err(Rejected::Refused(why))),
+                "{name}"
+            );
+            assert_eq!(pad() == padded, refused.is_some(), "{name}");
+            let larger = [
+                ("a-larger-model", 100_500),
+                ("large-model", 200_000),
+                ("less-large", 150_000),
+            ];
+            for (model, window) in larger {
+                assert_eq!(change(&session, model, Some(window)), Ok(()), "{name}");
+            }
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// Where nothing is rebuilt, no room is kept free for a rebuild: a small
+    /// model that has room for the conversation and an answer is taken, while
+    /// a tangent is open and where the regimen turns the rebuild off.
+    #[test]
+    fn a_small_model_with_room_for_an_answer_is_taken_where_nothing_is_rebuilt() {
+        use crate::meditation::policy::Meditating;
+        type Lay = fn(&Session<Canned>);
+        let cases: [(&str, Lay); 2] = [
+            ("tangent", |session| {
+                session.open_tangent("t/1").expect("opened");
+            }),
+            ("window-off", |session| {
+                let mut state = session.shared.lock();
+                let interview = state.interview.as_mut().expect("it keeps some");
+                interview.meditations.meditating = Meditating::WindowOff;
+            }),
+        ];
+        for (name, lay) in cases {
+            let tree = scratch(&format!("model-room-for-an-answer-{name}"));
+            let short = vec![
+                Step::Delta("the cache is in src/cache.rs".to_owned()),
+                measured(28_200),
+            ];
+            let session = rebuilding(&tree, true, vec![short]);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            lay(&session);
+            assert_eq!(
+                change(&session, "small-model", Some(32_768)),
+                Ok(()),
+                "{name}"
+            );
+            reads_whole(&session);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// A conversation past the new window's line, whose question that window
+    /// still holds, is asked of the new model.
+    #[test]
+    fn a_question_the_new_window_holds_is_asked_of_the_new_model() {
+        let tree = scratch("model-window-holds-it");
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(60_000),
+                ],
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(change(&session, "another-model", Some(68_000)), Ok(()));
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        assert_eq!(elsewhere(&log), [None]);
+        assert_eq!(
+            asked_models(&session),
+            ["a-model", "another-model", "another-model"]
+        );
+        reads_whole(&session);
+        every_head_rebuilds(&session.events_from(0));
+        tidy(&[&tree]);
+    }
+
+    /// Two changes before a message, the second one back to the model that
+    /// read the conversation: nothing is asked and nothing is rebuilt. And
+    /// two changes on to a third model: the question goes to the first, which
+    /// is the one that read the conversation. The turn before them was
+    /// cancelled, and the change is made all the same.
+    #[test]
+    fn changes_with_no_message_between_them_lose_nothing() {
+        let tree = scratch("model-changed-twice");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(60_000),
+                ],
+                vec![Step::Hold(gate.clone()), Step::Delta("late".to_owned())],
+                vec![Step::Delta("still there".to_owned()), measured(60_100)],
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        session.ask("and the tests?", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        session.cancel(2, None).expect("cancelled");
+        wait_until(&session, "turn two", two_settled);
+        assert_eq!(change(&session, "small-model", Some(32_768)), Ok(()));
+        // A model with no window of its own is asked in the one that the
+        // conversation was read in, and not in one that nothing was sent in.
+        assert_eq!(change(&session, "silent-model", None), Ok(()));
+        let log = session.events_from(0);
+        let last = changes(&log).pop().map(|(_, _, window, by)| (window, by));
+        assert_eq!(last, Some((100_000, "kept")));
+        assert_eq!(change(&session, "a-model", Some(100_000)), Ok(()));
+        session.ask("is it there?", None).expect("accepted");
+        let log = wait_until(&session, "turn three", |log| {
+            settled(log) && own_requests(log, 3).len() == 1
+        });
+        assert!(interview_forks(&log).is_empty(), "{log:#?}");
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        assert_eq!(change(&session, "small-model", Some(32_768)), Ok(()));
+        assert_eq!(change(&session, "smaller-model", Some(16_384)), Ok(()));
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn four", |log| {
+            settled(log) && own_requests(log, 4).len() == 1
+        });
+        assert_eq!(elsewhere(&log), [Some("a-model".to_owned())]);
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        assert_eq!(
+            asked_models(&session),
+            ["a-model", "a-model", "a-model", "a-model", "smaller-model"]
+        );
+        reads_whole(&session);
+        every_head_rebuilds(&session.events_from(0));
+        tidy(&[&tree]);
+    }
+
+    /// What a server says that types a refusal of the length.
+    const TOO_LONG: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+
+    /// A model whose server gives no window for it, and refuses the
+    /// conversation as too long, though the number in force would hold it. The
+    /// question goes to the model that read the conversation, the context is
+    /// rebuilt with as little as it can carry, and the turn goes on.
+    #[test]
+    fn a_turn_goes_on_after_the_new_model_refuses_the_conversation_as_too_long() {
+        let tree = scratch("model-refuses-the-length");
+        let mut session = rebuilding(
+            &tree,
+            true,
+            vec![
+                vec![
+                    Step::Delta("the cache is in src/cache.rs".to_owned()),
+                    measured(30_000),
+                ],
+                vec![Step::Reject(400, TOO_LONG.to_owned())],
+                deltas(&[ROWS]),
+                deltas(&["done"]),
+            ],
+        );
+        // The whole conversation is under the tail that a rebuild keeps.
+        keeping_a_tail(&mut session);
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(change(&session, "small-model", None), Ok(()));
+        session.ask("now build it", None).expect("accepted");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+        assert_eq!(elsewhere(&log), [Some("a-model".to_owned())]);
+        assert_eq!(rebuilds(&log).len(), 1, "{log:#?}");
+        assert_eq!(
+            asked_models(&session),
+            ["a-model", "small-model", "a-model", "small-model"]
+        );
+        let sent = session.shared.transport.sent();
+        assert!(sent[3].messages[1].content.contains(ROWS_KEPT));
+        assert_eq!(sent[3].messages.len(), 3, "{:#?}", sent[3].messages);
+        reads_whole(&session);
+        every_head_rebuilds(&session.events_from(0));
+        tidy(&[&tree]);
+    }
+
+    /// Where no other model has room for that question, none is asked: the
+    /// present one has just refused the same length, and a log in which it was
+    /// asked again does not read. It is so when the operator went to another
+    /// model and came back with no message between, and when the model before
+    /// is nearly full itself. The turn then goes as it goes with no change.
+    #[test]
+    fn a_question_that_no_other_model_can_hold_is_not_asked_after_a_refused_length() {
+        let refused_then = |fill: u64, to: &[(&str, Option<u64>)]| {
+            let tree = scratch("model-none-to-ask");
+            let mut session = rebuilding(
+                &tree,
+                true,
+                vec![
+                    vec![
+                        Step::Delta("the cache is in src/cache.rs".to_owned()),
+                        measured(fill),
+                    ],
+                    vec![Step::Reject(400, TOO_LONG.to_owned())],
+                    deltas(&["done"]),
+                ],
+            );
+            keeping_a_tail(&mut session);
+            session.ask("where is the cache?", None).expect("accepted");
+            wait_until(&session, "turn one", settled);
+            for (model, window) in to {
+                assert_eq!(change(&session, model, *window), Ok(()));
+            }
+            session.ask("now build it", None).expect("accepted");
+            let log = wait_until(&session, "turn two", two_settled);
+            assert!(fork_outcomes(&log).is_empty(), "{log:#?}");
+            reads_whole(&session);
+            every_head_rebuilds(&log);
+            tidy(&[&tree]);
+            asked_models(&session)
+        };
+        let back = [("other-model", Some(65_536)), ("a-model", None)];
+        assert_eq!(refused_then(30_000, &back), ["a-model"; 2]);
+        let last = [("small-model", None)];
+        assert_eq!(refused_then(99_900, &last), ["a-model", "small-model"]);
+    }
+
+    /// The regimen's tail, as the built-in one keeps it.
+    fn keeping_a_tail(session: &mut Session<Canned>) {
+        let mut state = session.shared.lock();
+        let interview = state.interview.as_mut().expect("it asks first");
+        interview.meditations.tail_tokens = 15_000;
+    }
+
+    /// A stop that comes while that question is asked ends the turn, and
+    /// nothing more is sent.
+    #[test]
+    fn a_stop_during_that_question_ends_the_turn() {
+        let tree = scratch("model-stopped-in-the-question");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                deltas(&["the cache is in src/cache.rs"]),
+                vec![Step::Reject(400, TOO_LONG.to_owned())],
+                vec![Step::Hold(gate.clone()), Step::Delta(ROWS.to_owned())],
+            ],
+        );
+        session.ask("where is the cache?", None).expect("accepted");
+        wait_until(&session, "turn one", settled);
+        assert_eq!(change(&session, "small-model", None), Ok(()));
+        session.ask("now build it", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        session.cancel(2, None).expect("the turn runs");
+        let log = wait_until(&session, "turn two", two_settled);
+        assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
+        assert_eq!(
+            asked_models(&session),
+            ["a-model", "small-model", "a-model"]
+        );
+        assert!(rebuilds(&log).is_empty(), "{log:#?}");
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A change cancels the warm request that a rebuild sends ahead, as an
+    /// ask does, and the rebuild stands.
+    #[test]
+    fn a_change_of_model_cancels_the_warm() {
+        let gate = Gate::new();
+        let session = three_decisions_then(
+            |meditations| meditations.warm = true,
+            vec![vec![Step::Hold(gate.clone())], deltas(&["next answer"])],
+        );
+        session.declare_meditation(None).expect("admitted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert_eq!(change(&session, "another-model", Some(32_768)), Ok(()));
+        let log = session.events_from(0);
+        assert!(
+            matches!(
+                log.last().map(|logged| &logged.event),
+                Some(Event::ModelChanged { .. })
+            ) && rebuilds(&log).len() == 1,
+            "{log:#?}"
+        );
+        session.ask("next", None).expect("accepted");
+        wait_until(&session, "turn two", two_settled);
+        assert_eq!(
+            asked_models(&session).last().map(String::as_str),
+            Some("another-model")
+        );
+        reads_whole(&session);
     }
 
     /// The window's reserve holds the interview's room: its ask as it

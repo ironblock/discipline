@@ -12,7 +12,7 @@ const NEAR = 0.85;
  * log says the context is rebuilt. Hovering it or focusing it says in one sentence what it counts. With no window
  * named, it shows the count alone. The words carry the number; the bar and its colour only back them.
  */
-export function ContextGauge({ session }: { readonly session: Pick<Session, 'eras' | 'levers'> }) {
+export function ContextGauge({ session }: { readonly session: Pick<Session, 'eras' | 'levers' | 'window' | 'windowBy'> }) {
   const why = useId();
   const gauge = gaugeOf(session);
   if (!gauge) return null;

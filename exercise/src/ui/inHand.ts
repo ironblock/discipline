@@ -45,7 +45,7 @@ const GIVEN = 'exercise.composer.given-back';
 let given = '';
 
 /**
- * Whether what the session this one goes on from gave back (log v54), on the line LINE of the session that opened at
+ * Whether what the session this one goes on from gave back (log v55), on the line LINE of the session that opened at
  * OPENED, goes into this page's box: true once, so a reload does not put it there again beside the draft that holds it.
  */
 export function takeGiven(opened: number, line: number): boolean {

@@ -81,6 +81,30 @@ pub fn enabled(regimen: &crate::formats::regimen::Regimen) -> bool {
 /// The walk stops below `home` and never reads it or above it.
 #[must_use]
 pub fn discover(worktree: &Path, home: Option<&Path>) -> Vec<Found> {
+    let dirs = folders(worktree, home);
+    // Outermost first.
+    dirs.iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(up, dir)| {
+            let path = dir.join(FILENAME);
+            if !path.is_file() {
+                return None;
+            }
+            let bytes = std::fs::read(&path).ok()?;
+            Some(Found {
+                path: format!("{}{FILENAME}", "../".repeat(up)),
+                sha256: crate::digest::sha256_hex(&bytes),
+                content: String::from_utf8_lossy(&bytes).into_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The folders from `worktree` up to its git root, `worktree` first; only
+/// its own when no git root is found. The walk stops below `home`, and so
+/// there is none when `worktree` is `home` or above it.
+pub(crate) fn folders(worktree: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let start = worktree
         .canonicalize()
         .unwrap_or_else(|_| worktree.to_path_buf());
@@ -103,23 +127,7 @@ pub fn discover(worktree: &Path, home: Option<&Path>) -> Vec<Found> {
         };
         current = parent.to_path_buf();
     }
-    // Outermost first.
-    dirs.iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(up, dir)| {
-            let path = dir.join(FILENAME);
-            if !path.is_file() {
-                return None;
-            }
-            let bytes = std::fs::read(&path).ok()?;
-            Some(Found {
-                path: format!("{}{FILENAME}", "../".repeat(up)),
-                sha256: crate::digest::sha256_hex(&bytes),
-                content: String::from_utf8_lossy(&bytes).into_owned(),
-            })
-        })
-        .collect()
+    dirs
 }
 
 /// The nearest ancestor of `start`, itself included, holding `.git` as a

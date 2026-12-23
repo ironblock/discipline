@@ -698,7 +698,7 @@ fn walk_of<'a>(
             walk.trunk = trunk;
         }
     }
-    // The conversation that a session goes on with from another's end (v54),
+    // The conversation that a session goes on with from another's end (v55),
     // kept the same way, and what its start says of it.
     if let (Some(from), Some(dir)) = (resumed_from, recording) {
         match kept_messages(dir, &from.trunk_sha256) {
@@ -737,12 +737,15 @@ pub struct Standing {
     pub tangent: Option<usize>,
     /// The last turn, when nothing of it stands in the conversation: it was
     /// cancelled before the model said a word, or it failed or the log stops
-    /// before a call of it had a result.
+    /// before a call of it had run.
     pub gone: Option<u32>,
+    /// The turns of this log that joined the conversation. What was told with
+    /// the message of any other was told to nobody.
+    pub joined: BTreeSet<u32>,
     /// Whether the last turn stands there with no answer: it was cancelled or
     /// it failed, or the log stops in the middle of it once a call of it had
-    /// a result. Then its ask, and every step whose answer the log holds,
-    /// stand there as a turn that failed leaves them.
+    /// run. Then its ask, and every step whose answer the log holds, stand
+    /// there as a turn that failed leaves them.
     pub cut_short: bool,
 }
 
@@ -802,7 +805,8 @@ pub fn standing(
                 prefix_hash_after, ..
             } if last_request.is_none_or(|request| line.seq > request) => (
                 "the last rebuild",
-                walk.rebuilt_trunk_head(prefix_hash_after).is_some(),
+                walk.rebuilt_trunk_head(&walk.model, prefix_hash_after)
+                    .is_some(),
             ),
             _ => continue,
         };
@@ -842,6 +846,7 @@ pub fn standing(
             .tangent_trunk
             .map(|trunk| trunk.len().saturating_sub(head)),
         gone,
+        joined: walk.kept,
         cut_short,
     })
 }
@@ -1094,7 +1099,10 @@ pub fn riding(
              is not known"
         )
     };
-    if walk.rebuilt_head(&sent_on(&rode), &logged).is_none() {
+    if walk
+        .rebuilt_head(&walk.model, &sent_on(&rode), &logged)
+        .is_none()
+    {
         return Err(contradicted(request));
     }
     // The ride's last message, which that head leaves out: the next trunk
@@ -1109,7 +1117,9 @@ pub fn riding(
         if let Some(after) = messages
             .strip_prefix(at_trunk.as_slice())
             .filter(|after| unrebuilt.is_none() && after.starts_with(&rode))
-            && walk.rebuilt_head(&sent_on(after), &logged).is_none()
+            && walk
+                .rebuilt_head(&walk.model, &sent_on(after), &logged)
+                .is_none()
         {
             return Err(contradicted(request));
         }
@@ -1191,8 +1201,12 @@ struct Walk<'a> {
     unspellable: Vec<Unspellable>,
     /// The kinds with no row at all, named once each.
     named_kinds: BTreeSet<&'static str>,
-    /// The model the session's requests name, from its first line.
+    /// The model the session's requests name: its first line's, then each one
+    /// that a `model.changed` line names (#1182).
     model: String,
+    /// The forks that asked another model than the session's, each its model
+    /// (#1182).
+    asked_elsewhere: BTreeMap<u64, String>,
     /// The trunk as the session holds it: its head, then each answered
     /// turn's ask and answer -- or, after a meditation, the head refilled from the
     /// meditation's render (v6, #493).
@@ -1526,6 +1540,7 @@ impl<'a> Walk<'a> {
             in_the_head: None,
             heads_from: 0,
             model: String::new(),
+            asked_elsewhere: BTreeMap::new(),
             trunk: Vec::new(),
             head: Vec::new(),
             asks: BTreeMap::new(),
@@ -1646,34 +1661,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A fact the record has no row for at all, named once per kind.
+    /// A fact the record has no row for at all, named once per kind, by the
+    /// kind it is written as.
     fn no_row(&mut self, line: &log::Line) {
-        let kind = match &line.event {
-            Line::IdleGap { .. } => log::Kind::IdleGap,
-            Line::Refused { .. } => log::Kind::Refused,
-            Line::Capture { .. } => log::Kind::Capture,
-            Line::PhaseRuled { .. } => log::Kind::PhaseRuled,
-            Line::PhaseProposed { .. } => log::Kind::PhaseProposed,
-            Line::PhaseAnswered { .. } => log::Kind::PhaseAnswered,
-            Line::PhaseStarted { .. } => log::Kind::PhaseStarted,
-            Line::BackgroundEnded { .. } => log::Kind::BackgroundEnded,
-            Line::TimeoutNear { .. } => log::Kind::TimeoutNear,
-            Line::ForkSkipped { .. } => log::Kind::ForkSkipped,
-            Line::ForkShadowed { .. } => log::Kind::ForkShadowed,
-            Line::Suggestion { .. } => log::Kind::Suggestion,
-            Line::Correction { .. } => log::Kind::Correction,
-            Line::Wrapped { .. } => log::Kind::Wrapped,
-            Line::WrapAccepted { .. } => log::Kind::WrapAccepted,
-            Line::OperatorNote { .. } => log::Kind::OperatorNote,
-            Line::Flag { .. } => log::Kind::Flag,
-            Line::MeditationHeld { .. } => log::Kind::MeditationHeld,
-            Line::MeditationSkipped { .. } => log::Kind::MeditationSkipped,
-            Line::PatchRefused { .. } => log::Kind::PatchRefused,
-            // The trunk's own self-capture patch (#609), fork-less.
-            Line::Patch { .. } => log::Kind::Patch,
-            _ => log::Kind::Progress,
-        }
-        .tag();
+        let Some(kind) = log::kind_of(line).and_then(|kind| log::Kind::from_tag(&kind)) else {
+            return;
+        };
+        let kind = kind.tag();
         if self.named_kinds.insert(kind) {
             self.name(
                 line.seq,
@@ -1891,6 +1885,27 @@ impl<'a> Walk<'a> {
             // count it on, as its `capture` line has none.
             | Line::Patch { fork: None, .. } => self.no_row(line),
             Line::Grade { .. } => self.graded(line),
+            // The operator's change of model (#1182): every later head names
+            // it. No row; the first request that asks the new model has a
+            // `prefix.changed` row that names both.
+            Line::ModelChanged {
+                from, to, window, ..
+            } => {
+                self.model.clone_from(to);
+                let why = if from == to {
+                    format!(
+                        "the record has no row for a context window that was read again: `{to}` is \
+                         asked in {window} tokens from here on"
+                    )
+                } else {
+                    format!(
+                        "the record has no row for a change of model: from here on `{to}` is asked \
+                         and not `{from}`, and a request's row names the substrate, whose \
+                         `model_id` names every model that the session asked"
+                    )
+                };
+                self.name(line.seq, log::Kind::ModelChanged.tag(), why, None);
+            }
             // A tool call (v3, #302): its row carries how it ran under the
             // log's own words, so the record says what confined it.
             Line::ToolCall { .. }
@@ -2050,6 +2065,7 @@ impl<'a> Walk<'a> {
             lane,
             of_turn,
             view,
+            model,
             ..
         } = &forked.event
         else {
@@ -2060,6 +2076,15 @@ impl<'a> Walk<'a> {
         // trunk's, and its request's head can be rebuilt (#157).
         if view.is_none() {
             self.whole_trunk_forks.insert(seq);
+        }
+        if let Some(model) = model {
+            self.asked_elsewhere.insert(seq, model.clone());
+            self.name(
+                seq,
+                "fork",
+                format!("it asked `{model}`, not the session's model, and a fork's row names none"),
+                None,
+            );
         }
         let turned = self
             .events
@@ -2606,7 +2631,10 @@ impl<'a> Walk<'a> {
     fn side_head_change(&mut self, seq: u64, (lane, fork): (Lane, Option<u64>), logged: &str) {
         let verified = fork
             .filter(|fork| self.whole_trunk_forks.contains(fork))
-            .and_then(|_| self.rebuilt_trunk_head(logged));
+            .and_then(|fork| {
+                let asked = self.asked_elsewhere.get(&fork).unwrap_or(&self.model);
+                self.rebuilt_trunk_head(asked, logged)
+            });
         self.side_head_moved(seq, lane, logged, verified, None);
     }
 
@@ -2621,7 +2649,7 @@ impl<'a> Walk<'a> {
             return;
         };
         let verified = refilled
-            .then(|| self.rebuilt_head(&self.trunk, &logged))
+            .then(|| self.rebuilt_head(&self.model, &self.trunk, &logged))
             .flatten();
         self.side_head_moved(seq, Lane::Warm, &logged, verified, Some(at));
     }
@@ -2674,22 +2702,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The head a request on the projected trunk carries, when `logged` is
-    /// its digest -- the trunk, then the request's own last message, which
+    /// The head a request to `model` on the projected trunk carries, when
+    /// `logged` is its digest -- the trunk, then the request's own last message, which
     /// `client::head` leaves out -- under the session's tools (or the `bash`
     /// definition an older log sent, #558). Never while the trunk carries
     /// something the log cannot rebuild.
-    fn rebuilt_trunk_head(&self, logged: &str) -> Option<Head> {
+    fn rebuilt_trunk_head(&self, model: &str, logged: &str) -> Option<Head> {
         let mut messages = self.trunk.clone();
         messages.push(Message::new(Role::User, String::new()));
-        self.rebuilt_head(&messages, logged)
+        self.rebuilt_head(model, &messages, logged)
     }
 
-    /// The head a request sending `messages` carries, when `logged` is its
-    /// digest -- `client::head` leaves out the last message -- under the
+    /// The head a request sending `messages` to `model` carries, when `logged`
+    /// is its digest -- `client::head` leaves out the last message -- under the
     /// session's tools (or an earlier form of them, #558). Never while the
     /// trunk carries something the log cannot rebuild.
-    fn rebuilt_head(&self, messages: &[Message], logged: &str) -> Option<Head> {
+    fn rebuilt_head(&self, model: &str, messages: &[Message], logged: &str) -> Option<Head> {
         if self.trunk_unrebuilt.is_some() {
             return None;
         }
@@ -2698,7 +2726,7 @@ impl<'a> Walk<'a> {
             .into_iter()
             .map(|tools| {
                 Head::of(&RequestShape {
-                    model: self.model.clone(),
+                    model: model.to_owned(),
                     cache_prefix: None,
                     messages: messages.to_vec(),
                     sampler: SamplerCard::empty(),
@@ -2805,7 +2833,10 @@ impl<'a> Walk<'a> {
     /// in the conversation, and whether it was cut short ([`Standing`]). One
     /// that never settled joins the trunk here, as a turn that failed leaves
     /// it but for its last step: the one the log stopped under rides too, each
-    /// call with no result answered as one a cancel reached before it ran.
+    /// call with no result answered as one a cancel reached before it ran. It
+    /// joins once a call of it had run, by its line; or, in a session that
+    /// asked nobody before a call, once an answer had called for one, since
+    /// that call was run at once.
     fn last_turn(&mut self, lines: &[log::Line]) -> (Option<u32>, bool) {
         let Some(turn) = self.asks.keys().next_back().copied() else {
             return (None, false);
@@ -2823,6 +2854,12 @@ impl<'a> Walk<'a> {
                 // The conversation went back to before the turn.
                 Line::TangentClose { .. } => unanswered = false,
                 Line::ToolCall { turn: of, .. } => ran |= of == turn,
+                // No call of its waited for the operator: each ran as soon as
+                // the answer that made it was there.
+                Line::SessionStart {
+                    approvals_off: Some(true),
+                    ..
+                } => ran = self.steps.get(&turn).is_some_and(|steps| !steps.is_empty()),
                 _ => {}
             }
         }
@@ -2839,11 +2876,10 @@ impl<'a> Walk<'a> {
             return (Some(turn), false);
         }
         if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
-            for call in streamed_calls(lines, step.request) {
-                if !step.calls.iter().any(|(held, _)| held.id == call.id) {
-                    step.calls.push((call, None));
-                }
-            }
+            // Each call's line is written before the next call begins.
+            let begun = streamed_calls(lines, step.request).into_iter();
+            step.calls
+                .extend(begun.skip(step.calls.len()).map(|call| (call, None)));
             for (call, result) in &mut step.calls {
                 result.get_or_insert_with(|| {
                     Message::tool_result(call.id.clone(), super::session::UNRECORDED_CALL)
@@ -3136,10 +3172,10 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The calls that `request`'s answer streamed, in the order it made them:
-/// each one's id and name, and its arguments as they were assembled.
+/// The calls that `request`'s answer streamed, put together as the session
+/// puts them together, in the order it runs them.
 fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
-    let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
+    let mut calls = super::tool_loop::Calls::default();
     for line in lines {
         let Line::Delta {
             request: of,
@@ -3154,23 +3190,19 @@ fn streamed_calls(lines: &[log::Line], request: u64) -> Vec<ToolCall> {
         else {
             continue;
         };
-        if *of != request {
-            continue;
+        if *of == request {
+            calls.piece(*index, id.as_deref(), name.as_deref(), arguments);
         }
-        let call = calls.entry(*index).or_insert_with(|| ToolCall {
-            id: String::new(),
-            name: String::new(),
-            arguments: String::new(),
-        });
-        if let Some(id) = id {
-            call.id.clone_from(id);
-        }
-        if let Some(name) = name {
-            call.name.clone_from(name);
-        }
-        call.arguments.push_str(arguments);
     }
-    calls.into_values().collect()
+    calls
+        .into_calls()
+        .into_iter()
+        .map(|call| ToolCall {
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+        })
+        .collect()
 }
 
 /// `read` over `prompt` to four places, half up, as a record decimal; none
@@ -3333,10 +3365,11 @@ mod tests {
         }
     }
 
-    /// #609: a trunk self-capture's `patch` line -- no fork -- has no record
-    /// row and is named as the `patch` line it is, never as `progress`.
+    /// A line with no record row is named by its own kind, never as
+    /// `progress`: a trunk self-capture's `patch`, which has no fork (#609),
+    /// and what the session logs beside its turns.
     #[test]
-    fn a_trunk_patch_is_named_a_patch_line() {
+    fn a_line_with_no_row_is_named_by_its_own_kind() {
         let mut events = vec![start()];
         events.extend(answered(1, 3, None, None));
         events.push(Line::Patch {
@@ -3358,13 +3391,58 @@ mod tests {
             refuted: None,
             carried: None,
         });
+        let steer = events.len() as u64;
+        events.extend([
+            Line::Steer {
+                turn: 1,
+                text: "and the tests".to_owned(),
+                files: None,
+            },
+            Line::Steered { turn: 1, steer },
+            Line::SteerReturned { steer },
+            Line::ForkQueued {
+                question: "what next?".to_owned(),
+            },
+            Line::TrunkClamped {
+                turn: 1,
+                window_cap: 8_192,
+                cap: 4_096,
+                forks: Vec::new(),
+            },
+            Line::TrunkWaited {
+                turn: 1,
+                forks: Vec::new(),
+                wait_ms: 5,
+                window_cap: 8_192,
+                cap: 4_096,
+            },
+            Line::RequestRetried {
+                request: 3,
+                status: 429,
+                retry_after: None,
+                attempt: 1,
+                wait_ms: 5,
+            },
+        ]);
         let projection = project(&numbered(events), &regime(), None).expect("projected");
         let kinds: Vec<&str> = projection
             .unspellable
             .iter()
             .map(|item| item.kind)
             .collect();
-        assert!(kinds.contains(&"patch"), "{kinds:?}");
+        let own = [
+            "patch",
+            "steer",
+            "steered",
+            "steer.returned",
+            "fork.queued",
+            "trunk.clamped",
+            "trunk.waited",
+            "request.retried",
+        ];
+        for kind in own {
+            assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+        }
         assert!(!kinds.contains(&"progress"), "{kinds:?}");
     }
 
@@ -4516,6 +4594,7 @@ mod tests {
             offered: None,
             queued_at: None,
             imperative: None,
+            model: None,
         };
         let call = |turn: u32, fork: u64| {
             [

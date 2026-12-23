@@ -38,9 +38,11 @@
 //!
 //! A refusal is read for the name of a field that was sent, never for what
 //! it means: the server's own complaint, as [`super::Client`]'s retry reads
-//! it. What is learned holds for the session, the forks included.
+//! it. What is learned holds for the session, the forks included, and for the
+//! model that was asked: one gateway serves models that take different fields.
 
-use std::sync::{Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
@@ -194,33 +196,60 @@ impl Takes {
     }
 }
 
-/// One server, and what it has been seen to take: shared by every clone of
-/// the transport, so what the trunk learned no fork learns again.
+/// One server, and what each model of it has been seen to take: shared by
+/// every clone of the transport, so what the trunk learned no fork learns
+/// again.
 #[derive(Debug, Default)]
 pub struct Compatible {
-    takes: Mutex<Takes>,
+    seen: Mutex<Seen>,
+}
+
+/// What a server's answers have shown so far.
+#[derive(Debug, Default)]
+struct Seen {
+    /// What a request to each model carries, by its name: the defaults for one
+    /// that is not here yet.
+    takes: BTreeMap<String, Takes>,
+    /// The field that thinking came in last, whichever model's it was: where
+    /// an earlier model's goes back to one that has not thought yet.
+    thinks_in: Option<&'static str>,
+}
+
+impl Seen {
+    fn takes(&self, model: &str) -> Takes {
+        let takes = self.takes.get(model).copied().unwrap_or_default();
+        Takes {
+            thinks_in: takes.thinks_in.or(self.thinks_in),
+            ..takes
+        }
+    }
 }
 
 impl Compatible {
-    /// What its requests carry now.
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What a request to `model` carries now.
     #[must_use]
-    pub fn takes(&self) -> Takes {
-        *self.takes.lock().unwrap_or_else(PoisonError::into_inner)
+    pub fn takes(&self, model: &str) -> Takes {
+        self.seen().takes(model)
     }
 
-    /// Its thinking came in `field`, where it goes back.
-    pub fn thinks_in(&self, field: &'static str) {
-        self.takes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .thinks_in = Some(field);
+    /// The thinking of `model` came in `field`, where it goes back.
+    pub fn thinks_in(&self, model: &str, field: &'static str) {
+        let mut seen = self.seen();
+        seen.thinks_in = Some(field);
+        let mut takes = seen.takes(model);
+        takes.thinks_in = Some(field);
+        seen.takes.insert(model.to_owned(), takes);
     }
 
-    /// Whether the refusal `status`, `body` names an optional field `sent`
-    /// carried, which is then left out from here on: the same request, sent
-    /// again, is another request. `true` too when another lane's call
-    /// learned as much meanwhile.
-    pub fn learned(&self, status: u16, body: &str, sent: Takes) -> bool {
+    /// Whether the refusal `status`, `body` of a request to `model` names an
+    /// optional field `sent` carried, which is then left out from here on: the
+    /// same request, sent again, is another request. `true` too when another
+    /// lane's call learned as much meanwhile.
+    pub fn learned(&self, model: &str, (status, body): (u16, &str), sent: Takes) -> bool {
         if overflowed(status, body) {
             return false;
         }
@@ -233,9 +262,9 @@ impl Compatible {
         let Some(less) = less else {
             return false;
         };
-        let mut takes = self.takes.lock().unwrap_or_else(PoisonError::into_inner);
-        if *takes == sent {
-            *takes = less;
+        let mut seen = self.seen();
+        if seen.takes(model) == sent {
+            seen.takes.insert(model.to_owned(), less);
         }
         true
     }
@@ -351,23 +380,27 @@ fn named_window(words: &str) -> Option<u64> {
     })
 }
 
+/// How a person makes the conversation shorter themselves. A declared
+/// meditation is refused while nothing is held, so a line is kept first. It
+/// does not bring back the message that was refused (#1200).
+const SHORTER: &str = "keep a line of the conversation, declare a meditation (`refill` on the \
+     page), then send your message again";
+
 /// The sentence for a prompt that is longer than the server takes, sized to
 /// `window`. The session rebuilds its context by itself when it holds
 /// something to rebuild it from, and what a person can do is said for when
-/// it does not. A declared meditation is refused while nothing is held, so a
-/// line is kept first.
+/// it does not.
 fn too_long(words: &str, window: Option<u64>) -> String {
-    let keep = "keep a line of the conversation, then declare a meditation (`refill` on the page)";
     match named_window(words).filter(|named| window.is_none_or(|sized_to| *named < sized_to)) {
         Some(tokens) => format!(
             "The conversation is longer than the {tokens} tokens that the model server accepts. \
              If the session does not go on by itself, start it again with a context window of \
              {tokens} (--context-window {tokens}, or Settings… in the app). To go on in this one, \
-             {keep}."
+             {SHORTER}."
         ),
         None => format!(
             "The conversation is longer than the model server accepts. If the session does not go \
-             on by itself, {keep}. If this comes back, start again with a smaller context window \
+             on by itself, {SHORTER}. If this comes back, start again with a smaller context window \
              (--context-window, or Settings… in the app)."
         ),
     }
@@ -472,6 +505,15 @@ pub fn refusal(
             402 => "The model server asks for payment (HTTP 402). Check the account that the key \
                     belongs to."
                 .to_owned(),
+            // As a gateway says it of a request's bytes. The session does not
+            // rebuild its context for it, as it does for a prompt that is too
+            // long: that rebuild keeps none of the conversation, and one large
+            // message would be refused after it all the same.
+            413 => format!(
+                "The model server takes no request as large as this one (HTTP 413). If your last \
+                 message is long or holds a picture, send a smaller one. If the conversation is \
+                 long, {SHORTER}."
+            ),
             429 => match retry_after {
                 Some(seconds) => format!(
                     "The model server is limiting how fast it is asked (HTTP 429). Wait \
@@ -546,8 +588,8 @@ mod tests {
     /// One server, sent what it `takes`, refusing with `body`.
     fn after(server: &Compatible, status: u16, body: &str) -> Option<Takes> {
         server
-            .learned(status, body, server.takes())
-            .then(|| server.takes())
+            .learned("m", (status, body), server.takes("m"))
+            .then(|| server.takes("m"))
     }
 
     /// `OpenAI`'s refusal of `max_tokens`, as its newer models send it.
@@ -559,7 +601,7 @@ mod tests {
     #[test]
     fn a_refused_cap_goes_under_its_other_name_then_not_at_all() {
         let server = Compatible::default();
-        assert_eq!(server.takes().cap_field(), Some("max_tokens"));
+        assert_eq!(server.takes("m").cap_field(), Some("max_tokens"));
         let takes = after(&server, 400, WANTS_THE_OTHER_CAP).expect("it names the cap");
         assert_eq!(takes.cap_field(), Some("max_completion_tokens"));
         let takes = after(
@@ -613,8 +655,8 @@ mod tests {
         )
         .expect("it names the field");
         assert!(!takes.usage);
-        server.thinks_in("reasoning");
-        assert_eq!(server.takes().thinking_field(), Some("reasoning"));
+        server.thinks_in("m", "reasoning");
+        assert_eq!(server.takes("m").thinking_field(), Some("reasoning"));
         let takes = after(
             &server,
             400,
@@ -666,17 +708,17 @@ mod tests {
         ] {
             assert_eq!(after(&server, status, body), None, "{body}");
         }
-        assert_eq!(server.takes(), Takes::default());
+        assert_eq!(server.takes("m"), Takes::default());
     }
 
     #[test]
     fn a_call_refused_after_another_learned_is_sent_again_and_learns_nothing_twice() {
         let server = Compatible::default();
-        let sent = server.takes();
-        assert!(server.learned(400, WANTS_THE_OTHER_CAP, sent));
-        assert!(server.learned(400, WANTS_THE_OTHER_CAP, sent));
+        let sent = server.takes("m");
+        assert!(server.learned("m", (400, WANTS_THE_OTHER_CAP), sent));
+        assert!(server.learned("m", (400, WANTS_THE_OTHER_CAP), sent));
         assert_eq!(
-            server.takes().cap_field(),
+            server.takes("m").cap_field(),
             Some("max_completion_tokens"),
             "the second refusal is of the first body, not of what is sent now"
         );
@@ -975,6 +1017,77 @@ mod tests {
         }
     }
 
+    /// One gateway, two models: what the first refuses is sent to the second,
+    /// and the first is not asked to refuse it again. The first model's
+    /// thinking goes to the second in the field that the server sent it in,
+    /// and a refusal of it costs one request, for that model alone.
+    #[test]
+    fn what_one_model_refuses_another_is_sent() {
+        let refused = |field: &str| {
+            Act::Status(
+                400,
+                format!("{{\"error\":{{\"message\":\"Unknown field: {field}\"}}}}"),
+            )
+        };
+        let mut thought = Message::new(Role::Assistant, "one");
+        thought.reasoning = Some("hm".to_owned());
+        let asked = |model: &str| {
+            let mut shape = asking(false);
+            shape.model = model.to_owned();
+            shape.messages.push(thought.clone());
+            shape.messages.push(Message::new(Role::User, "go on"));
+            shape
+        };
+        let answer = || streamed("{\"reasoning\":\"hm\",\"content\":\"yes\"}");
+        let (ended, delivered, bodies) = sent(
+            vec![
+                refused("stream_options"),
+                answer(),
+                refused("reasoning"),
+                answer(),
+                answer(),
+                answer(),
+            ],
+            &[
+                asked("first"),
+                asked("second"),
+                asked("first"),
+                asked("second"),
+            ],
+        );
+        assert!(
+            ended
+                .iter()
+                .all(|ended| matches!(ended, Ended::Finished { .. })),
+            "{ended:?}"
+        );
+        assert_eq!(delivered, ["400", "400"]);
+        let carried: Vec<(&str, bool, Option<&str>)> = bodies
+            .iter()
+            .map(|body| {
+                let thinking = ["reasoning_content", "reasoning"]
+                    .into_iter()
+                    .find(|field| body["messages"][2].get(*field).is_some());
+                (
+                    body["model"].as_str().expect("a model"),
+                    body.get("stream_options").is_some(),
+                    thinking,
+                )
+            })
+            .collect();
+        assert_eq!(
+            carried,
+            [
+                ("first", true, Some("reasoning_content")),
+                ("first", false, Some("reasoning_content")),
+                ("second", true, Some("reasoning")),
+                ("second", true, None),
+                ("first", false, Some("reasoning")),
+                ("second", true, None),
+            ]
+        );
+    }
+
     /// `DeepSeek`'s rule: while the model thinks, no earlier answer goes
     /// without the field. A step without thinking is sent it empty, and no
     /// thinking is dropped.
@@ -1253,6 +1366,27 @@ mod tests {
         );
     }
 
+    /// #1200: a request that is too large for a gateway is no overflow, whose
+    /// rebuild would drop the conversation for one large message. The sentence
+    /// says how to send less.
+    #[test]
+    fn a_request_refused_by_the_server_as_too_large_says_how_to_send_less() {
+        let (sentence, class) = read(413, "Request Entity Too Large");
+        assert_eq!(class, None);
+        for said in [
+            "(HTTP 413)",
+            "send a smaller one",
+            "keep a line",
+            "(`refill` on the page), then send your message again",
+            "The server said: Request Entity Too Large",
+        ] {
+            assert!(sentence.contains(said), "{sentence}");
+        }
+        // One that says so of the prompt's length is one.
+        let (_, class) = read(413, "{\"error\":{\"message\":\"prompt is too long\"}}");
+        assert_eq!(class, Some(Rejection::ContextOverflow));
+    }
+
     #[test]
     fn an_overflow_is_read_by_kind_from_each_servers_words() {
         for body in [
@@ -1280,6 +1414,6 @@ mod tests {
             too large: 64000. This model's maximum context length is 32768 tokens and your \
             request has 100 input tokens\"}}";
         assert_eq!(read(400, too_large).1, None);
-        assert!(Compatible::default().learned(400, too_large, Takes::default()));
+        assert!(Compatible::default().learned("m", (400, too_large), Takes::default()));
     }
 }
