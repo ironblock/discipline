@@ -2511,6 +2511,35 @@ fn an_output_that_the_server_had_taken_stays_when_it_refuses_the_first_message()
     tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
+/// A message that failed comes back to the operator, and the next one takes its
+/// turn's number. Where a tangent was opened in between, that next one is said
+/// in the tangent all the same, so it leaves with the tangent's close, and no
+/// rebuild lists it (#1214).
+#[test]
+fn a_tangent_after_a_failed_message_is_in_no_list_once_it_is_closed() {
+    let (tree, dir) = (scratch("aside-tree"), scratch("aside-1"));
+    let second = scratch("aside-2");
+    let answer = || deltas(&["Yes."]);
+    let first = at_work(&tree, &dir, vec![answer(), refuses(503)], None);
+    asked(&first, "look");
+    asked(&first, "busy");
+    first.open_tangent("t/1").expect("opened");
+    let read = left_by(&first, &dir);
+    assert_eq!(said_and_returned(&read), (vec!["look"], vec!["busy"]));
+    let next = at_work(&tree, &second, vec![answer(), answer()], Some(read));
+    asked(&next, "an aside");
+    // It goes on from here with the tangent open, and closes it there.
+    let read = left_by(&next, &second);
+    assert_eq!(said_and_returned(&read).0, ["look", "an aside"]);
+    next.close_tangent(&BTreeMap::new()).expect("closed");
+    assert_eq!(listed(&next), ["look"]);
+    asked(&next, "go on");
+    let read = left_by(&next, &second);
+    assert_eq!(said_and_returned(&read).0, ["look", "go on"]);
+    projects(&next.events_from(0), &second);
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// A session that was carried from a rebuild goes on, and so does the one
 /// that goes on from it. A picture in the conversation goes along each time.
 #[test]

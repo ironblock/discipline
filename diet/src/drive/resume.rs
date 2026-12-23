@@ -328,6 +328,12 @@ pub(super) fn left(
     let mut words = Words::of(lines, &standing, (&mut before, recording));
     words.stopped(&standing);
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
+    // It forked after a turn that comes back whole, whose number the next ask
+    // takes: that one is in the tangent (#1214).
+    let tangent = tangent.map(|open| {
+        let at = (open.at_turn().min(turns), open.at_version());
+        Tangent::reopened(open.id(), at, open.prefix_at_open())
+    });
     let (meditated_at, refilled_in) = last_refill(lines, &before);
     let (ended, left_running) = background(lines, &standing, recording);
     let untold = resumed_from.is_some() && !told(lines, &before, &standing);
