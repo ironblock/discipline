@@ -3097,8 +3097,9 @@ impl<'a> Walk<'a> {
     }
 
     /// The steps of turn `turn` without the answers that their output cap ended
-    /// (#1205), as the session leaves them out of a turn that is over without an
-    /// answer (`State::keep_ran_steps`). What the operator said after one stays.
+    /// (#1205), as the session leaves them out of a turn that fails, is cancelled
+    /// or is stopped (`State::keep_ran_steps`). What the operator said after one
+    /// stays.
     fn leave_cut_off_out(&mut self, turn: u32) {
         let steps = self.steps.remove(&turn).unwrap_or_default();
         if self.went_on(turn) {

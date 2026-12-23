@@ -12,10 +12,10 @@
 //!
 //! That end is unanswered where it is the step of the server's last answer. A
 //! turn that fails in an answer, or is past its limit there, leaves that step
-//! out and ends on the one before it, which the answer followed. A turn that is
-//! over without an answer also leaves out each one that was cut off (#1205).
-//! Where that was the server's last answer, only what the operator said after it
-//! came since ([`unheard`]).
+//! out and ends on the one before it, which the answer followed. A turn that
+//! fails, is cancelled or is stopped also leaves out each answer that was cut
+//! off (#1205). Where that was the server's last one, only what the operator said
+//! after it came since ([`unheard`]).
 //!
 //! The session takes it out as the turn ends, and the log's rebuild as it reads
 //! that end. The page marks it, since the operator said part of it.
