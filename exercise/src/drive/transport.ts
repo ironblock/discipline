@@ -281,6 +281,12 @@ export interface DriveTransport {
    * does not answer before SIGNAL says that nobody waits. Absent: this transport takes no commands.
    */
   readonly slashCommands?: (signal?: AbortSignal) => Promise<SlashCommands | undefined>;
+  /**
+   * About how many tokens the conversation holds after the result of the line CALL, which a wrap of it has the server read
+   * again (#1035): `serve`'s `GET /wrap-preview/<seq>`. Nothing when the drive would take no wrap of it now, or does not
+   * answer. Absent: this transport takes no wraps.
+   */
+  readonly wrapPreview?: (call: number) => Promise<number | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
   /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */

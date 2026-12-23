@@ -158,6 +158,12 @@ function posting(log: string): Web {
   };
 }
 
+/** `posting`, and what a wrap of the result at line CALL has the server read again: TOKENS (#1035). */
+function costing(log: string, call: number, tokens: number): Web {
+  const web = posting(log);
+  return { ...web, fetch: async (url, init) => (String(url).endsWith(`wrap-preview/${call}`) ? Response.json({ tokens }) : web.fetch(url, init)) };
+}
+
 /** `posting`, every command refused with REFUSED, as serve refuses one (409). */
 function refusing(log: string, refused: string): Web {
   return {
@@ -869,7 +875,7 @@ export const ServedPhaseEvidence: Story = {
     await expect(within(ruling).getByRole('definition', { name: 'since the last meditation' })).toHaveTextContent(`${tokens(proposed.tokens_since_meditation)} tokens`);
     posted.length = 0;
     await userEvent.click(within(ruling).getByRole('button', { name: 'Stay in orient' }));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'call-p1', choice: 'stay' }]));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'call-plan', choice: 'stay' }]));
   },
 };
 
@@ -1164,15 +1170,15 @@ export const ServedForkAtAStep: Story = {
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
     const slow = { timeout: 5_000 };
     await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
-    const pinned = await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    const pinned = await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow);
     // What it sends is shown beside its name.
     await expect(pinned.textContent).toContain('Pause.');
     posted.length = 0;
     // A card opens to its whole ask, and sends from its own button (the app audit's page walk, F4).
     await userEvent.click(pinned);
-    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, ask: 'GOTCHAS' }]), slow);
-    await waitFor(async () => expect(page.queryByRole('button', { name: 'Fork at step 7 asking GOTCHAS' })).toBeNull(), slow);
+    await userEvent.click(await page.findByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }, slow));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, ask: 'TURN_BOUNDARY' }]), slow);
+    await waitFor(async () => expect(page.queryByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' })).toBeNull(), slow);
     await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
     await userEvent.type(await page.findByRole('textbox', { name: 'Your own question at step 7' }, slow), 'Why two tables?');
     posted.length = 0;
@@ -1908,10 +1914,11 @@ function select(raw: HTMLElement, length: number) {
   selection.addRange(range);
 }
 
-/** `?drive` (#1030): the operator wraps a tool result with a span of it as shown, and the view closes. */
+/** `?drive` (#1030): the operator wraps a tool result with a span of it as shown, told what it costs (#1035), and the view
+ * closes. */
 export const ServedWrapFromTheRawText: Story = {
   name: '?drive: wrap a tool result with a span of it',
-  args: { drive: true, web: posting(gestures) },
+  args: { drive: true, web: costing(gestures, 6, 1234) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
     await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'));
@@ -1919,6 +1926,7 @@ export const ServedWrapFromTheRawText: Story = {
     await cornerClick(await page.findByRole('button', { name: 'Wrap from call call-1' }));
     const raw = await page.findByLabelText('What call call-1 logged, to wrap', undefined, slow);
     await expect(raw.textContent).toBe('a note\n');
+    await waitFor(async () => expect(page.getByText(/about 1,234 tokens$/)).toBeTruthy(), slow);
     select(raw, 'a note'.length);
     posted.length = 0;
     await userEvent.click(page.getByRole('button', { name: 'Wrap with the selection from call call-1' }));
@@ -2091,12 +2099,12 @@ export const AuditForkRefusalResetsOnOpen: Story = {
     const slow = { timeout: 5_000 };
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
     await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
-    await userEvent.click(await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow));
-    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
+    await userEvent.click(await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow));
+    await userEvent.click(await page.findByRole('button', { name: 'Ask TURN_BOUNDARY at step 7' }, slow));
     await page.findByRole('alert', undefined, slow);
     await userEvent.click(page.getByRole('button', { name: 'cancel' }));
     await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
-    await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    await page.findByRole('button', { name: 'Fork at step 7 asking TURN_BOUNDARY' }, slow);
     await expect(page.queryByRole('alert')).toBeNull();
   },
 };

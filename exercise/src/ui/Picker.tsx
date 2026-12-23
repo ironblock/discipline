@@ -39,6 +39,8 @@ export interface PickerProps {
     readonly asking: (id: string) => string;
     readonly running: string;
     readonly none?: string;
+    /** What helps to choose, said while there is nothing else to say. */
+    readonly advice?: string;
   };
   /** What the button shows. */
   readonly children: ReactNode;
@@ -135,7 +137,7 @@ function List({ inUse, choices, idle, take, words, asked, onDone }: Omit<PickerP
     // Escape here closes the list, and is no answer to a running turn.
     e.preventDefault();
   };
-  const said = asked !== undefined ? words.asking(asked) : (refused ?? (!idle ? words.running : shown.length === 0 ? words.none : undefined));
+  const said = asked !== undefined ? words.asking(asked) : (refused ?? (!idle ? words.running : shown.length === 0 ? words.none : words.advice));
   return (
     <div className="ex-models">
       <input

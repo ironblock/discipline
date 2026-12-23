@@ -1,6 +1,6 @@
 {
   "example": "exercise/src/drive/examples/kitchen-sink.json",
-  "example_sha256": "814cc1353cfd1e7fed912f1fe5e0443eaa7e5d8c2f3424612733d851211d6e77",
+  "example_sha256": "0b92ebd00d81124969be64212f78ffdaa734c1624c78a8e6f3fff60d2324e8f6",
   "table": {
     "id": "620d3f1ad0b5",
     "patterns": {
@@ -34,19 +34,19 @@
   "authored": "Authored: this is an example of everything working the way we think it should, not a real session",
   "files": [
     {
-      "sha256": "6251e5743b6fd6a7d606130bdf7c15077ce85ebd3a0fdee284d15a46df199e38",
-      "path": "files/6251e5743b6fd6a7d606130bdf7c15077ce85ebd3a0fdee284d15a46df199e38",
-      "media_type": "text/plain",
-      "bytes": 8893,
-      "scrub": "unpublished"
-    },
-    {
       "sha256": "7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11",
       "path": "files/7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11",
       "media_type": "image/png",
       "bytes": 12,
       "scrub": "declared-clean",
       "declared": "Declared-clean: 7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11 by Corey Vixie on 2026-10-15"
+    },
+    {
+      "sha256": "bd01e2775846e731d484ea5c6273ac38aed310f90304e353bf7fa6aecc6e4393",
+      "path": "files/bd01e2775846e731d484ea5c6273ac38aed310f90304e353bf7fa6aecc6e4393",
+      "media_type": "text/plain",
+      "bytes": 51000,
+      "scrub": "unpublished"
     }
   ]
 }

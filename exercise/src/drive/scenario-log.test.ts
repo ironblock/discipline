@@ -66,10 +66,24 @@ describe('the kitchen sink, compared lane by lane', () => {
     expect(laneDiff(waited(TRUNK_ASK, 2, 100), waited(INTERLEAVED, 2, 50)).join('\n')).toMatch(/session.*trunk\.waited.*cap/);
   });
 
+  it('leaves out when a queued question was posted, a clock like t', () => {
+    const queued = (lines: LogLine[], at: number, question: string) =>
+      [...lines, { seq: 90, t: at, kind: 'fork.queued', question }, { seq: 91, t: at + 9, kind: 'fork', lane: 'interview', of_turn: 1, why: 'operator', question, queued_at: at }] as unknown as LogLine[];
+    expect(laneDiff(queued(TRUNK_ASK, 90, 'why?'), queued(INTERLEAVED, 217, 'why?'))).toEqual([]);
+    expect(laneDiff(queued(TRUNK_ASK, 90, 'why?'), queued(INTERLEAVED, 90, 'why not?'))).not.toEqual([]);
+  });
+
   it('reads a trigger that names a line by its seq as that line’s lane and place', () => {
     const triggered = (log: readonly LogLine[], at: number) => log.map((line) => (line.kind === 'fork' ? { ...line, trigger: `open:${at}` } : line)) as LogLine[];
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 11))).toEqual([]);
     expect(laneDiff(triggered(TRUNK_ASK, 2), triggered(INTERLEAVED, 13)).join('\n')).toMatch(/trigger/);
+  });
+
+  it('reads the line of a person’s own command that its end names as that line’s place', () => {
+    const own = (lines: LogLine[], at: number, names = at) =>
+      [...lines, { seq: at - 1, t: 89, kind: 'shell', command: 'ls' }, { seq: at, t: 90, kind: 'shell', command: 'ls' }, { seq: at + 1, t: 91, kind: 'shell.ended', shell: names }] as unknown as LogLine[];
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95))).toEqual([]);
+    expect(laneDiff(own(TRUNK_ASK, 90), own(INTERLEAVED, 95, 94)).join('\n')).toMatch(/shell/);
   });
 
   it('gives a background job its own lane: when it ends against the session is a race, not a lever', () => {

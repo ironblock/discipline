@@ -946,11 +946,11 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
         // means either that the reply carried no reasoning field -- the
         // ordinary pass -- or that the dialect declares nowhere to look,
         // which is no evidence at all. `Answer` cannot tell those apart.
-        // The place that can is where the dialect is chosen, and both
-        // dialects this crate ships declare the path; a control run under
-        // one that does not is a control that cannot fail, which is a gap
-        // in the DIALECT rather than something this branch can measure its
-        // way out of.
+        // The place that can is where the dialect is chosen, and each
+        // dialect of this wire that this crate ships declares the field; a
+        // control run under one that does not is a control that cannot
+        // fail, which is a gap in the DIALECT rather than something this
+        // branch can measure its way out of.
         let reasoning_chars = answered
             .reasoning
             .as_deref()

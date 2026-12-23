@@ -122,7 +122,7 @@ export function residue(text: string, also: readonly string[] = []): string[] {
 }
 
 /** Fields that name another line by its `seq`: compared as the target's lane and place in it, never as a number. */
-const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by']);
+const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by', 'shell']);
 /** A fork's trigger that names a line by its `seq` after its word (`open:102`, `trouble:139`): read the same way. */
 const TRIGGER_AT = /^([a-z_]+):(\d+)$/;
 /** Fields that name the build that ran, not what it wrote. */
@@ -130,6 +130,9 @@ const BUILD = new Set(['build_commit', 'build_dirty']);
 /** Fields that are wall time on the machine that ran, as `t` is: how long a trunk request waited for the forks in
  * flight (`trunk.waited`, #782). */
 const CLOCK = new Set(['wait_ms']);
+
+/** Fields that are a time on the session's clock, as `t` is: when a line was written, or a queued question was posted. */
+const TIMES = new Set(['t', 'opened', 'queued_at']);
 
 type Line = Readonly<Record<string, unknown>> & { readonly seq: number; readonly kind: string };
 
@@ -162,9 +165,9 @@ export function lanesOf(lines: readonly LogLine[]): Map<number, string> {
   return laneOf;
 }
 
-/** Each lane's lines, in order, as compared: `seq`, `t`, `opened`, a trunk wait's length and the build left out, and each reference read as
- * its target's lane and place in it. Everything else is compared, sizes and digests among it: a scenario shows its
- * model the same bytes on any machine (#859), so they are the same every run. */
+/** Each lane's lines, in order, as compared: `seq`, each time (`TIMES`), a trunk wait's length and the build left out,
+ * and each reference read as its target's lane and place in it. Everything else is compared, sizes and digests among
+ * it: a scenario shows its model the same bytes on any machine (#859), so they are the same every run. */
 export function byLane(lines: readonly LogLine[]): Record<string, readonly unknown[]> {
   const all = lines as unknown as readonly Line[];
   const laneOf = lanesOf(lines);
@@ -179,7 +182,7 @@ export function byLane(lines: readonly LogLine[]): Record<string, readonly unkno
   for (const line of all) {
     const compared: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(line)) {
-      if (key === 'seq' || key === 't' || key === 'opened' || BUILD.has(key) || CLOCK.has(key)) continue;
+      if (key === 'seq' || TIMES.has(key) || BUILD.has(key) || CLOCK.has(key)) continue;
       const named = key === 'trigger' && typeof value === 'string' ? TRIGGER_AT.exec(value) : null;
       const target = named ? Number(named[2]) : undefined;
       compared[key] =

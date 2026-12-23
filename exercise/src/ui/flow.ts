@@ -46,7 +46,9 @@ export function readingOf(g: Generating, at: number): Flow | undefined {
     };
   }
   const t = g.timings;
-  if (t?.prompt_n !== undefined) return { phase: 'pp', n: t.prompt_n, ms: t.prompt_ms ?? 0, running: false };
+  // A server that says how many tokens it read and not how long it took: the log's own clock says that, as it did while
+  // this ran.
+  if (t?.prompt_n !== undefined) return { phase: 'pp', n: t.prompt_n, ms: t.prompt_ms ?? Math.max(0, (g.writingSince ?? g.endedAt ?? now) - started), running: false };
   if (!m) return undefined;
   // No timings yet, or none to come: the frames said what was read, and the first token -- or the stop -- when.
   const fresh = m.total - m.cache;
@@ -65,7 +67,7 @@ export function writingOf(g: Generating, at: number): Flow | undefined {
   if (g.progress === 'prefill') return undefined;
   const now = clock(g, at);
   const t = g.timings;
-  if (t?.predicted_n !== undefined) return { phase: 'tg', n: t.predicted_n, ms: t.predicted_ms ?? 0, running: false };
+  if (t?.predicted_n !== undefined) return { phase: 'tg', n: t.predicted_n, ms: t.predicted_ms ?? Math.max(0, (g.endedAt ?? now) - (g.writingSince ?? g.startedAt ?? now)), running: false };
   // Stopped: for how long it had written when the stop came, or that it never began (#294). The stop itself is the
   // footer's `cancelled` badge; this says only how far the writing got.
   if (g.progress === 'cancelled') {

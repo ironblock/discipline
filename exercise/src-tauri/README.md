@@ -57,7 +57,7 @@ With no settings the app opens on a setup page. The page asks for six things:
 - **The address of the model server**, for example `http://localhost:8000/v1`.
 - **The API key.** Leave it empty for a server that asks for none.
 - **The model.** You choose it from the list that the server gives, or you type its name.
-- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides.
+- **The effort**, which is how much the model is asked to think. The usual levels are `low`, `medium` and `high`, and you can type another. Until you choose one, the server decides. On a small context window, try `low` first.
 - **The context window**, in tokens. The page fills in the number that a session takes: what the server offers, and at most 131,072. The server's own number stands beside it when that is larger, and you can type it.
 
 **Start session** keeps these and starts a session. The next launch goes straight to a new session with the same folder and the same server.
@@ -128,7 +128,11 @@ macOS asks once to allow the app's read of the item. A `drive` URL names no prof
 
 The page renders model output and holds a credential, so its CSP (`tauri.conf.json`) runs no script but the bundle's own, and connects only to the IPC, loopback and https. `./csp-probe.sh` is its recorded check: it builds the shell over `csp-probe/` and lists which beacons ran; `--no-csp` is the control. Expected with the CSP: `bundle-script-ran`, `eval-refused`, `inline-script-ran` (a script in the bundle's own HTML, which Tauri hashes into the CSP when it builds; the page has none). Never `injected-script-ran`, `inline-handler-ran` or `eval-ran`.
 
-When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does. The sidecar then has ten seconds to write its record before the app kills it. A `SIGKILL` of the app leaves the sidecar running. When another session takes its place, the sidecar writes its record in its own time.
+When the app exits, by a quit or by `SIGTERM`, `SIGINT` or `SIGHUP`, it ends the session as the page's `end` does, and waits until the session has ended. The session's log is whole then. The app does not wait for the record. The sidecar goes on by itself, writes the record and exits, which can take minutes for a long session. The same happens when another session takes this one's place. The app kills a sidecar that has not ended its session after ten seconds. A `SIGKILL` of the app leaves the sidecar running.
+
+A logout or a restart of the Mac quits the app in the same way, so the log is whole then too. macOS can stop the sidecar before it has written the record. `diet-drive record` writes a lost record again from the log ([`diet/drive/BEGIN.md`](../../diet/drive/BEGIN.md)).
+
+When a profile names a port, its sidecar holds that port until it exits. When you open the app again before that, the start fails. The window then says that the address is in use, and no file is emptied. **Try again** works once the record is written.
 
 The setup page can ask the shell for four things: what is kept (but not the key), the system's folder panel, the models of a server, and a start. The shell refuses them to every other page. The page of the session that runs, which draws the model's output, can neither start a session, nor have the shell ask a server, nor open the settings. The setup page never names a path. The shell holds the project folder that the panel gave it, and it decides where it writes each file. Each of the page's commands is granted to the `main` window alone. Of Tauri's own commands a page has the two that the window's top edge needs, which are to start a drag and to zoom the window on a double click. It has none of those for the menu, for paths or for events.
 

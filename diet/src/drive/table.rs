@@ -410,6 +410,101 @@ fn task_rows(tasks: &BTreeSet<String>) -> Vec<Row> {
     rows
 }
 
+/// How many runs a pass rate is given for (#965).
+const PASSES: [u64; 2] = [1, 3];
+
+/// Of `n` graded runs of a task, `right` of them right, what `k` come to,
+/// drawn without putting one back (#965): the chance that at least one is
+/// right, `pass@k`, and the chance that all are, `pass^k`. None with fewer
+/// than `k` runs, never 0.
+fn pass(right: u64, n: u64, k: u64) -> [f64; 2] {
+    if n < k {
+        return [f64::NAN; 2];
+    }
+    // C(of, k) / C(n, k): the chance that all `k` are among those `of` runs.
+    let all_among = |of: u64| -> f64 {
+        (0..k)
+            .map(|drawn| count(of.saturating_sub(drawn)) / count(n - drawn))
+            .product()
+    };
+    [1.0 - all_among(n - right), all_among(right)]
+}
+
+/// Each arm's pass rates (#965): every task's in the JSON, and their mean over
+/// the tasks there and in the Markdown. A run is right on a task when one of
+/// its grades is, and one that was not graded on it is not counted. `None`
+/// when no run was graded.
+fn pass_rates(arms: &[ArmRuns], tasks: &BTreeSet<String>) -> Option<(serde_json::Value, String)> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = PASSES
+        .iter()
+        .flat_map(|k| [format!("pass@{k}"), format!("pass^{k}")])
+        .collect();
+    let keyed = |values: &[f64]| -> serde_json::Map<String, serde_json::Value> {
+        let values = values.iter().copied().map(number);
+        names.iter().cloned().zip(values).collect()
+    };
+    let mut by_arm = serde_json::Map::new();
+    let mut means: Vec<Vec<String>> = Vec::new();
+    for (arm, runs) in arms {
+        let mut by_task = serde_json::Map::new();
+        let mut rates: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
+        for task in tasks {
+            let graded: Vec<bool> = runs
+                .iter()
+                .filter_map(|run| run.tasks.get(task))
+                .map(Option::is_some)
+                .collect();
+            let n = graded.len() as u64;
+            let right = graded.iter().filter(|right| **right).count() as u64;
+            let values: Vec<f64> = PASSES.iter().flat_map(|k| pass(right, n, *k)).collect();
+            let mut held = keyed(&values);
+            held.insert("runs".to_owned(), n.into());
+            held.insert("right".to_owned(), right.into());
+            by_task.insert(task.clone(), held.into());
+            for (rate, value) in rates.iter_mut().zip(values) {
+                rate.push(value);
+            }
+        }
+        let mean_of: Vec<f64> = rates.iter().map(|rate| mean(rate)).collect();
+        means.push(
+            rates
+                .iter()
+                .zip(&mean_of)
+                .map(
+                    |(rate, mean)| match rate.iter().filter(|v| !v.is_nan()).count() {
+                        0 => "n/a".to_owned(),
+                        over => format!("{} ({over} of {} tasks)", shown(*mean), rate.len()),
+                    },
+                )
+                .collect(),
+        );
+        by_arm.insert(
+            arm.clone(),
+            serde_json::json!({"mean": keyed(&mean_of), "tasks": by_task}),
+        );
+    }
+    let mut markdown = String::from(
+        "\n## Pass rates\n\nThe chance that at least one of k runs of a task is right (`pass@k`), and \
+         that all k are (`pass^k`), by the runs of this batch. Each is the mean over the tasks \
+         with k graded runs or more; `table.json` has every task's.\n\n| rate |",
+    );
+    for (arm, _) in arms {
+        let _ = write!(markdown, " {arm} |");
+    }
+    let _ = writeln!(markdown, "\n|{}", " --- |".repeat(1 + arms.len()));
+    for (at, name) in names.iter().enumerate() {
+        let _ = write!(markdown, "| {name} |");
+        for arm in &means {
+            let _ = write!(markdown, " {} |", arm[at]);
+        }
+        markdown.push('\n');
+    }
+    Some((by_arm.into(), markdown))
+}
+
 /// One row per task and outcome a run's `outcomes.json` names (#942): 1 for
 /// a run whose task had that outcome, 0 for one whose had another, none for
 /// one that has no outcome for the task; an arm's runs sum to its count.
@@ -846,6 +941,20 @@ fn baseline_of(dir: &Path, names: &BTreeSet<&str>) -> Result<String, String> {
     }
 }
 
+/// What the Markdown opens with: the batch, its baseline and its runs, and how
+/// the deltas were drawn.
+fn head(digest: Option<&str>, baseline: &str, ran: &BTreeMap<&str, usize>, seed: u64) -> String {
+    let runs: Vec<String> = ran.iter().map(|(name, n)| format!("{name} {n}")).collect();
+    format!(
+        "# Arms table\n\nBatch `{}`, baseline `{baseline}`. Runs per arm: {}. Each delta is an \
+         arm's minus the baseline's, with a 95% percentile interval over {DRAWS} draws, each \
+         arm's runs resampled independently, seed {seed}. At small N the interval describes the \
+         runs; it is not a test.\n\n",
+        digest.unwrap_or("?"),
+        runs.join(", ")
+    )
+}
+
 /// The Markdown table's head: a column per arm's spread, in name order,
 /// two per other arm's deltas against `baseline`, then the primary
 /// measure's row.
@@ -964,20 +1073,8 @@ pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), Strin
         .iter()
         .map(|(name, runs)| (name.as_str(), runs.len()))
         .collect();
-    let mut head = String::new();
-    let _ = writeln!(
-        head,
-        "# Arms table\n\nBatch `{}`, baseline `{baseline}`. Runs per arm: {}. Each delta is an \
-         arm's minus the baseline's, with a 95% percentile interval over {DRAWS} draws, each \
-         arm's runs resampled independently, seed {seed}. At small N the interval describes the \
-         runs; it is not a test.\n",
-        digest.as_deref().unwrap_or("?"),
-        ran.iter()
-            .map(|(name, n)| format!("{name} {n}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let json = serde_json::json!({
+    let head = head(digest.as_deref(), &baseline, &ran, seed);
+    let mut json = serde_json::json!({
         "arms": digest,
         "baseline": baseline,
         "seed": seed,
@@ -986,6 +1083,10 @@ pub fn table(dir: &Path, seed: u64) -> Result<(serde_json::Value, String), Strin
         "primary_measure": PRIMARY_MEASURE,
         "rows": json_rows,
     });
+    if let Some((rates, section)) = pass_rates(&arms, &tasks) {
+        json["pass_rates"] = rates;
+        markdown.push_str(&section);
+    }
     Ok((json, head + &markdown))
 }
 
@@ -1138,6 +1239,73 @@ mod tests {
             ..hosted
         };
         assert_eq!(prefill_of(None, Some(&unreported)), None);
+    }
+
+    /// #965, by hand, over four runs an arm: T1 is right in every run, T2 in
+    /// none. T3 is right in three runs of arm a and in one of arm b, and T4 in
+    /// none and in one. So from a to b `pass@3` rises, since each task is right
+    /// now and then, and `pass^3` falls, since none is right each time. T5 was
+    /// graded in two runs, which say nothing of three.
+    #[test]
+    fn the_pass_rates_say_whether_one_run_of_k_is_right_and_whether_all_are() {
+        let arm = |name: &str, right: [u64; 5]| {
+            let runs = (0..4)
+                .map(|run| Receipts {
+                    tasks: (1..)
+                        .zip(right)
+                        .filter(|(task, _)| *task < 5 || run < 2)
+                        .map(|(task, right)| (format!("T{task}"), (run < right).then_some(1)))
+                        .collect(),
+                    ..Receipts::default()
+                })
+                .collect();
+            (name.to_owned(), runs)
+        };
+        let arms: [ArmRuns; 2] = [arm("a", [4, 0, 3, 0, 1]), arm("b", [4, 0, 1, 1, 1])];
+        let tasks: BTreeSet<String> = (1..=5).map(|task| format!("T{task}")).collect();
+        let (json, markdown) = pass_rates(&arms, &tasks).expect("graded");
+        let rate = |arm: &str, task: &str, name: &str| json[arm]["tasks"][task][name].clone();
+        let is = |found: &serde_json::Value, value: f64| {
+            let found = found.as_f64().expect("a rate");
+            assert!((found - value).abs() < 1e-12, "{found} is not {value}");
+        };
+        for (arm, task, rates) in [
+            ("a", "T1", [1.0, 1.0, 1.0, 1.0]),
+            ("a", "T2", [0.0, 0.0, 0.0, 0.0]),
+            ("a", "T3", [0.75, 0.75, 1.0, 0.25]),
+            ("a", "T4", [0.0, 0.0, 0.0, 0.0]),
+            ("b", "T1", [1.0, 1.0, 1.0, 1.0]),
+            ("b", "T2", [0.0, 0.0, 0.0, 0.0]),
+            ("b", "T3", [0.25, 0.25, 0.75, 0.0]),
+            ("b", "T4", [0.25, 0.25, 0.75, 0.0]),
+        ] {
+            for (name, value) in ["pass@1", "pass^1", "pass@3", "pass^3"].iter().zip(rates) {
+                is(&rate(arm, task, name), value);
+            }
+        }
+        assert_eq!(rate("a", "T5", "runs"), 2);
+        assert_eq!(rate("a", "T5", "right"), 1);
+        is(&rate("a", "T5", "pass^1"), 0.5);
+        assert!(rate("a", "T5", "pass@3").is_null() && rate("a", "T5", "pass^3").is_null());
+        // The mean over the four tasks that have three runs.
+        for (arm, at_three, all_three) in [("a", 0.5, 0.3125), ("b", 0.625, 0.25)] {
+            is(&json[arm]["mean"]["pass@3"], at_three);
+            is(&json[arm]["mean"]["pass^3"], all_three);
+        }
+        assert!(
+            markdown.ends_with(
+                "| rate | a | b |\n| --- | --- | --- |\n\
+                 | pass@1 | 0.45 (5 of 5 tasks) | 0.40 (5 of 5 tasks) |\n\
+                 | pass^1 | 0.45 (5 of 5 tasks) | 0.40 (5 of 5 tasks) |\n\
+                 | pass@3 | 0.50 (4 of 5 tasks) | 0.62 (4 of 5 tasks) |\n\
+                 | pass^3 | 0.31 (4 of 5 tasks) | 0.25 (4 of 5 tasks) |\n"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            pass_rates(&arms, &BTreeSet::new()).is_none(),
+            "nothing graded"
+        );
     }
 
     /// The median and the mean, by hand.

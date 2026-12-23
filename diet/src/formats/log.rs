@@ -542,8 +542,8 @@
 //! when the replacement is applied: the turn whose request first carries it, the `tool_call`
 //! it replaces, the line the span came from, the entry, the text the trunk
 //! now carries, the bytes before and after, the digest of the next trunk
-//! request's head before and after, and the tokens from the replaced
-//! result to the trunk's end, which the server prefills again. A wrap names
+//! request's head before and after, and the tokens from the text in the
+//! result's place to the trunk's end, which the server prefills again. A wrap names
 //! an earlier `tool_call` that was shown and no other wrap named; its span comes
 //! from that call's shown result or from the answer to an operator's fork
 //! cut at it, and is in that text; its entry is an earlier operator patch;
@@ -1450,7 +1450,9 @@ vocabulary! {
         CommandFailed => "command_failed",
         /// Its outcome never arrived: the turn was cancelled, or the session
         /// ended, mid-command. Or the answer that made it hit its output cap
-        /// (its `response` says `capped`), and the drive ran no call of it.
+        /// (its `response` says `capped`), and the drive ran no call of it. A
+        /// `shown` then says that the turn went on, and what the model was told
+        /// (#1205).
         Cancelled => "cancelled",
     }
 }
@@ -1697,8 +1699,9 @@ pub struct OperatorChange {
 pub struct PassedOver {
     /// One of [`PASSED_OVER_WHYS`]: `untagged`, prose or a tag the grammar
     /// does not accept; `declined`, a decline such as `NONE`, its reason
-    /// with it; `no-value`, a tag with nothing after it; `refused`, an
-    /// answer the grammar refused whole.
+    /// with it; `no-value`, a tag with nothing after it, or a row that only
+    /// repeats its question's example (#20); `refused`, an answer the grammar
+    /// refused whole.
     pub why: String,
     /// The tag as written, when the region carried one the grammar read.
     pub tag: Option<String>,
@@ -2078,7 +2081,10 @@ pub enum Event {
         lane: Lane,
         /// The sha256 of the head of the request as sent: the bytes its
         /// body starts with, as the client hashes them (v2, ruled on #157,
-        /// so a live record's request names the prefix it sent).
+        /// so a live record's request names the prefix it sent). A log from
+        /// before #1205 hashed a call's arguments as the model wrote them,
+        /// also where they are no JSON object
+        /// ([`crate::client::head::Head::logged_as`]).
         head_sha256: Option<String>,
         /// The `seq` of the fork it is the call of, on the `interview` lane
         /// (v5, #374).
@@ -2134,7 +2140,8 @@ pub enum Event {
         /// whose server reports no `timings` (v2, ruled on #157).
         usage: Option<Usage>,
         /// Whether the answer stopped at its output cap (v2, #30 D3/N10);
-        /// absent when the writer did not say.
+        /// absent when the writer did not say. The server's count of its
+        /// tokens may say so where `finish_reason` does not (#1205).
         capped: Option<bool>,
         /// The signature a hosted model signed `reasoning` with (v7, #555):
         /// sent back with it, verbatim.
@@ -2240,7 +2247,8 @@ pub enum Event {
         /// The function's name.
         name: String,
         /// The arguments text assembled from the streamed fragments, byte for
-        /// byte, never parsed.
+        /// byte, never parsed. Where it is no JSON object, later requests
+        /// carry what can be read of it ([`crate::client::arguments`]).
         arguments: String,
         /// What became of it.
         outcome: ToolOutcome,
@@ -2829,8 +2837,8 @@ pub enum Event {
         prefix_before: String,
         /// The next trunk request's head digest with the replacement.
         prefix_after: String,
-        /// The estimated tokens from the replaced result to the trunk's end:
-        /// what the server prefills again.
+        /// The estimated tokens from the text in the result's place to the
+        /// trunk's end: what the server prefills again.
         tail_tokens: u64,
     },
     /// A tangent opened (v7, #22): its id, the turn it forks at, and how

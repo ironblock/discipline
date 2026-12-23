@@ -386,9 +386,10 @@ export type Correction = V0.CorrectionLine;
 /** A server's 429 or 529, retried before its next attempt (v13, #555). */
 export type RequestRetried = V0.RequestRetriedLine;
 /** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
- * (v8, #782). Folded, not yet drawn: the kitchen sink writes one since its window grew (#931). */
+ * (v8, #782). Folded, not yet drawn: the kitchen sink writes one. */
 export type TrunkWaited = V0.TrunkWaitedLine;
-/** A trunk request's output cap clamped to fit beside the forks in flight (v8, #782). Folded, not yet drawn. */
+/** A trunk request's output cap clamped to fit beside the forks in flight (v8, #782). Folded, not yet drawn: the
+ * kitchen sink writes one. */
 export type TrunkClamped = V0.TrunkClampedLine;
 /** A scenario runner's grade of an attempt, at the operator's word and never sent to the model (v18, #942). Folded,
  * not yet drawn. */

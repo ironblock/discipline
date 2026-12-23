@@ -592,6 +592,22 @@ describe('HttpTransport: a person’s own slash commands', () => {
   });
 });
 
+describe('HttpTransport: what a wrap has the server read again (#1035)', () => {
+  it('reads it from serve for the call’s line, and answers nothing where no wrap would be taken or there is no drive', async () => {
+    const asked: string[] = [];
+    let reply = () => Response.json({ tokens: 1234 });
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    expect(await transport.wrapPreview(6)).toBe(1234);
+    reply = () => new Response('{}', { status: 404 });
+    expect(await transport.wrapPreview(7)).toBeUndefined();
+    reply = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await transport.wrapPreview(6)).toBeUndefined();
+    expect(asked).toEqual(['wrap-preview/6', 'wrap-preview/7', 'wrap-preview/6']);
+  });
+});
+
 describe('HttpTransport: a call waiting on the operator (#389, ruled 5982826097)', () => {
   const waiting = { request: 3, id: 'call_1', command: 'npm install', cwd: '~/git/experiments/t1', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
   const watched = (transport: HttpTransport) => {

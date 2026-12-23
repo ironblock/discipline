@@ -71,10 +71,10 @@ impl AnswerTool {
                 self.definition.name
             ))
         };
-        let Ok(serde_json::Value::Object(given)) =
-            serde_json::from_str::<serde_json::Value>(arguments)
-        else {
-            return refused("its arguments are not a JSON object");
+        let given = match serde_json::from_str::<serde_json::Value>(arguments) {
+            Ok(serde_json::Value::Object(given)) => given,
+            Ok(_) => return refused("its arguments are not a JSON object"),
+            Err(why) => return refused(&format!("its arguments are not a JSON object: {why}")),
         };
         let Value::Object(schema) = &self.definition.schema else {
             return None;
@@ -231,7 +231,7 @@ mod tests {
                 "`files` is not an array",
             ),
             ("[1]", "not a JSON object"),
-            ("{", "not a JSON object"),
+            ("{", "not a JSON object: EOF while parsing"),
         ] {
             let why = tool.fault(wrong).expect(wrong);
             assert!(why.contains(names), "{wrong}: {why}");
