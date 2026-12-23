@@ -1385,12 +1385,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const why = turn !== undefined ? offTrunk.get(turn) : undefined;
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
+        // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
+        const stepped = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined);
         if (why === 'cancelled') {
           const silent = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.cancelled?.partial === '';
-          if (request === undefined) return steps.length <= 1 && silent(steps[0]) ? why : undefined;
+          if (request === undefined) return !stepped && silent(steps.at(-1)) ? why : undefined;
           return request === steps.at(-1) && silent(request) ? why : undefined;
         }
-        if (request === undefined) return steps.length > 1 ? undefined : why;
+        if (request === undefined) return stepped ? undefined : why;
         return request === steps.at(-1) ? why : undefined;
       };
       switch (slot.kind) {
