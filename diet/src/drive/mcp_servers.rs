@@ -1159,10 +1159,14 @@ pub fn definitions_in(text: &str) -> Option<Vec<ToolDefinition>> {
     .collect()
 }
 
-/// About how many tokens `text` is: a quarter of its characters, as the
-/// session estimates a message.
-fn tokens(text: &str) -> u64 {
-    u64::try_from(text.chars().count().div_ceil(4)).unwrap_or(u64::MAX)
+/// About how many tokens a request has more by the definitions in `kept`: a
+/// third of the bytes that it sends them in. A message is estimated at a quarter
+/// of its characters. But a chat template writes a definition as JSON or in
+/// tags, which have more tokens than words have, and a letter that takes several
+/// bytes is often a token of its own.
+fn tokens(kept: &str) -> u64 {
+    let around = r#"{"type":"function","function":}"#.len() * kept.lines().count();
+    u64::try_from((kept.len() + around).div_ceil(3)).unwrap_or(u64::MAX)
 }
 
 /// What the model is shown of `result`, which `tool` returned, and whether the
@@ -2055,6 +2059,36 @@ mod tests {
         let unsaved = cut(Kept::NotToBeMadeAgain);
         assert!(unsaved.contains("The full output was not saved.\nThe call was made"));
         assert!(!unsaved.contains("run the command again"), "{unsaved}");
+    }
+
+    /// The size of a tool is a third of the bytes that a request sends it in, so
+    /// a letter of several bytes counts as the one or two tokens that it is.
+    #[test]
+    fn the_size_of_a_tool_is_a_third_of_what_a_request_sends() {
+        use crate::client::shape::RequestShape;
+        use crate::drive::session::tests::template;
+        let offered = ["Finds a note.", "在笔记中查找包含某个词的条目。"].map(|description| {
+            let schema = json!({"type": "object", "properties": {"text": {"type": "string"}}});
+            Offered {
+                tool: "find".to_owned(),
+                definition: ToolDefinition {
+                    name: "mcp__notes__find".to_owned(),
+                    description: Some(description.to_owned()),
+                    schema: parameters(&schema, &Keys(Vec::new())),
+                },
+            }
+        });
+        let sent = |tools: Vec<ToolDefinition>| {
+            let shape = RequestShape {
+                tools,
+                ..template()
+            };
+            crate::client::wire::head(&shape).len()
+        };
+        let tools = offered.iter().map(|offered| offered.definition.clone());
+        let more = sent(tools.collect()) - sent(Vec::new());
+        let size = usize::try_from(tokens(&kept(&offered))).expect("a size");
+        assert!(more / 3 >= size && more / 3 - size < 5, "{more}, {size}");
     }
 
     /// Tools that take more than there is room for are named with their sizes

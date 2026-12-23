@@ -3572,7 +3572,11 @@ fn a_session_offers_and_calls_a_tool_of_an_mcp_server_that_the_drive_started() {
     let definitions = desk.kept.at(&format!("1/files/{sha256}"));
     let kept = std::fs::read_to_string(&definitions).expect("the definitions");
     assert_eq!(kept.lines().count(), 8, "{kept}");
-    assert_eq!(servers[1]["tools_tokens"], kept.chars().count().div_ceil(4));
+    let around = 8 * r#"{"type":"function","function":}"#.len();
+    assert_eq!(
+        servers[1]["tools_tokens"],
+        (kept.len() + around).div_ceil(3)
+    );
     can_be_gone_on_from(&desk, (&log, &record));
     // The record names each request whose head the log did not give again.
     let sidecar = std::fs::read_to_string(format!("{record}.unspellable.json"));
@@ -3965,7 +3969,7 @@ fn a_drive_server_starts_no_session_whose_mcp_servers_leave_too_little_room() {
         "{why}"
     );
     assert!(
-        why.contains(" tokens to every request (`long` 15,"),
+        why.contains(" tokens to every request (`long` 20,"),
         "{why}"
     );
     assert!(
