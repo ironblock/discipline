@@ -8,6 +8,7 @@ import type { Ack, Command, Link, Paths } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
+import { detailed } from './detailed.tsx';
 
 /** A command for the shell in the ask box, under the browser's own keys and focus. */
 
@@ -27,7 +28,7 @@ async function mount(state: SessionState = 'awaiting', { ack = { ok: true }, lin
   document.body.append(host);
   root = createRoot(host);
   const paths = async (): Promise<Paths> => ({ paths: ["it's a $(plan).md"] });
-  await act(async () => root!.render(<Composer state={state} link={link} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack)} tangents={served} paths={paths} />));
+  await act(async () => root!.render(detailed(<Composer state={state} link={link} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack)} tangents={served} paths={paths} />)));
   await userEvent.click(document.querySelector('textarea')!);
   return { sent };
 }

@@ -174,6 +174,7 @@ export function Replay({
         session={session}
         surface={surface}
         onSurface={setSurface}
+        playing
         follow
         {...(transport.file ? { files: transport.file } : {})}
         composer={{ phases: PHASES, dispatch: () => transport.dispatch(), hint: `replaying: ${recording.title}` }}
