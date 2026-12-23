@@ -60,7 +60,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::capture::mechanical::Facts;
 use crate::capture::router::{self, AskKind, Class, Router, Routing};
 use crate::client::CAPPED_FINISH_REASONS;
-use crate::client::shape::{Concurrency, Message, RequestShape, Role, Serving, ToolCall};
+use crate::client::shape::{
+    Concurrency, Message, RequestShape, Role, Serving, ToolCall, ToolDefinition,
+};
 use crate::client::stream::{
     Cancel, Ended as StreamEnded, Piece, Progress, Rejection, Streaming, Timings,
 };
@@ -5412,6 +5414,20 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
+    }
+
+    /// Why a model with a context window of `window` tokens has too little room
+    /// beside the tools of this session's MCP servers, where it has
+    /// ([`super::mcp_servers::Servers::crowding`]).
+    #[must_use]
+    pub fn crowded_in(&self, window: u64) -> Option<String> {
+        let state = self.shared.lock();
+        let mut shape = self.shared.template.clone();
+        shape.limits.context_window = Some(window);
+        let own = |tool: &ToolDefinition| !super::mcp_servers::is_a_servers(&tool.name);
+        shape.tools.retain(own);
+        let room = room_for_tools(&shape, state.interview.as_ref())?;
+        state.mcp.as_ref()?.0.crowding(window, room)
     }
 
     /// Ask for `level` of effort from the next request on, or for the server's
@@ -11849,7 +11865,7 @@ fn refilled(
     // regimen's budget says, unless that is smaller.
     // What rides after the refill counts too (#813): a running turn's ask
     // and the steps it keeps, and what the operator said since, which the
-    // next request carries.
+    // next request carries. So do the tools of MCP servers.
     let around = head
         .iter()
         .chain(&kept)
@@ -11864,7 +11880,8 @@ fn refilled(
                 asks.as_deref().unwrap_or_default()
             ),
             background.as_deref().unwrap_or_default(),
-        );
+        )
+        + state.mcp_tokens;
     if let Some(line) = window_line(template, state.interview.as_ref())
         && native.is_none()
         && rendered.tokens + around > line
@@ -12428,16 +12445,38 @@ const RIDING_SHARE: u64 = 5;
 /// tail that a regimen chose for a small one stays as it is.
 const RIDING_LEAST: u64 = 500;
 
+/// What a rebuilt context needs below the window's line ([`window_line`])
+/// beside its head: the model's own lines, the running turn's last step, and
+/// the steps until the next rebuild. Where each reads 2,500 tokens, this holds
+/// two of them, and 5,000 tokens hold one: the context is rebuilt after every
+/// step then.
+const REBUILT_NEEDS: u64 = 8_000;
+
+/// About how many tokens the tools of MCP servers may add to each request of a
+/// session that opens on `template` (#1184), whose own tools stand in it
+/// already: what the window's line has above its head and
+/// [`REBUILT_NEEDS`]. `None` where nobody knows the window.
+#[must_use]
+pub fn room_for_tools(template: &RequestShape, interview: Option<&Interview>) -> Option<u64> {
+    let line = window_line(template, interview)?;
+    // The model does not read its own name.
+    let mut opening = template.clone();
+    opening.model.clear();
+    Some(line.saturating_sub(estimated_head(&opening) + REBUILT_NEEDS))
+}
+
 /// The budgets a refill under a running turn keeps by, in estimated tokens:
 /// the regimen's `meditation_tail_tokens`, for the whole turns before the
 /// running one and for that turn's last steps, and its
 /// `meditation_collapsed_tokens`. Each is held to a fifth of what the
 /// window's line ([`window_line`]) has above [`LINE_TO_WORK_IN`], so that the
 /// turn has room to work in before the next refill, and never below
-/// [`RIDING_LEAST`]. With no window known, each is as declared.
-fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) {
+/// [`RIDING_LEAST`]. A head with the tools of MCP servers in it takes about
+/// `tools` tokens more of the line. With no window known, each is as declared.
+fn riding_budgets(template: &RequestShape, interview: &Interview, tools: u64) -> (u64, u64) {
     let most = window_line(template, Some(interview)).map_or(u64::MAX, |line| {
-        (line.saturating_sub(LINE_TO_WORK_IN) / RIDING_SHARE).max(RIDING_LEAST)
+        let above = line.saturating_sub(LINE_TO_WORK_IN + tools);
+        (above / RIDING_SHARE).max(RIDING_LEAST)
     });
     let declared = &interview.meditations;
     (
@@ -12466,7 +12505,7 @@ fn tail_between_turns(template: &RequestShape, state: &State, interview: &Interv
     let padded = if meditations.warm {
         0
     } else {
-        estimate_of(template) + state.estimate_pad
+        estimate_of(template) + state.estimate_pad + state.mcp_tokens
     };
     let below_the_line =
         window_line(template, Some(interview)).map(|line| line.saturating_sub(head.max(padded)));
@@ -15241,7 +15280,7 @@ fn window_split(
     let own = &shape.messages[state.trunk.len()..];
     let budgets = match forced {
         Forced::Overflow => (0, 0),
-        Forced::No | Forced::Asked => riding_budgets(template, interview),
+        Forced::No | Forced::Asked => riding_budgets(template, interview, state.mcp_tokens),
     };
     let split = split_turn(own, budgets, state.mcp_results.as_deref());
     // Nothing to drop: no turn before this one past the tail, none of this
@@ -15334,10 +15373,9 @@ fn phase_meditation(
     if !phase_meditates_here(state, shape) {
         return false;
     }
-    let budgets = state
-        .interview
-        .as_ref()
-        .map_or((0, 0), |interview| riding_budgets(template, interview));
+    let budgets = state.interview.as_ref().map_or((0, 0), |interview| {
+        riding_budgets(template, interview, state.mcp_tokens)
+    });
     let own = &shape.messages[state.trunk.len()..];
     let split = split_turn(own, budgets, state.mcp_results.as_deref());
     refill_mid_turn(
@@ -29080,12 +29118,19 @@ pub(in crate::drive) mod tests {
     /// window's line -- the window less its reserve -- is elided, oldest
     /// first, to the room left, though the regimen declares no budget; the
     /// meditation line names the line it was fitted to and how many entries
-    /// went.
+    /// went. The tools of MCP servers leave as much less of the line (#1184).
     #[test]
     fn a_refill_past_the_windows_line_is_elided_to_fit_and_says_so() {
+        for tools in [0, 5_000] {
+            a_refill_is_elided_to_fit_beside(tools);
+        }
+    }
+
+    /// The test before this, with tools of MCP servers of `tools` tokens.
+    fn a_refill_is_elided_to_fit_beside(tools: u64) {
         let mut shape = template();
         shape.limits.context_window = Some(window_for_line(
-            600,
+            600 + tools,
             &shape,
             Some(&interviewing(&[log::Warrant::Scoping])),
         ));
@@ -29105,6 +29150,7 @@ pub(in crate::drive) mod tests {
         });
         {
             let mut state = session.shared.lock();
+            state.mcp_tokens = tools;
             let object = &mut state.interview.as_mut().expect("memory").object;
             for n in 0..60_u32 {
                 object
@@ -29136,7 +29182,7 @@ pub(in crate::drive) mod tests {
             })
             .expect("a meditation");
         let budget = budget.expect("the window set a budget");
-        assert_eq!(budget.window_line, Some(600), "{budget:?}");
+        assert_eq!(budget.window_line, Some(600 + tools), "{budget:?}");
         assert_eq!(budget.over, "elide");
         assert!(budget.reduced > 0, "{budget:?}");
         assert!(budget.rendered <= budget.tokens, "{budget:?}");
@@ -40297,9 +40343,13 @@ pub(in crate::drive) mod tests {
         interview.meditations.collapsed_tokens = 20_000;
         let mut shape = template();
         shape.limits.max_output_tokens = 64_000;
+        // The tools of MCP servers take their part of the line (#1184).
+        shape.limits.context_window = Some(131_072);
+        let with_tools = riding_budgets(&shape, &interview, 40_000);
+        assert_eq!(with_tools, (7_932, 7_932));
         let mut budgets = |window: Option<u64>, interview: &Interview| {
             shape.limits.context_window = window;
-            riding_budgets(&shape, interview)
+            riding_budgets(&shape, interview, 0)
         };
         assert_eq!(budgets(Some(131_072), &interview), (15_000, 15_932));
         assert_eq!(budgets(Some(65_536), &interview), (2_824, 2_824));
@@ -40577,6 +40627,22 @@ pub(in crate::drive) mod tests {
                 "{answer}, {sized:?}, warm {warm}"
             );
         }
+    }
+
+    /// The tools of MCP servers stand in the head (#1184), so 10,000 tokens of
+    /// them take 5,000 from the tail, which is held to half of the room.
+    #[test]
+    fn the_tools_of_mcp_servers_take_their_part_of_the_tail() {
+        let pad = crate::drive::own_server::estimate_pad(32_768);
+        let session = keeping_turns(840, (32_768, pad), |_| {});
+        let mut state = session.shared.lock();
+        let tail = |state: &State| {
+            let interview = state.interview.as_ref().expect("it keeps some");
+            tail_between_turns(&session.shared.template, state, interview)
+        };
+        assert_eq!(tail(&state), 7_669);
+        state.mcp_tokens = 10_000;
+        assert_eq!(tail(&state), 2_669);
     }
 
     /// A meditation at a share of the window holds its tail to that share, so

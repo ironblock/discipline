@@ -665,6 +665,37 @@ impl Servers {
         offered.map(|offered| tokens(&kept(offered))).sum()
     }
 
+    /// Why no session works with them in a context window of `window` tokens,
+    /// which has room for about `room` tokens of their tools
+    /// ([`super::session::room_for_tools`]), in sentences for the operator.
+    /// `None` when they fit. It names no flag, since the desktop app shows it.
+    #[must_use]
+    pub fn crowding(&self, window: u64, room: u64) -> Option<String> {
+        let number = |tokens: u64| with_separators(usize::try_from(tokens).unwrap_or(usize::MAX));
+        let each: Vec<String> = self
+            .servers
+            .iter()
+            .filter_map(|server| Some((&server.name, tokens(&kept(server.offers.as_ref().ok()?)))))
+            .map(|(name, tokens)| format!("`{name}` {}", number(tokens)))
+            .collect();
+        let all = self.tokens();
+        let has = match room {
+            0 => "no room for tools".to_owned(),
+            room => format!("room for about {} tokens of tools", number(room)),
+        };
+        (all > room).then(|| {
+            format!(
+                "The tools of the MCP servers leave the model too little room to work in. They \
+                 add about {} tokens to every request ({}). The context window is {} tokens, and \
+                 beside the rest of a request it has {has}. Leave a server out, or take a model \
+                 with a larger window.",
+                number(all),
+                each.join(", "),
+                number(window)
+            )
+        })
+    }
+
     /// Whether `name` is a tool of one of them.
     #[must_use]
     pub fn offer(&self, name: &str) -> bool {
@@ -1927,6 +1958,44 @@ mod tests {
         let unsaved = cut(Kept::NotToBeMadeAgain);
         assert!(unsaved.contains("The full output was not saved.\nThe call was made"));
         assert!(!unsaved.contains("run the command again"), "{unsaved}");
+    }
+
+    /// Tools that take more than there is room for are named with their sizes
+    /// beside the window. A server that did not start takes nothing.
+    #[test]
+    fn tools_with_no_room_for_them_are_named_with_their_sizes() {
+        let folder = folder("room");
+        let long = [("MORE", "one"), ("LONG", "40000")];
+        let servers = json!({
+            "broken": stand_in(&["broken"], &[]),
+            "notes": stand_in(&[], &[]),
+            "web": stand_in(&[], &long),
+        });
+        let servers = started(&servers, &folder, LONG);
+        let sizes: Vec<u64> = servers
+            .logged()
+            .iter()
+            .filter_map(|server| Some(server.offers.as_ref().ok()?.tokens))
+            .collect();
+        let [notes, web] = sizes[..] else {
+            panic!("{sizes:?}");
+        };
+        assert!(web > 10_000 && notes < 1_000, "{sizes:?}");
+        assert_eq!(servers.crowding(32_768, notes + web), None);
+        let number = |tokens: u64| with_separators(usize::try_from(tokens).expect("a size"));
+        assert_eq!(
+            servers.crowding(32_768, 8_000),
+            Some(format!(
+                "The tools of the MCP servers leave the model too little room to work in. They \
+                 add about {} tokens to every request (`notes` {}, `web` {}). The context window \
+                 is 32,768 tokens, and beside the rest of a request it has room for about 8,000 \
+                 tokens of tools. Leave a server out, or take a model with a larger window.",
+                number(notes + web),
+                number(notes),
+                number(web)
+            ))
+        );
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// A server starts in the empty folder, and in the project folder only when

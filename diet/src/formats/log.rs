@@ -286,8 +286,9 @@
 //! model to a call of such a tool again, since the call may do more than show
 //! something. The line in the place of its result names the file that holds it:
 //! the one that its own notice named, or one by its digest in `mcp_results`,
-//! the start's folder for them, as the model is told it. Each is refused in a
-//! log that declares an earlier version. For a reader of earlier logs, the
+//! the start's folder for them, as the model is told it. And `too-long` refuses
+//! a model, too, whose window has too little room beside the tools of the
+//! servers. Each is refused in a log that declares an earlier version. For a reader of earlier logs, the
 //! migration is nothing: no session offered such a tool.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,

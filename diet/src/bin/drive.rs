@@ -1577,6 +1577,7 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(servers) => servers,
         Err(why) => return fail(EXIT_HALT, &why),
     };
+    let their_tools = servers.logged();
     let session = served_session(
         transport,
         (shape, dialect, blind),
@@ -1585,7 +1586,7 @@ fn serve(args: &[String]) -> ExitCode {
             run,
             rehearse_as,
             head_nonce,
-            (carry, going_on),
+            (carry, going_on.zip(resume.clone())),
             phase_tool_description,
             answer_tools,
             servers,
@@ -1618,15 +1619,9 @@ fn serve(args: &[String]) -> ExitCode {
             ),
         ),
     );
-    let session = match (session, &resume) {
-        (Ok(session), _) => session,
-        (Err(why), Some(log)) => {
-            return fail(
-                EXIT_INPUT,
-                &format!("This session cannot go on from where {log} stops: {why}."),
-            );
-        }
-        (Err(why), None) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
+    let session = match session {
+        Ok(session) => session,
+        Err(why) => return fail(EXIT_INPUT, &why),
     };
     // The session's stop (#1151), before any request.
     if let Some(calls) = stop_after {
@@ -1684,7 +1679,7 @@ fn serve(args: &[String]) -> ExitCode {
                 .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
             log_path.as_deref().zip(running.log_held),
             record_file.as_deref().zip(running.record_held),
-            (unsent_budget, window.filter(|_| unregistered)),
+            (unsent_budget, window.filter(|_| unregistered), &their_tools),
         )
     );
     ended(&watching, running)
@@ -1843,14 +1838,17 @@ fn outputs(
 
 /// What a served session is told at its start besides its shape: its tools,
 /// its run, the rung it rehearses as, its head's nonce, its carry (#948),
-/// or the session it goes on with, its phase tool's description and its
-/// answer tools (#971).
+/// or the session it goes on with and the path of its log, its phase tool's
+/// description, its answer tools (#971) and its MCP servers (#1184).
 type ServedStart = (
     Option<Tools>,
     Option<diet::formats::log::Run>,
     Option<String>,
     Option<String>,
-    (Option<session::Carry>, Option<diet::drive::resume::Resume>),
+    (
+        Option<session::Carry>,
+        Option<(diet::drive::resume::Resume, String)>,
+    ),
     Option<(String, String)>,
     Vec<(diet::drive::answer::AnswerTool, String)>,
     diet::drive::mcp_servers::Servers,
@@ -1901,7 +1899,13 @@ fn served_session(
         diet::drive::answer::declare(&mut shape, tool)
             .map_err(|why| format!("--answer-tool: {why}"))?;
     }
-    // The tools of the MCP servers (#1184) after all of these.
+    // The tools of the MCP servers (#1184) after all of these, where the
+    // window has room for them.
+    let room = session::room_for_tools(&shape, declared.1.as_ref());
+    let sizes = shape.limits.context_window.zip(room);
+    if let Some(why) = sizes.and_then(|(window, room)| servers.crowding(window, room)) {
+        return Err(why);
+    }
     shape.tools.extend(servers.definitions());
     let session = Session::open_declaring(
         transport,
@@ -1943,10 +1947,17 @@ fn served_session(
         .fold(session, |session, (tool, sha256)| {
             session.with_answer_tool(tool, &sha256)
         });
-    let before = begins.1.as_ref().map(|other| other.mcp_servers.clone());
+    let before = begins
+        .1
+        .as_ref()
+        .map(|(other, _)| other.mcp_servers.clone());
     let session = match begins {
-        (Some(carry), _) => session.with_carry(carry)?,
-        (None, Some(other)) => session.going_on_from(other)?,
+        (Some(carry), _) => session
+            .with_carry(carry)
+            .map_err(|why| format!("--carry: {why}"))?,
+        (None, Some((other, log))) => session
+            .going_on_from(other)
+            .map_err(|why| format!("This session cannot go on from where {log} stops: {why}."))?,
         (None, None) => session,
     };
     let session = session.with_mcp_servers(servers, before.as_deref());
@@ -3094,7 +3105,11 @@ fn announcement(
     engine: Option<(&diet::drive::engine::Passed, Warmed)>,
     log: Option<(&str, bool)>,
     record: Option<(&str, bool)>,
-    (unsent_budget, assumed_of): (Option<u64>, Option<(u64, &'static str)>),
+    (unsent_budget, assumed_of, servers): (
+        Option<u64>,
+        Option<(u64, &'static str)>,
+        &[diet::formats::log::McpServer],
+    ),
 ) -> String {
     let mut fields = BTreeMap::from([
         ("listening".to_owned(), Value::String(listening.to_owned())),
@@ -3154,6 +3169,12 @@ fn announcement(
             ),
         ]);
     }
+    // The MCP servers (#1184), each with what its tools add to every request,
+    // to read beside the window.
+    if !servers.is_empty() {
+        let servers = servers.iter().map(announced).collect();
+        fields.insert("mcp_servers".to_owned(), Value::Array(servers));
+    }
     // A budget the regime declares and no request carries (R1): said, so
     // the operator knows the cap is not in force.
     if let Some(budget) = unsent_budget {
@@ -3177,6 +3198,21 @@ fn announcement(
     let mut out = String::new();
     json::render(&Value::Object(fields), &mut out);
     out
+}
+
+/// An MCP server as the first line of `serve` names it: how many tools it has
+/// and about how many tokens they add to every request, or why it did not start.
+fn announced(server: &diet::formats::log::McpServer) -> Value {
+    let count = |count: u64| Value::Integer(i64::try_from(count).unwrap_or(i64::MAX));
+    let mut fields = BTreeMap::from([("name".to_owned(), Value::String(server.name.clone()))]);
+    match &server.offers {
+        Ok(tools) => fields.extend([
+            ("tools".to_owned(), count(tools.names.len() as u64)),
+            ("tools_tokens".to_owned(), count(tools.tokens)),
+        ]),
+        Err(why) => fields.extend([("failed".to_owned(), Value::String(why.clone()))]),
+    }
+    Value::Object(fields)
 }
 
 /// The regime the regimen at `path` declares, its substrate resolved from the
@@ -4692,7 +4728,7 @@ fn models_at(
 
 fn mcp_tools_usage() -> String {
     String::from(
-        "usage: diet-drive mcp-tools --mcp FILE [--worktree DIR]\n\
+        "usage: diet-drive mcp-tools --mcp FILE [--worktree DIR] [--context-window N]\n\
          The tools of the MCP servers that FILE names, as one JSON line. It starts each\n\
          server as `diet-drive serve --mcp FILE` does, lists its tools and ends it:\n\
          {\"ok\": true, \"servers\": [{\"name\": \"notes\", \"program\": \"notes-mcp\",\n\
@@ -4700,7 +4736,10 @@ fn mcp_tools_usage() -> String {
          \"tools_tokens\": 412, \"tools_sha256\": ...}]}, `tools_tokens` being about how many\n\
          tokens the tools add to every request. A server that did not start has `failed`\n\
          in their place, which says why, and `said`, the last lines that it wrote to its\n\
-         standard error. A `cwd` in FILE counts from DIR, the project folder. When FILE\n\
+         standard error. A `cwd` in FILE counts from DIR, the project folder. With N, the\n\
+         context window of the model in tokens, the line has `room`: about how many tokens\n\
+         of tools it has room for beside the rest of a request. When the tools take more,\n\
+         `crowded` says so, and `serve` starts no session with them. When FILE\n\
          names no servers it exits 1 and prints {\"ok\": false, \"error\": WHY}, with `at`\n\
          when it is no JSON: how many UTF-16 units of it stand before the place where it\n\
          breaks.\n",
@@ -4710,15 +4749,22 @@ fn mcp_tools_usage() -> String {
 /// `diet-drive mcp-tools`: what the MCP servers of a block offer (#1184), as
 /// one JSON line, which the desktop shell's setup page shows.
 fn mcp_tools(args: &[String]) -> ExitCode {
-    let (mut file, mut worktree) = (None, None);
+    let (mut file, mut worktree, mut window) = (None, None, None);
     for flag in args.chunks(2) {
-        match flag {
-            [name, value] if name == "--mcp" => file = Some(value),
-            [name, value] if name == "--worktree" => worktree = Some(std::path::Path::new(value)),
-            _ => {
-                eprint!("{}", mcp_tools_usage());
-                return ExitCode::from(EXIT_USAGE);
+        let known = match flag {
+            [name, value] if name == "--mcp" => file.replace(value).is_none(),
+            [name, value] if name == "--worktree" => {
+                worktree.replace(std::path::Path::new(value)).is_none()
             }
+            [name, value] if name == "--context-window" => {
+                window = value.parse::<u64>().ok().filter(|tokens| *tokens > 0);
+                window.is_some()
+            }
+            _ => false,
+        };
+        if !known {
+            eprint!("{}", mcp_tools_usage());
+            return ExitCode::from(EXIT_USAGE);
         }
     }
     let Some(file) = file else {
@@ -4741,19 +4787,54 @@ fn mcp_tools(args: &[String]) -> ExitCode {
             return printed(line, EXIT_INPUT);
         }
     };
-    let servers = match started_mcp_servers(&named, worktree) {
-        Ok(servers) => servers.logged(),
-        Err(why) => return fail(EXIT_HALT, &why),
+    let sizes = window.map(|window| Ok((window, room_in_a_session(window, worktree)?)));
+    let (servers, sizes) = match (started_mcp_servers(&named, worktree), sizes.transpose()) {
+        (Ok(servers), Ok(sizes)) => (servers, sizes),
+        (Err(why), _) | (_, Err(why)) => return fail(EXIT_HALT, &why),
     };
-    let servers = servers
+    let listed = servers.logged();
+    let listed = listed
         .iter()
         .map(diet::formats::log::mcp_server_value)
         .collect();
-    let line = BTreeMap::from([
+    let mut line = BTreeMap::from([
         ("ok".to_owned(), Value::Boolean(true)),
-        ("servers".to_owned(), Value::Array(servers)),
+        ("servers".to_owned(), Value::Array(listed)),
     ]);
+    if let Some((window, room)) = sizes {
+        let tokens = i64::try_from(room).unwrap_or(i64::MAX);
+        line.insert("room".to_owned(), Value::Integer(tokens));
+        let crowded = servers.crowding(window, room);
+        line.extend(crowded.map(|why| ("crowded".to_owned(), Value::String(why))));
+    }
     printed(line, 0)
+}
+
+/// About how many tokens of tools a session has room for
+/// ([`session::room_for_tools`]) that `serve` starts for the project folder
+/// `worktree`, with the built-in regimen and a context window of `window` tokens.
+fn room_in_a_session(window: u64, worktree: Option<&std::path::Path>) -> Result<u64, String> {
+    let built_in = own_server::BUILT_IN;
+    let (regime, read) = registered_regime(built_in, None, Some(window))?;
+    let interview = serving_interview(Some(built_in), Some(&regime))?;
+    let regimen = regimen::parse(&read.regimen).map_err(|why| format!("{built_in}: {why:?}"))?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let instructions = worktree.map_or_else(Vec::new, |tree| {
+        diet::drive::instructions::discover(tree, home.as_deref())
+    });
+    let system = session::primed(own_server::HEAD, session::priming(&regimen));
+    let system = diet::drive::instructions::into_system(&system, &instructions);
+    let mut shape = trunk(
+        String::new(),
+        system,
+        read.output_cap.0,
+        SamplerCard::empty(),
+        None,
+    );
+    shape.limits.context_window = Some(window);
+    let timeout = tool_loop::bash_timeout_ms(&regimen);
+    shape.tools = tool_loop::ToolSurface::Standard.tools_timed(true, timeout);
+    Ok(session::room_for_tools(&shape, interview.as_ref()).unwrap_or_default())
 }
 
 fn check_usage() -> String {

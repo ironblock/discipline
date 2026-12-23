@@ -1101,12 +1101,20 @@ impl<S: Streaming + 'static> Serving<S> {
     /// The operator's change of model (#1182), answered `409` with a sentence
     /// beside the tag where the model itself is why it is refused.
     fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let mut crowded = None;
         let changed = match &self.config.own_server {
-            Some(own) => self.session.change_model(model, || own.window(model)),
+            Some(own) => self.session.change_model(model, || {
+                let window = own.window(model)?;
+                crowded = window.and_then(|(window, _)| self.session.crowded_in(window));
+                crowded
+                    .as_ref()
+                    .map_or(Ok(window), |_| Err(Refusal::TooLong))
+            }),
             None => Err(self.session.refuse_another_model()),
         };
         changed.map_err(|rejection| {
             let why = match rejection {
+                Rejected::Refused(Refusal::TooLong) if crowded.is_some() => crowded,
                 Rejected::Refused(Refusal::ModelFixed) => Some(
                     "This session keeps the model that it started with. Only a session on the \
                      substrate `own-server`, a server that nobody registered, can change it."

@@ -3930,6 +3930,98 @@ fn a_drive_server_with_no_log_does_not_ask_for_an_mcp_call_again() {
     assert_eq!(session.end(), Some(0));
 }
 
+/// A session with more tools than its window has room for does not start, and
+/// says what each server takes beside the window. A try of the block says the
+/// same. In a larger window it starts, its first line has the sizes, and a
+/// change to a model with a smaller window is refused with the same words.
+#[test]
+fn a_drive_server_starts_no_session_whose_mcp_servers_leave_too_little_room() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(like_a_gateway);
+    let desk = Desk::new();
+    let key = desk.kept.at("key");
+    std::fs::write(&key, "sk-test-key\n").expect("the key");
+    let long = json!({"MORE": "one", "LONG": "60000"});
+    let block = mcp_block(
+        &desk,
+        &json!({
+            "broken": mcp_stand_in(&["broken"], &json!({})),
+            "long": mcp_stand_in(&[], &long),
+            "notes": mcp_stand_in(&[], &json!({})),
+        }),
+    );
+    let endpoint = format!("http://{}/v1", server.address);
+    let small = ["--context-window", "32768"];
+    let flags = ["--key-file", &key, "--mcp", &block];
+    let (code, why) = refused(
+        &desk,
+        &desk.flags(&endpoint, &[&flags[..], &small].concat()),
+    );
+    assert_eq!(code, Some(1), "{why}");
+    assert!(
+        why.starts_with("The tools of the MCP servers leave the model too little room to work in."),
+        "{why}"
+    );
+    assert!(
+        why.contains(" tokens to every request (`long` 15,"),
+        "{why}"
+    );
+    assert!(
+        why.contains("The context window is 32,768 tokens, and beside the rest of a request"),
+        "{why}"
+    );
+
+    let tree = desk.tree.0.to_string_lossy().into_owned();
+    let tried = |window: &str| {
+        let args = ["mcp-tools", "--mcp", &block, "--worktree", &tree];
+        let args = [&args[..], &["--context-window", window]].concat();
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let out = desk.command(&args).output().expect("diet-drive runs");
+        assert_eq!(out.status.code(), Some(0));
+        serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
+    };
+    let line = tried("32768");
+    assert_eq!(line["crowded"], json!(why), "{line}");
+    let room = line["room"].as_u64().expect("the room");
+    assert!((8_000..11_000).contains(&room), "{line}");
+    let line = tried("65536");
+    assert_eq!(line.get("crowded"), None, "{line}");
+    assert!(line["room"].as_u64() > Some(room), "{line}");
+
+    let session = behind_the_gateway(&desk, &server, &["--mcp", &block]);
+    let sizes: Vec<Value> = ["long", "notes"]
+        .iter()
+        .map(|name| {
+            let mut servers = line["servers"].as_array().expect("the servers").iter();
+            let server = servers.find(|server| server["name"] == *name);
+            let server = server.expect("it was tried");
+            let tools = server["tools"].as_array().expect("its tools").len();
+            json!({"name": name, "tools": tools, "tools_tokens": server["tools_tokens"]})
+        })
+        .collect();
+    let first = &session.announced;
+    assert_eq!(first["context_window"], 65_536, "{first}");
+    assert_eq!(first["mcp_servers"].as_array().map(Vec::len), Some(3));
+    let failed = "It stopped before it listed its tools.";
+    assert_eq!(
+        first["mcp_servers"][0],
+        json!({"name": "broken", "failed": failed})
+    );
+    assert_eq!(first["mcp_servers"][1], sizes[0]);
+    assert_eq!(first["mcp_servers"][2], sizes[1]);
+    let reply = change(&session, "small-model");
+    assert!(reply.starts_with("HTTP/1.1 409 "), "{reply}");
+    assert!(reply.contains("\"refused\":\"too-long\""), "{reply}");
+    let says = "The context window is 16,384 tokens, and beside the rest of a request it has no \
+                room for tools.";
+    assert!(reply.contains(says), "{reply}");
+    let reply = change(&session, "strict-model");
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    assert_eq!(session.end(), Some(0));
+}
+
 /// Whether the process `pid` runs.
 fn runs(pid: &str) -> bool {
     let asked = Command::new("/bin/kill").args(["-0", pid]).output();
