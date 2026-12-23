@@ -1349,7 +1349,9 @@ vocabulary! {
         CommandFailed => "command_failed",
         /// Its outcome never arrived: the turn was cancelled, or the session
         /// ended, mid-command. Or the answer that made it hit its output cap
-        /// (its `response` says `capped`), and the drive ran no call of it.
+        /// (its `response` says `capped`), and the drive ran no call of it. A
+        /// `shown` then says that the turn went on, and what the model was told
+        /// (#1205).
         Cancelled => "cancelled",
     }
 }

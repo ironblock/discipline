@@ -55,6 +55,8 @@ To stop, press Ctrl-C where `serve` runs. The log keeps everything up to that mo
 
 **When the server refuses a request,** the page says why in a sentence and what to do next: a wrong key, a model that the server does not have, a conversation that is too long.
 
+**When the server limits how long one answer may be,** a long file may not fit into one. Then nothing is written, and the model is told to write the file in parts. When three answers in a row are cut off, the turn ends and the page says so. You can write again, or give your server a higher limit.
+
 **When the server limits how fast it is asked,** the session waits and asks again by itself, up to five times. That outlasts a limit that is counted by the minute. When it does not help, or when the server asks for a wait of more than a minute, the turn ends and the page says so. Your message and the work so far are kept.
 
 **The first line that `serve` prints** says what it knows: `context_window`, and in `context_window_from` who said so (`flag`, `reported` by the server, `default`, `assumed`, or `resumed`). `default` means that your server offers more than the session takes. `resumed` means that the session goes on with the number of the earlier one. It says `"server_facts": "undeclared"`, because nobody measured your server. A session like this is for work, and never evidence for a claim about a model.
@@ -184,7 +186,7 @@ If a file already holds something, naming it empties it. The first stdout line s
 
 `--model` is the served model's name, the floor's being the entry's `served_model`. Leave `--key-file` out for a server that asks for no key.
 
-**The output cap** is `--max-output-tokens`, else the regimen's `max_output_tokens`, else **64000** (the harness vote, #569). That leaves room for a reasoning model's thinking at `xhigh`. Pass the flag for another value. A turn that hits the cap, or a lower one that the server has, is logged `capped` and settles `failed`, and it is not answered. When the cap ends an answer inside a tool call, no call of that answer runs, so nothing is written. Each has a `tool_call` line that says `cancelled`.
+**The output cap** is `--max-output-tokens`, else the regimen's `max_output_tokens`, else **64000** (the harness vote, #569). That leaves room for a reasoning model's thinking at `xhigh`. Pass the flag for another value. An answer that hits the cap, or a lower one that the server has, is logged `capped`, and its turn settles `failed`. A cap that ends an answer inside a tool call does not end the turn (#1205). No call of that answer runs, so nothing is written, and each has a `tool_call` line that says `cancelled`. The model is told so, and how to write a long file in parts, and it goes on. When three answers in a row are cut off like this, the turn settles `failed`.
 
 **A refused start** prints one JSON line on stdout instead, `{"error": <why>, "ok": false}`, and exits `1` for an input it cannot use (the endpoint, the head, a key or auth file, the regimen, the engine check), `2` for a usage it refuses (`--record` without `--regimen`, a `[sampler]` key it cannot send, a listen address it will not take) or an address it cannot listen on, or a server that could not start, or `3` when a file it was told to write cannot be opened. Flags it cannot parse print the usage on stderr and exit `2`.
 

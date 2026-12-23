@@ -90,6 +90,20 @@ describe('a capped turn (#290)', () => {
     expect(calls(cancelled)[3]).toMatchObject({ outcome: 'cancelled' });
   });
 
+  it('goes on with a turn whose model was told that its calls were cut off (#1205)', () => {
+    const nodes = nodesOf('formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl');
+    const calls = nodes.filter((n) => n.kind === 'tool').map((call) => [call.tool, call.outcome, call.running]);
+    expect(calls).toEqual([
+      ['bash', 'capped', false],
+      ['write', 'capped', false],
+      ['write', 'ran', false],
+    ]);
+    const answers = nodes.filter((n) => n.kind === 'assistant');
+    expect(answers.map((answer) => 'capped' in answer)).toEqual([true, false, false]);
+    // All of it stands in the model's context, and no mark says that the turn failed.
+    expect(nodes.filter((n) => 'outOfContext' in n || n.kind === 'settled')).toEqual([]);
+  });
+
   it('draws a call once that came with no id, under the one that the drive gave it (#431)', () => {
     const log = read('formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl');
     const calls = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((n) => n.kind === 'tool');

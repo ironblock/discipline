@@ -590,7 +590,9 @@ pub enum Event {
     /// The call hit its output cap (a `finish_reason` in the client's
     /// [`crate::client::CAPPED_FINISH_REASONS`], `length` among them): what it
     /// streamed is not an answer, so neither its ask nor `text` is on the
-    /// trunk, and the turn settles `failed`. Written as a `response` with
+    /// trunk, and the turn settles `failed`. Where it made a tool call, it is a
+    /// step whose calls did not run, and the turn goes on, up to
+    /// [`CUT_OFF_IN_A_ROW`] (#1205). Written as a `response` with
     /// `capped` (ruled on #290, comment 5969297103; log v3's `capped` settle
     /// word replaces `failed` here once it applies, #297).
     Capped {
@@ -8123,6 +8125,8 @@ fn call<S: Streaming + 'static>(
     // steps that completed join it (`State::keep_ran_steps`); cancelled,
     // never (D13).
     let mut exchange = opening;
+    // How many of its answers in a row the output cap ended, up to now.
+    let mut cut_off = 0;
     shared.lock().ran.clear();
     while let Some((next, a_step)) = step(
         shared,
@@ -8130,6 +8134,7 @@ fn call<S: Streaming + 'static>(
         cancel,
         &mut exchange,
         (turn, request, steps),
+        &mut cut_off,
     ) {
         request = next;
         if a_step {
@@ -8137,6 +8142,11 @@ fn call<S: Streaming + 'static>(
         }
     }
 }
+
+/// The answers in a row that the output cap ends inside their calls before
+/// the turn settles `failed` (#1205): as many as in `OpenCode` 2
+/// (`oc:packages/core/src/session/runner/llm.ts:290`).
+const CUT_OFF_IN_A_ROW: u32 = 3;
 
 /// Whether `finish_reason` is a cap's.
 fn capped(finish_reason: Option<&str>) -> bool {
@@ -8152,6 +8162,7 @@ fn step<S: Streaming + 'static>(
     cancel: &Cancel,
     exchange: &mut Vec<Message>,
     (turn, request, steps): (u32, u64, u32),
+    cut_off: &mut u32,
 ) -> Option<(u64, bool)> {
     let deadline = Instant::now() + shared.template.limits.call;
     let mut partial = String::new();
@@ -8245,6 +8256,21 @@ fn step<S: Streaming + 'static>(
         said_text = Some(recovery.remaining);
     }
     let calls = calls.into_calls(request, &shape.messages);
+    if let Ok(StreamEnded::Finished { finish_reason, .. }) = &result {
+        *cut_off = if capped(finish_reason.as_deref()) {
+            *cut_off + 1
+        } else {
+            0
+        };
+    }
+    // An answer that its output cap ended inside its calls runs none of them,
+    // and is a step all the same: each is told so, and the turn goes on.
+    let goes_on = (1..CUT_OFF_IN_A_ROW).contains(cut_off)
+        && calls.iter().any(|call| !call.name.is_empty())
+        && shared
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.max_steps.is_none_or(|max| steps < max));
     let mut state = shared.lock();
     state.flight = None;
     state.recovered.extend(
@@ -8257,9 +8283,8 @@ fn step<S: Streaming + 'static>(
         Ok(StreamEnded::Finished {
             finish_reason,
             timings,
-        }) if calls.is_empty() || capped(finish_reason.as_deref()) => {
-            // An answer that its output cap ended runs no call. Each that it
-            // had begun leaves its line all the same (#431).
+        }) if calls.is_empty() || (*cut_off > 0 && !goes_on) => {
+            // Each call that a cut answer had begun leaves its line (#431).
             let cut = calls
                 .iter()
                 .map(|call| cut_off_line(shared, (turn, request), call))
@@ -8313,8 +8338,10 @@ fn step<S: Streaming + 'static>(
             );
             said.reasoning.clone_from(&reasoning);
             hosted.onto(&mut said);
+            // One that was cut off before its name goes back to no server.
             said.tool_calls = calls
                 .iter()
+                .filter(|call| !call.name.is_empty())
                 .map(|call| ToolCall {
                     id: call.id.clone(),
                     name: call.name.clone(),
@@ -8325,13 +8352,24 @@ fn step<S: Streaming + 'static>(
                 .as_ref()
                 .and_then(trunk_tokens_of)
                 .or_else(|| hosted.trunk_tokens());
-            state.push(Event::Called {
-                request,
-                text: partial,
-                finish_reason,
-                reasoning,
-                timings,
-                hosted,
+            state.push(if goes_on {
+                Event::Capped {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
+            } else {
+                Event::Called {
+                    request,
+                    text: partial,
+                    finish_reason,
+                    reasoning,
+                    timings,
+                    hosted,
+                }
             });
             drop(state);
             shared.changed.notify_all();
@@ -8340,7 +8378,7 @@ fn step<S: Streaming + 'static>(
                 (shape, exchange),
                 cancel,
                 said,
-                &calls,
+                (&calls, goes_on),
                 (turn, request, steps),
             )
             .map(|next| (next, true));
@@ -8525,14 +8563,15 @@ pub const UNRECORDED_CALL: &str = "Tool execution result was not recorded — li
 /// the turn goes on with their results, or settles: `cancelled` if a stop
 /// reached it, `failed` if a call named a tool the session did not declare
 /// (T13), `max_steps` if this was the last step (T8, Q12: the calls that ran
-/// stay on the trunk).
+/// stay on the trunk). None runs where the output cap `cut_off` the answer that
+/// made them (#1205).
 #[allow(clippy::too_many_lines)]
 fn run_calls<S: Streaming + 'static>(
     shared: &Arc<Shared<S>>,
     (shape, exchange): (&mut RequestShape, &mut Vec<Message>),
     cancel: &Cancel,
     said: Message,
-    calls: &[Call],
+    (calls, cut_off): (&[Call], bool),
     (turn, request, steps): (u32, u64, u32),
 ) -> Option<u64> {
     let last = shared
@@ -8546,7 +8585,11 @@ fn run_calls<S: Streaming + 'static>(
     // Where a fork the step warrants is cut (#782): its last `tool_call`.
     let mut last_line = request;
     for call in calls {
-        let (mut line, shown) = if stopped || cancel.is_asked() {
+        let (mut line, shown) = if cut_off {
+            let told = tool_loop::cut_off_text(&shared.template.tools);
+            let shown = Some(told).filter(|_| !call.name.is_empty());
+            (cut_off_line(shared, (turn, request), call), shown)
+        } else if stopped || cancel.is_asked() {
             (cancelled_line(shared, (turn, request), call), None)
         } else {
             let sent = Sent {
@@ -8558,7 +8601,8 @@ fn run_calls<S: Streaming + 'static>(
         };
         // A call a cancel reached before it ran is still answered, as every
         // harness answers it (#575).
-        let shown = if line.outcome == log::ToolOutcome::Cancelled && shown.is_none() {
+        let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
+        let shown = if cancelled && shown.is_none() {
             Some(UNRECORDED_CALL.to_owned())
         } else {
             shown
@@ -8572,7 +8616,7 @@ fn run_calls<S: Streaming + 'static>(
         // The one string the result message carries, logged as given.
         line.shown.clone_from(&shown);
         unknown |= line.reason == Some(log::ToolRefusal::UnknownTool);
-        stopped |= line.outcome == log::ToolOutcome::Cancelled;
+        stopped |= cancelled;
         let images = std::mem::take(&mut line.images);
         if let Some(shown) = shown {
             let mut result = Message::tool_result(call.id.clone(), shown);
@@ -11900,7 +11944,7 @@ fn forked_at(
                 }),
             )
         }
-        Event::Called { request, .. } => {
+        Event::Called { request, .. } | Event::Capped { request, .. } => {
             let ids: Vec<&str> = state
                 .log
                 .iter()
@@ -23441,10 +23485,10 @@ pub(in crate::drive) mod tests {
         );
     }
 
-    /// An answer that its output cap ended inside a call leaves a line for
-    /// each call that it had begun (#431), before the turn's end, in a session
-    /// with tools and in one with none; the log reads, and nothing of the
-    /// answer goes back.
+    /// An answer that its output cap ended inside a call ends the turn where no
+    /// step is left, and in a session with no tools (#1205). It leaves a line
+    /// for each call that it had begun (#431), before the turn's end; the log
+    /// reads, and nothing of the answer goes back.
     #[test]
     fn each_call_of_a_capped_answer_leaves_its_line_and_none_runs() {
         let tree = scratch("capped-calls");
@@ -23459,7 +23503,8 @@ pub(in crate::drive) mod tests {
                 deltas(&["ok"]),
             ])
         };
-        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let (shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        tools.max_steps = Some(1);
         let cancelled = (log::ToolOutcome::Cancelled, None);
         let undeclared = (
             log::ToolOutcome::Refused,
@@ -23495,6 +23540,17 @@ pub(in crate::drive) mod tests {
         }
         assert!(!tree.join("made.txt").exists() && !tree.join("long.txt").exists());
         tidy(&[&tree]);
+    }
+
+    /// What a cut call is told names the tools that write a file where the
+    /// session has them, and none that it has not: a call of one ends the turn.
+    #[test]
+    fn a_cut_off_call_is_told_of_no_tool_that_is_not_there() {
+        let told = |surface: tool_loop::ToolSurface| tool_loop::cut_off_text(&surface.tools());
+        let standard = told(tool_loop::ToolSurface::Standard);
+        assert!(standard.contains("first `write` only") && standard.contains("with `edit`"));
+        let bash = told(tool_loop::ToolSurface::Bash);
+        assert!(!bash.contains('`'), "{bash}");
     }
 
     /// The ids of the calls that the last request carried.

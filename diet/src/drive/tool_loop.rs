@@ -1654,6 +1654,31 @@ pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
     }
 }
 
+/// What each call of an answer that the output cap ended is told (#1205), in a
+/// session that declares `tools`. None of them ran, as in Pi and `OpenCode` 2
+/// (`pi:packages/agent/src/agent-loop.ts:478`,
+/// `oc:packages/ai/src/protocols/openai-chat.ts:1196`). The same long file would
+/// be cut off again, so the model is told how to write one in parts, as Qwen
+/// Code tells it (`qc:packages/core/src/core/coreToolScheduler.ts:490`).
+///
+/// It is short enough to stay as it is in a step that a rebuild collapses
+/// ([`crate::meditation::render::collapsed`]).
+#[must_use]
+pub fn cut_off_text(tools: &[ToolDefinition]) -> String {
+    let declared = |name: &str| tools.iter().any(|tool| tool.name == name);
+    let in_parts = if declared(super::standard::WRITE) && declared(super::standard::EDIT) {
+        "first `write` only its first part, then add the rest with `edit`"
+    } else {
+        "first write only its first part, then add the rest"
+    };
+    format!(
+        "This call did not run. Your answer reached the output limit and was cut off, and none of \
+         its calls ran, whole or not. Nothing was changed. Make your calls again with less in \
+         each answer, since smaller parts will fit. For a long file, {in_parts}, one part in \
+         each answer."
+    )
+}
+
 /// The working directory a call's line records: `worktree` as a `~` path
 /// when it lies under `home`, never expanded to a user; else as given.
 #[must_use]

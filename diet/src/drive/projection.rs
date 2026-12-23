@@ -1248,6 +1248,9 @@ struct Walk<'a> {
     /// The trunk requests that were tool steps: a `tool_call` line cites
     /// them.
     stepped: BTreeSet<u64>,
+    /// The requests with a call that was given a result. The turn went on
+    /// from their answers, one that its output cap ended among them (#1205).
+    given: BTreeSet<u64>,
     /// What each turn cancelled while generating had said, from its
     /// `cancelled` line (#575).
     cancelled_text: BTreeMap<u32, String>,
@@ -1500,7 +1503,16 @@ impl<'a> Walk<'a> {
         let mut outcome = BTreeMap::new();
         let mut trunk_of = BTreeMap::new();
         let mut stepped = BTreeSet::new();
+        let mut given = BTreeSet::new();
         for line in lines {
+            if let Line::ToolCall {
+                request,
+                shown: Some(_),
+                ..
+            } = &line.event
+            {
+                given.insert(*request);
+            }
             match &line.event {
                 Line::Request {
                     turn,
@@ -1558,6 +1570,7 @@ impl<'a> Walk<'a> {
             tools: Ok(Vec::new()),
             template_kwargs: BTreeMap::new(),
             stepped,
+            given,
             cancelled_text: BTreeMap::new(),
             steps: BTreeMap::new(),
             said_meanwhile: BTreeMap::new(),
@@ -1758,20 +1771,6 @@ impl<'a> Walk<'a> {
                 }
                 self.request(line.seq, (*turn, *lane, *fork), head_sha256.as_deref())?;
             }
-            // A capped call is not an answer (#290, ruled 5969297103): no
-            // row, its text named, and nothing put on the rebuilt trunk.
-            Line::Response {
-                text,
-                capped: Some(true),
-                ..
-            } => self.name(
-                line.seq,
-                "response",
-                "a capped call: its output cap ended it before an answer, and its turn \
-                 settled failed"
-                    .to_owned(),
-                Some(text.clone()),
-            ),
             Line::Response {
                 to_request,
                 text,
@@ -1780,21 +1779,35 @@ impl<'a> Walk<'a> {
                 redacted,
                 timings,
                 usage,
+                capped,
                 ..
             } => {
+                // A capped call is not an answer (#290, ruled 5969297103): no
+                // row, its text named, and nothing put on the rebuilt trunk,
+                // unless the turn went on from its calls (#1205).
+                let capped = *capped == Some(true);
+                if capped {
+                    let why = "a capped call: its output cap ended it before an answer".to_owned();
+                    self.name(line.seq, "response", why, Some(text.clone()));
+                    if !self.given.contains(to_request) {
+                        return Ok(());
+                    }
+                }
                 let mut said = Message::new(Role::Assistant, text.clone());
                 said.reasoning.clone_from(reasoning);
                 // A hosted model's thinking goes back as it was signed (#555).
                 said.reasoning_signature.clone_from(reasoning_signature);
                 said.redacted = redacted.clone().unwrap_or_default();
                 self.answered(*to_request, said);
-                self.response(
-                    line.seq,
-                    *to_request,
-                    text,
-                    timings.as_ref(),
-                    usage.as_ref(),
-                );
+                if !capped {
+                    self.response(
+                        line.seq,
+                        *to_request,
+                        text,
+                        timings.as_ref(),
+                        usage.as_ref(),
+                    );
+                }
             }
             Line::Cancelled {
                 request, partial, ..
@@ -2853,6 +2866,7 @@ impl<'a> Walk<'a> {
             return (None, false);
         };
         let (mut settled, mut unanswered, mut ran) = (false, false, false);
+        let mut ran_at_once = false;
         // The answers that their output cap ended: none of their calls ran.
         let mut capped = BTreeSet::new();
         for line in lines {
@@ -2876,15 +2890,16 @@ impl<'a> Walk<'a> {
                 Line::ToolCall {
                     turn: of, request, ..
                 } => ran |= of == turn && !capped.contains(&request),
-                // No call of its waited for the operator: each ran as soon as
-                // the answer that made it was there.
-                Line::SessionStart {
-                    approvals_off: Some(true),
-                    ..
-                } => ran = self.steps.get(&turn).is_some_and(|steps| !steps.is_empty()),
+                Line::SessionStart { approvals_off, .. } => {
+                    ran_at_once = approvals_off == Some(true);
+                }
                 _ => {}
             }
         }
+        // No call of its waited for the operator: each ran as soon as the
+        // answer that made it was there.
+        let mut steps = self.steps.get(&turn).into_iter().flatten();
+        ran |= ran_at_once && steps.any(|step| !capped.contains(&step.request));
         if self.kept.contains(&turn) {
             return (None, unanswered);
         }
@@ -2900,7 +2915,9 @@ impl<'a> Walk<'a> {
         let (sent, _) = self.request_messages(turn);
         if let Some(step) = self.steps.get_mut(&turn).and_then(|steps| steps.last_mut()) {
             // Each call's line is written before the next call begins.
-            let begun = streamed_calls(lines, step.request, &sent).into_iter();
+            let begun = streamed_calls(lines, step.request, &sent)
+                .into_iter()
+                .filter(|call| !call.name.is_empty());
             step.calls
                 .extend(begun.skip(step.calls.len()).map(|call| (call, None)));
             for (call, result) in &mut step.calls {
@@ -3076,6 +3093,10 @@ impl<'a> Walk<'a> {
         else {
             return;
         };
+        // The session sends none back that was cut off before its name.
+        if name.is_empty() {
+            return;
+        }
         let result = shown
             .as_ref()
             .map(|shown| self.tool_result(id, shown, files.as_deref().unwrap_or_default()));

@@ -2486,38 +2486,125 @@ fn can_be_gone_on_from(desk: &Desk, (log, record): (&str, &str)) {
     assert_eq!(listed[0]["resumes"], true, "{listed:#?}");
 }
 
-/// The server's limit ends an answer in the middle of a `write` (#431): the
-/// turn fails, and neither that call nor the whole one before it runs. Each
-/// leaves its line, so the log says what became of it, and another session
-/// goes on from there, with the step before the cut and nothing of it.
+/// What the model is told of each call of an answer that was cut off (#1205).
+const DID_NOT_RUN: &str = "This call did not run. Your answer reached the output limit and was cut off, and none of its calls ran, whole or not. Nothing was changed. Make your calls again with less in each answer, since smaller parts will fit. For a long file, first `write` only its first part, then add the rest with `edit`, one part in each answer.";
+
+/// The output limit of a server ends an answer in the middle of a `write`, and
+/// the turn goes on (#1205). No call of that answer runs, the whole one before
+/// the `write` among them. The model is told so of each, and how a long file
+/// gets written, and it writes one in parts. An answer that is cut off again
+/// ends nothing, since a step ran in between. Every request parses, the log
+/// and the record read, and another session goes on with all of it.
 #[test]
-fn a_drive_servers_answer_that_is_cut_off_inside_a_call_leaves_each_call_its_line() {
+fn a_drive_server_goes_on_after_an_answer_that_was_cut_off() {
+    if !sandboxed() {
+        return;
+    }
+    let half = r#"{"path":"made/long.html","content":"<!doctype html>\n<p>one</p>\n<p>tw"#;
+    let first = json!({"path": "made/long.html", "content": "<!doctype html>\n<p>one</p>\n"});
+    let rest = json!({"file_path": "made/long.html", "old_string": "<p>one</p>\n",
+        "new_string": "<p>one</p>\n<p>two</p>\n"})
+    .to_string();
+    let whole = r#"{"command":"echo ran > ran.txt"}"#;
+    let server = giving(vec![
+        (
+            vec![
+                a_call(0, Some("call-1"), "bash", whole),
+                a_call(1, Some("call-2"), "write", half),
+            ],
+            "length",
+        ),
+        (vec![a_call(0, None, "write", half)], "length"),
+        (
+            vec![a_call(0, Some("call-3"), "write", &first.to_string())],
+            "tool_calls",
+        ),
+        (
+            vec![a_call(0, Some("call-4"), "edit", &rest[..rest.len() - 9])],
+            "length",
+        ),
+        (vec![a_call(0, Some("call-5"), "edit", &rest)], "tool_calls"),
+    ]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ((log, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+    let lines = session.ask("write the page", &log);
+    assert_eq!(session.end(), Some(0));
+
+    let became = |name: &str, outcome: &str| (name.to_owned(), outcome.to_owned());
+    assert_eq!(
+        calls(&lines),
+        [
+            became("bash", "cancelled"),
+            became("write", "cancelled"),
+            became("write", "cancelled"),
+            became("write", "ran"),
+            became("edit", "cancelled"),
+            became("edit", "ran"),
+        ]
+    );
+    let settled = lines.iter().rfind(|line| line["kind"] == "turn.settled");
+    assert_eq!(settled.expect("the turn")["reason"], "final", "{lines:#?}");
+    let written = std::fs::read_to_string(desk.tree.0.join("made/long.html"));
+    assert_eq!(
+        written.expect("the page"),
+        "<!doctype html>\n<p>one</p>\n<p>two</p>\n"
+    );
+    assert!(!desk.tree.0.join("ran.txt").exists());
+
+    // What the model reads of it: each call with what can be read of its
+    // arguments, and what became of it.
+    let sent = messages(server.chats().last().expect("a request"));
+    let read: Vec<Value> = made_in(&sent)
+        .iter()
+        .map(|call| {
+            let arguments = call["function"]["arguments"].as_str().expect("a text");
+            serde_json::from_str(arguments).expect("JSON")
+        })
+        .collect();
+    assert_eq!(read[0], json!({"command": "echo ran > ran.txt"}));
+    for half in &read[1..=2] {
+        assert_eq!(half["content"], "<!doctype html>\n<p>one</p>\n<p>tw");
+    }
+    let results: Vec<&Value> = sent.iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!((read.len(), results.len()), (6, 6));
+    for (at, result) in results.iter().enumerate() {
+        let told = result["content"] == DID_NOT_RUN;
+        assert_eq!(told, ![3, 5].contains(&at), "{at}: {result}");
+    }
+    can_be_gone_on_from(&desk, (&log, &record));
+
+    let session = Served::start(&desk, &endpoint, &["--resume", &log, "--log", &second]);
+    session.ask("go on", &second);
+    let next = messages(server.chats().last().expect("a request"));
+    assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// Three answers in a row that the output limit ended in their calls end the
+/// turn, as one did before (#431): it fails, and nothing of the third stands
+/// in the conversation. Each of its calls leaves its line, so the log says what
+/// became of it. Another session goes on from there, with the steps before.
+#[test]
+fn a_drive_servers_third_answer_in_a_row_that_is_cut_off_ends_the_turn() {
     if !sandboxed() {
         return;
     }
     let half = r#"{"path":"made/long.html","content":"<!doctype html>\n<p>half"#;
+    let cut_off = || {
+        let whole = r#"{"command":"echo two > two.txt"}"#;
+        let calls = vec![
+            a_call(0, None, "bash", whole),
+            a_call(1, None, "write", half),
+        ];
+        (calls, "length")
+    };
+    let echo = a_call(0, Some("call-1"), "bash", r#"{"command":"echo one"}"#);
     let server = giving(vec![
-        (
-            vec![a_call(
-                0,
-                Some("call-1"),
-                "bash",
-                r#"{"command":"echo one"}"#,
-            )],
-            "tool_calls",
-        ),
-        (
-            vec![
-                a_call(
-                    0,
-                    Some("call-2"),
-                    "bash",
-                    r#"{"command":"echo two > two.txt"}"#,
-                ),
-                a_call(1, Some("call-3"), "write", half),
-            ],
-            "length",
-        ),
+        (vec![echo], "tool_calls"),
+        cut_off(),
+        cut_off(),
+        cut_off(),
     ]);
     let endpoint = format!("http://{}/v1", server.address);
     let desk = Desk::new();
@@ -2525,16 +2612,13 @@ fn a_drive_servers_answer_that_is_cut_off_inside_a_call_leaves_each_call_its_lin
     let session = Served::start(&desk, &endpoint, &["--log", &first, "--record", &record]);
     let lines = session.ask("write the page", &first);
     assert_eq!(session.end(), Some(0));
-    let became = |name: &str, outcome: &str| (name.to_owned(), outcome.to_owned());
-    assert_eq!(
-        calls(&lines),
-        [
-            became("bash", "ran"),
-            became("bash", "cancelled"),
-            became("write", "cancelled")
-        ],
-        "{lines:#?}"
-    );
+    let outcomes: Vec<String> = calls(&lines)
+        .into_iter()
+        .map(|(_, became)| became)
+        .collect();
+    let (ran, rest) = outcomes.split_first().expect("a call");
+    assert_eq!((ran.as_str(), rest.len()), ("ran", 6));
+    assert!(rest.iter().all(|became| became == "cancelled"));
     let at = |kind: &str| lines.iter().rposition(|line| line["kind"] == kind);
     let (call, over) = (at("tool_call").expect("a call"), at("turn.settled"));
     let cut = &lines[call];
@@ -2557,15 +2641,19 @@ fn a_drive_servers_answer_that_is_cut_off_inside_a_call_leaves_each_call_its_lin
     session.ask("go on", &second);
     let sent = messages(server.chats().last().expect("a request"));
     let roles: Vec<&str> = sent.iter().filter_map(|m| m["role"].as_str()).collect();
-    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
-    assert_eq!(sent[2]["tool_calls"][0]["id"], "call-1");
-    assert!(
-        sent[4]
-            .to_string()
-            .contains("whose last turn was cut short"),
-        "{}",
-        sent[4]
-    );
+    let step = ["assistant", "tool"];
+    let cut_step = ["assistant", "tool", "tool"];
+    let whole = [
+        &["system", "user"][..],
+        &step,
+        &cut_step,
+        &cut_step,
+        &["user"],
+    ]
+    .concat();
+    assert_eq!(roles, whole);
+    let last = sent.last().expect("a message").to_string();
+    assert!(last.contains("whose last turn was cut short"), "{last}");
 }
 
 /// The limit may end an answer before it names the function that it calls.
