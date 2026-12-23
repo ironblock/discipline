@@ -335,6 +335,13 @@ export function leftOut(why: OffTrunk): string {
   return 'The model does not have this message, because the turn ended before it was answered.';
 }
 
+/** What the box says of COUNT pictures in it that an earlier session gave back, where no words of that session stand with them. */
+export const picturesGiven = (count: number): string =>
+  count === 1 ? 'The picture is from the earlier session, and the model does not have it.' : 'The pictures are from the earlier session, and the model does not have them.';
+
+/** Why a picture is not in the box again with the message that it was sent with: its file is GONE, or cannot be read. */
+export const noPicture = (gone: boolean): string => `A picture is missing here, because its file ${gone ? 'is gone' : 'cannot be read'}. Attach it again if the model needs it.`;
+
 /** What the model knows of a command of the person's own, where a person must know that. OVER: the session has ended. */
 export function toldOf(node: ShellNode, over: boolean): { readonly says: string; readonly lost: boolean } | undefined {
   if (node.told !== undefined) return undefined;

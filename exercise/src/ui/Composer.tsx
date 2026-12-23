@@ -10,7 +10,7 @@ import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
-import { asSentence } from './plain.ts';
+import { asSentence, noPicture, picturesGiven } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
@@ -213,10 +213,10 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   // A picture that an earlier session gave back: the drive holds it, for the next ask to name. Of one that it does not
   // hold, the box says so, until something is sent.
   const source = useContext(FilesContext);
-  const [unshown, setUnshown] = useState<ReadonlyMap<string, string>>(new Map());
+  const [unshown, setUnshown] = useState<ReadonlyMap<string, { readonly why: string; readonly gone: boolean }>>(new Map());
   const shown = async (file: FileRef) => {
     const picture = source ? await read(file, source) : ({ kind: 'unreadable' } as const);
-    if (picture.kind !== 'shown') return setUnshown((now) => new Map(now).set(file.sha256, said(picture, file)));
+    if (picture.kind !== 'shown') return setUnshown((now) => new Map(now).set(file.sha256, { why: said(picture, file), gone: picture.kind === 'not-found' }));
     const url = URL.createObjectURL(new Blob([picture.bytes as Uint8Array<ArrayBuffer>], { type: file.media_type }));
     urls.current.add(url);
     setAttached((now) => (now.some((a) => a.sha256 === file.sha256) ? now : [...now, { sha256: file.sha256, name: 'returned image', url }]));
@@ -255,6 +255,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   // Over a draft of the person's own, it is said which part came back: they may not remember it, and one Enter sends both.
   const given = returned.flatMap(({ text, given }) => (given ? [text] : []));
   const headed = headedByGiven(draft, given);
+  // A picture of theirs may have come without words.
+  const pictures = attached.filter(({ sha256 }) => returned.some((back) => back.given?.files.some((file) => file.sha256 === sha256))).length;
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -598,7 +600,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (command) return PLAINLY[command.does](command.name);
       if (note !== undefined) return note;
       if (headed) return 'The first part is from the earlier session, and the model does not have it.';
-      return allGiven(draft, given) ? 'This is from the earlier session, and the model does not have it.' : undefined;
+      if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
+      return pictures > 0 ? picturesGiven(pictures) : undefined;
     };
     return (
       <form
@@ -641,6 +644,11 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                 ))}
               </ul>
             ) : null}
+            {[...unshown].map(([sha256, { why, gone }]) => (
+              <p key={sha256} className="ex-mark" data-lost="" title={why}>
+                {noPicture(gone)}
+              </p>
+            ))}
             {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
             <textarea
               {...field}
@@ -769,7 +777,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       ) : null}
       {unshown.size > 0 ? (
         <ul className="ex-composer__unshown" aria-label="pictures that did not come back">
-          {[...unshown].map(([sha256, why]) => (
+          {[...unshown].map(([sha256, { why }]) => (
             <li key={sha256}>{why}</li>
           ))}
         </ul>
