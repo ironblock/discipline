@@ -256,12 +256,15 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 #[must_use]
 pub fn compatible_body(
     shape: &RequestShape,
-    (takes, level): (super::compatible::Takes, Option<&str>),
+    (takes, level): (
+        super::compatible::Takes,
+        Option<super::compatible::Level<'_>>,
+    ),
 ) -> String {
     let mut at_level = shape.template_kwargs.clone();
     at_level.remove(super::shape::EFFORT);
     if let Some(level) = level {
-        let level = crate::formats::record::json::Value::String(level.to_owned());
+        let level = crate::formats::record::json::Value::String(level.name.to_owned());
         at_level.insert(super::shape::EFFORT.to_owned(), level);
     }
     if !takes.template {
@@ -284,9 +287,9 @@ pub fn compatible_body(
         ""
     };
     let mut effort = String::new();
-    if let Some(level) = level {
+    if let Some(level) = level.filter(|level| level.at_the_top) {
         effort.push_str(",\"reasoning_effort\":");
-        string(level, &mut effort);
+        string(level.name, &mut effort);
     }
     format!("{open},\"stream\":true{usage}{effort}}}")
 }

@@ -40,7 +40,7 @@ use serde_json::Value;
 use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
-use super::compatible::{Compatible, Takes};
+use super::compatible::{Compatible, Level, Refused, Takes};
 use super::shape::RequestShape;
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
@@ -423,7 +423,7 @@ pub struct HttpStream {
 
 /// What a server nobody registered is sent: the fields it takes, and the level
 /// of effort it is asked at.
-type Fields<'a> = (Takes, Option<&'a str>);
+type Fields<'a> = (Takes, Option<Level<'a>>);
 
 /// How a session on a hosted API, or on the operator's own server, retries a
 /// 429 or 529 (#555), as its regimen declares: `api_retries` and
@@ -1117,11 +1117,14 @@ impl HttpStream {
             } else {
                 server.takes(&shape.model)
             };
+            let at = level
+                .as_deref()
+                .map(|name| server.level(&shape.model, name));
             let (mut seen, mut answers) = (None, false);
             // Read as the server wrote it: a header's value may be a word that a
             // refusal is read by. Nothing of it leaves this loop unhidden.
             let ended = self.attempt(
-                (shape, Some((sent, level.as_deref())), deadline, cancel),
+                (shape, Some((sent, at)), deadline, cancel),
                 &mut |piece| {
                     if !std::mem::replace(&mut answers, true) {
                         server.has_level(level.as_deref());
@@ -1133,9 +1136,8 @@ impl HttpStream {
             let mut refused = None;
             let mut again = match &ended {
                 Ended::Rejected { status, body, .. } if overflowed.is_none() => {
-                    let mut again = server.learned(&shape.model, (*status, body), sent);
-                    if !again
-                        && super::compatible::refuses_level(&ended)
+                    let learned = server.learned(shape, (*status, body), (sent, at));
+                    if learned == Some(Refused::Level)
                         && let Some(no) = level.take()
                     {
                         let said = match self.hiding(ended.clone()) {
@@ -1144,8 +1146,8 @@ impl HttpStream {
                         };
                         level = server.instead_of(&no);
                         refused = Some((no, said));
-                        again = true;
                     }
+                    let again = learned.is_some();
                     if !again && sent.cap_field().is_some() && super::compatible::overflows(&ended)
                     {
                         overflowed = Some((ended.clone(), seen));

@@ -1256,6 +1256,91 @@ fn a_drive_server_goes_on_without_an_effort_that_is_no_level() {
     }
 }
 
+/// An older vLLM, which takes three levels of effort at the top of a request
+/// and hands its chat template any.
+fn with_three_levels_at_the_top(asked: &Asked) -> Answered {
+    if asked.head.starts_with("POST ") {
+        let request = asked.json();
+        let level = request["reasoning_effort"].as_str();
+        if let Some(level) = level.filter(|level| !["low", "medium", "high"].contains(level)) {
+            let said = format!(
+                "[{{'type': 'literal_error', 'loc': ('body', 'reasoning_effort'), 'msg': \"Input \
+                 should be 'low', 'medium' or 'high'\", 'input': '{level}'}}]"
+            );
+            return answer_json(400, &json!({"error": {"message": said, "code": 400}}));
+        }
+    }
+    like_vllm(asked)
+}
+
+/// The built-in regimen, asking for `level` of effort.
+fn naming_a_level(level: &str) -> String {
+    let off = "substrate_reasoning = \"off\"";
+    let built_in = diet::drive::own_server::regimen();
+    assert!(built_in.contains(off), "{built_in}");
+    let on = built_in.replace(off, "substrate_reasoning = \"on\"");
+    format!("{on}\n[reasoning]\neffort = \"{level}\"\nbudget_tokens = \"none\"\n")
+}
+
+/// A level that the server refuses at the top of a request alone, whoever named
+/// it: its chat template is handed it by every request. One request goes twice,
+/// and the level stands, so the log has no change of it.
+#[test]
+fn a_drive_server_keeps_an_effort_that_is_refused_at_the_top_of_a_request() {
+    if !sandboxed() {
+        return;
+    }
+    let desk = Desk::new();
+    let (mine, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.md"));
+    std::fs::write(&mine, naming_a_level("xhigh")).expect("the regimen");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    for (at, more) in [
+        &["--effort", "xhigh"][..],
+        &["--regimen", mine.as_str(), "--head", &head],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = StandIn::answering(with_three_levels_at_the_top);
+        let endpoint = format!("http://{}/v1", server.address);
+        let log = desk.kept.at(&format!("{at}.log"));
+        let session = Served::start(&desk, &endpoint, &[&["--log", &log], more].concat());
+        session.ask("one", &log);
+        let lines = session.ask("two", &log);
+        assert_eq!(session.end(), Some(0));
+        let sent = server.chats();
+        assert!(sent.len() > 2, "{at}: {sent:#?}");
+        let template =
+            |request: &Value| request["chat_template_kwargs"]["reasoning_effort"].clone();
+        assert!(
+            sent.iter().all(|request| template(request) == "xhigh"),
+            "{at}: {sent:#?}"
+        );
+        let at_the_top: Vec<&Value> = sent.iter().map(|sent| &sent["reasoning_effort"]).collect();
+        assert_eq!(at_the_top[0], "xhigh", "{at}");
+        assert!(
+            at_the_top[1..].iter().all(|level| level.is_null()),
+            "{at}: {at_the_top:?}"
+        );
+        let count = |kind: &str| lines.iter().filter(|line| line["kind"] == kind).count();
+        assert_eq!(
+            (count("request.retried"), count("effort.changed")),
+            (1, 0),
+            "{at}"
+        );
+        let settled = |line: &&Value| line["kind"] == "turn.settled";
+        assert!(
+            lines
+                .iter()
+                .filter(settled)
+                .all(|line| line["reason"] == "final"),
+            "{at}: {lines:#?}"
+        );
+        let (said, code) = ran(DIET, &["check-log", &log]);
+        assert_eq!(code, Some(0), "{said}");
+    }
+}
+
 /// A model refuses a message as too long, and there is no other model to ask
 /// the question before a rebuild: the operator came back to the one model that
 /// read the conversation, or that one is nearly full itself. The question is

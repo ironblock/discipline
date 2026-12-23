@@ -208,7 +208,7 @@ fn own_server_usage(out: &mut String) {
     out.push_str("--effort is how much the model is asked to think, in the server's own words,\n");
     out.push_str("most often low, medium or high. It beats the regimen's `[reasoning]`. With\n");
     out.push_str("neither, no level is sent and the server's default applies. A level that the\n");
-    out.push_str("server refuses costs one request, and the session goes on without it.\n");
+    out.push_str("server refuses costs a request or two, and the session goes on without it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
     out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
