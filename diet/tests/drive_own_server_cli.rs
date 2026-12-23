@@ -2354,6 +2354,29 @@ fn a_drive_servers_answer_that_is_cut_off_inside_a_call_leaves_each_call_its_lin
     );
 }
 
+/// The limit may end an answer before it names the function that it calls.
+/// The call has its line all the same. A record has no row for a call with no
+/// name, so its sidecar says so, and the record reads.
+#[test]
+fn a_drive_servers_answer_that_is_cut_off_before_a_calls_name_leaves_a_record_that_reads() {
+    if !sandboxed() {
+        return;
+    }
+    let begun = json!({"tool_calls": [{"index": 0, "id": "call-1"}]});
+    let server = giving(vec![(vec![begun], "length")]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let (log, record) = kept_in(&desk, "1");
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+    let lines = session.ask("write the page", &log);
+    assert_eq!(session.end(), Some(0));
+    assert_eq!(calls(&lines), [(String::new(), "cancelled".to_owned())]);
+    can_be_gone_on_from(&desk, (&log, &record));
+    let sidecar = std::fs::read_to_string(format!("{record}.unspellable.json"));
+    let sidecar = sidecar.expect("the sidecar");
+    assert!(sidecar.contains("a tool call with no name"), "{sidecar}");
+}
+
 /// A server that sends no id with its calls, or the same one again (#431):
 /// the drive gives each such call an id of its own, so each leaves one line,
 /// the log reads, and another session goes on from it. The next request

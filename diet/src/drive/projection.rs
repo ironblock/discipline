@@ -1997,7 +1997,7 @@ impl<'a> Walk<'a> {
 
     /// A tool call's row, `t/<seq>`, under the turn that made it. Named
     /// rather than written when that turn has no row (the record ties a call
-    /// to its turn) or its exit does not fit a row's; its arguments are named
+    /// to its turn), it names no tool, or its exit does not fit a row's; its arguments are named
     /// beside the row when they are not a JSON object, which `args` holds.
     #[allow(clippy::too_many_arguments)] // one row's fields, as the line holds them
     fn tool_call(
@@ -2020,6 +2020,17 @@ impl<'a> Walk<'a> {
                 "tool_call",
                 format!("a tool call of turn {turn}, which has no row"),
                 None,
+            );
+            return;
+        }
+        // The answer was cut off before it said which function it calls
+        // (#431), and a row names one.
+        if name.is_empty() {
+            self.name(
+                seq,
+                "tool_call",
+                "a tool call with no name: a row names the tool that was called".to_owned(),
+                Some(arguments.to_owned()),
             );
             return;
         }
