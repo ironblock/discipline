@@ -134,7 +134,7 @@ export function changesOf(session: Pick<Session, 'eras'>): Change[] {
   return changesIn(session.eras.flatMap((era) => era.nodes));
 }
 
-/** The same, of the calls among NODES. */
+/** The same, of NODES: a session's, a turn's, or one call. Each place that names changed files asks here. */
 export function changesIn(nodes: readonly TrunkNode[]): Change[] {
   const by = new Map<string, Change>();
   for (const node of nodes) {

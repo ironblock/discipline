@@ -213,7 +213,7 @@ export function changedByTurn(session: Pick<Session, 'eras' | 'openTurn'>): Read
     for (const node of era.nodes) {
       if (!('turn' in node) || node.turn === session.openTurn) continue;
       const turn = turns.get(node.turn) ?? { nodes: [], last: node.id };
-      if (node.kind === 'tool') turn.nodes.push(node);
+      turn.nodes.push(node);
       turn.last = node.id;
       turns.set(node.turn, turn);
     }
