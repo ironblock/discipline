@@ -21,7 +21,8 @@ use std::fmt::{self, Write as _};
 
 use serde_json::Value;
 
-use super::shape::{Dialect, Pin, RequestShape};
+use super::arguments;
+use super::shape::{Dialect, Message, Pin, RequestShape, ToolDefinition};
 use super::stream::Timings;
 
 /// What came back, read through the dialect's declared paths.
@@ -141,6 +142,8 @@ pub fn body(shape: &RequestShape) -> String {
 }
 
 /// How each message is written, where servers differ.
+// Each flag is one thing that they differ in.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 struct Written<'a> {
     /// The field an earlier answer's thinking goes back in; none leaves it
@@ -154,6 +157,9 @@ struct Written<'a> {
     joined: bool,
     /// Whether an image goes as one, or as the words in its place.
     images: bool,
+    /// Whether a call's arguments go as an object ([`arguments`]), or as the
+    /// model wrote them.
+    objects: bool,
     /// The chat template's arguments, where they are not the shape's own.
     template: Option<&'a BTreeMap<String, crate::formats::record::json::Value>>,
 }
@@ -164,6 +170,7 @@ const CANONICAL: Written<'static> = Written {
     owed: false,
     joined: false,
     images: true,
+    objects: true,
     template: None,
 };
 
@@ -275,6 +282,7 @@ pub fn compatible_body(
         owed: takes.thinking_with_each(),
         joined: true,
         images: takes.images,
+        objects: true,
         template: Some(&at_level),
     };
     let whole = body_as(shape, written, takes.cap_field());
@@ -323,14 +331,48 @@ pub fn head(shape: &RequestShape) -> String {
 
 /// [`head`], its messages as `written`.
 fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
+    let frozen = shape.messages.len().saturating_sub(1);
+    let opening = (shape.model.as_str(), shape.tools.as_slice());
+    head_over(
+        opening,
+        &shape.template_kwargs,
+        &shape.messages[..frozen],
+        written,
+    )
+}
+
+/// The head that a program from before #1205 sent, over the same parts: a
+/// call's arguments as the model wrote them, whatever they were. Logs hold its
+/// digest, and no request is sent with it.
+#[must_use]
+pub fn head_with_arguments_as_written(
+    opening: (&str, &[ToolDefinition]),
+    template_kwargs: &BTreeMap<String, crate::formats::record::json::Value>,
+    frozen: &[Message],
+) -> String {
+    let written = Written {
+        objects: false,
+        ..CANONICAL
+    };
+    head_over(opening, template_kwargs, frozen, written)
+}
+
+/// The head of a request that asks `model`, with `tools` and
+/// `template_kwargs`, over the messages that are `frozen`.
+fn head_over(
+    (model, tools): (&str, &[ToolDefinition]),
+    template_kwargs: &BTreeMap<String, crate::formats::record::json::Value>,
+    frozen: &[Message],
+    written: Written<'_>,
+) -> String {
     let mut out = String::from("{\"model\":");
-    string(&shape.model, &mut out);
+    string(model, &mut out);
 
     // No key at all when nothing is declared -- the rule
     // `chat_template_kwargs` follows just below, and for the same reason.
-    if !shape.tools.is_empty() {
+    if !tools.is_empty() {
         out.push_str(",\"tools\":[");
-        for (index, tool) in shape.tools.iter().enumerate() {
+        for (index, tool) in tools.iter().enumerate() {
             if index > 0 {
                 out.push(',');
             }
@@ -357,7 +399,7 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     // No key at all when nothing is set. An empty `chat_template_kwargs` is
     // a field this program added to a request that had nothing to say with
     // it.
-    let template = written.template.unwrap_or(&shape.template_kwargs);
+    let template = written.template.unwrap_or(template_kwargs);
     if !template.is_empty() {
         out.push_str(",\"chat_template_kwargs\":");
         crate::formats::record::json::render(
@@ -367,8 +409,7 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     }
 
     out.push_str(",\"messages\":[");
-    let frozen = shape.messages.len().saturating_sub(1);
-    for (index, message_of_the_head) in shape.messages.iter().take(frozen).enumerate() {
+    for (index, message_of_the_head) in frozen.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -383,9 +424,10 @@ fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
 /// message that made it carries `tool_calls`, with `content: null` when it
 /// said nothing else, and the result is a `tool` message naming the call by
 /// `tool_call_id` before its `content` -- the key order I0's capture sent
-/// (`turn2-openai.request.json`), which T12 holds byte for byte. A message
-/// with images sends `content` as an array of parts, images first; one with
-/// none sends the plain string it always did, so no head moves.
+/// (`turn2-openai.request.json`), which T12 holds byte for byte. The call's
+/// arguments go as an object ([`arguments`]). A message with images sends
+/// `content` as an array of parts, images first; one with none sends the plain
+/// string it always did, so no head moves.
 fn message(message: &super::shape::Message, written: Written<'_>, out: &mut String) {
     out.push_str("{\"role\":");
     string(message.role.tag(), out);
@@ -452,7 +494,11 @@ fn message(message: &super::shape::Message, written: Written<'_>, out: &mut Stri
             out.push_str(",\"type\":\"function\",\"function\":{\"name\":");
             string(&call.name, out);
             out.push_str(",\"arguments\":");
-            string(&call.arguments, out);
+            if written.objects {
+                string(&arguments::as_an_object(&call.arguments), out);
+            } else {
+                string(&call.arguments, out);
+            }
             out.push_str("}}");
         }
         out.push(']');

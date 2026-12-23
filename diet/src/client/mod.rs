@@ -81,6 +81,7 @@
 //! case is now the test).
 
 pub mod anthropic;
+pub mod arguments;
 pub mod cache;
 pub mod compatible;
 pub mod echo;

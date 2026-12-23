@@ -43,7 +43,9 @@ vocabulary! {
 
 /// A call the model made, as an assistant message carries it back to the
 /// server: `OpenAI`'s `tool_calls` entry (#29 Q9), its id, its function's
-/// name and the arguments text exactly as they streamed.
+/// name and the arguments text exactly as they streamed. Where that text is
+/// no JSON object, a request carries what can be read of it
+/// ([`super::arguments`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     /// The call's id, as the server streamed it.

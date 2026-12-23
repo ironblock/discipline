@@ -111,6 +111,25 @@ impl Head {
         }
     }
 
+    /// This head, where `logged` is its digest: as this program sends it, or
+    /// as one from before #1205 did, which sent a call's arguments as the
+    /// model wrote them, also where they are no JSON object.
+    #[must_use]
+    pub fn logged_as(self, logged: &str) -> Option<Self> {
+        let mut calls = self.frozen.iter().flat_map(|message| &message.tool_calls);
+        let mut another = || calls.any(|call| !super::arguments::is_an_object(&call.arguments));
+        let earlier = || {
+            let opening = (self.model.as_str(), self.tools.as_slice());
+            let written = super::wire::head_with_arguments_as_written(
+                opening,
+                &self.template_kwargs,
+                &self.frozen,
+            );
+            crate::digest::sha256_hex(written.as_bytes())
+        };
+        (self.digest == logged || (another() && earlier() == logged)).then_some(self)
+    }
+
     /// This head's fingerprint: 64 lowercase hex characters.
     #[must_use]
     pub fn digest(&self) -> &str {
@@ -585,7 +604,7 @@ mod tests {
     use std::time::Duration;
 
     use super::super::shape::{
-        Limits, Message, RequestShape, Role, SamplerCard, SamplerSetting, ToolDefinition,
+        Limits, Message, RequestShape, Role, SamplerCard, SamplerSetting, ToolCall, ToolDefinition,
     };
     use super::super::wire;
     use super::{Count, Head, PrefixDelta, PrefixReason, Watch, timestamps};
@@ -620,6 +639,41 @@ mod tests {
                 Value::String(required.to_owned()),
             )])),
         }
+    }
+
+    /// A call whose arguments are no JSON object goes back as the object that
+    /// can be read of them, and the digest is over that. A log from before
+    /// #1205 holds the digest of the head that went out then, with what the
+    /// model wrote. A head is known by either, and by no other.
+    #[test]
+    fn a_head_is_known_by_the_digest_that_an_earlier_log_has_of_it() {
+        let written = r#"{"command":"ls"#;
+        let mut made = Message::new(Role::Assistant, "");
+        made.tool_calls = vec![ToolCall {
+            id: "call-1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: written.to_owned(),
+        }];
+        let head = |made: Message| Head::of(&shape(vec![made, Message::new(Role::User, "and?")]));
+        let sent = |arguments: &str| {
+            let arguments = serde_json::Value::from(arguments);
+            let bytes = format!(
+                r#"{{"model":"a-model","messages":[{{"role":"assistant","content":null,"tool_calls":[{{"id":"call-1","type":"function","function":{{"name":"bash","arguments":{arguments}}}}}]}}"#
+            );
+            crate::digest::sha256_hex(bytes.as_bytes())
+        };
+        let object = r#"{"command":"ls"}"#;
+        assert_eq!(head(made.clone()).digest(), sent(object));
+        for digest in [sent(object), sent(written)] {
+            assert_eq!(
+                head(made.clone()).logged_as(&digest),
+                Some(head(made.clone()))
+            );
+        }
+        assert_eq!(head(made.clone()).logged_as(&sent("{}")), None);
+        // One that a server could read has the one digest.
+        made.tool_calls[0].arguments = object.to_owned();
+        assert_eq!(head(made).logged_as(&sent(written)), None);
     }
 
     /// THE DRIFT GUARD. A digest of bytes nobody sent is worse than no
