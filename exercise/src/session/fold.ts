@@ -314,6 +314,8 @@ export interface SettledNode extends Provenance {
   readonly reason: SettleReason;
   /** It settled `failed` because its answer hit the output cap: the pair is the record of a capped turn (#290, ruled 5969297103). */
   readonly capped?: true;
+  /** How many outputs of the earlier session, which this page does not show, left the conversation with it: the server refused them (log v58, #1214). */
+  readonly earlierOutputs?: number;
   readonly endedAt: number;
 }
 
@@ -370,8 +372,10 @@ export interface ShellNode extends Provenance {
   readonly files?: readonly FileRef[];
   /** The message that told the model of it, by its node's id. */
   readonly told?: string;
-  /** The message that would have, and that the server would not take: no later one tells of it. With neither, the next one will. */
+  /** The message that would have, and that the server would not take: no later one tells of it. */
   readonly refused?: string;
+  /** The message that did, in a tangent that is closed: the model does not have it any more, and no later one tells of it. With none of the three, the next one will. */
+  readonly rolledBack?: string;
   readonly ms?: number;
   readonly endedAt?: number;
 }
@@ -591,7 +595,7 @@ export interface PhaseDocument {
  * What the operator said that came back unsent, by its line. They said it while a turn ran, and took it back, or the turn
  * was cut short (log v53). Or they said it in the session this one goes on from, whose conversation does not hold it (log
  * v55): `given` then names this session by when it opened, and the pictures attached to it. That is no longer here once
- * they have said something in this session, since what they sent is it, or is what they made of it.
+ * they have said something in this session after it came, since what they sent is it, or is what they made of it.
  */
 export interface Returned {
   readonly steer: number;
@@ -907,12 +911,20 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const firstRequestOfTurn = new Map<number, number>();
   // Each call, keyed by the `seq` of its first fragment (or of its line, where none streamed); found by its request and
   // index. `near` is the warning that it is near its timeout (#613).
-  const calls = new Map<number, { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; line?: LineOf<'tool_call'> }>();
+  type Call = { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; line?: LineOf<'tool_call'> };
+  const calls = new Map<number, Call>();
   const callAt = new Map<string, number>();
+  // The calls of each answer, in order, by its request. To look for each call among all of the session's took a quarter of
+  // a long one's fold.
+  const callsOf = new Map<number, Call[]>();
+  const begin = (seq: number, call: Call) => {
+    calls.set(seq, call);
+    callsOf.set(call.request, [...(callsOf.get(call.request) ?? []), call]);
+  };
   // The call of REQUEST's answer that the drive names by ID, among those with no line yet. Where the server sent no id,
   // or one that another call has, the drive gave the call its own (#431), and it runs an answer's calls in order.
   const callNamed = (request: number, id: string) => {
-    const left = [...calls.values()].filter((c) => c.request === request && !c.line);
+    const left = (callsOf.get(request) ?? []).filter((c) => !c.line);
     return left.find((c) => c.id === id) ?? left[0];
   };
   const forks = new Map<number, { fork: LineOf<'fork'>; request?: number; settled?: LineOf<'fork.settled'>; patches: LineOf<'patch'>[]; audited?: string[] }>();
@@ -932,7 +944,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // What the operator said while a turn ran (v53): every message by its `steer` line, and those still held.
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
-  const returned: Returned[] = [];
+  let returned: Returned[] = [];
+  /** They said something here, so what an earlier session gave back is what they sent, or is what they made of it. */
+  const saidHere = () => {
+    returned = returned.filter((back) => back.given === undefined);
+  };
+  // How many outputs of the earlier session the turn that ends takes out of the conversation.
+  let earlierOutputs = 0;
   // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
@@ -963,7 +981,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     | { kind: 'assistant'; request: number }
     | { kind: 'tool'; call: number }
     | { kind: 'shell'; shell: number }
-    | { kind: 'settled'; line: LineOf<'turn.settled'> }
+    | { kind: 'settled'; line: LineOf<'turn.settled'>; earlierOutputs?: number }
     | { kind: 'model'; line: LineOf<'model.changed'> }
     | { kind: 'effort'; line: LineOf<'effort.changed'>; by?: string };
   const system = start.head.find((m) => m.role === 'system');
@@ -1047,6 +1065,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.to === 'ended') queuedFork = undefined;
         break;
       case 'steer':
+        saidHere();
         steers.set(e.seq, e);
         waiting.set(e.seq, e);
         break;
@@ -1088,7 +1107,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'ask.returned':
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
+      case 'earlier.left_out':
+        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: [] } });
+        earlierOutputs = e.outputs;
+        break;
       case 'ask':
+        // A cut turn that goes on by itself (#1151) is nothing that they said here.
+        if (e.resumed_meditation_seq === undefined) saidHere();
         asks.set(e.turn, e);
         if (e.steer !== undefined) waiting.delete(e.steer);
         joined = undefined;
@@ -1133,7 +1158,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           if (!call.id && piece.id !== undefined) call.id = piece.id;
           if (call.name === undefined && piece.name !== undefined) call.name = piece.name;
         } else {
-          calls.set(e.seq, { request: e.request, t: e.t, first: e, ...(piece.id !== undefined ? { id: piece.id } : {}), ...(piece.name !== undefined ? { name: piece.name } : {}), args: piece.arguments });
+          begin(e.seq, { request: e.request, t: e.t, first: e, ...(piece.id !== undefined ? { id: piece.id } : {}), ...(piece.name !== undefined ? { name: piece.name } : {}), args: piece.arguments });
           callAt.set(key, e.seq);
           // Only the trunk's calls are the trunk's rows: a fork's own calls (its `update_record`) belong to its branch.
           if (generations.get(e.request)?.request.lane === 'trunk') era().slots.push({ kind: 'tool', call: e.seq });
@@ -1170,7 +1195,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (streamed) streamed.line = e;
         else {
           // A call whose fragments the log does not carry: drawn from its line alone.
-          calls.set(e.seq, { request: e.request, t: e.t, id: e.id, name: e.name, args: e.arguments, line: e });
+          begin(e.seq, { request: e.request, t: e.t, id: e.id, name: e.name, args: e.arguments, line: e });
           era().slots.push({ kind: 'tool', call: e.seq });
         }
         break;
@@ -1194,7 +1219,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         notTaken = false;
         if (openTurn === e.turn) openTurn = undefined;
         // A turn that ended on its own, or was cancelled (the message says so), needs no mark.
-        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e });
+        if (e.reason !== 'final' && e.reason !== 'cancelled') era().slots.push({ kind: 'settled', line: e, ...(earlierOutputs > 0 ? { earlierOutputs } : {}) });
+        earlierOutputs = 0;
         break;
       case 'fork':
         if (e.at !== undefined) forkCutAt.set(e.seq, e.at);
@@ -1581,8 +1607,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const last = steps.at(-1);
         const cutOff = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response?.capped === true;
         const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined && !cutOff(seq);
+        // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209).
+        const rode = start.version >= 58 && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
-        const stepped = steps.slice(0, -1).some(answered);
+        const stepped = rode || steps.slice(0, -1).some(answered);
         // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
         // model had said when the cancel came.
         const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
@@ -1725,8 +1753,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         }
         case 'shell': {
           const { line, end, told } = shells.get(slot.shell)!;
-          // A message that the model never took told it nothing.
-          const lost = told !== undefined && (told.refused || ['failed', 'timeout', 'cancelled'].includes(outOf(told.turn) ?? ''));
+          // A message that the model never took told it nothing, and one in a closed tangent is not known any more.
+          const out = told && (told.refused ? 'refused' : outOf(told.turn));
           return brand<ShellNode>({
             kind: 'shell',
             id: id(line.seq),
@@ -1748,8 +1776,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(end.files && end.files.length > 0 ? { files: end.files } : {}),
                 }
               : {}),
-            ...(told && !lost ? { told: id(told.message) } : {}),
-            ...(told?.refused ? { refused: id(told.message) } : {}),
+            ...(told && out === undefined ? { told: id(told.message) } : {}),
+            ...(told && out === 'refused' ? { refused: id(told.message) } : {}),
+            ...(told && out === 'rolled-back' ? { rolledBack: id(told.message) } : {}),
             ...provenance(line, end),
           });
         }
@@ -1760,6 +1789,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             turn: slot.line.turn,
             reason: slot.line.reason,
             ...(slot.line.reason === 'failed' && cappedTurns.has(slot.line.turn) ? { capped: true as const } : {}),
+            ...(slot.earlierOutputs !== undefined ? { earlierOutputs: slot.earlierOutputs } : {}),
             endedAt: slot.line.t,
             ...provenance(slot.line),
           });
@@ -1936,7 +1966,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
-    returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
+    returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
     gaps,
     opened: start.opened,
@@ -1977,9 +2007,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
  * LOG folded onto SESSION, which is what the first `session.events` lines of LOG fold into. It can be done where every line
  * since then is a piece of an answer, or of a call, that is on the page already, and nearly every line that comes while a
  * model works is one. Only the node that a piece goes into is new. Every other node is the very one that it was. Where a
- * line says more than that there is nothing, and LOG is folded whole.
+ * line says more than that there is nothing, and LOG is folded whole. FEW is what LOG was gathered into.
  */
-function foldOnto(session: Session, log: readonly LogLine[]): Session | undefined {
+function foldOnto(session: Session, log: readonly LogLine[], few: readonly LogLine[]): Session | undefined {
   const more = log.slice(session.events);
   const last = more.at(-1);
   if (!last) return session;
@@ -2020,9 +2050,67 @@ function foldOnto(session: Session, log: readonly LogLine[]): Session | undefine
     ...session,
     ...(onTrunk ? { eras: [...session.eras.slice(0, -1), { ...era, nodes }] } : {}),
     ...(beside ? { branches } : {}),
-    ...(counting ? { receipt: { ...receiptOf(log.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
+    ...(counting ? { receipt: { ...receiptOf(few.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
     now: last.t,
     events: log.length,
+  };
+}
+
+/** Whose answer LINE ends, by the request's line: it came to its end, it was stopped, or it failed. */
+const endedBy = (line: LogLine): number | undefined =>
+  line.kind === 'response' ? line.to_request : line.kind === 'cancelled' || line.kind === 'request.failed' ? line.request : undefined;
+
+/**
+ * LINES, with the pieces of REQUEST's answer put together: of what it thought, of what it said and of each of its calls
+ * there is the first piece, and then the rest in one. A piece that brings a call's name or its id later says so in its place.
+ */
+function gathered(lines: readonly LogLine[], request: number): LogLine[] {
+  const kept: LogLine[] = [];
+  const begun = new Map<string, LineOf<'delta'>[]>();
+  const place = ({ kind, seq, t }: LineOf<'delta'>) => ({ kind, seq, t, request });
+  for (const line of lines) {
+    if (line.kind !== 'delta' || line.request !== request) {
+      kept.push(line);
+      continue;
+    }
+    const call = line.tool_call;
+    const of = call ? `call ${call.index}` : line.text !== undefined ? 'text' : 'reasoning';
+    const rest = begun.get(of);
+    if (!rest) {
+      begun.set(of, []);
+      kept.push(line);
+      continue;
+    }
+    rest.push(line);
+    if (call?.id !== undefined || call?.name !== undefined) kept.push({ ...place(line), tool_call: { ...call, arguments: '' } });
+  }
+  for (const rest of begun.values()) {
+    const [first] = rest;
+    if (!first) continue;
+    const all = rest.map((piece) => piece.tool_call?.arguments ?? piece.text ?? piece.reasoning).join('');
+    kept.push({ ...place(first), ...(first.tool_call ? { tool_call: { index: first.tool_call.index, arguments: all } } : first.text !== undefined ? { text: all } : { reasoning: all }) });
+  }
+  return kept;
+}
+
+/**
+ * A log as it comes, with the pieces of each answer that has ended put together. `fold` makes the same session of that as
+ * of the log itself, but for how many lines there are. Nearly every line of a long log is such a piece, a few letters of
+ * an answer, and a whole fold took most of its time over them.
+ */
+function gathering(): (log: readonly LogLine[]) => readonly LogLine[] {
+  const few: LogLine[] = [];
+  let read = 0;
+  return (log) => {
+    for (; read < log.length; read += 1) {
+      const line = log[read]!;
+      const ended = endedBy(line);
+      // The pieces of an answer all come after its request.
+      const from = ended === undefined ? -1 : few.findLastIndex((l) => l.kind === 'request' && l.seq === ended);
+      if (from >= 0) for (const kept of gathered(few.splice(from), ended!)) few.push(kept);
+      few.push(line);
+    }
+    return few;
   };
 }
 
@@ -2033,10 +2121,13 @@ function foldOnto(session: Session, log: readonly LogLine[]): Session | undefine
  */
 export function folding(): (log: readonly LogLine[]) => Session {
   let before: { readonly session: Session; readonly last: LogLine | undefined } | undefined;
+  let gather = gathering();
   return (log) => {
     // A log only grows. Where the line that was its last is still in its place, this is the same log.
     const goesOn = before?.last !== undefined && log[before.session.events - 1] === before.last;
-    const session = (goesOn ? foldOnto(before!.session, log) : undefined) ?? fold(log);
+    if (!goesOn) gather = gathering();
+    const few = gather(log);
+    const session = (goesOn ? foldOnto(before!.session, log, few) : undefined) ?? { ...fold(few), events: log.length };
     before = { session, last: log.at(-1) };
     return session;
   };

@@ -374,6 +374,8 @@ export type ModelChanged = V0.ModelChangedLine;
 export type EffortChanged = V0.EffortChangedLine;
 /** It was said in the session this one goes on from, whose conversation does not hold it (v55). */
 export type AskReturned = V0.AskReturnedLine;
+/** What stood at the end of the earlier session's conversation, and is left out of it here from this turn on (v58, #1214). */
+export type EarlierLeftOut = V0.EarlierLeftOutLine;
 /** A command the person ran in the project folder, as it starts. */
 export type Shell = V0.ShellLine;
 /** How that command ended, and what it printed as the model is told of it. */
@@ -439,6 +441,7 @@ export type LogLine =
   | Steered
   | SteerReturned
   | AskReturned
+  | EarlierLeftOut
   | Shell
   | ShellEnded
   | McpEnded

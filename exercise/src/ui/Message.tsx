@@ -397,7 +397,8 @@ export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
 export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
   // `failed` with `capped` is a capped turn (#290, ruled 5969297103), drawn under the settle word #297 proposes for it.
   const settled = settleOf(node.capped ? 'capped' : node.reason);
-  return (
+  const [last, them] = node.earlierOutputs === 1 ? ['output', 'it'] : [`${node.earlierOutputs} outputs`, 'them'];
+  const end = (
     <div
       className="ex-turnend"
       role="note"
@@ -415,5 +416,14 @@ export function TurnEnd({ node }: { readonly node: Folded<SettledNode> }) {
       </span>
       <span className="ex-turnend__rule" aria-hidden="true" />
     </div>
+  );
+  if (node.earlierOutputs === undefined) return end;
+  return (
+    <>
+      {end}
+      <p className="ex-turnend__earlier">
+        The model no longer has the last {last} of the earlier session, because the server refused {them}. Your next message goes without {them}.
+      </p>
+    </>
   );
 }

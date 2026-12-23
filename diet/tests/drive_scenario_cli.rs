@@ -2603,7 +2603,8 @@ fn logged(log: &Path, kind: &str) -> Vec<serde_json::Value> {
 /// carries exactly the refilled trunk, the same `head_sha256` as the
 /// meditation's `prefix_hash_after` and as the post-refill request of a run
 /// that went on (`same`); its `session.start` and record name the first
-/// log, the meditation and the trunk by digest. Under `blank` the next
+/// log, the meditation and the trunk by digest, and its start names what
+/// stood beside that trunk too (log v58). Under `blank` the next
 /// session starts from its head alone, as the first one's first request.
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -2694,16 +2695,25 @@ fn a_fresh_session_starts_from_the_refill_exactly_and_names_where_it_came_from()
     );
     let start = first_line(&next_log);
     let log_sha256 = diet::digest::sha256_hex(&std::fs::read(&first_log).expect("the log"));
-    // Nothing was captured, so no object crossed: the trunk alone.
+    // Nothing was captured, so no object crossed: the trunk, and what stood
+    // beside it, which holds what was asked before (#1209).
     assert!(meditation.get("object_sha256").is_none(), "{meditation}");
+    let beside_sha256 = start["carried_from"]["beside_sha256"].as_str();
+    let beside_sha256 = beside_sha256.expect("a digest");
     assert_eq!(
         start["carried_from"],
         serde_json::json!({
             "log_sha256": log_sha256,
             "meditation_seq": meditation["seq"],
             "trunk_sha256": meditation["trunk_sha256"],
+            "beside_sha256": beside_sha256,
         }),
         "{start}"
+    );
+    let beside = first_line(&fresh.join("next/files").join(beside_sha256));
+    assert_eq!(
+        beside["said"],
+        serde_json::json!([{"turn": 0, "text": "hello there"}])
     );
     let trunk = fresh
         .join("files")

@@ -589,7 +589,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
                     ? SHELL_LIST_LINE
                     : list.found.keys
                   : (refusal ?? (shell ? SHELL_LINE : slash.says(draft)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
-          {headed ? ' · the first part is a message that got no answer in the earlier session' : null}
+          {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />

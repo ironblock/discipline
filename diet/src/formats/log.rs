@@ -288,8 +288,28 @@
 //! the one that its own notice named, or one by its digest in `mcp_results`,
 //! the start's folder for them, as the model is told it. And `too-long` refuses
 //! a model, too, whose window has too little room beside the tools of the
-//! servers. Each is refused in a log that declares an earlier version. For a reader of earlier logs, the
-//! migration is nothing: no session offered such a tool.
+//! servers. Each is refused in a log that declares an earlier version. For a
+//! reader of earlier logs, the migration is nothing: no session offered such a
+//! tool.
+//!
+//! v58 (#1209) names what stood beside the conversation that a session is
+//! carried with. The `carried_from` of its start has `beside_sha256`, as
+//! `resumed_from` does: what the operator had said, and whether the server had
+//! answered the end of that conversation. What they had said there with no
+//! answer to it is no part of the conversation that the session starts from,
+//! which `variant_sha256` then names, and an `ask.returned` line gives it back.
+//! The session's next refill takes the place of the one that it started from.
+//! And a `wrapped` result is wrapped as well in the conversation that an open
+//! tangent's close goes back to (#1214). An `earlier.left_out` line says what
+//! had come with the conversation and left it in this session: how many
+//! `outputs` of its last calls gave way to a line, and what the operator had
+//! `said` with them, which comes back to them. A server may refuse for good
+//! what another one had answered. So an end that had an answer goes at the
+//! second refusal in a row, and one that had none at the first. The key, the
+//! line, and an `ask.returned` in a carried session are refused in an older
+//! log. For a reader of earlier logs:
+//! a carried session's next refill kept the one before it as a turn, and a
+//! tangent's close brought back the result as it was before its wrap.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -698,7 +718,7 @@ pub const VERSION: i64 = 60;
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57, 60,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 60,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -715,6 +735,10 @@ const SHELL: i64 = 56;
 /// The version a change of effort arrived in (#1182): its line, its command
 /// and its refusal.
 const CHANGED_EFFORT: i64 = 57;
+
+/// The version in which a carried session names what stood beside its
+/// conversation (#1209), and a wrap holds after a tangent's close (#1214).
+pub(crate) const BESIDE_A_CARRY: i64 = 58;
 
 /// The version the tools of MCP servers arrived in (#1184): a start's
 /// `mcp_servers`, the line of a server that stopped, and the refusal of a call
@@ -807,6 +831,9 @@ vocabulary! {
         /// Something the operator said in the session this one goes on from,
         /// which the conversation does not hold (v55).
         AskReturned => "ask.returned",
+        /// Something that came from an earlier session is left out of the
+        /// conversation from here on (v58, #1214).
+        EarlierLeftOut => "earlier.left_out",
         /// A command the operator runs in the project folder, as it starts.
         Shell => "shell",
         /// The operator's command ended.
@@ -2031,7 +2058,7 @@ pub enum Event {
         answer_tools_sha256: Option<Vec<String>>,
         /// The session's start from another's meditation (v24, #948): the
         /// first log, the meditation and what it carried.
-        carried_from: Option<CarriedFrom>,
+        carried_from: Option<Box<CarriedFrom>>,
         /// The files the carry restored that lie under the run's sealed paths
         /// (v24, #948), relative to them: a sealed arm whose carry held
         /// source, told apart from memory alone.
@@ -2783,6 +2810,19 @@ pub enum Event {
         /// The files they attached to it, as an ask's.
         files: Option<Vec<RecordedFile>>,
     },
+    /// Something at the end of the conversation that came from an earlier
+    /// session is left out of it from here on (v58, #1214). The server refused
+    /// what held it, and has answered nothing in this session. Or it had come
+    /// with a turn that went on here (#1151) and that left nothing.
+    EarlierLeftOut {
+        /// The turn that ends with it.
+        turn: u32,
+        /// How many results of calls gave way to a line.
+        outputs: u64,
+        /// What the operator had said, which comes back to them, in the order
+        /// they said it. Absent when it was nothing.
+        said: Option<Vec<String>>,
+    },
     /// A command the operator runs in the project folder, as the model's own
     /// `bash` runs: it starts.
     Shell {
@@ -3255,6 +3295,10 @@ pub struct CarriedFrom {
     pub variant_sha256: Option<String>,
     /// The carried text rerooted into this session's worktree (v28).
     pub rerooted: Option<Box<Rerooted>>,
+    /// The sha256 of what stood beside the trunk (v58), kept in the recording:
+    /// what the operator had said, and whether the server had answered the end
+    /// of it (`drive::resume`).
+    pub beside_sha256: Option<String>,
 }
 
 /// A carry's text rerooted (v28, #948): every occurrence of the first
@@ -3552,6 +3596,9 @@ fn carried_from_value(carried: &CarriedFrom) -> Value {
                 Value::String(object.clone()),
             );
         }
+    }
+    if let Some(beside) = &carried.beside_sha256 {
+        members.insert("beside_sha256".to_owned(), Value::String(beside.clone()));
     }
     if let Some((sha256, from)) = &carried.worktree {
         members.insert("worktree_sha256".to_owned(), Value::String(sha256.clone()));
@@ -4854,6 +4901,19 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
         } => Some(from.turns),
         _ => None,
     };
+    // What came along from another session: what the operator said also where
+    // this one was carried from the other's refill (v58).
+    let carried = matches!(
+        lines[0].event,
+        Event::SessionStart {
+            carried_from: Some(_),
+            ..
+        }
+    );
+    let came_along = |event: &Event| {
+        let said = matches!(event, Event::AskReturned { .. });
+        resumed.is_some() || (said && carried && declared >= BESIDE_A_CARRY)
+    };
     let mut turns = resumed.unwrap_or(0);
     let mut settled: BTreeSet<u32> = resumed.into_iter().collect();
     let mut requests = BTreeSet::new();
@@ -4941,13 +5001,41 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             Event::AskReturned { .. }
             | Event::Patch {
                 carried: Some(_), ..
-            } if resumed.is_none() || !forks.asks.is_empty() => {
-                let why = if resumed.is_none() {
-                    "brought along from another session, and this one goes on from none"
+            } if !came_along(&line.event) || !forks.asks.is_empty() => {
+                let why = if came_along(&line.event) {
+                    "brought along from another session, after the first ask of this one".to_owned()
+                } else if carried && matches!(line.event, Event::AskReturned { .. }) {
+                    format!(
+                        "a v{declared} log whose carried session gives words back, which \
+                         arrived in v{BESIDE_A_CARRY}"
+                    )
                 } else {
-                    "brought along from another session, after the first ask of this one"
+                    "brought along from another session, and this one goes on from none".to_owned()
                 };
-                return Err(at(index, why.to_owned()));
+                return Err(at(index, why));
+            }
+            Event::EarlierLeftOut {
+                turn,
+                outputs,
+                said,
+            } => {
+                let faults = [
+                    (
+                        resumed.is_none() && !carried,
+                        "left out of an earlier session, and this one goes on from none",
+                    ),
+                    (
+                        state != State::Turn || *turn != turns,
+                        "left out of an earlier session, with a turn that does not run",
+                    ),
+                    (
+                        *outputs == 0 && said.is_none(),
+                        "left out of an earlier session, and it was nothing",
+                    ),
+                ];
+                if let Some((_, why)) = faults.into_iter().find(|(is, _)| *is) {
+                    return Err(at(index, why.to_owned()));
+                }
             }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
@@ -5982,7 +6070,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     digests => digests,
                 },
                 carried_from: if object.contains_key("carried_from") {
-                    Some(fields.carried_from("carried_from")?)
+                    Some(Box::new(fields.carried_from("carried_from")?))
                 } else {
                     None
                 },
@@ -6618,6 +6706,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         Kind::AskReturned => Event::AskReturned {
             text: fields.string("text")?,
             files: fields.optional_files("files")?,
+        },
+        Kind::EarlierLeftOut => Event::EarlierLeftOut {
+            turn: fields.turn("turn")?,
+            outputs: fields.count("outputs")?,
+            said: fields.optional_strings("said")?,
         },
         Kind::Shell => Event::Shell {
             command: match fields.string("command")? {
@@ -8110,6 +8203,16 @@ const fn must_resumed(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// An optional key that arrived with [`BESIDE_A_CARRY`].
+const fn may_beside(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: BESIDE_A_CARRY,
+    }
+}
+
 /// An optional key that arrived with [`RESUMED_IN`].
 const fn may_resumed(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -8564,6 +8667,7 @@ pub const CARRIED_FROM: &[Field] = &[
     may_v28("rerooted", Holds::Count),
     may_v28("rerooted_trunk_sha256", Holds::Digest),
     may_v28("rerooted_object_sha256", Holds::Digest),
+    may_beside("beside_sha256", Holds::Digest),
 ];
 
 /// The keys a `session.start`'s `resumed_from` carries (v55).
@@ -8728,6 +8832,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::ModelChanged => CHANGED_MODEL,
         Kind::EffortChanged => CHANGED_EFFORT,
         Kind::AskReturned => RESUMED_IN,
+        Kind::EarlierLeftOut => BESIDE_A_CARRY,
         Kind::Shell | Kind::ShellEnded => SHELL,
         Kind::McpEnded => MCP,
         _ => 0,
@@ -9350,6 +9455,14 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             const F: &[Field] = &[
                 must_resumed("text", Text),
                 may_resumed("files", Holds::Files),
+            ];
+            F
+        }
+        Kind::EarlierLeftOut => {
+            const F: &[Field] = &[
+                must("turn", Count),
+                must("outputs", Count),
+                may("said", Holds::Strings),
             ];
             F
         }
@@ -10948,6 +11061,21 @@ fn to_value(line: &Line) -> Value {
                 put("files", files_value(files));
             }
             Kind::AskReturned
+        }
+        Event::EarlierLeftOut {
+            turn,
+            outputs,
+            said,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("outputs", count(*outputs));
+            if let Some(said) = said {
+                put(
+                    "said",
+                    Value::Array(said.iter().map(|one| text(one)).collect()),
+                );
+            }
+            Kind::EarlierLeftOut
         }
         Event::Shell {
             command,
@@ -12548,6 +12676,10 @@ impl Fields<'_> {
                 None => None,
                 Some(_) => Some(inner.digest("variant_sha256").map_err(within)?),
             },
+            beside_sha256: match inner.0.get("beside_sha256") {
+                None => None,
+                Some(_) => Some(inner.digest("beside_sha256").map_err(within)?),
+            },
             rerooted: match (
                 inner.0.get("rerooted"),
                 inner.0.get("rerooted_trunk_sha256"),
@@ -13049,8 +13181,9 @@ mod tests {
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
     /// say while a turn runs, a change of model or of effort (#1182), a session
-    /// that goes on from another's end, the commands they run, and the tools of
-    /// MCP servers (#1184): this module writes v60.
+    /// that goes on from another's end, the commands they run, what stood
+    /// beside a carried conversation (#1209), and the tools of MCP servers
+    /// (#1184): this module writes v60.
     #[test]
     fn this_module_writes_v60_and_reads_the_versions_before_it() {
         assert_eq!(super::VERSION, 60);
@@ -13059,7 +13192,7 @@ mod tests {
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60
             ]
         );
     }
@@ -15548,7 +15681,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned shell shell.ended mcp.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended mcp.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),

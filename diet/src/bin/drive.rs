@@ -137,7 +137,8 @@ const REPLAY_PORT: u16 = 7902;
 fn carry_usage(out: &mut String) {
     out.push_str("--carry LOG: start from the refilled trunk and working memory LOG's last\n");
     out.push_str("meditation kept, each checked against its digest; the start line names\n");
-    out.push_str("where it came from (#948).\n");
+    out.push_str("where it came from (#948). What the operator had said before that meditation\n");
+    out.push_str("crosses too, and what the trunk does not hold of it comes back to them.\n");
     out.push_str("--carried-worktree SHA256: with --carry, the worktree snapshot the runner\n");
     out.push_str("restored for a log that kept none (written before v26), named `given`.\n");
     out.push_str("--carry-trunk FILE: with --carry, a delivery variant of the carried trunk\n");

@@ -71,16 +71,11 @@ function woven(log: readonly LogLine[]): readonly LogLine[] {
 /** Folds LOG as it comes, SIZE lines at a time after its first BEGUN, and holds each session to the fold of all that has come. */
 function agrees(name: string, log: readonly LogLine[], size: () => number = () => 1, begun = 1): void {
   const grown = folding();
-  let before: unknown;
   for (let n = begun; ; n = Math.min(log.length, n + size())) {
     const come = log.slice(0, n);
     const session = grown(come);
-    // Working memory is made anew by a whole fold alone, and one whole fold is another.
-    if (session.memory === before) {
-      const whole = fold(come);
-      if (!isDeepStrictEqual(session, whole)) expect(session, `${name}, after ${n} lines, the last a ${log[n - 1]?.kind}`).toStrictEqual(whole);
-    }
-    before = session.memory;
+    const whole = fold(come);
+    if (!isDeepStrictEqual(session, whole)) expect(session, `${name}, after ${n} lines, the last a ${log[n - 1]?.kind}`).toStrictEqual(whole);
     if (n === log.length) return;
   }
 }
@@ -137,6 +132,31 @@ describe('a piece of an answer', () => {
     expect(after).toHaveLength(before.length);
     return after.filter((node, i) => node !== before[i]).map((node) => node.kind);
   };
+
+  it('is not looked at again once its answer has ended, but for the first of each', () => {
+    const looked = new Set<number>();
+    const piece = (seq: number, request: number) => ({ get kind() { return looked.add(seq), 'delta'; }, seq, t: seq, request, text: 'word ' });
+    // An answer on the trunk, and beside it the answer of a side call, which ends after it.
+    const [trunk, side] = [3, 5];
+    const lines = [
+      { kind: 'session.start', seq: 0, t: 0, version: 53, opened: 1, model: 'my-model', head: [] },
+      { kind: 'ask', seq: 1, t: 1, turn: 1, text: 'Go on.' },
+      { kind: 'settlement', seq: 2, t: 2, from: 'awaiting', to: 'turn' },
+      { kind: 'request', seq: trunk, t: 3, turn: 1, lane: 'trunk' },
+      { kind: 'fork', seq: 4, t: 4, lane: 'interview', of_turn: 1, at: trunk, why: 'evidence', question: 'What did you learn?' },
+      { kind: 'request', seq: side, t: 5, turn: 1, lane: 'interview', fork: 4 },
+      ...Array.from({ length: 40 }, (_, i) => piece(6 + i, i % 2 === 0 ? trunk : side)),
+      { kind: 'response', seq: 46, t: 46, to_request: trunk, text: 'word '.repeat(20) },
+      ...Array.from({ length: 20 }, (_, i) => piece(47 + i, side)),
+      { kind: 'response', seq: 67, t: 67, to_request: side, text: 'word '.repeat(40) },
+      { kind: 'turn.settled', seq: 68, t: 68, turn: 1, reason: 'final' },
+    ] as unknown as readonly LogLine[];
+    const grown = folding();
+    lines.forEach((_, i) => i < lines.length - 1 && grown(lines.slice(0, i + 1)));
+    looked.clear();
+    grown(lines);
+    expect([...looked]).toEqual([6, 7]);
+  });
 
   it('makes the node anew that it goes into, and leaves every other the one that it was', () => {
     expect(madeAnewBy((piece) => piece.reasoning !== undefined && lane.get(piece.request) === 'trunk')).toEqual(['assistant']);

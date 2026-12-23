@@ -1,9 +1,9 @@
-import { Lexer } from 'marked';
 import type { MarkedToken, Token } from 'marked';
-import { Fragment, Profiler, createContext, memo, useContext, useMemo } from 'react';
+import { Fragment, Profiler, createContext, memo, useContext, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { Copy } from './Copy.tsx';
+import { lexing } from './lexing.ts';
 import './prose.css';
 
 /**
@@ -15,8 +15,10 @@ import './prose.css';
  * unlinked), and images (a link to the image; nothing is fetched).
  *
  * While streaming, each top-level block keeps its identity by its source:
- * a finished block is never rendered again, so an update costs the growing
- * block, not the answer.
+ * a finished block is never read (`lexing`) or rendered again, so an update
+ * costs the growing block, not the answer. Once the stream has ended, all of
+ * it is read and rendered one more time. An answer may give a link's address
+ * after the link, and only then is that block's source read as a link.
  */
 export function Prose({
   text,
@@ -28,11 +30,12 @@ export function Prose({
   /** Streaming: a caret at the point the text is growing from. */
   readonly caret?: boolean;
 }) {
-  const blocks = useMemo(() => Lexer.lex(text, { gfm: true }).filter((t) => t.type !== 'space' && t.type !== 'def'), [text]);
+  const [read] = useState(lexing);
+  const blocks = useMemo(() => read(text, !caret).filter((t) => t.type !== 'space' && t.type !== 'def'), [text, caret]);
   return (
     <div className={`ex-prose ex-prose--${kind}`}>
       {blocks.map((token, i) => (
-        <BlockOf key={i} token={token} raw={token.raw} caret={caret && i === blocks.length - 1} />
+        <BlockOf key={i} token={token} raw={token.raw} ended={!caret} caret={caret && i === blocks.length - 1} />
       ))}
       {caret && blocks.length === 0 ? <Caret /> : null}
     </div>
@@ -43,7 +46,7 @@ export function Prose({
 export const ProseProbe = createContext<(() => void) | undefined>(undefined);
 
 const BlockOf = memo(
-  function BlockOf({ token, caret }: { readonly token: Token; readonly raw: string; readonly caret: boolean }) {
+  function BlockOf({ token, caret }: { readonly token: Token; readonly raw: string; readonly ended: boolean; readonly caret: boolean }) {
     const probe = useContext(ProseProbe);
     const element = block(token as MarkedToken, caret);
     return probe ? (
@@ -54,7 +57,7 @@ const BlockOf = memo(
       element
     );
   },
-  (before, after) => before.raw === after.raw && before.caret === after.caret,
+  (before, after) => before.raw === after.raw && before.ended === after.ended && before.caret === after.caret,
 );
 
 function Caret() {

@@ -152,6 +152,36 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     for (const reason of ['failed', 'timeout']) expect([reason, askOf(answered, reason)]).toEqual([reason, [reason]]);
   });
 
+  it('says of a command the person ran which message told the model of it, and that the model lost it with a closed tangent', () => {
+    const log = logOf('a-command-told-in-a-tangent-that-was-closed.jsonl');
+    const saidOf = (lines: readonly object[]) => {
+      const command = fold(lines as LogLine[]).eras[0]!.nodes.find((n) => n.kind === 'shell');
+      return command?.kind === 'shell' && { told: command.told, refused: command.refused, rolledBack: command.rolledBack };
+    };
+    const nothing = { told: undefined, refused: undefined, rolledBack: undefined };
+    const ask = log.find((line) => line.kind === 'ask')!.seq;
+    expect(saidOf(log.filter((line) => line.kind !== 'tangent.close' && line.kind !== 'tangent.open'))).toEqual({ ...nothing, told: String(ask) });
+    expect(saidOf(log)).toEqual({ ...nothing, rolledBack: String(ask) });
+    // A message whose turn left nothing told nothing, however the turn ended: the next one does.
+    const sent = log.slice(0, 8);
+    for (const reason of ['cancelled', 'failed', 'timeout', 'api_cap', 'stopped', 'summary_failed']) {
+      expect([reason, saidOf([...sent, { kind: 'turn.settled', reason, seq: 8, t: 40, turn: 1 }])]).toEqual([reason, nothing]);
+    }
+  });
+
+  it('leaves the ask of a cut turn unmarked though its first request here failed, since the steps that rode along stay (v58, #1209)', () => {
+    const log = logOf('a-v50-ask-resuming-a-cut-turn.jsonl');
+    const askOf = (version: number, kept: number) => {
+      const begun = log.slice(0, 5).map((line) => (line.kind === 'session.start' ? { ...line, version } : line.kind === 'ask' ? { ...line, resumed_turn_steps_kept: kept } : line));
+      const failed = { kind: 'request.failed', reason: 'server', status: 503, message: 'busy', request: 4, seq: 5, t: 20 };
+      const session = fold([...begun, failed, { kind: 'turn.settled', reason: 'failed', seq: 6, t: 25, turn: 1 }] as LogLine[]);
+      return session.eras[0]!.nodes.flatMap((n) => (n.kind === 'user' ? [n.outOfContext] : []));
+    };
+    expect(askOf(58, 1)).toEqual([undefined]);
+    // With no step, or in an older session, nothing of the turn stayed.
+    expect([askOf(58, 0), askOf(57, 1)]).toEqual([['failed'], ['failed']]);
+  });
+
   it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
     // diet's own turn two, whose request the server refused as too long: the context was rebuilt, and the same step went again.
     const log = logOf('a-question-asked-after-the-new-model-refused-the-length.jsonl');
@@ -454,6 +484,29 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
       ['And use pnpm.', 1790000000000, 0],
     ]);
     expect(fold(log.filter((line) => line.seq <= 5)).returned).toEqual([]);
+  });
+
+  it('still gives that back where a cut turn goes on by itself, since nobody has said anything here (#1209)', () => {
+    const [start, given] = logOf('a-carried-session-that-gives-words-back.jsonl');
+    const goesOn = { seq: 2, t: 10, kind: 'ask', turn: 1, text: 'Build it.', resumed_meditation_seq: 9, resumed_turn_steps_kept: 1, resumed_steps_sha256: 'a'.repeat(64) };
+    const texts = (...more: object[]) => fold([start!, given!, ...(more as LogLine[])]).returned.map((back) => back.text);
+    expect(texts()).toHaveLength(1);
+    expect(texts(goesOn)).toEqual(texts());
+    expect(texts(goesOn, { seq: 3, t: 15, kind: 'steer', turn: 1, text: 'Use pnpm.' })).toEqual([]);
+  });
+
+  it('says which turn took the end of the earlier session out of the conversation, and gives back what was said there (v58, #1214)', () => {
+    const log = logOf('a-session-that-goes-on-without-the-end-of-the-one-before.jsonl');
+    const upTo = (seq: number) => fold(log.filter((line) => line.seq <= seq));
+    const ends = (session: ReturnType<typeof fold>) => session.eras[0]!.nodes.flatMap((n) => (n.kind === 'settled' ? [[n.turn, n.earlierOutputs]] : []));
+    expect(ends(upTo(5))).toEqual([[2, undefined]]);
+    expect(upTo(5).returned).toEqual([]);
+    expect(ends(upTo(12))).toEqual([[2, undefined], [3, 1]]);
+    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [] } }]);
+    expect(upTo(14).returned).toEqual([]);
+    expect([...fold(log).unknown.keys()]).toEqual([]);
+    const carried = fold(logOf('a-carried-session-that-goes-on-without-two-outputs.jsonl'));
+    expect([ends(carried), carried.returned]).toEqual([[[1, 2]], []]);
   });
 
   it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
