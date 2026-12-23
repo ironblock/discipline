@@ -455,7 +455,7 @@ pub(super) fn carried(
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(super::shell::untold(lines, &nothing));
     // A refill made before log v56 listed them, and the trunk ends without.
-    if !standing.unheard.is_empty() && !super::refused::unsaid(trunk).is_empty() {
+    if !super::refused::unsaid(trunk, standing.unheard.len()).is_empty() {
         words.stopped(&standing);
         notices.extend(told_with(&standing.unheard));
     }
@@ -467,7 +467,7 @@ pub(super) fn carried(
         let unsaid = if followed {
             Vec::new()
         } else {
-            super::refused::unsaid(riding)
+            super::refused::unsaid(riding, riding.len())
         };
         notices.extend(told_with(&unsaid));
         // What was held still rides where it had joined the turn by then.

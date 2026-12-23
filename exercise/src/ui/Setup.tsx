@@ -4,7 +4,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, Shell } from '../drive/shell.ts';
 import { count } from './format.ts';
-import { USUAL } from './levels.ts';
+import { ADVICE, USUAL } from './levels.ts';
 import { byHand, EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
 import type { Asked, Fields, Happening } from './setup.ts';
 
@@ -156,7 +156,7 @@ export function Setup({ shell }: { readonly shell: Shell }) {
         <ModelField fields={fields} onModel={(model) => happen({ kind: 'model', model })} />
       </Field>
 
-      <Field name="effort" label="Effort" hint="How much the model is asked to think. Not every model has levels of effort.">
+      <Field name="effort" label="Effort" hint={`How much the model is asked to think. Not every model has levels of effort. ${ADVICE}`}>
         <EffortField effort={fields.effort} onEffort={(effort) => happen({ kind: 'effort', effort })} />
       </Field>
 

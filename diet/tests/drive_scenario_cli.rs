@@ -162,19 +162,26 @@ fn a_request_no_reply_answers_fails_the_run_naming_it() {
 
 /// The operator's gestures as steps (the app audit's page walk, F20): one
 /// serve refuses fails its step, naming the refusal -- here a second wrap
-/// of a result the first already wraps.
+/// of a result the first already wraps. So does a question that serve takes
+/// while a turn runs and refuses at its end, because the turn left nothing to
+/// ask about: the server is at its limit for a second, and then it fails.
 #[test]
 fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
     let dir = scratch("gesture-refused");
     let root = root();
     std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
+    let regimen =
+        std::fs::read_to_string(root.join("diet/scenarios/gestures.toml")).expect("the regimen");
+    let waits_out = "api_retries = 1\napi_retry_after_max_seconds = 5\n\n[limits]\n";
+    let regimen = regimen.replace("[limits]\n", waits_out);
+    std::fs::write(dir.join("gestures.toml"), regimen).expect("its copy");
     let header = serde_json::json!({
         "scenario": "gesture-refused",
-        "regimen": root.join("diet/scenarios/gestures.toml"),
+        "regimen": "gestures.toml",
         "head": root.join("diet/drive/heads/floor.md"),
         "seed": {"notes.md": "notes.md"},
     });
-    let body = concat!(
+    let wrapped_twice = concat!(
         r#"{"reply":{"when":"Read notes.md","text":"Reading it.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
         "\n",
         r#"{"reply":{"when":"a note","text":"Read it."}}"#,
@@ -188,15 +195,30 @@ fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
         r#"{"step":"end"}"#,
         "\n",
     );
-    let file = dir.join("gesture-refused.jsonl");
-    std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
-    let (code, said) = run(&file, &dir.join("out"));
-    assert_ne!(code, Some(0), "{said}");
-    assert!(said["failure"].to_string().contains("step 3"), "{said}");
-    assert!(
-        said["failure"].to_string().contains("wrapped-already"),
-        "{said}"
+    let asked_about_nothing = concat!(
+        r#"{"reply":{"when":"Read notes.md","status":429,"retry_after":1}}"#,
+        "\n",
+        r#"{"reply":{"when":"Read notes.md","status":500}}"#,
+        "\n",
+        r#"{"step":"ask","text":"Read notes.md.","wait":false}"#,
+        "\n",
+        r#"{"step":"fork","text":"What does it say?"}"#,
+        "\n",
+        r#"{"step":"end"}"#,
+        "\n",
     );
+    for (name, body, step, refusal) in [
+        ("wrapped-twice", wrapped_twice, "step 3", "wrapped-already"),
+        ("asked", asked_about_nothing, "step 2", "not-a-source"),
+    ] {
+        let file = dir.join(format!("{name}.jsonl"));
+        std::fs::write(&file, format!("{header}\n{body}")).expect("the scenario");
+        let (code, said) = run(&file, &dir.join(name));
+        assert_ne!(code, Some(0), "{said}");
+        let failure = said["failure"].to_string();
+        assert!(failure.contains(step), "{said}");
+        assert!(failure.contains(refusal), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -516,8 +538,8 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 }
 
 /// A run's log with what may differ between two runs of one scenario
-/// taken out -- when each line was written (`t`, `opened`, and a warrant
-/// gate's `latency_ms`), its place (`seq`: a background job's end lands
+/// taken out -- when each line was written (`t`, `opened`, `queued_at`, and a
+/// warrant gate's `latency_ms`), its place (`seq`: a background job's end lands
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
@@ -552,7 +574,15 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
         .into_iter()
         .map(|mut event| {
             let object = event.as_object_mut().expect("an object");
-            for key in ["t", "seq", "opened", "cwd", "latency_ms", "wait_ms"] {
+            for key in [
+                "t",
+                "seq",
+                "opened",
+                "queued_at",
+                "cwd",
+                "latency_ms",
+                "wait_ms",
+            ] {
                 object.remove(key);
             }
             for key in REFERENCES {
@@ -1311,14 +1341,15 @@ fn script_under(
     )
 }
 
-/// #908: the round trip. The kitchen sink's log -- every step a scenario
-/// holds -- is derived into an operator script, which replays on the canned
-/// substrate with the kitchen sink's replies and seed; the replay's operator
-/// lines are the original's, line for line, apart from `seq` and `t`, and
-/// its trunk starts from the same head.
+/// #908: the round trip. The kitchen sink's log -- every step that a
+/// scenario makes between turns -- is derived into an operator script, which
+/// replays on the canned substrate with the kitchen sink's replies and seed;
+/// the replay's operator lines are the original's, line for line, apart from
+/// `seq` and `t`, and its trunk starts from the same head.
 #[test]
 fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
-    let before_lines = round_trip("operator-script", "kitchen-sink");
+    let dir = scratch("operator-script");
+    let before_lines = round_trip(&dir, &between_turns(&dir, "kitchen-sink"), "kitchen-sink");
     assert!(
         before_lines.len() > 30,
         "the kitchen sink's moves: {}",
@@ -1326,12 +1357,53 @@ fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
     );
 }
 
+/// Scenario `name` in `dir` without what a derived script does not hold:
+/// each ask that the runner goes on from, through the step that ends its
+/// turn, and the grade, whose check no log keeps. Its expectations go too,
+/// since they speak of the whole.
+fn between_turns(dir: &Path, name: &str) -> PathBuf {
+    let from = root().join("diet/scenarios");
+    let whole = std::fs::read_to_string(from.join(format!("{name}.jsonl"))).expect("the scenario");
+    let mut kept: Vec<serde_json::Value> = Vec::new();
+    let mut in_turn = false;
+    for line in whole.lines() {
+        let line: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        let step = line["step"].as_str();
+        if step.is_some_and(|step| step == "ask") {
+            in_turn = line["wait"] == false;
+        }
+        let left_out =
+            line.get("expect").is_some() || step == Some("grade") || (in_turn && step.is_some());
+        if matches!(step, Some("stop" | "fork")) {
+            in_turn = false;
+        }
+        if !left_out {
+            kept.push(line);
+        }
+    }
+    let header = &mut kept[0];
+    for key in ["regimen", "head"] {
+        let file = from.join(header[key].as_str().expect("a file"));
+        header[key] = serde_json::json!(file);
+    }
+    for source in header["seed"].as_object().into_iter().flatten() {
+        let source = source.1.as_str().expect("a file");
+        std::fs::copy(from.join(source), dir.join(source)).expect("a seeded file");
+    }
+    let path = dir.join(format!("{name}.jsonl"));
+    let lines: String = kept.iter().map(|line| line.to_string() + "\n").collect();
+    std::fs::write(&path, lines).expect("the scenario");
+    path
+}
+
 /// The round trip over the operator's gestures (the app audit's page walk,
 /// F20): the gestures scenario's keep, fork, wrap, suggestion, correction
 /// and retire derive as steps, and their replay logs them again.
 #[test]
 fn an_operator_script_replays_the_operators_gestures() {
-    let lines = round_trip("operator-script-gestures", "gestures");
+    let dir = scratch("operator-script-gestures");
+    let scenario = root().join("diet/scenarios/gestures.jsonl");
+    let lines = round_trip(&dir, &scenario, "gestures");
     for kind in ["fork", "wrap.accepted", "suggestion", "correction"] {
         assert!(
             lines.iter().any(|line| line["kind"] == kind),
@@ -1348,21 +1420,19 @@ fn an_operator_script_replays_the_operators_gestures() {
     }
 }
 
-/// #908's round trip over scenario `name`, under its own regimen: run, derive
-/// an operator script from its log, replay it on the canned substrate with
-/// the scenario's replies and seed. The replay's operator lines are the
+/// #908's round trip in `dir` over `scenario`, under the regimen `name`: run,
+/// derive an operator script from its log, replay it on the canned substrate
+/// with the scenario's replies and seed. The replay's operator lines are the
 /// original's, line for line, apart from `seq` and `t`, and its trunk starts
 /// from the same head. The original's operator lines.
-fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
-    let dir = scratch(scratch_name);
+fn round_trip(dir: &Path, scenario: &Path, name: &str) -> Vec<serde_json::Value> {
     let original = dir.join("original");
-    let scenario = root().join(format!("diet/scenarios/{name}.jsonl"));
-    let (code, said) = run(&scenario, &original);
+    let (code, said) = run(scenario, &original);
     assert_eq!(code, Some(0), "{said}");
     let (code, stdout, stderr) = script_under(
         &original.join("session.log"),
         &dir.join("script"),
-        Some(&scenario),
+        Some(scenario),
         &root().join(format!("diet/scenarios/{name}.toml")),
     );
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -1392,7 +1462,7 @@ fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
         head(&after),
         "the trunk starts from the same head"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir);
     before_lines
 }
 
@@ -2170,11 +2240,12 @@ fn a_declared_contrast_runs_when_exact_and_is_refused_naming_a_missing_or_extra_
 
 /// #914: `table` over a canned `pair` batch whose numbers the scenario
 /// sets. Arm A (`max_steps = 4`) asks, runs `exit 3` and is answered: two
-/// responses reporting 1000 and 1500 prompt tokens, 7 output tokens each
-/// (the canned server's count), one failed command, settled `final`. Arm B
-/// (`max_steps = 1`) stops before the call runs: one response, no failed
-/// command, settled `max_steps`, its `final` expectation unmet. Runs alike
-/// within an arm leave nothing to resample, so every interval is its delta.
+/// responses reporting 1000 and 1500 prompt tokens, and 9 and 5 output tokens
+/// (the canned server's count, one for each four characters), one failed
+/// command, settled `final`. Arm B (`max_steps = 1`) stops before the call
+/// runs: one response, no failed command, settled `max_steps`, its `final`
+/// expectation unmet. Runs alike within an arm leave nothing to resample, so
+/// every interval is its delta.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
@@ -2263,7 +2334,7 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
         ("failed commands", 1.0, 0.0),
         ("prompt tokens per run", 2500.0, 1000.0),
         ("prompt tokens per turn", 2500.0, 1000.0),
-        ("output tokens per run", 14.0, 7.0),
+        ("output tokens per run", 14.0, 9.0),
         ("turns", 1.0, 1.0),
         ("forks", 0.0, 0.0),
         ("captures", 0.0, 0.0),
@@ -4624,7 +4695,8 @@ fn a_check_that_crashes_or_changes_the_worktree_voids_the_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #942: a graded `pair`'s table gains each task's rows. Arm A (four steps)
+/// #942: a graded `pair`'s table gains each task's rows, and the arms' pass
+/// rates under them (#965). Arm A (four steps)
 /// runs its commands and is right at attempt 2; arm B (one step) never runs
 /// one, so it is never right in its 3 attempts.
 #[test]
@@ -4687,6 +4759,24 @@ fn a_graded_pairs_table_shows_attempts_to_right_and_never_right() {
         never["deltas"]["b"]["delta_median"]["value"],
         serde_json::json!(1.0),
         "{never}"
+    );
+    // #965: one run an arm says how often one is right, and nothing of three.
+    assert_eq!(
+        table["pass_rates"]["a"]["tasks"]["T1"],
+        serde_json::json!({
+            "runs": 1, "right": 1, "pass@1": 1.0, "pass^1": 1.0, "pass@3": null, "pass^3": null,
+        }),
+        "{table}"
+    );
+    assert_eq!(table["pass_rates"]["b"]["mean"]["pass@1"], 0.0, "{table}");
+    let markdown = std::fs::read_to_string(out.join("table.md")).expect("table.md");
+    assert!(
+        markdown.contains(
+            "| pass@1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass^1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass@3 | n/a | n/a |\n| pass^3 | n/a | n/a |\n"
+        ),
+        "{markdown}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

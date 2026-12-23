@@ -12,7 +12,10 @@
 //!
 //! That end is unanswered where it is the step of the server's last answer. A
 //! turn that fails in an answer, or is past its limit there, leaves that step
-//! out and ends on the one before it, which the answer followed.
+//! out and ends on the one before it, which the answer followed. A turn that
+//! fails, is cancelled or is stopped also leaves out each answer that was cut
+//! off (#1205). Where that was the server's last one, only what the operator said
+//! after it came since ([`unheard`]).
 //!
 //! The session takes it out as the turn ends, and the log's rebuild as it reads
 //! that end. The page marks it, since the operator said part of it.
@@ -36,39 +39,57 @@ pub fn last_calls(trunk: &[Message]) -> Vec<&str> {
     calls.iter().map(|call| call.id.as_str()).collect()
 }
 
-/// What the operator said since its last calls, at the end of `trunk`.
-fn joined(trunk: &[Message]) -> &[Message] {
-    let joined = trunk.iter().rev().take_while(|message| message.steered);
-    &trunk[trunk.len() - joined.count()..]
+/// How many messages at the end of `trunk` no answered request has held. Where
+/// the server's last answer `made` its last calls, those are the results of the
+/// calls and what the operator said since. Where that answer does not stand
+/// there, they are the last of what the operator said: as much as they `said`
+/// since that answer.
+#[must_use]
+pub fn unheard(trunk: &[Message], made: bool, said: usize) -> usize {
+    if made {
+        let since = trunk.iter().rev();
+        since
+            .take_while(|message| message.role != Role::Assistant)
+            .count()
+    } else {
+        joined(trunk, said).len()
+    }
 }
 
-/// Take what the operator said since its last calls off the end of `trunk`.
-pub fn unsaid(trunk: &mut Vec<Message>) -> Vec<Message> {
-    let joined = joined(trunk).len();
+/// What the operator said since its last calls, at the end of `trunk`: the last
+/// of it, `most` messages or fewer.
+fn joined(trunk: &[Message], most: usize) -> &[Message] {
+    let joined = trunk.iter().rev().take_while(|message| message.steered);
+    &trunk[trunk.len() - joined.take(most).count()..]
+}
+
+/// Take what the operator said off the end of `trunk`, where it is among the
+/// last `unheard` messages.
+pub fn unsaid(trunk: &mut Vec<Message>, unheard: usize) -> Vec<Message> {
+    let joined = joined(trunk, unheard).len();
     trunk.split_off(trunk.len() - joined)
 }
 
 /// The tail of `turns` that a refill keeps within `budget`
-/// ([`tail`](crate::meditation::render::tail)). Where it keeps no turn and no
-/// answered request has held their end (`unheard`), it keeps what the operator
-/// said there. In the refill's own message nothing could take it out again.
+/// ([`tail`](crate::meditation::render::tail)). Where it keeps no turn, it keeps
+/// what the operator said among the last `unheard` messages. In the refill's own
+/// message nothing could take it out again.
 #[must_use]
-pub fn tail(turns: &[Message], budget: u64, unheard: bool) -> &[Message] {
+pub fn tail(turns: &[Message], budget: u64, unheard: usize) -> &[Message] {
     let kept = crate::meditation::render::tail(turns, budget);
-    if kept.is_empty() && unheard {
-        joined(turns)
+    if kept.is_empty() {
+        joined(turns, unheard)
     } else {
         kept
     }
 }
 
-/// Take out of `trunk` what its end holds and no answered request has: what the
-/// operator said since its last calls, with the notes it carried, and the
-/// results of those calls, each of which gives way to [`LEFT_OUT`]. What they
-/// said is given back.
-pub fn withhold(trunk: &mut Vec<Message>) -> Vec<Message> {
-    let said = unsaid(trunk);
-    let results = trunk.iter_mut().rev();
+/// Take out of `trunk` its last `unheard` messages: what the operator said, with
+/// the notes it carried, and the results of its last calls, each of which gives
+/// way to [`LEFT_OUT`]. What they said is given back.
+pub fn withhold(trunk: &mut Vec<Message>, unheard: usize) -> Vec<Message> {
+    let said = unsaid(trunk, unheard);
+    let results = trunk.iter_mut().rev().take(unheard - said.len());
     for result in results.take_while(|message| message.role == Role::Tool) {
         LEFT_OUT.clone_into(&mut result.content);
         result.images.clear();
@@ -107,9 +128,21 @@ mod tests {
         let mut trunk = taken.to_vec();
         trunk.extend([picture("call-2"), Message::tool_result("call-3", "a note")]);
         trunk.extend([steered("see that?"), steered("and that?")]);
-        let said = withhold(&mut trunk);
+        let all = trunk.clone();
+        let since = unheard(&trunk, true, 0);
+        let said = withhold(&mut trunk, since);
         let left_out = ["call-2", "call-3"].map(|id| Message::tool_result(id, LEFT_OUT));
         assert_eq!(trunk, [&taken[..], &left_out[..]].concat());
         assert_eq!(said, [steered("see that?"), steered("and that?")]);
+
+        // An answer that is not there any more followed the rest (#1205).
+        for (words, gone) in [(0, 0), (1, 1), (3, 2)] {
+            let mut trunk = all.clone();
+            let since = unheard(&trunk, false, words);
+            let said = withhold(&mut trunk, since);
+            assert_eq!((&trunk[..], &said[..]), all.split_at(all.len() - gone));
+            // A refill that keeps no turn keeps the same.
+            assert_eq!(tail(&all, 0, since), said);
+        }
     }
 }

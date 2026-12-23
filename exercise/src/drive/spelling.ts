@@ -25,6 +25,8 @@ const KEYS: readonly (readonly [on: string, old: string, now: string])[] = [['fo
 
 /** `line` in the current spelling: itself when it holds no old word. */
 export function respelled<T extends { readonly kind: string }>(line: T): T {
+  // A piece of an answer never held an old word, and nearly every line of a long log is one.
+  if (line.kind === 'delta') return line;
   const fields = line as unknown as Readonly<Record<string, unknown>>;
   const kind = POSITIONS.find(([on, key, old]) => on === undefined && key === 'kind' && old === line.kind)?.[3] ?? line.kind;
   let out: Record<string, unknown> | undefined;

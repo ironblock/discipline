@@ -44,6 +44,36 @@ readonly CHUNK=500
 # Matched lines can come from a binary file, where a "line" may be megabytes.
 readonly MAX_REPORT=200
 
+# --- what this exits with -----------------------------------------------------
+# THE SCAN SAYS IT ITSELF: EXIT_BROKEN from here on, EXIT_DIRTY where `dirty`
+# finds something, and 0 on the last line. So a scan that stops anywhere else is
+# told from a match (#242) and from a clean tree (#236).
+#
+# $? CANNOT SAY IT. An abort under `set -u` reaches this trap as 0 on bash 3.2
+# and as 1 on bash 5, and a command that `set -e` stops at as 1 on both, which is
+# EXIT_DIRTY. `check-history.py` read that as a match, and told a person to
+# rewrite commits that nothing was wrong with.
+#
+# ONE trap for every temporary: a second would replace the first and leak it.
+verdict="$EXIT_BROKEN"
+mirror=""
+matchfile=""
+datauri=""
+cleanup() {
+  set +e  # a temporary that will not go is no verdict either
+  [ -z "$mirror" ] || rm -rf -- "$mirror"
+  [ -z "$matchfile" ] || rm -f -- "$matchfile"
+  [ -z "$datauri" ] || rm -rf -- "$datauri"
+  exit "$verdict"
+}
+trap cleanup EXIT
+
+# Something forbidden is there.
+dirty() {
+  verdict="$EXIT_DIRTY"
+  exit "$verdict"
+}
+
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_PATTERNS="${here}/hygiene-patterns.tsv"
 readonly DEFAULT_HASHES="${here}/hygiene-hashes.txt"
@@ -152,27 +182,6 @@ fi
 # scanned, and this is a second view of the same files. A file carrying no
 # encoded strings has no view and no mirror file, so the mirror is small.
 mirror="$(mktemp -d)" || { echo "hygiene: mktemp -d failed" >&2; exit "$EXIT_BROKEN"; }
-# ONE trap for both temporaries, and it keeps the status it was called with
-# (#236). Two `trap ... EXIT` lines used to replace each other, leaking the
-# mirror; and a trap ending in `rm` turned an abort under `set -u` into exit 0
-# on bash 3.2 -- a scan that died having scanned nothing read as clean.
-#
-# AND $? CANNOT CARRY THE ABORT: on bash 3.2 an EXIT trap reached through a
-# `set -u` abort sees $? = 0 (measured). So a zero status counts as clean only
-# when the scan reached its last line and said so; any other exit 0 is a scan
-# that stopped short, and is EXIT_BROKEN.
-matchfile=""
-datauri=""
-finished=0
-cleanup() {
-  local rc=$?
-  rm -rf -- "$mirror"
-  [ -z "$matchfile" ] || rm -f -- "$matchfile"
-  [ -z "$datauri" ] || rm -rf -- "$datauri"
-  [ "$finished" = 1 ] || [ "$rc" -ne 0 ] || rc="$EXIT_BROKEN"
-  exit "$rc"
-}
-trap cleanup EXIT
 
 decoded_count=0
 if ! decoded_count="$(printf '%s\0' ${scanned+"${scanned[@]}"} \
@@ -223,7 +232,7 @@ if [ "$scan_all" = true ] && [ "${#binary_files[@]}" -gt 0 ]; then
          "this surface must be UTF-8" >&2
   done
   echo "hygiene: ${#binary_files[@]} unscannable file(s) across ${#scanned[@]} file(s)" >&2
-  exit "$EXIT_DIRTY"
+  dirty
 fi
 
 # --- embedded images ---------------------------------------------------------
@@ -379,7 +388,7 @@ fi
 
 if [ "$hits" -gt 0 ]; then
   echo "hygiene: ${hits} forbidden match(es) across ${#scanned[@]} file(s)" >&2
-  exit "$EXIT_DIRTY"
+  dirty
 fi
 
 # --- the literals that have no shape ------------------------------------------
@@ -391,7 +400,7 @@ printf '%s\0' ${scanned+"${scanned[@]}"} \
   | python3 "${here}/check-hashes.py" --table "$hashes_file" || digests=$?
 case "$digests" in
   0) : ;;
-  1) exit "$EXIT_DIRTY" ;;
+  1) dirty ;;
   *)
     echo "hygiene: check-hashes.py exited ${digests}; a literal scan that did" \
          "not run is not a literal scan that passed" >&2
@@ -409,4 +418,4 @@ else
        "${#proses[@]} read as prose with their embedded images blanked;" \
        "${decoded_count} decoded view(s) scanned beside them)"
 fi
-finished=1
+verdict=0

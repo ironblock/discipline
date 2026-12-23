@@ -248,6 +248,8 @@ export interface ToolNode extends Provenance {
   readonly args: Readonly<Record<string, unknown>>;
   /** The assistant node that made the call (its request's `seq`): the model wrote it, as the end of that generation. */
   readonly after: string;
+  /** Which of that generation's calls it is, as the pieces that wrote it say. */
+  readonly index?: number;
   /** The call as the drive names it, once its line says how: its request's `seq` and its id, which is the one that the
    * server sent unless the drive gave it another (#431). */
   readonly call: { readonly request: number; readonly id: string } | undefined;
@@ -919,6 +921,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const entries = new Map<string, Mutable<Omit<MemoryEntry, 'fresh' | 'landedAt'>> & { seq: number; carried?: number }>();
   // An id diet aliased to the live entry already holding its content (a restated add), to that entry's id.
   const aliases = new Map<string, string>();
+  // The entries that have held each text, by the text, as diet's `by_content`: a restated add is looked up here. To search
+  // every entry for each add would be nine tenths of a long session's fold, and the page folds its log again and again.
+  const byText = new Map<string, Set<string>>();
   // The tangent open now (#608), the turns asked inside each, and the turns a close rolled the trunk back over. A session
   // that goes on from another's end counts on from its tangents, and holds the one still open there (log v55).
   let openTangent: string | undefined = start.resumed_from?.tangent;
@@ -1161,7 +1166,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       }
       case 'tool_call': {
-        since.calls.push(e);
+        // A call that the output cap cut off leaves with its answer.
+        if (generations.get(e.request)?.response?.capped !== true) since.calls.push(e);
         const streamed = callNamed(e.request, e.id);
         if (streamed) streamed.line = e;
         else {
@@ -1208,12 +1214,15 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.fork !== undefined) forks.get(e.fork)?.patches.push(e);
         // An id diet aliased to the entry holding its content names that entry (`WorkingObject::add`'s `Deduped`).
         const held = (entry: string) => aliases.get(entry) ?? entry;
+        const key = normalised(e.entry.text);
         // A restated add -- its content, whitespace collapsed, already a live entry's -- is diet's alias, not an entry.
         if (e.op === 'add' && !entries.has(e.entry.id)) {
-          const key = normalised(e.entry.text);
-          const holder = [...entries.values()].find((x) => x.state === 'live' && normalised(x.text) === key);
-          if (holder) {
-            aliases.set(e.entry.id, holder.id);
+          const holds = (x: Pick<MemoryEntry, 'state' | 'text'> | undefined) => x?.state === 'live' && normalised(x.text) === key;
+          const holders = [...(byText.get(key) ?? [])].filter((x) => holds(entries.get(x)));
+          // The first entry of them, where several hold it.
+          const holder = holders.length > 1 ? [...entries.values()].find(holds)?.id : holders[0];
+          if (holder !== undefined) {
+            aliases.set(e.entry.id, holder);
             break;
           }
         }
@@ -1239,7 +1248,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           const replaced = entries.get(held(e.supersedes));
           if (replaced) entries.set(replaced.id, { ...replaced, state: 'superseded', by: id(e.seq), seq: e.seq, from: [...replaced.from, e.seq] });
         }
-        if (e.op === 'add' || e.op === 'supersede' || !old) {
+        const anew = e.op === 'add' || e.op === 'supersede' || !old;
+        byText.set(key, (byText.get(key) ?? new Set()).add(anew ? e.entry.id : target));
+        if (anew) {
           const source = e.lane ?? (e.fork !== undefined ? forks.get(e.fork)?.fork.lane : undefined);
           entries.set(e.entry.id, {
             id: e.entry.id,
@@ -1557,7 +1568,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
        * timed-out one keeps its ask and every step a later request followed, as `diet` does since #541 -- only its last
        * request, the failing step, leaves; one that failed on its first request keeps nothing. A cancelled one keeps its
        * ask, every step, and what it had said when the cancel came, as `diet` does since #575: only a generation the
-       * cancel cut before it said anything leaves, and the ask with it when that was the turn's only request.
+       * cancel cut before it said anything leaves, and the ask with it when that was the turn's only request. An answer
+       * that the output cap ended leaves each of them (#1205): nothing of it ran, and it is no step.
        */
       const outOf = (turn: number | undefined, request?: number): OffTrunk | undefined => {
         // A tangent's close rolled the trunk back over every turn asked inside it (#608): ask and answers alike.
@@ -1566,7 +1578,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
         const last = steps.at(-1);
-        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined;
+        const cutOff = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response?.capped === true;
+        const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined && !cutOff(seq);
         // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209).
         const rode = start.version >= 58 && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
@@ -1576,7 +1589,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
         const stays = !failed && (answered(last) || (generations.get(last ?? -1)?.cancelled?.partial ?? '') !== '');
         if (request === undefined) return stepped || stays ? undefined : why;
-        return request === last && !stays ? why : undefined;
+        return cutOff(request) || (request === last && !stays) ? why : undefined;
       };
       const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
       switch (slot.kind) {
@@ -1661,6 +1674,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             arguments: text,
             args: objectOf(text),
             after: id(c.request),
+            ...(c.first?.tool_call ? { index: c.first.tool_call.index } : {}),
             call: named !== undefined ? { request: c.request, id: named } : undefined,
             startedAt,
             running: line === undefined && cutOff === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
@@ -1958,5 +1972,74 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     events: lines.length,
     unknown,
     receipt: { ...receiptOf(lines), liveEntries: memory.filter((m) => m.state === 'live').length },
+  };
+}
+
+/**
+ * LOG folded onto SESSION, which is what the first `session.events` lines of LOG fold into. It can be done where every line
+ * since then is a piece of an answer, or of a call, that is on the page already, and nearly every line that comes while a
+ * model works is one. Only the node that a piece goes into is new. Every other node is the very one that it was. Where a
+ * line says more than that there is nothing, and LOG is folded whole.
+ */
+function foldOnto(session: Session, log: readonly LogLine[]): Session | undefined {
+  const more = log.slice(session.events);
+  const last = more.at(-1);
+  if (!last) return session;
+  const era = session.eras.at(-1);
+  if (!era) return undefined;
+  const nodes = [...era.nodes];
+  const branches = new Map(session.branches);
+  let [onTrunk, beside] = [false, false];
+  const longer = <G extends Partial<Generation>>(g: G, piece: LineOf<'delta'>) =>
+    brand({ ...g, text: (g.text ?? '') + (piece.text ?? ''), reasoning: (g.reasoning ?? '') + (piece.reasoning ?? ''), lastActivityAt: piece.t });
+  for (const line of more) {
+    if (line.kind !== 'delta') return undefined;
+    const answer = nodes.findLast((n) => n.kind === 'assistant' && n.id === String(line.request));
+    if (answer?.kind === 'assistant') {
+      if (answer.progress !== 'streaming') return undefined;
+      const piece = line.tool_call;
+      if (piece) {
+        const call = nodes.findLast((n): n is Folded<ToolNode> => n.kind === 'tool' && n.after === answer.id && n.index === piece.index);
+        // The piece that begins a call, and one that brings its name or its id, say more than its arguments.
+        if (!call?.writing || (piece.name !== undefined && call.tool === '') || (piece.id !== undefined && !call.call?.id)) return undefined;
+        const text = call.arguments + piece.arguments;
+        nodes[nodes.indexOf(call)] = brand<ToolNode>({ ...call, arguments: text, args: objectOf(text) });
+      }
+      nodes[nodes.indexOf(answer)] = longer<AssistantNode>(answer, line);
+      onTrunk = true;
+      continue;
+    }
+    // A side call is folded from its request's line. What it calls itself is no node.
+    const [at, off = []] = [...branches].find(([, off]) => off.some((b) => b.from.includes(line.request))) ?? [];
+    const side = off.find((b) => b.from.includes(line.request));
+    if (at === undefined || side?.progress !== 'streaming') return undefined;
+    branches.set(at, off.map((b) => (b === side ? longer<BranchNode>(b, line) : b)));
+    beside = true;
+  }
+  // A side call that runs counts on in the receipt, to the last line there is.
+  const counting = last.t < session.now || [...branches.values()].flat().some((b) => b.outcome === undefined);
+  return {
+    ...session,
+    ...(onTrunk ? { eras: [...session.eras.slice(0, -1), { ...era, nodes }] } : {}),
+    ...(beside ? { branches } : {}),
+    ...(counting ? { receipt: { ...receiptOf(log.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
+    now: last.t,
+    events: log.length,
+  };
+}
+
+/**
+ * A fold for a log that grows. Called with the log as it is each time, it gives what `fold` gives, and a piece of an answer
+ * costs it the same however long the log is (`folding.test.ts` holds the two to one session). A log that does not go on from
+ * the one before is folded whole.
+ */
+export function folding(): (log: readonly LogLine[]) => Session {
+  let before: { readonly session: Session; readonly last: LogLine | undefined } | undefined;
+  return (log) => {
+    // A log only grows. Where the line that was its last is still in its place, this is the same log.
+    const goesOn = before?.last !== undefined && log[before.session.events - 1] === before.last;
+    const session = (goesOn ? foldOnto(before!.session, log) : undefined) ?? fold(log);
+    before = { session, last: log.at(-1) };
+    return session;
   };
 }

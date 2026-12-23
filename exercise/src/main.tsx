@@ -4,11 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import { driveBase } from './drive/base.ts';
 import { credentialedWeb, shellCredential } from './drive/credential.ts';
+import type { Recording } from './drive/recorded.ts';
+import type { SessionName } from './drive/sessions.ts';
 import { nativeShell } from './drive/shell.ts';
 import { shellPage } from './drive/shellPage.ts';
 import type { ShellPage } from './drive/shellPage.ts';
-import { SESSIONS } from './drive/sessions.ts';
-import type { SessionName } from './drive/sessions.ts';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
 import { PREFS } from './ui/prefs.ts';
@@ -28,7 +28,6 @@ const session = params.get('session');
 // built by `build:drive`), or by Vite's dev server through its proxy (`DIET_DRIVE`). `<meta name="diet-drive">`
 // (Tauri's, or anyone serving the page apart from serve) or `?drive=<url>` names another drive (#716).
 const { drive, base } = driveBase(document, window.location.search);
-const recording = session !== null && Object.hasOwn(SESSIONS, session) ? (session as SessionName) : undefined;
 const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, params.get(name)]));
 
 const root = document.getElementById('root');
@@ -48,6 +47,12 @@ function mountShellPage(page: ShellPage): void {
   );
 }
 
+/** The session to replay by NAME, if there is one. The recordings are three quarters of the app, and are loaded only here. */
+async function recordingOf(name: string): Promise<Recording | undefined> {
+  const { SESSIONS } = await import('./drive/sessions.ts');
+  return Object.hasOwn(SESSIONS, name) ? SESSIONS[name as SessionName] : undefined;
+}
+
 const shell = shellPage(window.location.search);
 if (shell) mountShellPage(shell);
 else await mount();
@@ -59,6 +64,14 @@ async function mount(): Promise<void> {
   const credential = drive ? await shellCredential() : {};
   if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false, earlier: false });
   const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
+  let recording: Recording | undefined;
+  try {
+    recording = session === null ? undefined : await recordingOf(session);
+  } catch (err) {
+    root!.setAttribute('data-failed', '');
+    root!.textContent = `could not load the recording ${session}: ${(err as Error).message}`;
+    return;
+  }
 
   createRoot(root!).render(
     <StrictMode>

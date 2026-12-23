@@ -36,6 +36,7 @@
   --ink-ratify: color-mix(in oklab, var(--lamp-diet-decides) 55%, black);
   --fill-extraction: color-mix(in oklab, var(--paper-slab) 88%, var(--lamp-diet-reads));
   --ink-extraction: color-mix(in oklab, var(--lamp-diet-reads) 45%, black);
+  --ink-audit: color-mix(in oklab, var(--lamp-diet-audits) 58%, black);
   --fill-lane: #eceef1;
   --ink-lane: #505764;
   --fill-memory: var(--paper-slab);

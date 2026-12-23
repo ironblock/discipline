@@ -3,6 +3,9 @@ import type { Choice } from './Picker.tsx';
 /** What a session with no level of effort says: nothing is sent, and the server decides. */
 export const DEFAULT_EFFORT = 'the server’s default';
 
+/** What to try on a small context window (#1192). One model showed it, on one task, so it is said as advice, and nothing is chosen for the person. */
+export const ADVICE = 'On a small context window, try low first. The model may then read less and write sooner.';
+
 /** The levels that most servers and models know. No server lists its own, so a person can type another. */
 export const USUAL = ['low', 'medium', 'high'] as const;
 

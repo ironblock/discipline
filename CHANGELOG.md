@@ -8,14 +8,20 @@ This file says what changed in each version for a person who uses it, newest fir
 
 - **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
 - **Commands of your own.** A message that begins with `!` runs as a command in the project folder. The model is told what it printed with your next message. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- **Advice for a small context window.** The setup page and the list of levels say to try `low` effort first. ([#1192](https://github.com/ironblock/discipline/issues/1192))
+- **How often a setting works.** `diet-drive table` says for each arm how likely one run of three is right, and how likely all three are. ([#965](https://github.com/ironblock/discipline/issues/965))
 
 ### Changed
 
 - A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. Neither is what you said in a tangent that you closed. The page marks each, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- The menu for a side question offers one question about the whole turn first. The older questions are under "more".
 
 ### Fixed
 
 - When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- When you quit the app after a long session, the session's record is kept. The app closes at once. `diet-drive`, the program that runs the session, goes on until it has written `session.record.jsonl`. Before, the app stopped it after ten seconds, and the file stayed empty. ([#1183](https://github.com/ironblock/discipline/issues/1183))
+- When the server's limit cuts off an answer in the middle of a tool call, the turn goes on. The model is told to write a long file in parts. Before, the turn failed, and a long file could never be written. ([#1205](https://github.com/ironblock/discipline/issues/1205))
+- When the model answers the question before a rebuild with the question's own example, the session keeps no note of it. ([#20](https://github.com/ironblock/discipline/issues/20))
 - When you clear or wrap an output, that holds after you close a tangent. Before, the close could bring the whole output back, and you could not go on with that session later. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - When you go on with an old session, the model keeps every output that the server had taken before, also when the server refuses your first message. ([#1214](https://github.com/ironblock/discipline/issues/1214))
 - A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild. Before, it was gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))

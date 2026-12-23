@@ -5,8 +5,9 @@ import stepLimit from './recorded/step-limit.json?raw';
 import voxelStress from './recorded/voxel-stress.json?raw';
 
 /**
- * Every recording, read at import: the app, the stories and the tests. Not
- * the replay page, which loads the one it shows as a file of its own
+ * Every recording, read at import: the stories, the tests, and the app, which
+ * imports this module only for a page that plays one (`main.tsx`). Not the
+ * replay page, which loads the one it shows as a file of its own
  * (`replay.tsx`): importing this module carries all four, inlined.
  */
 export const RECORDINGS = {

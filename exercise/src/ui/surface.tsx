@@ -22,7 +22,8 @@ export function useSurface(): Surface {
 /**
  * Session time now, in ms. In the live app it advances between events so a
  * running call can say how long it has run; in a story it is the moment the
- * story stopped at, and does not move.
+ * story stopped at, and does not move. A node that has finished is given one
+ * that stands still (`SessionView`).
  */
 export const ClockContext = createContext<number>(0);
 
