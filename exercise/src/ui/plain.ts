@@ -4,7 +4,7 @@
  * a test.
  */
 
-import type { Command } from '../drive/transport.ts';
+import type { Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
 import { gaugeOf, gaugeSaid } from './gauge.ts';
@@ -143,6 +143,16 @@ function pathSoFar(args: string): string | undefined {
 
 /** How many lines of text a call's ARGUMENTS hold so far: a line's end is written as an escape there. */
 const linesSoFar = (args: string): number => [...args.matchAll(/\\(.)/g)].filter(([, escaped]) => escaped === 'n').length + 1;
+
+// ------------------------------------------------------------------ the connection
+
+/** What is said while there is no connection, and WHY where that is known. BEGUN: there has been one, and the session is here. */
+export function linkSays(link: Exclude<Link, 'live'>, why: string | undefined, begun: boolean): string {
+  const because = why === undefined ? '' : `: ${why}`;
+  if (link === 'lost') return `${begun ? 'The connection is lost' : 'The page cannot connect'}${because}.`;
+  if (begun) return `The connection dropped${because}. The page tries again by itself.`;
+  return why === undefined ? 'Connecting…' : `Connecting… ${asSentence(why)}`;
+}
 
 // ------------------------------------------------------------------ what the model does now
 

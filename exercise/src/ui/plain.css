@@ -533,6 +533,8 @@ p.ex-wrong {
   align-items: center;
   gap: 0.5rem;
   min-height: 2.1rem;
+  /* A long reason takes a second line, which stands clear of the box. */
+  padding: 0.3rem 0;
   margin: 0;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;

@@ -702,7 +702,11 @@ export const Dropped: Story = {
   name: 'the connection dropped, and the page tries again',
   args: { link: 'reconnecting' },
   play: async ({ canvasElement }) => {
-    await expect(status(canvasElement)).toBe('The connection dropped. The page tries again by itself. What you typed is kept.');
+    await expect(status(canvasElement)).toBe('The connection dropped. The page tries again by itself.');
+    const box = canvasElement.querySelector('.ex-box__says')!;
+    await expect(box.textContent).toBe('');
+    await userEvent.type(within(canvasElement).getByRole('textbox', { name: 'your ask' }), 'And the README.');
+    await expect(box.textContent).toBe('What you typed is kept.');
     await plainly(canvasElement);
   },
 };
@@ -716,6 +720,20 @@ export const Lost: Story = {
     again.length = 0;
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Connect again' }));
     await expect(again).toEqual(['again']);
+    await plainly(canvasElement);
+  },
+};
+
+/** The page has had no connection yet. The cursor stands in the box all the same, and what is typed waits there. */
+export const NoConnection: Story = {
+  name: 'the first connection fails',
+  args: { session: () => fold([]), link: 'lost', linkWhy: 'the drive cannot be reached', onReconnect: () => undefined },
+  play: async ({ canvasElement }) => {
+    await expect(status(canvasElement)).toBe('The page cannot connect: the drive cannot be reached.Connect again');
+    await expect(document.activeElement).toBe(within(canvasElement).getByRole('textbox', { name: 'your ask' }));
+    await userEvent.keyboard('Add a flag.');
+    await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' })).toHaveValue('Add a flag.');
+    await expect(within(canvasElement).getByRole('button', { name: 'Send' })).toBeDisabled();
     await plainly(canvasElement);
   },
 };

@@ -328,10 +328,11 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     run({ kind: 'end' });
   };
 
-  const typeable = state !== 'ended' && state !== 'connecting';
+  // The plain page takes what is typed before the session is there, also when it cannot connect, and keeps it.
+  const typeable = state !== 'ended' && (plain || state !== 'connecting');
   // A command for the shell, which the served drive runs in the project folder, whatever the session is doing.
   const shell = tangents && dispatch !== undefined && isCommand(draft);
-  const runnable = shell && typeable && link === 'live' && draft.slice(1).trim() !== '';
+  const runnable = shell && typeable && state !== 'connecting' && link === 'live' && draft.slice(1).trim() !== '';
   // The drive took what the box held, and what was typed while it was out stays. The box is drawn at once: a letter that
   // came before a later drawing would be read off a box that still held the rest, and bring it back.
   const taken = () =>
@@ -578,7 +579,9 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   if (plain) {
     const words =
       link !== 'live'
-        ? undefined
+        ? draft.trim() === ''
+          ? undefined
+          : 'What you typed is kept.'
         : cancelling
           ? 'Press Esc again to stop.'
           : list.found && list.choices.length > 0

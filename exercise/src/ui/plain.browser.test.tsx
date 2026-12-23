@@ -8,6 +8,8 @@ import { page, userEvent } from 'vitest/browser';
 import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import messages from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
+import { App } from '../App.tsx';
+import type { EventSourceLike, Web } from '../drive/http.ts';
 import type { LogLine } from '../drive/log.ts';
 import { placed } from '../drive/recorded.ts';
 import { REPLAY_ONLY } from '../drive/replay-only.ts';
@@ -94,6 +96,40 @@ test('the cursor stands in the box as the page opens, and a person who is somewh
   root = createRoot(host);
   await session(flag().log);
   expect(document.activeElement).toBe(other);
+});
+
+test('when the first connection fails, what is typed at once is in the box all the same, and goes once the session is there', async () => {
+  let refuse: (() => void) | undefined;
+  const web: Web = {
+    // A stream that is refused, and a drive that answers nothing.
+    EventSource: class implements EventSourceLike {
+      readyState = 2;
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent<string>) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      constructor() {
+        refuse = () => this.onerror?.(new Event('error'));
+      }
+      addEventListener(): void {}
+      close(): void {}
+    },
+    fetch: async () => Promise.reject(new TypeError('Failed to fetch')),
+  };
+  await draw(<App drive web={web} />);
+  const status = () => document.querySelector('.ex-status')?.textContent;
+  expect(status()).toBe('Connecting…');
+  refuse!();
+  await expect.poll(status).toBe('The page cannot connect: the drive cannot be reached.Connect again');
+  expect(says()).toBe('');
+  await userEvent.keyboard('Add a flag.{Enter}');
+  await expect.element(field()).toHaveValue('Add a flag.');
+  expect(says()).toBe('What you typed is kept.');
+  const sent = await session(new Day().log);
+  await expect.element(field()).toHaveValue('Add a flag.');
+  expect(says()).toBe('');
+  await userEvent.click(field());
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Add a flag.' }]);
 });
 
 test('Esc while a turn runs asks for a second one, from anywhere on the page, and only that stops the turn', async () => {
@@ -278,10 +314,12 @@ test('when the connection drops, the page says so where it says what goes on, an
   const places = () => [...document.querySelectorAll('.ex-trunk [data-id], .ex-box__field')].map((el) => Math.round(el.getBoundingClientRect().top));
   const before = places();
   await session(day.log, { link: 'reconnecting' });
-  expect(status()).toBe('The connection dropped. The page tries again by itself. What you typed is kept.');
+  expect(status()).toBe('The connection dropped. The page tries again by itself.');
+  expect(says()).toBe('What you typed is kept.');
   expect(places()).toEqual(before);
   await session(day.log);
   expect(status()).toBe('');
+  expect(says()).toBe('');
   expect(places()).toEqual(before);
   await expect.element(field()).toHaveValue('A draft.');
 });

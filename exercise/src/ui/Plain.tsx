@@ -11,7 +11,7 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, modelChanged, nextOf, stoppedBecause, titleOf, toldOf } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, stoppedBecause, titleOf, toldOf } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -604,9 +604,7 @@ export function Status({ session, link, why, asks, now, onReconnect }: {
   if (link !== 'live')
     return (
       <p className="ex-status" data-bad={link === 'lost' ? '' : undefined}>
-        <span role="status">
-          {link === 'reconnecting' ? 'The connection dropped. The page tries again by itself.' : `The connection is lost${why === undefined ? '' : `: ${why}`}.`} What you typed is kept.
-        </span>
+        <span role="status">{linkSays(link, why, session.state !== 'connecting')}</span>
         {link === 'lost' && onReconnect ? (
           <button type="button" className="ex-push" onClick={onReconnect}>
             Connect again

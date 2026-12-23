@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -17,6 +17,16 @@ const line = (call: Call, asks = false) => {
 
 it('counts time in whole seconds, and then in minutes and hours', () => {
   expect([-5, 0, 999, 14_200, 60_000, 109_000, 3_600_000, 5_430_000].map(lasted)).toEqual(['0 s', '0 s', '0 s', '14 s', '1 min', '1 min 49 s', '1 h', '1 h 30 min']);
+});
+
+it('says of the connection what is true: that it is lost, or that there has been none yet', () => {
+  expect(linkSays('reconnecting', undefined, true)).toBe('The connection dropped. The page tries again by itself.');
+  expect(linkSays('reconnecting', 'the drive cannot be reached', true)).toBe('The connection dropped: the drive cannot be reached. The page tries again by itself.');
+  expect(linkSays('lost', 'the drive cannot be reached', true)).toBe('The connection is lost: the drive cannot be reached.');
+  // A page that has only just opened is told the same as one whose connection dropped, and has no session yet.
+  expect(linkSays('reconnecting', undefined, false)).toBe('Connecting…');
+  expect(linkSays('reconnecting', 'the drive restarted: a new session', false)).toBe('Connecting… The drive restarted: a new session.');
+  expect(linkSays('lost', 'the drive cannot be reached', false)).toBe('The page cannot connect: the drive cannot be reached.');
 });
 
 it('makes a sentence of what another part of the page writes in small letters', () => {

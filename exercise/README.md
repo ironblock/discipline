@@ -168,7 +168,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. A rebuild of the context is one
     line that says whether the model still has all of the conversation. How
-    full the context is stands at the top from three quarters on.
+    full the context is stands at the top from three quarters on. While the
+    page has no connection, it says why. The box keeps what is typed then, also
+    before the first connection.
   - **Nothing on it moves by itself.** What is new comes in at the end. What
     the model does now, and for how long, stands in a row over the box, and
     the row keeps its height when it is empty. A call has its line once it
