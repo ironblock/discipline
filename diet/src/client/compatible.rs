@@ -1179,6 +1179,13 @@ mod tests {
             {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}";
         let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
         assert_eq!(delivered, ["0 Some(\"\") {", "0 None }", "1 None {}"]);
+        // One that sends an empty id first, and the name after it.
+        let calls = "{\"tool_calls\":[\
+            {\"id\":\"\",\"function\":{\"arguments\":\"\"}},\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}},\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(delivered, ["0 Some(\"\") ", "0 None {}", "1 None {}"]);
         // One that sends a call's id after its name.
         let calls = "{\"tool_calls\":[\
             {\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\

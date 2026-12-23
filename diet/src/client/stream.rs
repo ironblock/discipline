@@ -1285,9 +1285,10 @@ struct Reading {
     /// The server nobody registered whose reply this is, and the model that
     /// was asked: told which field its thinking comes in.
     compatible: Option<(Arc<Compatible>, String)>,
-    /// The ids of the calls that such a server has begun without numbering
-    /// them, in order. Empty where it sent none.
-    unindexed: Vec<String>,
+    /// The calls that such a server has begun without numbering them, in
+    /// order: the id of each, empty where it sent none, and whether a function
+    /// was named for it yet.
+    unindexed: Vec<(String, bool)>,
 }
 
 impl Reading {
@@ -1516,16 +1517,17 @@ impl Reading {
     /// out, as Pi allows for (`packages/ai/src/api/openai-completions.ts:500`):
     /// one with an `id` of its own begins the next call, and one that repeats
     /// the last id, or has none, goes on with the last. After a call that came
-    /// with no id either (#431), one that names a function begins the next.
+    /// with no id either (#431), one that names a function begins the next,
+    /// unless that call is still to be named.
     fn unnumbered(&mut self, id: Option<&str>, name: Option<&str>) -> u64 {
         let id = id.unwrap_or_default();
-        let begins = match self.unindexed.last() {
-            None => true,
-            Some(last) if last.is_empty() => name.is_some_and(|name| !name.is_empty()),
-            Some(last) => !id.is_empty() && last != id,
-        };
-        if begins {
-            self.unindexed.push(id.to_owned());
+        let function = name.is_some_and(|name| !name.is_empty());
+        match self.unindexed.last_mut() {
+            Some((last, named)) if last.is_empty() && !(function && *named) => {
+                *named |= function;
+            }
+            Some((last, _)) if !last.is_empty() && (id.is_empty() || last == id) => {}
+            _ => self.unindexed.push((id.to_owned(), function)),
         }
         u64::try_from(self.unindexed.len().saturating_sub(1)).unwrap_or(u64::MAX)
     }
