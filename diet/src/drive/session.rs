@@ -19481,7 +19481,9 @@ pub(in crate::drive) mod tests {
         what: &str,
         done: impl Fn(&[Logged]) -> bool,
     ) -> Vec<Logged> {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        // Long, because a busy machine can need seconds for what takes one
+        // alone. Only a test that fails waits this long.
+        let give_up = Instant::now() + Duration::from_secs(60);
         loop {
             let log = session.events_from(0);
             if done(&log) {
