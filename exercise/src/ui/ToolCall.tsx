@@ -245,6 +245,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
         </p>
       ) : null}
       {node.wrapWaiting ? <p className="ex-pruned">wrapped by you · in its place from the next request</p> : null}
+      {node.leftOut ? <p className="ex-pruned">not in the model's context · the server refused the request that held this output</p> : null}
       {/* A call run in the background (#614): its job, and how the job ended once it has. */}
       {node.background ? (
         <p className="ex-background" data-status={node.background.status} title="run in the background: the turn went on while it ran">

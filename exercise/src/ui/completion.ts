@@ -39,9 +39,15 @@ export interface Found {
   readonly again?: boolean;
 }
 
+/**
+ * Whether TEXT, the whole of the box, is a command for the shell and not a message: it begins with `!`. One that begins
+ * with `![` is a message, since that begins a picture in Markdown, which a person pastes.
+ */
+export const isCommand = (text: string): boolean => /^!(?!\[)/.test(text);
+
 /** TEXT as the box holds a message that nobody typed there: a sign at its start stands after a space, and begins no command. */
 export function asMessage(text: string): string {
-  return /^[!/]/.test(text) ? ` ${text}` : text;
+  return isCommand(text) || text.startsWith('/') ? ` ${text}` : text;
 }
 
 /** The word of TEXT that the caret stands in, when it begins with `@`, or with `/` at the start of the text. */
@@ -84,12 +90,20 @@ function named(path: string): string {
   return `${ticks}${pad}${path}${pad}${ticks}`;
 }
 
+/** PATH as the shell reads one word: in quotes when any letter of it means something there, and never as an option. */
+function forTheShell(path: string): string {
+  const named = path.startsWith('-') ? `./${path}` : path;
+  return /^[\w@%+=:,./-]+$/.test(named) ? named : `'${named.replaceAll("'", `'\\''`)}'`;
+}
+
 /**
  * What stands in the box in place of WORD of TEXT once PATH is taken, and up to where: the path and one space. The `@`
- * goes away, as nothing tells the model what it means.
+ * goes away, as nothing tells the model what it means. In a command, which begins with `!`, backticks would run what they
+ * hold: there the path is quoted for the shell. And no path makes a command of a message, whatever its first letter is.
  */
 export function pathFor(text: string, word: Word, path: string): { readonly to: number; readonly text: string } {
-  return { to: text[word.to] === ' ' ? word.to + 1 : word.to, text: `${named(path)} ` };
+  const put = isCommand(text) ? forTheShell(path) : word.from === 0 ? asMessage(named(path)) : named(path);
+  return { to: text[word.to] === ' ' ? word.to + 1 : word.to, text: `${put} ` };
 }
 
 /**

@@ -112,7 +112,7 @@ pub struct Beside {
     /// Their edits and flags that no meditation has addressed (#150).
     pub changes: Vec<Pending>,
     /// What the next message tells the model of the background commands that
-    /// ended (#614).
+    /// ended (#614), and of the operator's own ([`super::shell::untold`]).
     pub notices: Vec<String>,
     /// What it tells of where the earlier session stopped
     /// ([`super::session::resumed_note`]): whether the last turn stands in the
@@ -303,7 +303,7 @@ pub(super) fn left(
         return Err("it does not begin with its session".to_owned());
     };
     let kept = |sha256: &str| kept_text(recording, sha256);
-    let before = match resumed_from {
+    let mut before = match resumed_from {
         None => Beside::default(),
         Some(from) => kept(&from.beside_sha256)
             .and_then(|text| Beside::read(&text))
@@ -322,10 +322,16 @@ pub(super) fn left(
     // conversation, so the next ask is that turn.
     let gone = standing.gone;
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
-    let mut words = Words::default();
+    let mut words = Words {
+        unheard: before.said.len(),
+        said: std::mem::take(&mut before.said),
+        opened: before.tangent.as_ref().map(|open| (open.at_turn(), 0)),
+        ..Words::default()
+    };
     for line in lines {
         words.line(line, &standing, recording);
     }
+    words.stopped(&standing);
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     let (meditated_at, refilled_in) = last_refill(lines, &before);
     let (ended, left_running) = background(lines, &standing, recording);
@@ -333,8 +339,8 @@ pub(super) fn left(
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
-    let mut said = before.said;
-    said.append(&mut words.said);
+    notices.extend(told_of_commands(lines, &standing));
+    let said = std::mem::take(&mut words.said);
     let still = |call: &Showing| {
         let messages = &mut standing.messages.iter();
         messages.any(|message| call.shown_in(message, &str::to_owned))
@@ -388,6 +394,21 @@ pub(super) fn left(
     })
 }
 
+/// What the next message tells the model of the commands that the operator ran
+/// ([`super::shell::untold`]). What a message told that comes back, as
+/// `standing` has it, is told again.
+fn told_of_commands(lines: &[log::Line], standing: &Standing) -> Vec<String> {
+    let turns = lines.iter().filter_map(|line| match &line.event {
+        Event::Ask { turn, .. } => Some(*turn),
+        _ => None,
+    });
+    let nothing = turns.filter(|turn| !standing.joined.contains(turn));
+    let mut notes = super::shell::untold(lines, &nothing.collect());
+    let told = standing.unheard.iter().flat_map(|message| &message.notes);
+    notes.extend(told.filter(|note| super::shell::is_note(note)).cloned());
+    notes
+}
+
 /// Whether a message of this log told the model where the session before it
 /// had stopped, which `before` says, and stands in the conversation, as
 /// `standing` has it: its turn joined it, and no tangent's close took it.
@@ -396,7 +417,7 @@ fn told(lines: &[log::Line], before: &Beside, standing: &Standing) -> bool {
     let (mut told, mut at_open) = (false, false);
     for line in lines {
         match &line.event {
-            Event::Notice { turn, text } if standing.joined.contains(turn) => {
+            Event::Notice { turn, text, .. } if standing.joined.contains(turn) => {
                 told |= *text == note;
             }
             Event::TangentOpen { .. } => at_open = told,
@@ -445,25 +466,36 @@ type Said = (String, Vec<log::RecordedFile>);
 /// What the operator said in a log, and what became of it.
 #[derive(Default)]
 struct Words {
-    /// What a turn was asked, or took while it ran, each with its turn, in
-    /// order.
+    /// What a turn that joined the conversation was asked, or took while it
+    /// ran, each with its turn, in order: from the sessions before, and from
+    /// this log.
     said: Vec<(u32, String)>,
-    /// The same of the turn that comes back to them whole.
-    unsaid: Vec<Said>,
+    /// Where the open tangent began: the last turn before it, and its line, 0
+    /// for one that a session before had opened.
+    opened: Option<(u32, u64)>,
+    /// What comes back to them, each by the line that they said it on: what
+    /// the turn was asked and took that comes back whole, and what no answered
+    /// request has held at the conversation's end.
+    unsaid: BTreeMap<u64, Said>,
     /// What they said while a turn ran that is held still, by its `steer`
     /// line.
     held: BTreeMap<u64, Said>,
     /// What came back to them since they last said anything, by the same: it
-    /// was in the box when the log stopped.
+    /// was in the box when the log stopped, or the server had refused it in a
+    /// turn that stays without it.
     back: BTreeMap<u64, Said>,
     /// The same, of what an earlier session gave back.
     given_back: Vec<Said>,
     /// The notes told with what the conversation holds.
     noted: BTreeSet<String>,
-    /// Where the words of the running turn begin in `said`, while it has
-    /// finished no step, and the trunk's latest request, with whether the
-    /// server refused it.
-    unheard: Option<usize>,
+    /// Whether a turn that finished a step kept what the server refused in
+    /// it, as before log v56.
+    kept_whole: bool,
+    /// Where what no answered request has held begins in `said`, and what they
+    /// sent of that while a turn ran, by the same as `held`.
+    unheard: usize,
+    joined: BTreeMap<u64, Said>,
+    /// The trunk's latest request, with whether the server refused it.
     latest: Option<u64>,
     refused: bool,
 }
@@ -476,6 +508,7 @@ impl Words {
             (text.to_owned(), files.cloned().unwrap_or_default())
         };
         match &line.event {
+            Event::SessionStart { version, .. } => self.kept_whole = *version < 56,
             Event::AskReturned { text, files } => {
                 self.given_back.push(with(text, files.as_ref()));
             }
@@ -495,24 +528,27 @@ impl Words {
                     None => self.said_since(),
                 }
                 if gone == Some(*turn) {
-                    self.unsaid.push(with(text, files.as_ref()));
+                    let at = steer.unwrap_or(line.seq);
+                    self.unsaid.insert(at, with(text, files.as_ref()));
+                }
+                // A turn that left nothing had the page's mark (#1200).
+                if !standing.joined.contains(turn) {
                     return;
                 }
-                // A resumed turn had finished steps, which ride with it.
-                self.unheard = resumed.is_none().then_some(self.said.len());
                 self.said.push((*turn, text.clone()));
                 // What they had said in a resumed turn (#1151), of which this
-                // log has no line.
-                let rode = resumed
-                    .as_ref()
-                    .and_then(|resumed| kept_text(recording, &resumed.steps_sha256))
-                    .and_then(|text| crate::client::shape::messages_of_json(&text).ok());
-                self.said.extend(
-                    rode.into_iter()
-                        .flatten()
-                        .filter(|message| message.role == crate::client::shape::Role::User)
-                        .map(|message| (*turn, message.content)),
-                );
+                // log has no line. All of it went out before.
+                if let Some(resumed) = resumed {
+                    let rode = kept_text(recording, &resumed.steps_sha256)
+                        .and_then(|text| crate::client::shape::messages_of_json(&text).ok());
+                    self.said.extend(
+                        rode.into_iter()
+                            .flatten()
+                            .filter(|message| message.role == crate::client::shape::Role::User)
+                            .map(|message| (*turn, message.content)),
+                    );
+                    self.unheard = self.said.len();
+                }
             }
             Event::Steer { text, files, .. } => {
                 self.said_since();
@@ -521,9 +557,10 @@ impl Words {
             Event::Steered { turn, steer } => {
                 if let Some(said) = self.held.remove(steer) {
                     if gone == Some(*turn) {
-                        self.unsaid.push(said);
-                    } else {
-                        self.said.push((*turn, said.0));
+                        self.unsaid.insert(*steer, said);
+                    } else if standing.joined.contains(turn) {
+                        self.said.push((*turn, said.0.clone()));
+                        self.joined.insert(*steer, said);
                     }
                 }
             }
@@ -532,34 +569,60 @@ impl Words {
                     self.back.insert(*steer, said);
                 }
             }
-            Event::Notice { turn, text } if standing.joined.contains(turn) => {
+            Event::Notice { turn, text, .. } if standing.joined.contains(turn) => {
                 self.noted.insert(text.clone());
             }
             Event::Request {
                 lane: log::Lane::Trunk,
                 ..
             } => (self.latest, self.refused) = (Some(line.seq), false),
-            Event::Response { to_request, .. } if Some(*to_request) == self.latest => {
-                self.unheard = None;
-            }
+            Event::Response { to_request, .. } if Some(*to_request) == self.latest => self.heard(),
+            Event::Cancelled {
+                request, partial, ..
+            } if Some(*request) == self.latest && !partial.is_empty() => self.heard(),
             Event::RequestFailed { request, .. } if Some(*request) == self.latest => {
                 self.refused = log::not_taken(&line.event);
             }
             Event::TurnSettled { .. } => self.settled(),
+            Event::TangentOpen { at_turn, .. } => self.opened = Some((*at_turn, line.seq)),
+            Event::TangentClose { .. } => self.closed(),
             _ => {}
         }
     }
 
-    /// A turn is over. What the server refused before the turn had finished a
-    /// step is left out of what they said (#1200), as a session leaves it out
-    /// of what a refill lists.
+    /// A tangent is closed, and what was said in it left the conversation.
+    fn closed(&mut self) {
+        let Some((turn, at)) = self.opened.take() else {
+            return;
+        };
+        self.said.retain(|(said, _)| *said <= turn);
+        self.joined.retain(|steer, _| *steer < at);
+    }
+
+    /// The server answered a request, which held all that they had said.
+    fn heard(&mut self) {
+        self.unheard = self.said.len();
+        self.joined.clear();
+    }
+
+    /// A turn is over. Where the server refused its last request, what no
+    /// answered one had held is left out of what they said, as the session
+    /// leaves it out ([`super::refused`]). It comes back to them, unless they
+    /// said something since.
     fn settled(&mut self) {
-        if self.refused
-            && let Some(from) = self.unheard
-        {
-            self.said.truncate(from);
+        if self.refused && !self.kept_whole {
+            self.said.truncate(self.unheard);
+            self.back.append(&mut self.joined);
         }
-        (self.unheard, self.refused) = (None, false);
+    }
+
+    /// The log stops, and its conversation is `standing`. What no answered
+    /// request has held at its end comes back to them, refused or not.
+    fn stopped(&mut self, standing: &Standing) {
+        if self.refused || !standing.unheard.is_empty() {
+            self.said.truncate(self.unheard);
+            self.unsaid.append(&mut self.joined);
+        }
     }
 
     /// They said something, so what had come back before it was in the box
@@ -572,11 +635,11 @@ impl Words {
     /// What comes back to them, in the order they said it, each file read
     /// back from `recording`.
     fn returned(self, recording: &Path) -> Vec<Returned> {
-        let mut unsent = self.back;
+        let mut unsent = self.unsaid;
+        unsent.extend(self.back);
         unsent.extend(self.held);
         self.given_back
             .into_iter()
-            .chain(self.unsaid)
             .chain(unsent.into_values())
             .map(|(text, files)| Returned {
                 text,
@@ -691,7 +754,7 @@ fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Ve
                 let said = std::fs::read(&job.output).unwrap_or_default();
                 notes.push((id_tag(&job.id), notification(job, &said)));
             }
-            Event::Notice { turn, text } if standing.joined.contains(turn) => {
+            Event::Notice { turn, text, .. } if standing.joined.contains(turn) => {
                 notes.retain(|(id, _)| !text.contains(id));
             }
             _ => {}

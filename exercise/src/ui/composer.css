@@ -26,6 +26,17 @@
   outline: none;
 }
 
+/* A command for the shell, and not a message: in the shell's own letters, and the box in the tool's colour. */
+.ex-composer[data-shell] {
+  --light-colour: var(--ink-tool);
+  --light: var(--light-panel-live);
+}
+
+.ex-composer[data-shell] .ex-composer__input {
+  font: var(--size-tool) / 1.5 var(--font-tool);
+  color: var(--ink-tool);
+}
+
 .ex-composer__input::placeholder {
   color: var(--ink-faint);
 }

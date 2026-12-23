@@ -36,6 +36,8 @@ import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-p
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
 import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl?raw';
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
+import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
+import refusedCommand from '../../../diet/formats/log/fixtures/valid/a-command-whose-message-the-server-refused.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
 import { App, PHASES } from '../App.tsx';
@@ -1663,6 +1665,114 @@ export const ServedRefillCommand: Story = {
     const [typed, pressed] = posted as Record<string, unknown>[];
     await expect({ ...typed, idle_gap: undefined }).toEqual({ ...pressed, idle_gap: undefined });
     await expect(typed).toMatchObject({ kind: 'declare-meditation' });
+  },
+};
+
+/** A fixture of a person's own commands, up to the line at SEQ. */
+const commandedTo = (seq: number, log = ownCommands) => log.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+
+/** `?drive`: a text that begins with `!` is a command for the shell. The box looks and says so, and Enter runs it. */
+export const ServedCommandTyped: Story = {
+  name: '?drive: a text that begins with ! is a command, and Enter runs it',
+  args: { drive: true, web: posting(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '!npm test');
+    await expect(says(canvasElement)).toBe('a command for the shell · enter runs it in the project folder');
+    await expect(canvasElement.querySelector('.ex-composer')?.hasAttribute('data-shell')).toBe(true);
+    await expect(contrast(box)).toBeGreaterThanOrEqual(4.5);
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'shell', command: 'npm test' }]));
+    await waitFor(async () => expect(box).toHaveValue(''));
+  },
+};
+
+/** `?drive`: a command that runs is drawn where it was run, under the person's own name, and can be stopped. Until they
+ * say something, the model knows nothing of it. */
+export const ServedCommandRuns: Story = {
+  name: '?drive: a command you ran stands in the conversation, and can be stopped',
+  args: { drive: true, web: posting(commandedTo(3)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk__node')).toHaveLength(2), { timeout: 5_000 });
+    const [over, runs] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-trunk__node .ex-block')] as [HTMLElement, HTMLElement];
+    for (const block of [over, runs]) {
+      await expect(block.getAttribute('data-tone')).toBe('user');
+      await expect(block.querySelector('.ex-block__head')?.textContent).toContain('you ran');
+      await expect(block.textContent).toContain('sent with your next message');
+    }
+    await expect(over.querySelector('.ex-tool__call')?.textContent).toBe('$ git status --short');
+    await expect(over.querySelector('.ex-tool__output')?.textContent).toBe(' M src/main.rs');
+    await expect(over.textContent).toContain('exit 0');
+    await expect(within(over).queryByRole('button', { name: /^Stop command/ })).toBeNull();
+    await expect(runs.textContent).toContain('running · ');
+    // Its time goes on while the model is idle.
+    await waitFor(async () => expect(runs.querySelector('.ex-elapsed')?.textContent).toMatch(/^running · [1-9]/), { timeout: 3_000 });
+    posted.length = 0;
+    await userEvent.click(within(runs).getByRole('button', { name: 'Stop command 3' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'stop-shell', shell: 3 }]));
+  },
+};
+
+/** `?drive`: a message names the commands whose output the model was sent with it, and each command the message; one run
+ * during the turn went with what was said then. */
+export const ServedCommandTold: Story = {
+  name: '?drive: a message says which of your commands the model was sent with it',
+  args: { drive: true, web: serving(ownCommands) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    const sentWith = (id: string) => [...canvasElement.querySelectorAll(`[id="${id}"] .ex-harness-note[data-note="ran"] a`)].map((link) => `${link.getAttribute('href')} ${link.textContent}`);
+    await expect(sentWith('6')).toEqual(['#1 git status --short', '#4 cat notes.txt']);
+    await expect(sentWith('15')).toEqual(['#13 npm test']);
+    const block = (id: string) => canvasElement.querySelector<HTMLElement>(`[id="${id}"]`)!;
+    await expect(within(block('13')).getByRole('link', { name: 'sent with your message' }).getAttribute('href')).toBe('#15');
+    // The model's own call stands under its own name, between the two.
+    await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'))).toEqual(['shell', 'shell', 'shell', 'user', 'assistant', 'tool', 'shell', 'user', 'assistant', 'shell', 'shell', 'shell']);
+    const ended = { 3: 'stopped after 2m 00s, the longest a command may run', 26: 'stopped', 28: 'ended by a signal', 30: 'could not be run' };
+    for (const [id, how] of Object.entries(ended)) {
+      await expect(block(id).querySelector('.ex-exit--bad')?.textContent).toBe(how);
+      await expect(block(id).textContent).toContain('not sent: the session ended first');
+    }
+  },
+};
+
+/** What the block of the command with ID says of the model being told of it, and the message that it links to. */
+const toldOf = (canvas: HTMLElement, id: string) => {
+  const says = [...(canvas.querySelector(`[id="${id}"]`)?.querySelectorAll<HTMLElement>('.ex-block__foot :is(span, a)') ?? [])].find((el) => /^(sent|not told|not sent)/.test(el.textContent ?? ''));
+  return { says, text: says?.textContent, link: (says?.matches('a') ? says : says?.querySelector('a'))?.getAttribute('href') };
+};
+
+/** `?drive`: a message that the server refused told the model nothing. A command whose output it would refuse again says so,
+ * and one whose message met a busy server goes with the next. */
+export const ServedCommandRefused: Story = {
+  name: '?drive: a command says when the server refused the message with it',
+  args: { drive: true, web: posting(commandedTo(18, refusedCommand)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(toldOf(canvasElement, '10').text).toBe('sent with your next message'), { timeout: 5_000 });
+    const { says, text, link } = toldOf(canvasElement, '1');
+    await expect([text, link]).toEqual(['not told: the server refused the message with it', '#3']);
+    await expect(contrast(says!)).toBeGreaterThanOrEqual(4.5);
+  },
+};
+
+/** `?drive`: the same of a command that went with what was said in a turn. The turn's finished step stays, and so does what
+ * went with its ask. What was said goes too, and so does the output of that step (#1200). */
+export const ServedCommandRefusedInATurn: Story = {
+  name: '?drive: a command says when the server refused what was said with it in a turn',
+  args: { drive: true, web: posting(commandedTo(41, refusedCommand)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
+    const of = (id: string) => { const { text, link } = toldOf(canvasElement, id); return [text, link]; };
+    await expect(of('25')).toEqual(['not told: the server refused the message with it', '#27']);
+    const out = (id: string) => canvasElement.querySelector(`[id="${id}"] .ex-context-out`)?.textContent;
+    await expect([out('19'), out('27')]).toEqual([undefined, "not in the model's context"]);
+    await expect(canvasElement.querySelector('[id="27"] [title^="the server refused the request"]')).not.toBeNull();
+    const left = [...canvasElement.querySelectorAll('[data-tone="tool"] .ex-pruned')].map((line) => line.textContent);
+    await expect(left).toEqual(["not in the model's context · the server refused the request that held this output"]);
+    // No span can take the place of what is not there.
+    const offers = [...canvasElement.querySelectorAll('[data-tone="tool"] button')].map((button) => button.textContent);
+    await expect(offers).toContain('fork');
+    await expect(offers).not.toContain('wrap');
+    await expect(of('10')).toEqual(['sent with your message', '#19']);
   },
 };
 
