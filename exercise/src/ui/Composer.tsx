@@ -11,6 +11,7 @@ import { FilesContext } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { asSentence } from './plain.ts';
+import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, Round, TangentOpen } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
@@ -19,7 +20,7 @@ import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.t
 import { headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
-import { composes, sends } from './typing.ts';
+import { CONFIRM_AFTER_MS, composes, sends } from './typing.ts';
 import { useCompletion } from './useCompletion.ts';
 import { useSlash } from './useSlash.ts';
 import type { Meant } from './useSlash.ts';
@@ -161,9 +162,6 @@ function storeDraft(draft: string): void {
 
 /** How long an armed cancel waits for its second Esc before it lets go. */
 const CANCEL_ARMED_MS = 3_000;
-
-/** How long the question "end the session?" shows before a press answers it. */
-const CONFIRM_AFTER_MS = 500;
 
 export function Composer({ ref, state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, asks = false, playing = false, capturing = 'interview', scopes = true, returned = NONE_RETURNED, model }: ComposerProps) {
   // The plain page draws the same box in fewer words.
@@ -405,14 +403,14 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     if (field.style.height === height.current) field.style.height = height.current = '';
     if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
     setHides(holdsMore(field));
-  }, [draft]);
+    // Each of the two pages has a field of its own.
+  }, [draft, plain]);
   useEffect(() => {
     const field = input.current;
     if (!field) return;
     const watch = new ResizeObserver(() => setHides(holdsMore(field)));
     watch.observe(field);
     return () => watch.disconnect();
-    // Each of the two pages has a field of its own.
   }, [plain]);
   const slash = useSlash({
     read: slashCommands,
@@ -466,9 +464,10 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     put: (text, files) => {
       if (!inBox(box.current, text)) setDraft(asMessage([text, box.current].filter((part) => part.trim() !== '').join('\n\n')));
       for (const file of files) void shown(file);
-      input.current?.focus();
+      focus.bring();
     },
   }));
+  const focus = useKeptFocus(input, plain && typeable);
   // The plain page opens with the cursor in its box, unless the person is somewhere else on it.
   useEffect(() => {
     if (plain && typeable && document.activeElement === document.body) input.current?.focus({ preventScroll: true });
@@ -476,8 +475,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (list.key(e) || !sends(e)) return;
-    // A held Enter repeats: the press that took a path sends nothing after it.
-    if (e.repeat) return e.preventDefault();
+    // A held Enter repeats: the press that took a path sends nothing after it. Nor does the second press of a button.
+    if (e.repeat || focus.justBrought()) return e.preventDefault();
     void send(e);
   };
 
@@ -551,7 +550,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     onBlur: list.left,
     onKeyDown: onKey,
     onPaste,
-    disabled: !typeable,
+    // Once the session is over, what was typed can still be read and copied from the plain page.
+    ...(plain ? { readOnly: !typeable } : { disabled: !typeable }),
     'aria-label': shell ? 'your command for the shell' : 'your ask',
     // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
     ...(list.choices.length > 0
@@ -577,24 +577,16 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
 
   const command = slash.onEnter(draft);
   if (plain) {
-    const words =
-      link !== 'live'
-        ? draft.trim() === ''
-          ? undefined
-          : 'What you typed is kept.'
-        : cancelling
-          ? 'Press Esc again to stop.'
-          : list.found && list.choices.length > 0
-            ? shell
-              ? 'Tab takes the path. Enter runs the command. Esc closes the list.'
-              : 'Enter takes it. Esc closes the list.'
-            : refusal !== undefined
-              ? asSentence(refusal)
-              : shell
-                ? 'Enter runs this in the project folder.'
-                : command
-                  ? PLAINLY[command.does](command.name)
-                  : (note ?? (headed ? 'The first part is a message that got no answer in the earlier session.' : undefined));
+    const words = () => {
+      if (state === 'ended') return 'This session has ended. You can still copy what you typed.';
+      if (link !== 'live') return draft.trim() === '' ? undefined : 'What you typed is kept.';
+      if (cancelling) return 'Press Esc again to stop.';
+      if (list.found && list.choices.length > 0) return shell ? 'Tab takes the path. Enter runs the command. Esc closes the list.' : 'Enter takes it. Esc closes the list.';
+      if (refusal !== undefined) return asSentence(refusal);
+      if (shell) return 'Enter runs this in the project folder.';
+      if (command) return PLAINLY[command.does](command.name);
+      return note ?? (headed ? 'The first part is a message that got no answer in the earlier session.' : undefined);
+    };
     return (
       <form
         className="ex-box"
@@ -648,21 +640,22 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               {upload ? (
                 <>
                   {picking}
-                  <Round type="button" shape="attach" label="Attach a picture" title="Attach a PNG picture: or paste or drop one here" disabled={!attachable} onClick={() => picker.current?.click()} />
+                  <Round field={input} type="button" shape="attach" label="Attach a picture" title="Attach a PNG picture: or paste or drop one here" disabled={!attachable} onClick={() => picker.current?.click()} />
                 </>
               ) : null}
               <span className="ex-box__says" role="status">
-                {[words, hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
+                {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
               </span>
               {model}
-              <Round type="button" shape="stop" label="Stop" title="Stop the model: or press Esc twice" hidden={state !== 'turn'} disabled={!dispatch} onClick={() => run({ kind: 'cancel' })} />
+              {/* Each of the two has a place of its own, also while it is away. In one place they would change under the pointer,
+                  and whoever clicks twice, fast or slowly, would stop what they just sent, or send again what they just stopped. */}
+              <span className="ex-box__stop">{state === 'turn' ? <Round field={input} type="button" shape="stop" label="Stop" title="Stop the model: or press Esc twice" disabled={!dispatch} onClick={() => run({ kind: 'cancel' })} /> : null}</span>
               <Round
+                field={input}
                 type="submit"
                 shape="send"
                 label={shell ? 'Run' : 'Send'}
                 title={shell ? 'Run it in the project folder' : uploading > 0 ? 'The picture is still on its way' : steering ? 'Send: the model gets it after the step that it is on' : 'Send'}
-                // While the model works and nothing is typed, the one thing to press is Stop.
-                hidden={state === 'turn' && !shell && (!steering || draft.trim() === '')}
                 disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
               />
             </div>

@@ -208,6 +208,24 @@ export function doingOf(session: Pick<Session, 'state' | 'eras' | 'openTurn' | '
   return { says: 'Working', ...since };
 }
 
+/**
+ * What someone hears who does not see the page: that the model begins, that it is their turn again, and what waits for them.
+ * The row's own words change many times in a minute, and are there to be read.
+ */
+export function heardOf(session: Pick<Session, 'state' | 'eras' | 'openTurn' | 'occupancy' | 'branches' | 'trunkSlot' | 'proposal' | 'held'>, asks: boolean): string {
+  if (asks || (session.state === 'awaiting' && (session.proposal || session.held))) return 'A question waits for you.';
+  switch (session.state) {
+    case 'turn':
+      return 'The model works.';
+    case 'awaiting':
+      return session.eras.some((era) => era.nodes.length > 0) ? 'It is your turn.' : '';
+    case 'ended':
+      return 'This session has ended.';
+    default:
+      return doingOf(session, 0)?.says ?? '';
+  }
+}
+
 /** What the model writes, where that is a call: a file and how much of it, since a long one takes its time. */
 function writes(node: ToolNode): string {
   const path = node.tool === 'write' || node.tool === 'edit' ? pathSoFar(node.arguments) : undefined;

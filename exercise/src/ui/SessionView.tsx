@@ -799,7 +799,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
             {/* The composer: its own width from the trunk's left edge, whatever the lanes (--composer-width). */}
             {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
-              {plain ? <Status session={session} link={link} {...(linkWhy !== undefined ? { why: linkWhy } : {})} asks={approving.waiting !== undefined} now={now} {...(onReconnect ? { onReconnect } : {})} /> : null}
+              {plain ? <Status session={session} link={link} {...(linkWhy !== undefined ? { why: linkWhy } : {})} asks={approving.waiting !== undefined} now={now} playing={playing} {...(onReconnect ? { onReconnect } : {})} /> : null}
               {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
               {/* The fork the operator queued during the turn (N4), until it fires. */}
               {waiting && !plain ? (

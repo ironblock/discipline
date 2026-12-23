@@ -11,7 +11,8 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
+import { press } from './PlainBox.tsx';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -174,7 +175,7 @@ function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly o
         <p className="ex-mark" data-lost="">
           {leftOut(node.outOfContext)}
           {onPutBack && node.outOfContext !== 'rolled-back' ? (
-            <button type="button" className="ex-push" onClick={() => onPutBack(node)}>
+            <button type="button" className="ex-push" {...press(() => onPutBack(node))}>
               Put it back in the box
             </button>
           ) : null}
@@ -195,7 +196,7 @@ export function PlainWaiting({ node, inTurn, over, onTakeBack }: { readonly node
       <p className="ex-mark">
         {over ? 'The model did not get this, because the session ended first.' : inTurn ? 'The model gets this after the step that it is on.' : 'The model gets this next.'}
         {onTakeBack ? (
-          <button type="button" className="ex-push" aria-label={`Take back: ${node.text.slice(0, 60)}`} onClick={onTakeBack}>
+          <button type="button" className="ex-push" aria-label={`Take back: ${node.text.slice(0, 60)}`} {...press(onTakeBack)}>
             Take it back
           </button>
         ) : null}
@@ -320,7 +321,7 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
       {node.running && node.nearTimeout && onBackground ? (
         <p className="ex-mark">
           It is close to {lasted(node.nearTimeout.timeoutMs)}, the longest it may run.
-          <button type="button" className="ex-push" onClick={onBackground}>
+          <button type="button" className="ex-push" {...press(onBackground)}>
             Let it run on in the background
           </button>
         </p>
@@ -330,7 +331,7 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
           <Work node={node} />
           {node.running && !asks && node.tool === 'bash' && onBackground && !node.nearTimeout ? (
             <p className="ex-mark">
-              <button type="button" className="ex-push" onClick={onBackground}>
+              <button type="button" className="ex-push" {...press(onBackground)}>
                 Let it run on in the background
               </button>
             </p>
@@ -444,7 +445,7 @@ function YouRan({ node, over, onStop }: { readonly node: Folded<ShellNode>; read
         {ended !== undefined ? <span data-bad="">{ended}</span> : null}
         {time >= 1000 ? <span className="ex-line__time">{lasted(time)}</span> : null}
         {node.running && onStop ? (
-          <button type="button" className="ex-push" onClick={onStop}>
+          <button type="button" className="ex-push" {...press(onStop)}>
             Stop it
           </button>
         ) : null}
@@ -568,7 +569,7 @@ export const TurnChanged = memo(
 export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readonly act: (command: Command) => Promise<Ack>; readonly onPutBack: (node: UserNode) => void }) {
   const { ask } = next;
   const [why, setWhy] = useState<string>();
-  const press = async () => {
+  const takes = async () => {
     setWhy(undefined);
     const ack = await act(next.command);
     if (ack.ok) return;
@@ -576,11 +577,11 @@ export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readon
   };
   return (
     <p className="ex-next">
-      <button type="button" className="ex-push" title={next.title} onClick={() => void press()}>
+      <button type="button" className="ex-push" title={next.title} {...press(() => void takes())}>
         {next.label}
       </button>
       {ask ? (
-        <button type="button" className="ex-push" title="Puts your message back in the box" onClick={() => onPutBack(ask)}>
+        <button type="button" className="ex-push" title="Puts your message back in the box" {...press(() => onPutBack(ask))}>
           Change it first
         </button>
       ) : null}
@@ -595,7 +596,7 @@ export function WhatNext({ next, act, onPutBack }: { readonly next: Next; readon
  * What goes on now, in the row between the page and the box. The row keeps its height when it has nothing to say, so that
  * nothing above it moves as a turn begins and ends.
  */
-export function Status({ session, link, why, asks, now, onReconnect }: {
+export function Status({ session, link, why, asks, now, playing, onReconnect }: {
   readonly session: Session;
   readonly link: Link;
   /** Why the connection is not live, when the transport says. */
@@ -603,27 +604,31 @@ export function Status({ session, link, why, asks, now, onReconnect }: {
   /** Something waits for the person's answer. */
   readonly asks: boolean;
   readonly now: number;
+  /** A recording plays: nobody waits for it, and nobody's turn comes. */
+  readonly playing: boolean;
   readonly onReconnect?: () => void;
 }) {
-  if (link !== 'live')
-    return (
-      <p className="ex-status" data-bad={link === 'lost' ? '' : undefined}>
-        <span role="status">{linkSays(link, why, session.state !== 'connecting')}</span>
+  const live = link === 'live';
+  const doing = !live ? undefined : asks ? { says: 'Waiting for you' } : doingOf(session, now);
+  const left = !live || doing ? [] : inTheBackground(session);
+  const broken = live ? undefined : linkSays(link, why, session.state !== 'connecting');
+  return (
+    <>
+      <p className="ex-status" data-bad={link === 'lost' ? '' : undefined} data-works={doing && !asks ? '' : undefined}>
+        <span>{broken ?? doing?.says}</span>
+        {doing?.since !== undefined ? <span>{lasted(now - doing.since)}</span> : null}
         {link === 'lost' && onReconnect ? (
-          <button type="button" className="ex-push" onClick={onReconnect}>
+          <button type="button" className="ex-push" {...press(onReconnect)}>
             Connect again
           </button>
         ) : null}
+        {left.length > 0 ? <a href={`#${left.at(-1)!.id}`}>{left.length === 1 ? 'A command runs in the background' : `${left.length} commands run in the background`}</a> : null}
       </p>
-    );
-  const doing = asks ? { says: 'Waiting for you' } : doingOf(session, now);
-  const left = doing ? [] : inTheBackground(session);
-  return (
-    <p className="ex-status" data-works={doing && !asks ? '' : undefined}>
-      <span role="status">{doing?.says}</span>
-      {doing?.since !== undefined ? <span aria-hidden="true">{lasted(now - doing.since)}</span> : null}
-      {left.length > 0 ? <a href={`#${left.at(-1)!.id}`}>{left.length === 1 ? 'A command runs in the background' : `${left.length} commands run in the background`}</a> : null}
-    </p>
+      {/* The row's words change with every line that the model writes, and a screen reader would read each of them out. */}
+      <p className="ex-heard" role="status">
+        {playing ? null : (broken ?? heardOf(session, asks))}
+      </p>
+    </>
   );
 }
 

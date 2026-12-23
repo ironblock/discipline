@@ -25,6 +25,7 @@ import type { Picking } from '../ui/Models.tsx';
 import { SessionView } from '../ui/SessionView.tsx';
 import type { SessionViewProps } from '../ui/SessionView.tsx';
 import { Titlebar } from '../ui/titlebar.ts';
+import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
 import { Day, flag } from './day.ts';
 import { plainly } from './plainly.ts';
 
@@ -83,6 +84,8 @@ const line = (root: HTMLElement, words: string) => {
   if (!found) throw new Error(`no line says "${words}"`);
   return found;
 };
+/** A question takes no answer before a person could read it. */
+const read = () => new Promise((resolve) => setTimeout(resolve, CONFIRM_AFTER_MS));
 const status = (root: HTMLElement) => root.querySelector('.ex-status')?.textContent;
 
 /** A session's first moment. */
@@ -106,7 +109,8 @@ export const AtWork: Story = {
     const page = within(canvasElement);
     await expect(line(canvasElement, 'cargo test').textContent).toBe('Runningcargo test --quiet');
     await expect(status(canvasElement)).toMatch(/^Working\d+ s$/);
-    await expect(page.queryByRole('button', { name: 'Send' })).toBeNull();
+    // Send keeps its place, and is off: Stop does not stand where a second click would land.
+    await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
     sent.length = 0;
     await userEvent.click(page.getByRole('button', { name: 'Stop' }));
     await expect(sent).toEqual([{ kind: 'cancel' }]);
@@ -248,6 +252,7 @@ export const Asks: Story = {
     await expect(within(canvasElement).getByRole('textbox', { name: 'your ask' }).getAttribute('placeholder')).toBe('The model gets what you say here after your answer');
     await plainly(canvasElement);
     answered.length = 0;
+    await read();
     await userEvent.click(within(question).getByRole('button', { name: 'Always in this project' }));
     await expect(answered).toEqual(['workspace']);
   },
@@ -679,6 +684,7 @@ export const MoveOn: Story = {
     await expect(line(canvasElement, 'Asked to move on').textContent).toBe('Asked to move on tobuild');
     await plainly(canvasElement);
     sent.length = 0;
+    await read();
     await userEvent.click(within(question).getByRole('button', { name: 'Not yet' }));
     await userEvent.click(within(question).getByRole('button', { name: 'Yes, go on' }));
     await waitFor(async () =>
@@ -698,6 +704,7 @@ export const MoveOnAsItIs: Story = {
   play: async ({ canvasElement }) => {
     await plainly(canvasElement);
     sent.length = 0;
+    await read();
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Yes, go on' }));
     await waitFor(async () => expect(sent).toEqual([{ kind: 'ratify-phase', call: 'p1', choice: 'keep' }, { kind: 'steer', text: 'Go on.' }]));
   },
@@ -716,6 +723,7 @@ export const Tangent: Story = {
     await userEvent.click(within(within(question).getByRole('radiogroup', { name: 'what becomes of decision: a voxel arena' })).getByRole('radio', { name: 'drop' }));
     await plainly(canvasElement);
     sent.length = 0;
+    await read();
     await userEvent.click(within(question).getByRole('button', { name: 'End it' }));
     await expect(sent).toEqual([{ kind: 'close-tangent', dispositions: { e1: 'keep', e2: 'drop' } }]);
   },
@@ -729,6 +737,7 @@ export const RoomHeld: Story = {
     await expect(question.textContent).toContain('a tracker for one team');
     await plainly(canvasElement);
     sent.length = 0;
+    await read();
     await userEvent.click(within(question).getByRole('button', { name: 'Make room anyway' }));
     await expect(sent).toEqual([{ kind: 'refill-anyway' }]);
     // The drive takes no message before that.
@@ -810,6 +819,20 @@ export const Ended: Story = {
     await expect(canvasElement.querySelector('textarea')).toBeNull();
     await plainly(canvasElement);
   },
+};
+
+/** It ended while the person wrote. What they wrote stays there to be copied. */
+export const EndedOverADraft: Story = {
+  name: 'the session has ended, over a draft',
+  args: Ended.args ?? {},
+  play: async ({ canvasElement }) => {
+    const box = within(canvasElement).getByRole('textbox', { name: 'your ask' });
+    await expect(box).toHaveValue('And add a test for an empty file.');
+    await expect(box).toHaveAttribute('readonly');
+    await expect(canvasElement.querySelector('.ex-box__says')?.textContent).toBe('This session has ended. You can still copy what you typed.');
+    await plainly(canvasElement);
+  },
+  beforeEach: () => sessionStorage.setItem('exercise.composer.draft', 'And add a test for an empty file.'),
 };
 
 export const Recording: Story = {

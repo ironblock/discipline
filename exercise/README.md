@@ -177,6 +177,10 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     the row keeps its height when it is empty. A call has its line once it
     runs. While the model still writes it, the row says so, with the name of
     the file and how many lines there are.
+  - **A press counts for what the person saw.** Stop and Send have places of
+    their own. The second half of a double click does nothing, and a question
+    takes no answer in its first half second. After a press, the keyboard is
+    in the box.
   - **Forks, keeps, wraps, working memory, the numbers and the levers** are
     with the details.
 - **With the details open, the trunk is a conversation of blocks.** One block

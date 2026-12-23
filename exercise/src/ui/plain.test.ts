@@ -8,7 +8,7 @@ import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, roomMade, stoppedBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
 const tools = (session: Session) => nodes(session).filter((node): node is typeof node & ToolNode => node.kind === 'tool');
@@ -141,6 +141,23 @@ describe('what goes on now', () => {
     const request = day.put({ kind: 'request', lane: 'trunk', turn: 2 });
     day.put({ kind: 'delta', request, text: 'It is' });
     expect(now(day)).toBe('Writing');
+  });
+
+  it('is heard once as the model begins and once as it ends, however often the words of the row change', () => {
+    const heard = (day: Day, asks = false) => heardOf(day.session(), asks);
+    expect(heard(new Day())).toBe('');
+    const whole = 'fn a() {}\n'.repeat(80);
+    const each = Array.from({ length: 80 }, (_, lines) => {
+      const day = new Day().asks('Write it.').step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/a.rs', content: whole.slice(0, 10 * lines) } }] });
+      return [now(day), heard(day)] as const;
+    });
+    expect(new Set(each.map(([row]) => row)).size).toBeGreaterThan(70);
+    expect(new Set(each.map(([, heard]) => heard))).toEqual(new Set(['The model works.']));
+    expect(heard(flag())).toBe('It is your turn.');
+    expect(heard(flag(4), true)).toBe('A question waits for you.');
+    const over = flag();
+    over.put({ kind: 'settlement', from: 'awaiting', to: 'ended' });
+    expect(heard(over)).toBe('This session has ended.');
   });
 
   it('says how far a long read is, and nothing of a short one', () => {

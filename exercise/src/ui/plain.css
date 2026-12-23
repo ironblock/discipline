@@ -155,9 +155,11 @@
   top: calc(100% + 0.35rem);
   right: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
   width: min(44rem, calc(100vw - 2rem));
-  max-height: calc(100vh - 8rem);
+  /* Down to the window's end: it lies over the box (session.css). */
+  max-height: calc(100vh - var(--ex-pinned-top, 0px) - 4.1rem);
   overflow: auto;
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--rule);
@@ -558,6 +560,17 @@ p.ex-wrong {
   color: inherit;
 }
 
+/* What is said of it to someone who does not see the page. */
+.ex-heard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* A question: the one thing on the page that asks. */
 .ex-question {
   display: grid;
@@ -675,6 +688,13 @@ p.ex-wrong {
   color: var(--ink-muted);
 }
 
+/* The place of Stop is kept while there is nothing to stop, so that no button stands where another one stood. */
+.ex-box__stop {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+}
+
 .ex-box__says {
   flex: 1 1 0;
   min-width: 0;
@@ -730,10 +750,6 @@ p.ex-wrong {
   background: none;
   color: var(--ink-muted);
   cursor: pointer;
-}
-
-.ex-round[hidden] {
-  display: none;
 }
 
 .ex-round svg {

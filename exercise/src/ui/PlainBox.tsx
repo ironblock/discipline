@@ -1,15 +1,32 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
+import type { MouseEvent, ReactNode, RefObject } from 'react';
 
 import type { Disposition } from '../drive/transport.ts';
 import { Segments } from './Segments.tsx';
+import { CONFIRM_AFTER_MS } from './typing.ts';
 
 /**
  * What the box of the plain page draws of its own (`Composer.tsx`, which holds what the box does): the questions over it,
  * the tangent that is open, and the row of buttons.
  */
 
+/**
+ * What a press of a button DOES. The second half of a double click does nothing: by then the page may have put something
+ * else under the pointer. And the mouse takes the keyboard from nobody, so whoever writes in the box goes on there: WebKit
+ * would leave the focus nowhere. The box's own buttons put it into their FIELD.
+ */
+export const press = (does?: () => void, field?: RefObject<HTMLElement | null>) => ({
+  onMouseDown: (e: MouseEvent) => {
+    e.preventDefault();
+    field?.current?.focus({ preventScroll: true });
+  },
+  onClick: (e: MouseEvent) => {
+    if (e.detail < 2) does?.();
+  },
+});
+
 /** A question to the person, over the box: what it is about, and an answer on each button. */
-export function Question({ title, label, children, answers, why }: {
+export function Question({ title, label, children, answers, why, opened = false }: {
   readonly title: string;
   /** What a screen reader says of it. */
   readonly label: string;
@@ -17,14 +34,25 @@ export function Question({ title, label, children, answers, why }: {
   readonly answers: readonly { readonly says: string; readonly title?: string; readonly apart?: true; readonly disabled?: boolean; readonly onPick: () => void }[];
   /** Why the last answer was not taken. */
   readonly why?: string | undefined;
+  /** The person opened it themselves, so the keyboard goes to it. One that comes by itself takes nobody away from the box. */
+  readonly opened?: boolean;
 }) {
+  const asked = useRef<HTMLElement>(null);
+  // Before it could be read, a press was meant for what stood there: another button, or the question before this one.
+  const cameAt = useRef(performance.now());
+  const answered = (onPick: () => void) => () => {
+    if (performance.now() - cameAt.current >= CONFIRM_AFTER_MS) onPick();
+  };
+  useEffect(() => {
+    if (opened) asked.current?.querySelector<HTMLElement>('input:checked, button:enabled')?.focus({ preventScroll: true });
+  }, []);
   return (
-    <section className="ex-question" role="alertdialog" aria-label={label}>
+    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label}>
       <h2>{title}</h2>
       {children}
       <div className="ex-question__answers">
         {answers.map((answer) => (
-          <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} onClick={answer.onPick}>
+          <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} {...press(answered(answer.onPick))}>
             {answer.says}
           </button>
         ))}
@@ -82,7 +110,7 @@ export function TangentOpen({ id, entries, rulings, onRule, closing, onClosing, 
     return (
       <p className="ex-mark ex-tangent">
         A tangent is open. When you end it, the conversation goes back to where it began.
-        <button type="button" className="ex-push" disabled={!idle} onClick={() => onClosing(true)}>
+        <button type="button" className="ex-push" disabled={!idle} {...press(() => onClosing(true))}>
           End it…
         </button>
       </p>
@@ -91,6 +119,7 @@ export function TangentOpen({ id, entries, rulings, onRule, closing, onClosing, 
     <Question
       title="End the tangent?"
       label={`end tangent ${id}`}
+      opened
       answers={[
         { says: 'End it', disabled: !idle, onPick: onEnd },
         { says: 'Not yet', apart: true, onPick: () => onClosing(false) },
@@ -120,9 +149,9 @@ const SHAPES = {
 } as const;
 
 /** A round button of the box, by its picture; its name is said to a screen reader, and stands in the hint. */
-export function Round({ shape, label, title = label, ...button }: { readonly shape: keyof typeof SHAPES; readonly label: string; readonly title?: string; readonly type: 'button' | 'submit'; readonly hidden?: boolean; readonly disabled?: boolean; readonly onClick?: () => void }): ReactNode {
+export function Round({ field, shape, label, title = label, onClick, ...button }: { readonly field: RefObject<HTMLElement | null>; readonly shape: keyof typeof SHAPES; readonly label: string; readonly title?: string; readonly type: 'button' | 'submit'; readonly disabled?: boolean; readonly onClick?: () => void }): ReactNode {
   return (
-    <button className="ex-round" data-shape={shape} aria-label={label} title={title} {...button}>
+    <button className="ex-round" data-shape={shape} aria-label={label} title={title} {...press(onClick, field)} {...button}>
       <svg viewBox="0 0 16 16" aria-hidden="true">
         {SHAPES[shape]}
       </svg>
