@@ -2218,11 +2218,12 @@ fn a_declared_contrast_runs_when_exact_and_is_refused_naming_a_missing_or_extra_
 
 /// #914: `table` over a canned `pair` batch whose numbers the scenario
 /// sets. Arm A (`max_steps = 4`) asks, runs `exit 3` and is answered: two
-/// responses reporting 1000 and 1500 prompt tokens, 7 output tokens each
-/// (the canned server's count), one failed command, settled `final`. Arm B
-/// (`max_steps = 1`) stops before the call runs: one response, no failed
-/// command, settled `max_steps`, its `final` expectation unmet. Runs alike
-/// within an arm leave nothing to resample, so every interval is its delta.
+/// responses reporting 1000 and 1500 prompt tokens, and 9 and 5 output tokens
+/// (the canned server's count, one for each four characters), one failed
+/// command, settled `final`. Arm B (`max_steps = 1`) stops before the call
+/// runs: one response, no failed command, settled `max_steps`, its `final`
+/// expectation unmet. Runs alike within an arm leave nothing to resample, so
+/// every interval is its delta.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
@@ -2311,7 +2312,7 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
         ("failed commands", 1.0, 0.0),
         ("prompt tokens per run", 2500.0, 1000.0),
         ("prompt tokens per turn", 2500.0, 1000.0),
-        ("output tokens per run", 14.0, 7.0),
+        ("output tokens per run", 14.0, 9.0),
         ("turns", 1.0, 1.0),
         ("forks", 0.0, 0.0),
         ("captures", 0.0, 0.0),

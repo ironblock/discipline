@@ -141,6 +141,7 @@ What the deny list does:
 - Each reply is used once.
 - A request no reply is left for is refused `500` and fails the run, naming its last message.
 - `calls` are the tool calls the reply makes; `arguments` is the JSON text the model would write.
+- A substrate that is not hosted streams a reply a few words at a time, as a server does, and counts one token written for each four characters.
 - A `$job` anywhere in a reply is the last background job id (`bg_` and eight hex digits) the request carries: what `task_stop` names, which no script can know ahead of the run.
 - A `$entry:<call>/<field>` anywhere in a reply is the last record entry id for that call and field the request carries, read from the request's decoded text: `r`, the seq diet built it at, then `/<call>/<field>`, as `resolve_entry` names it. A line logged earlier moves the seq, so a reply names the entry by its call and field instead. With none in the request, it stays as written.
 - A `$operator-entry` anywhere in a reply is the last operator entry id the request carries, `user-` and the seq serve coined it at, for the same reason. The trunk sees working memory, and so those ids, only in a refill's render: a reply that names one follows a meditation. With none in the request, it stays as written.

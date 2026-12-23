@@ -431,12 +431,12 @@ pub struct StreamedCall<'a> {
 }
 
 /// A reply streamed as a llama.cpp server streams one (#760): the HTTP
-/// head, then server-sent events -- the role, `text` as one content delta
-/// when there is any, each of `calls` as one `tool_calls` delta, the finish
-/// (`tool_calls` when there are calls, else `stop`), the usage and timings
-/// [`PROMPT_TOKENS`] counts, and `[DONE]` -- written out and closed. What a
-/// scenario's canned replies are served as, so the session reads them as
-/// it reads a real server's.
+/// head, then server-sent events -- the role, `text` and the arguments of
+/// each of `calls` a few words at a time ([`frames`]), the finish
+/// (`tool_calls` when there are calls, else `stop`), the usage and timings,
+/// whose prompt is [`PROMPT_TOKENS`], and `[DONE]` -- written out and closed.
+/// What a scenario's canned replies are served as, so the session reads them
+/// as it reads a real server's.
 #[must_use]
 pub fn streamed(text: &str, calls: &[StreamedCall<'_>]) -> Vec<u8> {
     streamed_reporting(&CannedReply::plain(text, calls))
@@ -492,25 +492,33 @@ pub fn streamed_events_reporting(reply: &CannedReply<'_>) -> String {
         });
         events.push(frame);
     }
-    if let Some(thinking) = reply.thinking {
+    for thinking in frames(reply.thinking.unwrap_or_default()) {
         events.push(chunk(
             serde_json::json!({"reasoning_content": thinking}),
             None,
         ));
     }
-    if !text.is_empty() {
+    for text in frames(text) {
         events.push(chunk(serde_json::json!({"content": text}), None));
     }
     for (index, call) in calls.iter().enumerate() {
+        let mut arguments = frames(call.arguments).into_iter();
+        // The first names the call, and the others only go on with it.
         events.push(chunk(
             serde_json::json!({"tool_calls": [{
                 "index": index,
                 "id": call.id,
                 "type": "function",
-                "function": {"name": call.name, "arguments": call.arguments},
+                "function": {"name": call.name, "arguments": arguments.next().unwrap_or_default()},
             }]}),
             None,
         ));
+        for more in arguments {
+            events.push(chunk(
+                serde_json::json!({"tool_calls": [{"index": index, "function": {"arguments": more}}]}),
+                None,
+            ));
+        }
     }
     let finish = if calls.is_empty() {
         "stop"
@@ -518,8 +526,9 @@ pub fn streamed_events_reporting(reply: &CannedReply<'_>) -> String {
         "tool_calls"
     };
     events.push(chunk(serde_json::json!({}), Some(finish)));
+    let written = reply.written_tokens();
     let mut usage =
-        serde_json::json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": 7});
+        serde_json::json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": written});
     if reply.cache_read > 0 {
         usage["prompt_tokens_details"] = serde_json::json!({"cached_tokens": reply.cache_read});
     }
@@ -527,7 +536,7 @@ pub fn streamed_events_reporting(reply: &CannedReply<'_>) -> String {
         "choices": [],
         "object": "chat.completion.chunk",
         "usage": usage,
-        "timings": {"cache_n": reply.cache_read, "prompt_n": fresh, "predicted_n": 7},
+        "timings": {"cache_n": reply.cache_read, "prompt_n": fresh, "predicted_n": written},
     }));
     let mut body = String::new();
     for event in events {
@@ -540,8 +549,31 @@ pub fn streamed_events_reporting(reply: &CannedReply<'_>) -> String {
 }
 
 /// How many tokens a second of a prompt a canned server says it prefilled:
-/// what the `time_ms` of a prefill frame is worked out from.
-const PREFILL_A_SECOND: u64 = 1_400;
+/// what the `time_ms` of a prefill frame is worked out from. The published
+/// example of a scenario is placed by the same number
+/// (`exercise/src/drive/retime.ts`).
+const PREFILL_A_SECOND: u64 = 6_000;
+
+/// The least that one frame of a stream carries, in bytes. A frame goes on
+/// to the end of its word, so most carry two or three tokens, as those of a
+/// server that drafts ahead do.
+const FRAME_AT_LEAST: usize = 8;
+
+/// `text` in the pieces that a server streams it in, each ended after a
+/// space. No word is cut, so a name that the stub fills in (`$job`) comes
+/// whole. None of an empty text.
+fn frames(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    for (at, character) in text.char_indices() {
+        let next = at + character.len_utf8();
+        if next == text.len() || (character.is_whitespace() && next - from >= FRAME_AT_LEAST) {
+            pieces.push(&text[from..next]);
+            from = next;
+        }
+    }
+    pieces
+}
 
 /// What a canned reply streams, on either wire: its thinking, its text, its
 /// calls, and the usage it reports -- the prompt, and of it what was read
@@ -581,6 +613,22 @@ impl<'a> CannedReply<'a> {
             cache_write: 0,
             prefilled: &[],
         }
+    }
+
+    /// The tokens that it says it wrote, its thinking and its calls among
+    /// them: one for each four characters, as a session estimates them.
+    fn written_tokens(&self) -> usize {
+        let said = [self.thinking.unwrap_or_default(), self.text];
+        let calls = self
+            .calls
+            .iter()
+            .flat_map(|call| [call.name, call.arguments]);
+        let characters: usize = said
+            .into_iter()
+            .chain(calls)
+            .map(|text| text.chars().count())
+            .sum();
+        characters.div_ceil(4).max(1)
     }
 }
 
