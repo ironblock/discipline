@@ -721,20 +721,24 @@ fn a_command_that_was_not_told_of_is_told_by_the_session_that_goes_on() {
     }
 }
 
-/// The log of a session whose turn's second request ended with `status`,
+/// The answer to a request that the server refuses with `status`.
+fn refuses(status: u16) -> Vec<Step> {
+    vec![Step::Reject(status, "not this, or not now".to_owned())]
+}
+
+/// The log of a session whose turn's second request went as `failure` says,
 /// `meanwhile` what the operator did as the first step ran. It stops right
-/// after that, before the turn was over; or `after` that, once the session had
-/// gone on.
+/// after a refusal, before the turn was over; or `after` that, once the session
+/// had gone on.
 fn failed_after_a_step(
     (tree, dir): (&Path, &Path),
-    status: u16,
+    failure: Vec<Step>,
     meanwhile: impl FnOnce(&Session<Canned>),
     after: &[&str],
 ) -> String {
     let gate = Gate::new();
     let mut step = reads(tree, 1, 2_000);
     step.insert(0, Step::Hold(gate.clone()));
-    let failure = vec![Step::Reject(status, "not this, or not now".to_owned())];
     let mut acts = vec![step, failure];
     acts.extend(after.iter().map(|_| deltas(&["All right."])));
     let session = at_work(tree, dir, acts, None);
@@ -744,11 +748,9 @@ fn failed_after_a_step(
     gate.open();
     let log = wait_until(&session, "the turn", settled);
     if after.is_empty() {
-        let failed = log
-            .iter()
-            .position(|logged| matches!(logged.event, Event::Rejected { .. }))
-            .expect("the failure");
-        return text_of(&log[..=failed]);
+        let refused = |logged: &Logged| matches!(logged.event, Event::Rejected { .. });
+        let end = log.iter().position(refused).map_or(log.len(), |at| at + 1);
+        return text_of(&log[..end]);
     }
     for (text, turn) in after.iter().zip(2..) {
         session.ask(text, None).expect("accepted");
@@ -780,7 +782,7 @@ fn what_was_refused_by_the_server_does_not_go_on() {
             let _ = shelled(session, "echo flagged");
             let _ = held(session, "see that?");
         };
-        let text = failed_after_a_step((&tree, &dir), 403, meanwhile, after);
+        let text = failed_after_a_step((&tree, &dir), refuses(403), meanwhile, after);
         let read = read_as(&text, &dir).expect("it reads");
         let cut_short = after.is_empty();
         assert_eq!(
@@ -816,7 +818,7 @@ fn an_older_log_keeps_what_was_refused_by_the_server_where_an_answer_followed() 
         let meanwhile = |session: &Session<Canned>| {
             let _ = held(session, "see that?");
         };
-        let text = failed_after_a_step((&tree, &dir), 503, meanwhile, after);
+        let text = failed_after_a_step((&tree, &dir), refuses(503), meanwhile, after);
         let refused = text.replacen("\"status\":503", "\"status\":403", 1);
         let [newest, declared] =
             [log::VERSION, version].map(|version| format!("\"version\":{version}"));
@@ -854,8 +856,8 @@ fn what_no_answer_followed_may_be_refused_by_the_server_once_its_log_goes_on() {
         let _ = shelled(session, "echo printed by hand");
         let _ = held(session, "see that?");
     };
-    for (after_a_kill, status) in [(true, 503), (false, 503)] {
-        let mut text = failed_after_a_step((&tree, &dir), status, meanwhile, &[]);
+    for after_a_kill in [true, false] {
+        let mut text = failed_after_a_step((&tree, &dir), refuses(503), meanwhile, &[]);
         if after_a_kill {
             // Killed while that request was out.
             text.truncate(text.trim_end().rfind('\n').expect("a line") + 1);
@@ -870,8 +872,7 @@ fn what_no_answer_followed_may_be_refused_by_the_server_once_its_log_goes_on() {
         };
         assert!(note.contains("printed by hand"), "{note}");
 
-        let refusal = vec![Step::Reject(400, "a filter blocked the content".to_owned())];
-        let acts = vec![refusal, deltas(&["All right."])];
+        let acts = vec![refuses(400), deltas(&["All right."])];
         let next = at_work(&tree, &second, acts, Some(read));
         for turn in 1..=2 {
             next.ask("go on", None).expect("accepted");
@@ -883,6 +884,54 @@ fn what_no_answer_followed_may_be_refused_by_the_server_once_its_log_goes_on() {
         let outputs = [0, 1].map(|nth: usize| result_in(&sent[nth].messages, "call-1"));
         let left_out = crate::drive::refused::LEFT_OUT.to_owned();
         assert_eq!(outputs, [Some(output), Some(left_out)]);
+        reads_whole(&next);
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
+/// What the server took goes on, whatever it refuses next (#1200). An answer
+/// that the output cap cut off is one: its turn fails there and ends on the
+/// step that the answer followed. It came in the session before, where what was
+/// said with the step stays too, or in this one.
+#[test]
+fn what_the_server_took_goes_on_when_the_next_message_is_refused_by_the_server() {
+    let (tree, dir) = (scratch("taken-tree"), scratch("taken-recording"));
+    let second = scratch("taken-second");
+    let cut_off = || vec![Step::FinishReason("length".to_owned())];
+    let answer = || deltas(&["All right."]);
+    let meanwhile = |session: &Session<Canned>| {
+        let _ = held(session, "see that?");
+    };
+    for (end, both, acts) in [
+        (cut_off(), true, vec![refuses(400), answer()]),
+        (refuses(503), false, vec![cut_off(), refuses(400), answer()]),
+    ] {
+        let text = failed_after_a_step((&tree, &dir), end, meanwhile, &[]);
+        let read = read_as(&text, &dir).expect("it reads");
+        let words = ["look", "see that?"];
+        let expected = if both {
+            (&words[..], &[][..])
+        } else {
+            words.split_at(1)
+        };
+        let (said, returned) = said_and_returned(&read);
+        assert_eq!((&*said, &*returned), expected);
+        let next = at_work(&tree, &second, acts.clone(), Some(read));
+        for turn in 1..=acts.len() {
+            next.ask("go on", None).expect("accepted");
+            wait_until(&next, "the turn", |log| {
+                turns_settled(log) == turn && settled(log)
+            });
+        }
+        let sent = next.shared.transport.sent();
+        let messages = &sent.last().expect("a request").messages;
+        let output = result_in(messages, "call-1").expect("the step");
+        assert!(output.contains("marker_of_log_1"), "{both}: {output}");
+        assert_eq!(
+            messages.iter().any(|said| said.content == "see that?"),
+            both
+        );
         reads_whole(&next);
         projects(&next.events_from(0), &second);
     }

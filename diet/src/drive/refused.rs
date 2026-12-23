@@ -10,6 +10,10 @@
 //! or the end of its session. The server may have refused any of it, so all of
 //! it goes ([`withhold`]), or it could refuse every later request.
 //!
+//! That end is unanswered where it is the step of the server's last answer. A
+//! turn that fails in an answer, or is past its limit there, leaves that step
+//! out and ends on the one before it, which the answer followed.
+//!
 //! The session takes it out as the turn ends, and the log's rebuild as it reads
 //! that end. The page marks it, since the operator said part of it.
 
@@ -30,18 +34,6 @@ pub fn last_calls(trunk: &[Message]) -> Vec<&str> {
         .find(|message| message.role == Role::Assistant);
     let calls = answer.map_or(&[][..], |answer| &answer.tool_calls);
     calls.iter().map(|call| call.id.as_str()).collect()
-}
-
-/// Whether no answered request has held the end of a conversation. `asked` is
-/// the request that its last calls came in answer to, where the log holds it,
-/// `taken` the last one that the server answered, and `resumed` whether a turn
-/// was resumed: all of that turn went out in the session before.
-#[must_use]
-pub fn unheard(asked: Option<u64>, taken: Option<u64>, resumed: bool) -> bool {
-    match asked {
-        Some(_) => asked == taken,
-        None => taken.is_none() && !resumed,
-    }
 }
 
 /// What the operator said since its last calls, at the end of `trunk`.

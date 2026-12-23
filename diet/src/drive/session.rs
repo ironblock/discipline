@@ -3795,9 +3795,9 @@ impl State {
         self.shells.refused(self.turns, &said);
     }
 
-    /// Whether no answered request has held the end of the conversation: its
-    /// last calls' results ([`super::refused::unheard`]), or, where a refill has
-    /// dropped those, what the operator said since.
+    /// Whether no answered request has held the end of the conversation
+    /// ([`super::refused`]): the results of its last calls, or, where a refill
+    /// has dropped those, what the operator said since.
     fn end_is_unheard(&self) -> bool {
         let trunk = |request: u64| {
             let request = usize::try_from(request).ok();
@@ -3812,48 +3812,41 @@ impl State {
                 )
             })
         };
-        // The last event that `found` reads a line's number off, with its own.
-        let last = |found: &dyn Fn(&Event) -> Option<u64>| {
-            let mut newest = self.log.iter().rev();
-            newest.find_map(|logged| Some((found(&logged.event)?, logged.seq)))
-        };
-        let answer = last(&|event| match event {
-            Event::Answered { request, .. }
-            | Event::Called { request, .. }
-            | Event::Capped { request, .. }
-                if trunk(*request) =>
-            {
-                Some(*request)
-            }
-            Event::Cancelled { request, partial } if !partial.is_empty() && trunk(*request) => {
-                Some(*request)
-            }
-            _ => None,
-        });
         let calls = super::refused::last_calls(&self.trunk);
-        if calls.is_empty() {
-            let joined = last(&|event| match event {
-                Event::Steered { steer, .. } => Some(*steer),
-                _ => None,
-            });
-            let said = joined.map(|(_, at)| at) > answer.map(|(_, at)| at);
-            return said && self.trunk.last().is_some_and(|message| message.steered);
-        }
-        let asked = last(&|event| match event {
-            Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => Some(line.request),
-            _ => None,
-        });
-        let resumed = self.log.iter().any(|logged| {
-            matches!(
-                logged.event,
-                Event::Asked {
-                    resumed: Some(_),
-                    ..
+        let said = self.trunk.last().is_some_and(|message| message.steered);
+        // Read back to the server's last answer: which request was answered with
+        // these calls, and whether anything was said since.
+        let (mut asked, mut said_since) = (BTreeSet::new(), false);
+        for logged in self.log.iter().rev() {
+            match &logged.event {
+                Event::ToolCalled(line) if calls.contains(&line.id.as_str()) => {
+                    asked.insert(line.request);
                 }
-            )
-        });
-        let request = |found: Option<(u64, u64)>| found.map(|(request, _)| request);
-        super::refused::unheard(request(asked), request(answer), resumed)
+                Event::Steered { .. } => said_since = true,
+                Event::Cancelled { partial, .. } if partial.is_empty() => {}
+                Event::Answered { request, .. }
+                | Event::Called { request, .. }
+                | Event::Capped { request, .. }
+                | Event::Cancelled { request, .. }
+                    if trunk(*request) =>
+                {
+                    return if calls.is_empty() {
+                        said && said_since
+                    } else {
+                        asked.contains(request)
+                    };
+                }
+                // All of a resumed turn went out in the session before.
+                Event::Asked {
+                    resumed: Some(_), ..
+                } => return false,
+                _ => {}
+            }
+        }
+        // It has answered nothing in this session. What was said at the end that
+        // this one goes on from went out before, since the rest came back.
+        let went_out = said && self.turns_before > 0;
+        !(calls.is_empty() || went_out)
     }
 
     /// Whether the session's stop has come (#1151): told to stop after N
@@ -40665,25 +40658,39 @@ pub(in crate::drive) mod tests {
     }
 
     /// #1200: once a request that held it was answered, it stays, whatever the
-    /// server refuses later. A clean step whose request met a busy server is
-    /// sent with the next message, and the one after that is refused for its
-    /// own words.
+    /// server refuses later. That may be the next message's request, after one
+    /// that met a busy server. Or the turn failed in the answer and ends on the
+    /// step before it: the output cap cut the answer off, or it called a tool
+    /// that is not there, under the id that the step's own call came with.
     #[test]
     fn what_an_answered_request_held_stays_when_a_message_is_refused_by_the_server() {
-        let tree = scratch("after-an-answer");
-        let busy = Some(Step::Reject(503, "busy".to_owned()));
-        let session = after_a_step(&tree, (busy, "a clean note"), |session| {
-            let _ = held(session, "and this?");
-        });
-        let asked = ["go on", "FLAGGED message", "and now?"];
-        assert_eq!(answers(&session, &asked), [true, false, true]);
-        for text in ["a clean note", "and this?", "go on"] {
-            assert!(holds_last(&session, text), "{text}");
+        let busy = Step::Reject(503, "busy".to_owned());
+        let cut_off = Step::FinishReason("length".to_owned());
+        let no_tool = Step::call(0, "call-1", "no_such_tool", "{}");
+        for (why, first, before) in [
+            ("busy", busy, &["go on"][..]),
+            ("cut off", cut_off, &[]),
+            ("no such tool", no_tool, &[]),
+        ] {
+            let tree = scratch("after-an-answer");
+            let session = after_a_step(&tree, (Some(first), "a clean note"), |session| {
+                let _ = held(session, "and this?");
+            });
+            assert!(
+                answers(&session, before)
+                    .into_iter()
+                    .all(|answered| answered)
+            );
+            let asked = ["FLAGGED message", "and now?"];
+            assert_eq!(answers(&session, &asked), [false, true], "{why}");
+            for text in ["a clean note", "and this?"].iter().chain(before) {
+                assert!(holds_last(&session, text), "{why}: {text}");
+            }
+            assert!(!holds_last(&session, "FLAGGED"), "{why}");
+            reads_whole(&session);
+            heads_rebuild(&session.events_from(0));
+            tidy(&[&tree]);
         }
-        assert!(!holds_last(&session, "FLAGGED"));
-        reads_whole(&session);
-        heads_rebuild(&session.events_from(0));
-        tidy(&[&tree]);
     }
 
     /// N3: the asks on the trunk after a refill are counted by the asks

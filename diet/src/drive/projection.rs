@@ -730,6 +730,8 @@ fn walk_of<'a>(
                     let messages = usize::try_from(*messages).unwrap_or(usize::MAX);
                     trunk[..messages.min(trunk.len())].to_vec()
                 });
+                // What was said at its end went out before: the rest came back.
+                walk.taken = trunk.last().filter(|last| last.steered).map(|_| 0);
                 walk.trunk = trunk;
             }
             None => {
@@ -1261,14 +1263,14 @@ struct Walk<'a> {
     turn_of: BTreeMap<u64, u32>,
     /// The turns whose last trunk request the server would not take.
     not_taken: BTreeSet<u32>,
-    /// The request that each call came in answer to, by the call's id; the last
-    /// trunk request that the server answered; and the turn that was resumed
-    /// ([`super::refused::unheard`]).
-    asked_by: BTreeMap<String, u64>,
+    /// The calls that came in answer to each request, by its `seq`.
+    asked_for: BTreeSet<(u64, String)>,
+    /// The last trunk request that the server answered. Where the session
+    /// before had sent it all, it is the line that says so
+    /// ([`super::refused`]).
     taken: Option<u64>,
     /// The last `steered` line since that answer.
     said_since: Option<u64>,
-    resumed: Option<u32>,
     /// The trunk's last request: its logged digest, and its head rebuilt
     /// from the log when that gave the same digest.
     last_head: Option<(String, Option<Head>)>,
@@ -1598,10 +1600,9 @@ impl<'a> Walk<'a> {
             asks: BTreeMap::new(),
             turn_of: BTreeMap::new(),
             not_taken: BTreeSet::new(),
-            asked_by: BTreeMap::new(),
+            asked_for: BTreeSet::new(),
             taken: None,
             said_since: None,
-            resumed: None,
             last_head: None,
             forks: BTreeSet::new(),
             captures: BTreeMap::new(),
@@ -1757,11 +1758,10 @@ impl<'a> Walk<'a> {
         }
         // What the server has answered, and what its answers asked for.
         match &line.event {
+            // All of a resumed turn went out in the session before.
             Line::Ask {
-                turn,
-                resumed: Some(_),
-                ..
-            } => self.resumed = Some(*turn),
+                resumed: Some(_), ..
+            } => self.taken = Some(line.seq),
             Line::Response {
                 to_request: request,
                 ..
@@ -1775,7 +1775,7 @@ impl<'a> Walk<'a> {
             }
             Line::Steered { .. } => self.said_since = Some(line.seq),
             Line::ToolCall { request, id, .. } => {
-                self.asked_by.insert(id.clone(), *request);
+                self.asked_for.insert((*request, id.clone()));
             }
             _ => {}
         }
@@ -3123,17 +3123,19 @@ impl<'a> Walk<'a> {
         super::refused::withhold(&mut self.trunk);
     }
 
-    /// Whether no answered request has held the end of the conversation: its
-    /// last calls' results ([`super::refused::unheard`]), or, where a refill has
-    /// dropped those, what the operator said since.
+    /// Whether no answered request has held the end of the conversation
+    /// ([`super::refused`]): the results of its last calls, or, where a refill
+    /// has dropped those, what the operator said since.
     fn end_is_unheard(&self) -> bool {
         let calls = super::refused::last_calls(&self.trunk);
         if calls.is_empty() {
             let said = self.trunk.last().is_some_and(|message| message.steered);
             return said && self.said_since.is_some();
         }
-        let asked = calls.iter().find_map(|call| self.asked_by.get(*call));
-        super::refused::unheard(asked.copied(), self.taken, self.resumed.is_some())
+        self.taken.is_none_or(|taken| {
+            let mut calls = calls.iter();
+            calls.any(|call| self.asked_for.contains(&(taken, (*call).to_owned())))
+        })
     }
 
     /// A fork's settling: the record's fork row carries no outcome, so a
