@@ -14189,8 +14189,8 @@ struct TurnSplit {
 /// ([`crate::meditation::render::collapsed`]), from the newest back too,
 /// while they stay within `collapsed`, counted as collapsed: the first that
 /// would pass it, and every step before that one, is compacted. The two are
-/// [`riding_budgets`]. With both at 0, the regimen keys' default, the last
-/// step rides alone, as Qwen Code keeps
+/// [`riding_budgets`]. With both at 0 the last step rides alone, as Qwen
+/// Code keeps
 /// (`qc:packages/core/src/services/chatCompressionService.ts:570-574,627-648`
 /// at `v0.25.3`), where Pi (about 20,000 tokens,
 /// `pi:packages/coding-agent/src/core/settings-defaults.ts:12` at `v1.3.0`)

@@ -42,6 +42,14 @@ capture_modality = "tools"
 # The model records what it learns as it goes, at the default cadence.
 self_capture = "on"
 
+# The model is asked one question before each rebuild of the context. This is
+# the default, and it stands here for what it does at `xhigh`. The context is
+# rebuilt at about 142,400 tokens of the window's 163,840. Just below that size
+# one step may write about 11,400 tokens, its thinking among them, and a step
+# that needs more is cut off and its turn fails. With "off" the context is
+# rebuilt at about 122,500 tokens, and one step may write about 31,300.
+meditation_interview = "on"
+
 # The level T1 runs at (the maintainer, 2026-10-09), declared so the record
 # names what was sent. "none" is the format's spelling for no cap: serve
 # sends no budget.
