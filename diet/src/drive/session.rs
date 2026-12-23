@@ -13945,6 +13945,9 @@ fn audit_sent(
         chunk,
     });
     let max_tokens = state.sized(&mut shape, template.limits.max_output_tokens);
+    // One that waited for room may have been asked before another's level of
+    // effort was refused (#1182).
+    shape.at_effort(template.effort());
     shape.cache_prefix = Some(state.cached_prefix(&shape));
     let request = state.push(Event::Requested {
         turn,
@@ -28526,7 +28529,8 @@ pub(in crate::drive) mod tests {
     /// and its fork, the first two calls, from `canned`. Every audit waits
     /// until `together`'s count are in flight at once, then none does. It
     /// counts the audits in flight, now and at most. With `measured`, each
-    /// audit reports that prompt, as a server's timings do.
+    /// audit reports that prompt, as a server's timings do. An audit that asks
+    /// for a level of effort is refused it first.
     struct ByAsk {
         canned: Canned,
         held: (Vec<String>, crate::client::stream::Gate),
@@ -28570,6 +28574,9 @@ pub(in crate::drive) mod tests {
             .chain((2..=notes.len()).map(|number| format!("{number}. KEEP\n")))
             .collect();
             let mut steps = vec![Step::Hold(self.together.1.clone())];
+            if shape.effort().is_some() {
+                steps.insert(0, Step::RefuseLevel(UNKNOWN.to_owned(), None));
+            }
             if self.held.0.iter().any(|held| ask.contains(held.as_str())) {
                 steps.push(Step::Hold(self.held.1.clone()));
             }
@@ -28627,7 +28634,7 @@ pub(in crate::drive) mod tests {
         let (log, memory, most, _) = audited_measuring(
             beside,
             tools,
-            (served_batch, window, None),
+            (served_batch, window, None, None),
             (together, held, stop),
         );
         (log, memory, most)
@@ -28637,12 +28644,20 @@ pub(in crate::drive) mod tests {
     type Measurement = Option<(u64, u64)>;
 
     /// [`audited_within`], each audit reporting `measured` as its prompt
-    /// when given; with the measurement the session's next request is sized
-    /// from, after: the latest measured prompt and the estimate it measured.
+    /// when given, and asked at the level of effort that the operator changed to
+    /// before the meditation, `effort`, when they did; with the measurement the
+    /// session's next request is sized from, after: the latest measured prompt
+    /// and the estimate it measured.
+    #[allow(clippy::type_complexity)]
     fn audited_measuring(
         beside: usize,
         tools: bool,
-        (served_batch, window, measured): (Option<usize>, Option<u64>, Option<u64>),
+        (served_batch, window, measured, effort): (
+            Option<usize>,
+            Option<u64>,
+            Option<u64>,
+            Option<&str>,
+        ),
         (together, held, stop): (usize, &[&str], bool),
     ) -> (Vec<Logged>, Vec<(String, String)>, usize, Measurement) {
         let gate = crate::client::stream::Gate::new();
@@ -28682,6 +28697,7 @@ pub(in crate::drive) mod tests {
         });
         add_notes(&session, 18, 1);
         let chunks = live_entries(&session).len().div_ceil(3);
+        assert_eq!(session.change_effort(effort), Ok(()));
         session.declare_meditation(None).expect("admitted");
         if together > 1 {
             wait_until(&session, "every other chunk answered", |log| {
@@ -28897,7 +28913,7 @@ pub(in crate::drive) mod tests {
             let (log, memory, _, sizing) = audited_measuring(
                 beside,
                 false,
-                (None, None, Some(600)),
+                (None, None, Some(600), None),
                 (beside, held, false),
             );
             (chunk_lines(&log, &memory), sizing)
@@ -28945,6 +28961,41 @@ pub(in crate::drive) mod tests {
             .collect::<Vec<_>>();
         assert!(holds.iter().all(|cap| *cap == 1_024), "{holds:?}");
         assert_eq!(most, 2, "two fit 70,000; three would not");
+    }
+
+    /// Where the server refuses the level of effort (#1182), each audit in flight
+    /// meets that, and one that waited for the pool's room asks at the level
+    /// that is in force by then.
+    #[test]
+    fn an_audit_that_waited_for_room_asks_at_the_effort_in_force() {
+        let (log, _, _, _) = audited_measuring(
+            4,
+            false,
+            (None, Some(70_000), None, Some("high")),
+            (2, &["fact  17"], false),
+        );
+        let audits: Vec<u64> = log
+            .iter()
+            .filter(|logged| {
+                matches!(
+                    logged.event,
+                    Event::Requested {
+                        lane: Lane::Audit,
+                        ..
+                    }
+                )
+            })
+            .map(|logged| logged.seq)
+            .collect();
+        assert!(audits.len() > 3, "{audits:?}");
+        let refused = |request: &u64| (Some("high"), None, Some((*request, UNKNOWN)));
+        let mut met = efforts(&log);
+        assert_eq!(met.remove(0), (None, Some("high"), None));
+        met.sort_unstable();
+        assert_eq!(met, audits[..2].iter().map(refused).collect::<Vec<_>>());
+        every_head_rebuilds(&log);
+        let text: String = log.iter().map(|logged| render(logged) + "\n").collect();
+        log::parse(&text).expect("the log reads");
     }
 
     /// One stop reaches every chunk in flight: the two held settle
