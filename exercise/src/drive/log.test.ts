@@ -152,6 +152,19 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     for (const reason of ['failed', 'timeout']) expect([reason, askOf(answered, reason)]).toEqual([reason, [reason]]);
   });
 
+  it('leaves the ask of a cut turn unmarked though its first request here failed, since the steps that rode along stay (v58, #1209)', () => {
+    const log = logOf('a-v50-ask-resuming-a-cut-turn.jsonl');
+    const askOf = (version: number, kept: number) => {
+      const begun = log.slice(0, 5).map((line) => (line.kind === 'session.start' ? { ...line, version } : line.kind === 'ask' ? { ...line, resumed_turn_steps_kept: kept } : line));
+      const failed = { kind: 'request.failed', reason: 'server', status: 503, message: 'busy', request: 4, seq: 5, t: 20 };
+      const session = fold([...begun, failed, { kind: 'turn.settled', reason: 'failed', seq: 6, t: 25, turn: 1 }] as LogLine[]);
+      return session.eras[0]!.nodes.flatMap((n) => (n.kind === 'user' ? [n.outOfContext] : []));
+    };
+    expect(askOf(58, 1)).toEqual([undefined]);
+    // With no step, or in an older session, nothing of the turn stayed.
+    expect([askOf(58, 0), askOf(57, 1)]).toEqual([['failed'], ['failed']]);
+  });
+
   it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
     // diet's own turn two, whose request the server refused as too long: the context was rebuilt, and the same step went again.
     const log = logOf('a-question-asked-after-the-new-model-refused-the-length.jsonl');

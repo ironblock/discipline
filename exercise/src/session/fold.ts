@@ -1565,8 +1565,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
         const last = steps.at(-1);
         const answered = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.response !== undefined;
+        // The steps that a cut turn goes on with ran in another session, and stay since log v58 (#1209).
+        const rode = start.version >= 58 && (asks.get(turn!)?.resumed_turn_steps_kept ?? 0) > 0;
         // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
-        const stepped = steps.slice(0, -1).some(answered);
+        const stepped = rode || steps.slice(0, -1).some(answered);
         // What the last request came to stays too, unless the turn failed in it: a step that nothing followed, or what the
         // model had said when the cancel came.
         const failed = why === 'failed' || why === 'timeout' || why === 'api_cap';
