@@ -12,7 +12,7 @@ import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
-import { asMessage, foundPaths, pathFor, putIn } from './completion.ts';
+import { asMessage, foundPaths, isCommand, pathFor, putIn } from './completion.ts';
 import { headedByGiven, hold, inBox, letGo, takeGiven } from './inHand.ts';
 import { captureLine } from './stateWords.ts';
 import type { Capturing } from './stateWords.ts';
@@ -91,6 +91,12 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
 
 /** The same line for a turn whose drive takes what is said while it works. */
 const STEER_LINE = 'working · enter sends after this step · esc cancels';
+
+/** The same line while what is typed is a command for the shell, and not a message. */
+const SHELL_LINE = 'a command for the shell · enter runs it in the project folder';
+
+/** The same line while a file's name is being completed in such a command. */
+const SHELL_LIST_LINE = 'tab takes the path · enter runs the command · esc closes the list';
 
 /** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
 const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
@@ -277,8 +283,26 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     run({ kind: 'end' });
   };
 
+  const typeable = state !== 'ended' && state !== 'connecting';
+  // A command for the shell, which the served drive runs in the project folder, whatever the session is doing.
+  const shell = tangents && dispatch !== undefined && isCommand(draft);
+  const runnable = shell && typeable && link === 'live' && draft.slice(1).trim() !== '';
+  // The drive took what the box held, and what was typed while it was out stays. The box is drawn at once: a letter that
+  // came before a later drawing would be read off a box that still held the rest, and bring it back.
+  const taken = () => flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
+  const runInShell = async () => {
+    if (!dispatch || !runnable || sending.current) return;
+    sending.current = true;
+    const ack = await dispatch({ kind: 'shell', command: draft.slice(1).trim() }).finally(() => {
+      sending.current = false;
+    });
+    answer(ack);
+    if (ack.ok) taken();
+  };
+
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
+    if (shell) return runInShell();
     if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
     // The second half of a double click or a double press, before the text that the first one put here could be read.
     if (slash.justPut(draft, CONFIRM_AFTER_MS)) return;
@@ -303,9 +327,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     }
     answer(ack);
     if (ack.ok) {
-      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
-      // would be read off a box that still held the message, and bring it back.
-      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
+      taken();
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
@@ -356,7 +378,6 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     },
     refuse: (why) => setRefusal(`not taken: ${why}`),
   });
-  const typeable = state !== 'ended' && state !== 'connecting';
   const list = useCompletion({
     input,
     find:
@@ -374,6 +395,9 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       putIn(input.current, word.from, path.to, path.text);
     },
     send: () => void send(),
+    // In a command `@` may begin more than a file's name, as in `npm add @scope/name`: there, as in a shell, Tab
+    // completes and Enter runs what is typed.
+    enterTakes: !shell,
   });
   const listId = useId();
 
@@ -447,6 +471,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       onDrop={onDrop}
       data-state={state}
       data-link={link}
+      data-shell={shell || undefined}
     >
       {/* A meditation held for the operator (#150's gate): the reconcile left their changes unaddressed, so no refill yet. */}
       {held && dispatch ? (
@@ -534,6 +559,8 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
+          // Why something else was not taken must not hide that Enter runs this.
+          if (isCommand(e.target.value)) setRefusal(undefined);
           list.typed();
         }}
         onSelect={list.moved}
@@ -543,7 +570,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
         disabled={!typeable}
         rows={2}
-        aria-label="your ask"
+        aria-label={shell ? 'your command for the shell' : 'your ask'}
         // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
         {...(list.choices.length > 0
           ? { role: 'combobox', 'aria-expanded': true, 'aria-haspopup': 'listbox', 'aria-autocomplete': 'list', 'aria-controls': listId, 'aria-activedescendant': `${listId}-${list.active}` }
@@ -558,9 +585,11 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
               : cancelling
                 ? 'cancel the turn? esc again'
                 : list.found && list.choices.length > 0
-                  ? list.found.keys
-                  : (refusal ?? slash.says(draft) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
-          {headed ? ' · the first part is a message that the earlier session never sent' : null}
+                  ? shell
+                    ? SHELL_LIST_LINE
+                    : list.found.keys
+                  : (refusal ?? (shell ? SHELL_LINE : slash.says(draft)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+          {headed ? ' · the first part is a message that got no answer in the earlier session' : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
@@ -670,11 +699,11 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         <button
           type="submit"
           className="ex-composer__send"
-          hidden={running && !steering}
-          disabled={!(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
-          title={uploading > 0 ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
+          hidden={running && !steering && !shell}
+          disabled={shell ? !runnable : !(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
+          title={shell ? 'it runs in the project folder, under what the model’s own commands run under' : uploading > 0 ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
         >
-          {steering ? (state === 'turn' ? 'send after this step' : 'send next') : scoping ? 'send as scope answer' : 'send'}
+          {shell ? 'run' : steering ? (state === 'turn' ? 'send after this step' : 'send next') : scoping ? 'send as scope answer' : 'send'}
         </button>
       </div>
       {hint ? <p className="ex-composer__hint">{hint}</p> : null}

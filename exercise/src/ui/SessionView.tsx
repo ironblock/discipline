@@ -31,6 +31,7 @@ import { callOf, laneStyle } from './sets.ts';
 import { ClockContext, HotEntriesContext, SurfaceContext, TargetContext } from './surface.tsx';
 import type { Room, Surface } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
+import { OwnCommand } from './OwnCommand.tsx';
 import { ApprovalContext, ApprovalPrompt } from './Approval.tsx';
 import { GestureContext, GestureMomentContext } from './Gestures.tsx';
 import { capturingOf } from './stateWords.ts';
@@ -226,9 +227,11 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const unseen = session.memory.filter((m) => isUnseen(m, seenThrough)).length;
 
   // The clock: in the live app (`follow`), session time advances between events
-  // while something runs, a tick a second; otherwise it is the last event's time.
+  // while something runs, the model's work or a command of the person's own, a
+  // tick a second; otherwise it is the last event's time.
   const receivedAt = useMemo(() => performance.now(), [session.events]);
-  const running = session.state === 'turn' || session.state === 'capture' || session.state === 'ratify';
+  const commanded = useMemo(() => session.eras.some((era) => era.nodes.some((node) => node.kind === 'shell' && node.running)), [session]);
+  const running = commanded || session.state === 'turn' || session.state === 'capture' || session.state === 'ratify';
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!follow || !running) return;
@@ -283,7 +286,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const results = new Map(
     (session.eras.at(-1)?.nodes ?? []).flatMap((n) =>
       n.kind === 'tool' && n.logged
-        ? [[n.logged.seq, { name: `call ${n.call?.id ?? n.id}'s result (${callOf(n.tool, n.args).text.split('\n')[0]})`, wrapped: n.wrapped !== undefined || n.wrapWaiting === true }] as const]
+        ? [[n.logged.seq, { name: `call ${n.call?.id ?? n.id}'s result (${callOf(n.tool, n.args).text.split('\n')[0]})`, wrapped: n.wrapped !== undefined || n.wrapWaiting === true || n.leftOut === true }] as const]
         : [],
     ),
   );
@@ -649,7 +652,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
                         >
                           {/* Only a node that has not finished is given the clock, so that no other is drawn again as it goes. */}
                           <ClockContext.Provider value={node.endedAt === undefined ? now : STOPPED}>
-                            <SteadyBlock node={node} era={era.nodes} />
+                            <SteadyBlock node={node} era={era.nodes} over={session.state === 'ended'} {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})} />
                           </ClockContext.Provider>
                           {!curtain && branches.length > 0 ? (
                             <button
@@ -834,7 +837,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
  * (ToolBlock); the assistant message that wrote the call is found by it, as the calls it
  * ended in are found by the message, among the era's nodes.
  */
-function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[] }) {
+function TrunkBlock({ node, era, over, act }: { readonly node: TrunkNode; readonly era: readonly TrunkNode[]; readonly over: boolean; readonly act?: ComposerProps['dispatch'] }) {
   switch (node.kind) {
     case 'user':
       return <UserMessage node={node} />;
@@ -851,6 +854,8 @@ function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: rea
       return <ModelChange node={node} />;
     case 'effort':
       return <EffortChange node={node} />;
+    case 'shell':
+      return <OwnCommand node={node} over={over} {...(act ? { onStop: () => void act({ kind: 'stop-shell', shell: Number(node.id) }) } : {})} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;

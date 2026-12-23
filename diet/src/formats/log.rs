@@ -283,6 +283,23 @@
 //! Each is refused in a log that declares an earlier version. For a reader of
 //! earlier logs, the migration is nothing: the level stood for the session.
 //!
+//! v56 carries the commands that the operator runs in the project folder. A
+//! `shell` line is one as it starts: its `command`, the `cwd` it runs in, and
+//! the `isolation` and `network` it runs under, as a `tool_call`'s. A
+//! `shell.ended` line names it, by its `seq`, and says how it ended, its
+//! `exit` when it exited, the `timeout_ms` that ended it, what it printed as
+//! the model is `shown` it, and the `files` that hold the whole when that is
+//! capped. A command may start and end while a turn runs, and each has ended
+//! before the session does. The model is told with the operator's next
+//! message, in a `notice` that names the command as its `shell`. The commands
+//! `shell` and `stop-shell` arrive, and the refusal `no-commands`. Each is
+//! refused in an older log. For a reader of earlier logs, the migration is
+//! nothing: no session ran one. And a turn that ends on a request that the
+//! server would not take ([`not_taken`]) takes out of the conversation what
+//! came since the last answer (#1200): the results of that answer's calls,
+//! each of which gives way to a line, and the messages that joined their turn
+//! since. A turn of an older log left them there.
+//!
 //! v55 goes on from another session's end (`serve --resume`). The start's
 //! `resumed_from` names that session's log by its digest and by when it
 //! `opened`, and says how far it was read (`last_seq`) and how many `turns`
@@ -658,7 +675,7 @@ pub const VERSION: i64 = 57;
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 57,
+    50, 51, 52, 53, 54, 55, 56, 57,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -667,6 +684,10 @@ const CHANGED_MODEL: i64 = 54;
 
 /// The version a session that goes on from another's end arrived in.
 const RESUMED_IN: i64 = 55;
+
+/// The version that carries the commands the operator runs: their lines and
+/// their tags, and a `notice`'s `shell`.
+const SHELL: i64 = 56;
 
 /// The version a change of effort arrived in (#1182): its line, its command
 /// and its refusal.
@@ -758,6 +779,10 @@ vocabulary! {
         /// Something the operator said in the session this one goes on from,
         /// which the conversation does not hold (v55).
         AskReturned => "ask.returned",
+        /// A command the operator runs in the project folder, as it starts.
+        Shell => "shell",
+        /// The operator's command ended.
+        ShellEnded => "shell.ended",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -827,6 +852,22 @@ vocabulary! {
         Failed => "failed",
         /// A stop ended it: `task_stop`, or the session's end.
         Cancelled => "cancelled",
+    }
+}
+
+vocabulary! {
+    /// How a command of the operator's ended.
+    ShellOutcome {
+        /// It exited.
+        Exited => "exited",
+        /// A signal ended it that no stop of the session's sent.
+        Killed => "killed",
+        /// The operator stopped it, or the session's end did.
+        Stopped => "stopped",
+        /// It ran for longer than a command may.
+        TimedOut => "timed-out",
+        /// It could not be run.
+        NotRun => "not-run",
     }
 }
 
@@ -1072,6 +1113,10 @@ vocabulary! {
         ChangeModel => "change-model",
         /// The operator asked for another level of effort (v57, #1182).
         ChangeEffort => "change-effort",
+        /// The operator ran a command in the project folder.
+        Shell => "shell",
+        /// The operator stopped a command of theirs.
+        StopShell => "stop-shell",
     }
 }
 
@@ -1110,7 +1155,8 @@ vocabulary! {
         /// A close whose dispositions name an entry the tangent did not
         /// create, or leave one it did unruled (v7, #22).
         NotTheScope => "not-the-scope",
-        /// A move to the background with no command running (v7, #614).
+        /// A move to the background with no command running (v7, #614), or a
+        /// stop of a command of the operator's that does not run.
         NothingRunning => "nothing-running",
         /// A phase ruling named no pending proposal (v7, #124): none is
         /// pending, or the call it names is not the one that is.
@@ -1178,6 +1224,9 @@ vocabulary! {
         /// Another effort asked for in a session that is not on the operator's
         /// own server, and keeps the one it started with (v57, #1182).
         EffortFixed => "effort-fixed",
+        /// A command of the operator's in a session that runs none: it has no
+        /// project folder.
+        NoCommands => "no-commands",
     }
 }
 
@@ -2453,6 +2502,9 @@ pub enum Event {
         turn: u32,
         /// The note as sent.
         text: String,
+        /// The command of the operator's that it tells of, by the `seq` of
+        /// its `shell` line.
+        shell: Option<u64>,
     },
     /// The operator's ruling on the model's pending phase proposal (v7,
     /// #124): `meditation`, a meditation that moves to `to`; `continue`, the phase moved
@@ -2657,6 +2709,34 @@ pub enum Event {
         /// What they said.
         text: String,
         /// The files they attached to it, as an ask's.
+        files: Option<Vec<RecordedFile>>,
+    },
+    /// A command the operator runs in the project folder, as the model's own
+    /// `bash` runs: it starts.
+    Shell {
+        /// The command, as typed.
+        command: String,
+        /// Its working directory, as a `tool_call`'s.
+        cwd: String,
+        /// The confinement it runs under.
+        isolation: Isolation,
+        /// The network it has.
+        network: Network,
+    },
+    /// The operator's command ended.
+    ShellEnded {
+        /// Its `shell` line, by `seq`.
+        shell: u64,
+        /// How it ended.
+        outcome: ShellOutcome,
+        /// Its exit status, when it exited.
+        exit: Option<u64>,
+        /// The timeout that ended it, in milliseconds, when one did.
+        timeout_ms: Option<u64>,
+        /// What it printed, as the model is told of it: as a `bash` call's
+        /// own result is shown.
+        shown: String,
+        /// The whole of it, by reference, when `shown` is capped.
         files: Option<Vec<RecordedFile>>,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
@@ -4707,6 +4787,11 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut queued_forks: BTreeMap<u64, String> = BTreeMap::new();
     // What the operator said while a turn ran (v53).
     let mut steers = Steers::default();
+    // Each command the operator ran, by its `shell` line's `seq`, and whether
+    // it has ended.
+    let mut shells: BTreeMap<u64, bool> = BTreeMap::new();
+    // Each turn that told of one, with it.
+    let mut shells_told: BTreeSet<(u32, u64)> = BTreeSet::new();
     // Each entry a patch wrote, and whether it is the operator's pin (v52).
     let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
     // The models asked so far, the one in force last (v54, #1182).
@@ -4851,6 +4936,14 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ));
                 }
                 state = *to;
+                if state == State::Ended
+                    && let Some((shell, _)) = shells.iter().find(|(_, ended)| !**ended)
+                {
+                    return Err(at(
+                        index,
+                        format!("the session ended with the command at seq {shell} still running"),
+                    ));
+                }
                 if let (State::Ended, Some((held, ..))) = (state, steers.held.first()) {
                     return Err(at(
                         index,
@@ -5256,6 +5349,47 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 return Err(at(
                     index,
                     format!("`fork.skipped` cites `{call}`, which no earlier `capture` line names"),
+                ));
+            }
+            Event::Shell { .. } if state == State::Ended => {
+                return Err(at(
+                    index,
+                    "a `shell` line after the session ended".to_owned(),
+                ));
+            }
+            Event::Shell { .. } => {
+                shells.insert(line.seq, false);
+            }
+            Event::ShellEnded { shell, .. } => match shells.get_mut(shell) {
+                None => {
+                    return Err(at(
+                        index,
+                        format!("`shell.ended` names seq {shell}, which is no command"),
+                    ));
+                }
+                Some(true) => {
+                    return Err(at(index, format!("the command at seq {shell} ended twice")));
+                }
+                Some(ended) => *ended = true,
+            },
+            Event::Notice {
+                shell: Some(shell), ..
+            } if shells.get(shell) != Some(&true) => {
+                return Err(at(
+                    index,
+                    format!("a `notice` tells of seq {shell}, which is no command that has ended"),
+                ));
+            }
+            // A turn whose request never reached the model may be followed by
+            // one that tells it again.
+            Event::Notice {
+                turn,
+                shell: Some(shell),
+                ..
+            } if !shells_told.insert((*turn, *shell)) => {
+                return Err(at(
+                    index,
+                    format!("turn {turn} tells of the command at seq {shell} twice"),
                 ));
             }
             Event::BackgroundEnded { job, .. } => match jobs.get_mut(job) {
@@ -6243,6 +6377,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         Kind::Notice => Event::Notice {
             turn: fields.turn("turn")?,
             text: fields.string("text")?,
+            shell: fields.optional_count("shell")?,
         },
         Kind::PhaseProposed => Event::PhaseProposed {
             by: match fields.string("by")?.as_str() {
@@ -6362,6 +6497,43 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             text: fields.string("text")?,
             files: fields.optional_files("files")?,
         },
+        Kind::Shell => Event::Shell {
+            command: match fields.string("command")? {
+                blank if blank.trim().is_empty() => {
+                    return Err("a `shell` line runs no command".to_owned());
+                }
+                command => command,
+            },
+            cwd: fields
+                .optional_working_directory("cwd")?
+                .ok_or("a `shell` line carries no `cwd`")?,
+            isolation: fields.tag("isolation", Isolation::from_tag)?,
+            network: fields.tag("network", Network::from_tag)?,
+        },
+        Kind::ShellEnded => {
+            let outcome = fields.tag("outcome", ShellOutcome::from_tag)?;
+            for (key, only) in [
+                ("exit", ShellOutcome::Exited),
+                ("timeout_ms", ShellOutcome::TimedOut),
+            ] {
+                if object.contains_key(key) != (outcome == only) {
+                    return Err(format!(
+                        "a command that ended `{}`, where `{key}` is carried exactly by one that \
+                         ended `{}`",
+                        outcome.tag(),
+                        only.tag()
+                    ));
+                }
+            }
+            Event::ShellEnded {
+                shell: fields.count("shell")?,
+                outcome,
+                exit: fields.optional_count("exit")?,
+                timeout_ms: fields.optional_count("timeout_ms")?,
+                shown: fields.string("shown")?,
+                files: fields.optional_files("files")?,
+            }
+        }
         Kind::WrapAccepted => Event::WrapAccepted {
             call: fields.count("call")?,
             from: fields.count("from")?,
@@ -7047,6 +7219,8 @@ pub enum Tags {
     RenderPlacement,
     /// [`BackgroundStatus`] (v7).
     BackgroundStatus,
+    /// [`ShellOutcome`].
+    ShellOutcome,
     /// [`SuggestionOutcome`] (v34).
     SuggestionOutcome,
 }
@@ -7082,6 +7256,7 @@ impl Tags {
         Self::MeditationCarry,
         Self::RenderPlacement,
         Self::BackgroundStatus,
+        Self::ShellOutcome,
         Self::SuggestionOutcome,
     ];
 
@@ -7117,6 +7292,7 @@ impl Tags {
             Self::MeditationCarry => "MeditationCarry",
             Self::RenderPlacement => "RenderPlacement",
             Self::BackgroundStatus => "BackgroundStatus",
+            Self::ShellOutcome => "ShellOutcome",
             Self::SuggestionOutcome => "SuggestionOutcome",
         }
     }
@@ -7158,6 +7334,7 @@ impl Tags {
             Self::MeditationCarry => of(MeditationCarry::ALL, MeditationCarry::tag),
             Self::RenderPlacement => of(RenderPlacement::ALL, RenderPlacement::tag),
             Self::BackgroundStatus => of(BackgroundStatus::ALL, BackgroundStatus::tag),
+            Self::ShellOutcome => of(ShellOutcome::ALL, ShellOutcome::tag),
             Self::SuggestionOutcome => of(SuggestionOutcome::ALL, SuggestionOutcome::tag),
         }
     }
@@ -7797,6 +7974,25 @@ const fn may_resumed(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// A key that arrived in [`SHELL`] and is required wherever its kind is
+/// written.
+const fn must_shell(key: &'static str, holds: Holds) -> Field {
+    Field {
+        required: true,
+        ..may_shell(key, holds)
+    }
+}
+
+/// An optional key that arrived in [`SHELL`].
+const fn may_shell(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: SHELL,
+    }
+}
+
 /// A key that arrived in v51, optional on its kind.
 const fn may_v51(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -8366,6 +8562,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::ModelChanged => CHANGED_MODEL,
         Kind::EffortChanged => CHANGED_EFFORT,
         Kind::AskReturned => RESUMED_IN,
+        Kind::Shell | Kind::ShellEnded => SHELL,
         _ => 0,
     }
 }
@@ -8463,6 +8660,16 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
             ))
     {
         return CHANGED_MODEL;
+    }
+    // The operator's own commands.
+    if (tags == Tags::Command
+        && matches!(
+            Command::from_tag(tag),
+            Some(Command::Shell | Command::StopShell)
+        ))
+        || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::NoCommands))
+    {
+        return SHELL;
     }
     // The operator's keep by anchors (#1038).
     if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
@@ -8973,6 +9180,26 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
+        Kind::Shell => {
+            const F: &[Field] = &[
+                must_shell("command", Text),
+                must_shell("cwd", Holds::WorkingDirectory),
+                must_shell("isolation", Tag(Tags::Isolation)),
+                must_shell("network", Tag(Tags::Network)),
+            ];
+            F
+        }
+        Kind::ShellEnded => {
+            const F: &[Field] = &[
+                must_shell("shell", Count),
+                must_shell("outcome", Tag(Tags::ShellOutcome)),
+                may_shell("exit", Count),
+                may_shell("timeout_ms", Count),
+                must_shell("shown", Text),
+                may_shell("files", Holds::Files),
+            ];
+            F
+        }
         Kind::WrapAccepted => {
             const F: &[Field] = &[
                 must_v35("call", Count),
@@ -9039,8 +9266,16 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
-        Kind::Reminded | Kind::Notice => {
+        Kind::Reminded => {
             const F: &[Field] = &[must_v7("turn", Count), must_v7("text", Text)];
+            F
+        }
+        Kind::Notice => {
+            const F: &[Field] = &[
+                must_v7("turn", Count),
+                must_v7("text", Text),
+                may_shell("shell", Count),
+            ];
             F
         }
         Kind::PhaseNoted => {
@@ -10520,6 +10755,40 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::AskReturned
         }
+        Event::Shell {
+            command,
+            cwd,
+            isolation,
+            network,
+        } => {
+            put("command", text(command));
+            put("cwd", text(cwd));
+            put("isolation", text(isolation.tag()));
+            put("network", text(network.tag()));
+            Kind::Shell
+        }
+        Event::ShellEnded {
+            shell,
+            outcome,
+            exit,
+            timeout_ms,
+            shown,
+            files,
+        } => {
+            put("shell", count(*shell));
+            put("outcome", text(outcome.tag()));
+            if let Some(exit) = exit {
+                put("exit", count(*exit));
+            }
+            if let Some(ms) = timeout_ms {
+                put("timeout_ms", count(*ms));
+            }
+            put("shown", text(shown));
+            if let Some(files) = files {
+                put("files", files_value(files));
+            }
+            Kind::ShellEnded
+        }
         Event::WrapAccepted { call, from, entry } => {
             put("call", count(*call));
             put("from", count(*from));
@@ -10830,9 +11099,16 @@ fn to_value(line: &Line) -> Value {
             put("timeout_ms", count(*timeout_ms));
             Kind::TimeoutNear
         }
-        Event::Notice { turn, text: note } => {
+        Event::Notice {
+            turn,
+            text: note,
+            shell,
+        } => {
             put("turn", count(u64::from(*turn)));
             put("text", text(note));
+            if let Some(shell) = shell {
+                put("shell", count(*shell));
+            }
             Kind::Notice
         }
         Event::Recalled {
@@ -12477,8 +12753,9 @@ mod tests {
     /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
-    /// say while a turn runs, a change of model or of effort (#1182), and a
-    /// session that goes on from another's end: this module writes v57.
+    /// say while a turn runs, a change of model or of effort (#1182), a session
+    /// that goes on from another's end, and the commands they run: this module
+    /// writes v57.
     #[test]
     fn this_module_writes_v57_and_reads_every_version_before_it() {
         assert_eq!(super::VERSION, 57);
@@ -12487,7 +12764,7 @@ mod tests {
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 57
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57
             ]
         );
     }
@@ -13516,6 +13793,43 @@ mod tests {
             request: Some(asked + 2),
             said: Some("Unexpected reasoning effort high.".to_owned()),
         });
+        // Three commands of the operator's, one that exited, one that
+        // ran for too long, and one they stopped, and the note that tells of
+        // the first.
+        let ran = events.len() as u64;
+        let shell = |command: &str| Event::Shell {
+            command: command.to_owned(),
+            cwd: "~/projects/my-app".to_owned(),
+            isolation: Isolation::Sandbox,
+            network: Network::None,
+        };
+        let ended = |shell, outcome, exit, timeout_ms, files| Event::ShellEnded {
+            shell,
+            outcome,
+            exit,
+            timeout_ms,
+            shown: "3 failed\n".to_owned(),
+            files,
+        };
+        let whole = RecordedFile {
+            path: "files/output.txt".to_owned(),
+            sha256: "f".repeat(64),
+            media_type: "text/plain".to_owned(),
+            bytes: 90_112,
+        };
+        events.extend([
+            shell("npm test"),
+            shell("npm run dev"),
+            shell("sleep 60"),
+            ended(ran, ShellOutcome::Exited, Some(1), None, Some(vec![whole])),
+            ended(ran + 1, ShellOutcome::TimedOut, None, Some(120_000), None),
+            ended(ran + 2, ShellOutcome::Stopped, None, None, None),
+            Event::Notice {
+                turn: 7,
+                text: "The user ran `npm test`.".to_owned(),
+                shell: Some(ran),
+            },
+        ]);
         events
             .into_iter()
             .enumerate()
@@ -14061,8 +14375,9 @@ mod tests {
     /// one that does (ruled at #299, 5976386318 point 6); and a
     /// `bash` refusal's `reason` decides its `argv`
     /// ([`argv_if_it_parsed`]), which runs only once the reason has parsed;
-    /// and a `request.failed` carries a context overflow's sizes only under
-    /// that reason (v7, #616).
+    /// a `request.failed` carries a context overflow's sizes only under that
+    /// reason (v7, #616); and a `shell.ended`'s `outcome` decides whether it
+    /// carries an `exit` or a `timeout_ms`.
     fn the_reader_reads_it_as(object: &BTreeMap<String, Value>, key: &str, tags: Tags) {
         let with = |tag: &str| {
             let mut changed = object.clone();
@@ -14095,6 +14410,8 @@ mod tests {
                             && why.contains("carries a context overflow's sizes"))
                         || (tags == Tags::ToolOutputState
                             && why.contains("`tool_output` is `keep` and carries a limit"))
+                        || (tags == Tags::ShellOutcome
+                            && why.contains("is carried exactly by one that ended"))
                 },
                 |_| true,
             )
@@ -14893,7 +15210,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -14902,7 +15219,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),
