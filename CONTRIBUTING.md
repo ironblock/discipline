@@ -1,8 +1,7 @@
 # TEMPLATES
 All found in `.github/ISSUE_TEMPLATE/`:
-  - `claim.md`: a hypothesis with a result
   - `defect.md`: for a reproduction with an expected/observed pair, 
-  - `work.md` for anything built. Acceptance is a command and its exit code in all three.
+  - `work.md` for anything built. Acceptance is a command and its exit code in both.
 
 
 # DOING SCIENCE
