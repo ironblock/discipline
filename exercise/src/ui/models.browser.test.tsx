@@ -95,18 +95,28 @@ test('while a change is asked for the list stays, and says how it went to a pers
   expect(taken).toHaveLength(2);
 });
 
-test('a name typed in full is taken before the one in use that only holds it', async () => {
-  const taken = await mount([{ id: 'vendor-0/model-0', context: null }, { id: 'model', context: null }, { id: 'vendor', context: null }]);
+test('typing leaves the line that Enter takes while the list has it, but for a name that is typed in full', async () => {
+  const names = ['a-vendor/model-0', 'vendor-0/model-0', 'model', 'vendor-0/model-01'];
+  const taken = await mount(names.map((id) => ({ id, context: null })));
   await userEvent.click(name());
   await userEvent.keyboard('mod');
-  await expect.poll(active).toBe('vendor-0/model-0');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(4);
+  // The one in use, though another that holds what is typed stands before it.
+  expect(active()).toBe('vendor-0/model-0');
   await userEvent.keyboard('el');
   await expect.poll(active).toBe('model');
-  // With nothing typed it is the one in use again.
+  // From there the arrows move, and more letters leave the line that they moved to.
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.poll(active).toBe('vendor-0/model-01');
+  await userEvent.keyboard('-0');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(3);
+  expect(active()).toBe('vendor-0/model-01');
   await userEvent.clear(field());
-  await expect.poll(active).toBe('vendor-0/model-0');
-  await userEvent.keyboard('model{Enter}');
-  await expect.poll(() => taken).toEqual(['model']);
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(4);
+  expect(active()).toBe('vendor-0/model-01');
+  // Where the line is gone, it is the first that is left.
+  await userEvent.keyboard('a-vendor{Enter}');
+  await expect.poll(() => taken).toEqual(['a-vendor/model-0']);
 });
 
 test('by the mouse: a press takes a model, and a press outside closes the list and takes none', async () => {

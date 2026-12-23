@@ -102,23 +102,20 @@ const named = (choice: Choice) => choice.name ?? choice.id;
 function List({ inUse, choices, idle, take, words, asked, onDone }: Omit<PickerProps, 'onOpen' | 'children'> & { readonly asked: string | undefined; readonly onDone: () => void }) {
   const id = useId();
   const [typed, setTyped] = useState('');
-  const [at, setAt] = useState<string | undefined>(inUse);
+  // The line that a person moved to, and whether they have since they last typed. Until they move it is the one in use.
+  const [at, setAt] = useState({ id: inUse, moved: false });
   const [refused, setRefused] = useState<string>();
   const list = useRef<HTMLUListElement>(null);
   const shown = choices(typed);
-  // The line that Enter takes. Until a person types or moves it is the one in use, or none where the list has not got it.
-  const active = shown.find((choice) => choice.id === at) ?? (typed === '' ? undefined : shown[0]);
+  // The line that Enter takes: a name that is typed in full, else the line they are at, else the first that is left. Until
+  // they type or move it is none where the list has not got the one in use.
+  const whole = at.moved ? undefined : shown.find((choice) => choice.typed === undefined && named(choice).toLowerCase() === typed.trim().toLowerCase());
+  const active = whole ?? shown.find((choice) => choice.id === at.id) ?? (typed === '' ? undefined : shown[0]);
+  const move = (choice: Choice) => setAt({ id: choice.id, moved: true });
   const option = (choice: Choice) => `${id}-${choice.id.replace(/\s+/g, '_')}`;
   useEffect(() => {
     list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' });
   }, [active?.id]);
-  const type = (now: string) => {
-    setTyped(now);
-    // Typed in full, a name is taken before one that only holds it.
-    const left = choices(now);
-    const whole = left.find((choice) => choice.typed === undefined && named(choice).toLowerCase() === now.trim().toLowerCase());
-    setAt(now === '' ? inUse : (whole ?? left[0])?.id);
-  };
   const press = async (choice: Choice | undefined) => {
     if (!choice || !idle || asked !== undefined) return;
     setRefused(undefined);
@@ -131,7 +128,7 @@ function List({ inUse, choices, idle, take, words, asked, onDone }: Omit<PickerP
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
     if (step !== 0) {
       const next = active ? shown[(shown.indexOf(active) + step + shown.length) % shown.length] : shown[0];
-      if (next) setAt(next.id);
+      if (next) move(next);
     } else if (e.key === 'Enter') void press(active);
     else if (e.key !== 'Escape') return;
     else if (asked === undefined) onDone();
@@ -156,7 +153,10 @@ function List({ inUse, choices, idle, take, words, asked, onDone }: Omit<PickerP
         autoFocus
         readOnly={asked !== undefined}
         value={typed}
-        onChange={(e) => type(e.target.value)}
+        onChange={(e) => {
+          setTyped(e.target.value);
+          setAt({ ...at, moved: false });
+        }}
         onKeyDown={keys}
       />
       <p className="ex-models__said" id={`${id}-said`} role="status">
@@ -174,7 +174,7 @@ function List({ inUse, choices, idle, take, words, asked, onDone }: Omit<PickerP
             data-active={choice === active ? '' : undefined}
             // The field keeps the focus, so the keys go on working after a press.
             onPointerDown={(e) => e.preventDefault()}
-            onPointerMove={() => setAt(choice.id)}
+            onPointerMove={() => move(choice)}
             onClick={() => void press(choice)}
           >
             <span className="ex-models__name">{named(choice)}</span>
