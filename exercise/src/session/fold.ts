@@ -880,6 +880,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const entries = new Map<string, Mutable<Omit<MemoryEntry, 'fresh' | 'landedAt'>> & { seq: number; carried?: number }>();
   // An id diet aliased to the live entry already holding its content (a restated add), to that entry's id.
   const aliases = new Map<string, string>();
+  // The entries that have held each text, by the text, as diet's `by_content`: a restated add is looked up here. To search
+  // every entry for each add would be nine tenths of a long session's fold, and the page folds its log again and again.
+  const byText = new Map<string, Set<string>>();
   // The tangent open now (#608), the turns asked inside each, and the turns a close rolled the trunk back over. A session
   // that goes on from another's end counts on from its tangents, and holds the one still open there (log v55).
   let openTangent: string | undefined = start.resumed_from?.tangent;
@@ -1136,12 +1139,15 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.fork !== undefined) forks.get(e.fork)?.patches.push(e);
         // An id diet aliased to the entry holding its content names that entry (`WorkingObject::add`'s `Deduped`).
         const held = (entry: string) => aliases.get(entry) ?? entry;
+        const key = normalised(e.entry.text);
         // A restated add -- its content, whitespace collapsed, already a live entry's -- is diet's alias, not an entry.
         if (e.op === 'add' && !entries.has(e.entry.id)) {
-          const key = normalised(e.entry.text);
-          const holder = [...entries.values()].find((x) => x.state === 'live' && normalised(x.text) === key);
-          if (holder) {
-            aliases.set(e.entry.id, holder.id);
+          const holds = (x: Pick<MemoryEntry, 'state' | 'text'> | undefined) => x?.state === 'live' && normalised(x.text) === key;
+          const holders = [...(byText.get(key) ?? [])].filter((x) => holds(entries.get(x)));
+          // The first entry of them, where several hold it.
+          const holder = holders.length > 1 ? [...entries.values()].find(holds)?.id : holders[0];
+          if (holder !== undefined) {
+            aliases.set(e.entry.id, holder);
             break;
           }
         }
@@ -1167,7 +1173,9 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           const replaced = entries.get(held(e.supersedes));
           if (replaced) entries.set(replaced.id, { ...replaced, state: 'superseded', by: id(e.seq), seq: e.seq, from: [...replaced.from, e.seq] });
         }
-        if (e.op === 'add' || e.op === 'supersede' || !old) {
+        const anew = e.op === 'add' || e.op === 'supersede' || !old;
+        byText.set(key, (byText.get(key) ?? new Set()).add(anew ? e.entry.id : target));
+        if (anew) {
           const source = e.lane ?? (e.fork !== undefined ? forks.get(e.fork)?.fork.lane : undefined);
           entries.set(e.entry.id, {
             id: e.entry.id,
