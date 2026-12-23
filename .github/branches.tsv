@@ -13,7 +13,7 @@
 # The RELEASE branch takes only release pull requests from the integration
 # branch; a run on the way into it is never cancelled. A `branches:` list and
 # a concurrency expression cannot read a file, so both names are spelled
-# again in verify.yml and pages.yml: renaming either branch is an edit to
-# this file and those, together.
+# again in verify.yml, pages.yml and release.yml: renaming either branch is an
+# edit to this file and those, together.
 integration_branch	develop
 release_branch	main

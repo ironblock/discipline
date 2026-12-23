@@ -1809,7 +1809,7 @@ impl<'a> Walk<'a> {
                 ..
             } => {
                 if let Some(turn) = self.turn_of.get(request)
-                    && super::shell::not_taken(&line.event)
+                    && log::not_taken(&line.event)
                 {
                     self.not_taken.insert(*turn);
                 }

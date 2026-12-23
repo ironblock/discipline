@@ -147,8 +147,8 @@ export const NotListed: Story = {
   },
 };
 
-/** The page of an old session, which the shell opened from the list. */
-const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 26 * HOUR } as const;
+/** The page of an old session, which the shell opened from the list. A day ago to the minute is yesterday at any hour. */
+const OLD = { kind: 'old', folder: '/projects/my-app', began: Date.now() - 24 * HOUR } as const;
 
 export const Old: Story = {
   name: 'an old session, to read: a bar says so, and leads back to the list',

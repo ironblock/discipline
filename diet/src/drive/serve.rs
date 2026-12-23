@@ -3982,9 +3982,9 @@ mod tests {
             (
                 200,
                 serde_json::json!({"ok": true, "models": [
-                    {"id": "a-model", "context": null},
-                    {"id": "small-model", "context": 16384},
-                    {"id": "tiny-model", "context": 1},
+                    {"id": "a-model", "context": null, "session": 128_000},
+                    {"id": "small-model", "context": 16384, "session": 16384},
+                    {"id": "tiny-model", "context": 1, "session": 1},
                 ]})
             )
         );

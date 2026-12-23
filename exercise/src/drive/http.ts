@@ -29,7 +29,7 @@
  *                             one it cannot attach is 400 `{"unattachable":
  *                             {path, check, reason}}`, nothing logged.
  *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
- *                             `{"ok": true, "models": [{"id", "context"}]}`, or `{"ok": false, "error"}`. 404 where
+ *                             `{"ok": true, "models": [{"id", "context", "session"}]}`, or `{"ok": false, "error"}`. 404 where
  *                             the session keeps the model it started with.
  *   POST /approve             the operator's answer to the call waiting on them,
  *                             `{"call": <id>, "scope": "once" | "session" |

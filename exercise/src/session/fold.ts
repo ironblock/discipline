@@ -592,8 +592,9 @@ export interface Session {
   readonly arm: string;
   /** The model that the next request asks: the start's, or the last one the operator changed to (#1182). */
   readonly model: string;
-  /** The context window in force since the operator changed the model, in tokens. Before that, the levers name it. */
+  /** The context window in force since the operator changed the model, in tokens, and who gave it. Before that, the levers name it. */
   readonly window?: number;
+  readonly windowBy?: string;
   /** The lever states the session ran under, as its `session.start` declares them (#573); absent when undeclared. */
   readonly levers: Levers;
   readonly slots: number;
@@ -893,7 +894,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
   const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
   // Those told since the trunk's last answer, whose notes no answered request has carried; and whether the request that
-  // carries them came back as one that the server would not take, now or again (`not_taken` in `diet/src/drive/shell.rs`).
+  // carries them came back as one that the server would not take, now or again (`not_taken` in `diet/src/formats/log.rs`).
   let carried: number[] = [];
   let notTaken = false;
   const toldWith = new Map<number, number[]>();
@@ -1075,7 +1076,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'request.failed': {
         const g = generations.get(e.request);
         if (g) g.failed = e;
-        if (g?.request.lane === 'trunk') notTaken = e.reason === 'context_overflow' || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
+        if (g?.request.lane === 'trunk') notTaken = (e.reason === 'context_overflow' && e.inferred !== true) || e.reason === 'refusal' || [400, 403, 413, 422].includes(e.status ?? 0);
         break;
       }
       case 'tool_call': {
@@ -1462,12 +1463,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         const why = turn !== undefined ? offTrunk.get(turn) : undefined;
         if (why === undefined) return why;
         const steps = trunkRequestsOfTurn.get(turn!) ?? [];
+        // A request that was refused as too long goes again after a rebuild (#617): that is no step of the turn's (#1200).
+        const stepped = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined);
         if (why === 'cancelled') {
           const silent = (seq: number | undefined) => seq !== undefined && generations.get(seq)?.cancelled?.partial === '';
-          if (request === undefined) return steps.length <= 1 && silent(steps[0]) ? why : undefined;
+          if (request === undefined) return !stepped && silent(steps.at(-1)) ? why : undefined;
           return request === steps.at(-1) && silent(request) ? why : undefined;
         }
-        if (request === undefined) return steps.length > 1 ? undefined : why;
+        if (request === undefined) return stepped ? undefined : why;
         return request === steps.at(-1) ? why : undefined;
       };
       const ranWith = (message: number) => (toldWith.has(message) ? { ran: toldWith.get(message)!.map((shell) => ({ id: id(shell), command: shells.get(shell)!.line.command })) } : {});
@@ -1798,7 +1801,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     arm: start.arm ?? '',
     levers: leversOf(start),
     model: changed?.to ?? start.model,
-    ...(changed ? { window: changed.window } : {}),
+    ...(changed ? { window: changed.window, windowBy: changed.window_by } : {}),
     slots,
     trunkSlot,
     phase,

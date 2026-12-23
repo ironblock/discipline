@@ -27,8 +27,13 @@ export interface Model {
   readonly context: number | null;
 }
 
+/** The same, and the window that a session takes when the person names none: the server's up to the default, or an assumed one. */
+export interface Offered extends Model {
+  readonly session: number;
+}
+
 /** What `diet-drive models` printed: a list, or one sentence that says why there is none. */
-export type Models = { readonly ok: true; readonly models: readonly Model[] } | { readonly ok: false; readonly error: string; readonly kind: string };
+export type Models = { readonly ok: true; readonly models: readonly Offered[] } | { readonly ok: false; readonly error: string; readonly kind: string };
 
 /** What the setup page's fields hold. */
 export interface Entered {
@@ -36,7 +41,7 @@ export interface Entered {
   /** null leaves the kept key as it is; '' says that the server asks for none. */
   readonly key: string | null;
   readonly model: string;
-  /** In tokens, as it was typed; '' leaves it to the session. */
+  /** In tokens, as it was typed; '' leaves it to the session, which then says itself who gave the number. */
   readonly contextWindow: string;
 }
 

@@ -17,8 +17,8 @@
 //! conversation, because its turn failed on its first request, told the
 //! model nothing, so the next message tells it again.
 //!
-//! **What the server would not take is not sent again** ([`not_taken`]), or
-//! it would take no later message either. The note is not told again, and
+//! **What the server would not take is not sent again** ([`log::not_taken`]),
+//! or it would take no later message either. The note is not told again, and
 //! one that joined a turn which had already taken steps is taken out of the
 //! message that carried it ([`withhold`]), whose words stay.
 
@@ -183,25 +183,6 @@ impl Shells {
     }
 }
 
-/// Whether `event` says that the server would not take what a request held,
-/// and so would not take it again: it was longer than the context window, the
-/// model declined it, or a filter, a gateway or the server refused it by its
-/// status. A gateway that moderates answers `403`.
-#[must_use]
-pub fn not_taken(event: &log::Event) -> bool {
-    use log::FailReason::{ContextOverflow, Refusal};
-    matches!(
-        event,
-        log::Event::RequestFailed {
-            reason: ContextOverflow | Refusal,
-            ..
-        } | log::Event::RequestFailed {
-            status: Some(400 | 403 | 413 | 422),
-            ..
-        }
-    )
-}
-
 /// Take each note that `tells` of a command out of the messages that joined
 /// the conversation `trunk` last: a turn ended on a request that the server
 /// would not take, and no other had carried them.
@@ -231,7 +212,7 @@ pub fn untold(lines: &[log::Line], gone: Option<u32>) -> Vec<String> {
     let last = lines.iter().rev().find(sent).map(|line| line.seq);
     let refused = lines.iter().rev().any(|line| {
         matches!(&line.event, log::Event::RequestFailed { request, .. } if Some(*request) == last)
-            && not_taken(&line.event)
+            && log::not_taken(&line.event)
     });
     let unheard = gone.filter(|_| !refused);
     let mut commands: BTreeMap<u64, (&str, Option<String>)> = BTreeMap::new();

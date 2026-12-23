@@ -321,10 +321,11 @@ function AssistantBody({
   );
 }
 
-/** What a change of model says of its window: what the server gives, this session's own bound, or that nobody gives one. */
+/** What a change of model says of its window: what the server gives, this session's own bound or the default one, or that nobody gives one. */
 function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
   if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
   if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
+  if (windowBy === 'default') return `this session sends it ${count(window)} tokens at most, which is the default, and the server offers more`;
   return `this session sends it ${count(window)} tokens at most`;
 }
 
