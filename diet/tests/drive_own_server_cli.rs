@@ -3568,6 +3568,18 @@ fn a_session_offers_and_calls_a_tool_of_an_mcp_server_that_the_drive_started() {
     );
     assert_eq!(of(&servers[1]), json!(["notes", "stand-in", "1.2.3"]));
     assert_eq!(servers[1]["tools"], json!(notes));
+    // What the server calls each for a person, or its name where it says nothing.
+    let titles = [
+        "Give the text back",
+        "fail",
+        "Show a picture",
+        "facts",
+        "wait",
+        "hang",
+        "leave",
+        "Tell all",
+    ];
+    assert_eq!(servers[1]["titles"], json!(titles));
     let sha256 = servers[1]["tools_sha256"].as_str().expect("a digest");
     let definitions = desk.kept.at(&format!("1/files/{sha256}"));
     let kept = std::fs::read_to_string(&definitions).expect("the definitions");

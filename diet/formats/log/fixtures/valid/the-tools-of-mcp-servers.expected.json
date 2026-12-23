@@ -15,6 +15,10 @@
           "name": "notes",
           "program": "notes-mcp",
           "program_version": "1.2.3",
+          "titles": [
+            "Find a note",
+            "add"
+          ],
           "tools": [
             "mcp__notes__find",
             "mcp__notes__add"
@@ -33,6 +37,9 @@
         },
         {
           "name": "web",
+          "titles": [
+            "fetch"
+          ],
           "tools": [
             "mcp__web__fetch"
           ],

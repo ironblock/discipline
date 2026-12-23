@@ -568,6 +568,8 @@ impl Named {
 struct Offered {
     /// Its name, as the server has it.
     tool: String,
+    /// What the server calls it for a person: a title, or else that name.
+    title: String,
     /// The tool as the session's requests declare it.
     definition: ToolDefinition,
 }
@@ -716,6 +718,7 @@ impl Servers {
                                 .iter()
                                 .map(|offered| offered.definition.name.clone())
                                 .collect(),
+                            titles: offered.iter().map(|it| it.title.clone()).collect(),
                             tokens: tokens(&kept),
                             sha256: crate::digest::sha256_hex(kept.as_bytes()),
                         })
@@ -991,8 +994,15 @@ impl Server {
                     continue;
                 };
                 let description = tool["description"].as_str().unwrap_or_default();
+                // It had its place among the annotations first.
+                let titles = [&tool["title"], &tool["annotations"]["title"]];
+                let titles = titles.iter().filter_map(|title| title.as_str());
+                let title = titles
+                    .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .find(|title| !title.is_empty());
                 offered.push(Offered {
                     tool: name.to_owned(),
+                    title: self.of_itself(title.as_deref().unwrap_or(name)),
                     definition: ToolDefinition {
                         name: name.to_owned(),
                         description: Some(self.keys.hidden(description)),
@@ -1633,6 +1643,7 @@ mod tests {
         };
         let offered = [Offered {
             tool: "find".to_owned(),
+            title: "find".to_owned(),
             definition: definition.clone(),
         }];
         assert_eq!(definitions_in(&kept(&offered)), Some(vec![definition]));
@@ -2214,6 +2225,7 @@ mod tests {
             let schema = json!({"type": "object", "properties": {"text": {"type": "string"}}});
             Offered {
                 tool: "find".to_owned(),
+                title: "find".to_owned(),
                 definition: ToolDefinition {
                     name: "mcp__notes__find".to_owned(),
                     description: Some(description.to_owned()),

@@ -454,6 +454,7 @@ export interface McpServer {
   program?: string;
   program_version?: string;
   tools?: string[];
+  titles?: string[];
   tools_sha256?: string;
   tools_tokens?: number;
   failed?: string;

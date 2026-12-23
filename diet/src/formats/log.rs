@@ -274,23 +274,24 @@
 //! `program_version` that it gives for itself. One that started has the names
 //! of its `tools`, which stand in the start's `tools` after every other, and
 //! about how many tokens their definitions add to each request,
-//! `tools_tokens`. The definitions as they were offered are kept in the
-//! recording by `tools_sha256`, which every head here rebuilds from. One that
-//! did not start says why it `failed`, and what it `said`: the last lines that
-//! it wrote to its standard error. A call of such a tool is a `tool_call` like
-//! any other. An `mcp.ended` line says that a server stopped while the session
-//! ran, with its `exit` and what it `said`, and a call to it after that is
-//! refused `server_gone`. No line has a place for a server's arguments or its
-//! environment. Where a server repeats a key of them, `[hidden]` stands in its
-//! place. A rebuild of the context that keeps a step collapsed never sends the
-//! model to a call of such a tool again, since the call may do more than show
-//! something. The line in the place of its result names the file that holds it:
-//! the one that its own notice named, or one by its digest in `mcp_results`,
-//! the start's folder for them, as the model is told it. And `too-long` refuses
-//! a model, too, whose window has too little room beside the tools of the
-//! servers. Each is refused in a log that declares an earlier version. For a
-//! reader of earlier logs, the migration is nothing: no session offered such a
-//! tool.
+//! `tools_tokens`. Its `titles` are what it calls each of them for a person, as
+//! many as they are and in their order. The definitions as they were offered
+//! are kept in the recording by `tools_sha256`, which every head here rebuilds
+//! from. One that did not start says why it `failed`, and what it `said`: the
+//! last lines that it wrote to its standard error. A call of such a tool is a
+//! `tool_call` like any other. An `mcp.ended` line says that a server stopped
+//! while the session ran, with its `exit` and what it `said`, and a call to it
+//! after that is refused `server_gone`. No line has a place for a server's
+//! arguments or its environment. Where a server repeats a key of them,
+//! `[hidden]` stands in its place. A rebuild of the context that keeps a step
+//! collapsed never sends the model to a call of such a tool again, since the
+//! call may do more than show something. The line in the place of its result
+//! names the file that holds it: the one that its own notice named, or one by
+//! its digest in `mcp_results`, the start's folder for them, as the model is
+//! told it. And `too-long` refuses a model, too, whose window has too little
+//! room beside the tools of the servers. Each is refused in a log that declares
+//! an earlier version. For a reader of earlier logs, the migration is nothing:
+//! no session offered such a tool.
 //!
 //! v58 (#1209) names what stood beside the conversation that a session is
 //! carried with. The `carried_from` of its start has `beside_sha256`, as
@@ -1828,6 +1829,8 @@ pub struct McpServer {
 pub struct McpTools {
     /// Their names, in the order the requests declare them.
     pub names: Vec<String>,
+    /// What the server calls each of them for a person, in the same order.
+    pub titles: Vec<String>,
     /// The sha256 of their definitions, kept in the recording.
     pub sha256: String,
     /// About how many tokens the definitions add to each request.
@@ -7839,6 +7842,7 @@ pub const MCP_SERVER: &[Field] = &[
     may_mcp("program", Holds::Text),
     may_mcp("program_version", Holds::Text),
     may_mcp("tools", Holds::Strings),
+    may_mcp("titles", Holds::Strings),
     may_mcp("tools_sha256", Holds::Digest),
     may_mcp("tools_tokens", Holds::Count),
     may_mcp("failed", Holds::Text),
@@ -7847,7 +7851,7 @@ pub const MCP_SERVER: &[Field] = &[
 
 /// The keys that say what a server offers, which one that did not start has
 /// none of.
-const MCP_OFFER: &[&str] = &["tools", "tools_sha256", "tools_tokens"];
+const MCP_OFFER: &[&str] = &["tools", "titles", "tools_sha256", "tools_tokens"];
 
 /// The keys of a `session.start`'s `unsent`: what the regime declares and
 /// no request carries. Arrived in v7.
@@ -11742,8 +11746,9 @@ pub fn mcp_server_value(server: &McpServer) -> Value {
         }
     }
     if let Ok(tools) = &server.offers {
-        let names = tools.names.iter().map(|name| text(name)).collect();
-        entry.insert("tools".to_owned(), Value::Array(names));
+        let list = |texts: &[String]| Value::Array(texts.iter().map(|it| text(it)).collect());
+        entry.insert("tools".to_owned(), list(&tools.names));
+        entry.insert("titles".to_owned(), list(&tools.titles));
         entry.insert("tools_sha256".to_owned(), text(&tools.sha256));
         entry.insert(
             "tools_tokens".to_owned(),
@@ -12630,8 +12635,13 @@ impl Fields<'_> {
                     if let Some(name) = names.iter().find(|name| !declared.contains(name)) {
                         return Err(at(format!("`{name}` is not among the session's `tools`")));
                     }
+                    let titles = inner.optional_strings("titles").map_err(at)?;
+                    let titles = titles
+                        .filter(|titles| titles.len() == names.len())
+                        .ok_or_else(|| at("not one of `titles` for each of `tools`".to_owned()))?;
                     Ok(McpTools {
                         names,
+                        titles,
                         sha256: inner.digest("tools_sha256").map_err(at)?,
                         tokens: inner.count("tools_tokens").map_err(at)?,
                     })
@@ -13293,6 +13303,7 @@ mod tests {
                 program_version: Some("1.2.3".to_owned()),
                 offers: Ok(McpTools {
                     names: vec!["mcp__notes__find".to_owned()],
+                    titles: vec!["Find a note".to_owned()],
                     sha256: "a".repeat(64),
                     tokens: 412,
                 }),

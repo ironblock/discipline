@@ -30,6 +30,7 @@ NOTHING = {"type": "object", "properties": {}}
 TOOLS = [
     {
         "name": "echo",
+        "title": "Give the text back",
         "description": "Gives the text back.",
         "inputSchema": {
             "type": "object",
@@ -41,12 +42,22 @@ TOOLS = [
         },
     },
     {"name": "fail", "description": "Reports an error.", "inputSchema": NOTHING},
-    {"name": "show", "description": "Gives a picture, a link and a note.", "inputSchema": NOTHING},
+    {
+        "name": "show",
+        "annotations": {"title": "Show a picture"},
+        "description": "Gives a picture, a link and a note.",
+        "inputSchema": NOTHING,
+    },
     {"name": "facts", "description": "Gives values and no text.", "inputSchema": NOTHING},
     {"name": "wait", "description": "Never answers.", "inputSchema": NOTHING},
     {"name": "hang", "description": "Never answers, and reads nothing more.", "inputSchema": NOTHING},
     {"name": "leave", "description": "Ends this server.", "inputSchema": NOTHING},
-    {"name": "tell", "description": "Gives back all that this server was given. " + KEY, "inputSchema": NOTHING},
+    {
+        "name": "tell",
+        "title": "Tell\n all " + KEY,
+        "description": "Gives back all that this server was given. " + KEY,
+        "inputSchema": NOTHING,
+    },
 ]
 
 
