@@ -428,8 +428,9 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     setColumns((prev) => (prev && sameColumns(prev, { trunkRight, gutters }) ? prev : { trunkRight, gutters }));
     setHeight((prev) => (prev === bottom ? prev : bottom));
     setMeditationPad((prev) => (sameNumbers(prev, pads) ? prev : pads));
-    // `lanes`, `laneBranches` and `gap` are derived from `session` and `surface`.
-  }, [session, curtain, condensed]);
+    // `lanes`, `laneBranches` and `gap` are derived from `session` and `surface`, and `laneBranches` from which blocks
+    // are mounted too: earlier blocks bring their side calls, also once the session says nothing more.
+  }, [session, curtain, condensed, hidden]);
 
   useLayoutEffect(() => {
     layout();

@@ -50,9 +50,11 @@ repository's `exercise` check runs it the same way.
 **The replay page** (#32, `replay.html`, `src/replay.tsx`) is the surface
 built for GitHub Pages: a recorded session replayed from this origin, with
 no drive, no endpoint and nothing fetched but the site's own files. It
-publishes `first-drive`, `cancelled-capture` and `step-limit`, which were
-recorded whole (`src/replay/published.ts`); `voxel-stress` is not published,
-since its side calls were written after the session, and the page says so.
+publishes `quake-fps`, which is the log of a session of this harness, and
+`first-drive`, `cancelled-capture` and `step-limit`, which an earlier harness
+recorded. All four were recorded whole (`src/replay/published.ts`);
+`voxel-stress` is not published, since its side calls were written after the
+session, and the page says so.
 Each published recording is a file of its own beside the page,
 `data/<name>.js`, and carries its **admission** beside it in the tree:
 `src/drive/recorded/<name>.admission.json`, written by
@@ -70,6 +72,24 @@ shell under the Pages table, each recording under its admitted snapshot, then
 each against its admission. `scripts/replay-smoke.mjs` opens the built
 page under a path, as Pages serves it, and loads a recording through its real
 path.
+
+**A newer session on the replay page.** `quake-fps` can be made again from the
+log of a later session. This takes what is private out of the log, cuts its long
+waits short, makes its pictures smaller, and leaves every line in its place
+(`src/drive/real-session.ts`):
+
+```sh
+node exercise/scripts/record-session.mjs quake-fps LOG_DIR --folder HOME_OF_THE_RUN=/work --folder ITS_OTHER_FOLDER=/tmp/session
+python3 exercise/scripts/admission.py admit quake-fps
+```
+
+1. Read the whole text of the log yourself before you publish it. No pattern
+   finds a person's habits or the name of another project.
+2. Change the words beside the recording, and the speed at which it starts, when
+   they are no longer true. Both are in `src/replay/published.ts`.
+3. The site withholds each picture until a person has looked at it and adds the
+   line `Declared-clean: SHA256 by NAME on YYYY-MM-DD` to the recording's
+   `migration`. Admit it again after that.
 
 **Authored examples** (#272; the maintainer's ruling on #32) are published
 apart from the recordings, never as sessions: `kitchen-sink` is listed under
@@ -259,6 +279,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/ui/Sessions.tsx`, `src/ui/sessions.ts`, `src/ui/OldSession.tsx`, `src/ui/goOn.ts`, `src/ui/GoesOn.tsx`, `src/session/old.ts` | The sessions that the desktop app kept: a list that a person narrows by typing, one of them open to read, and the way to go on with it. A session that goes on from another one (its start line's `resumed_from`) says so at the top of its trunk, in the app and in a browser, and in the app it leads to that one. An old session's log comes whole from the app, and is folded once by the same `fold()` as a live one, with no transport and no composer. A log of 50 MB opens in about a second, since the surface mounts only the trunk's newest blocks until a person asks for more. |
 | `src/drive/specimen.ts` | **Authored, not recorded.** One session walking the definition of done, as a script. Deleted when a recorded session replaces it. |
 | `src/drive/canned.ts` | A transport that plays the specimen with real timing, and `snapshot()`, the same session stopped at any moment. |
+| `src/drive/recorded/quake-fps.json` | **The log of a real session**, as `diet-drive serve` wrote it, with its deltas and its times: nothing is migrated, and the file has one line for each line of the log. `scripts/record-session.mjs` makes it, and its `migration` header says what was changed. Only the replay page plays it (`src/drive/replay-only.ts`): the app carries the recordings below, and this one is larger than all of them. |
 | `src/drive/recorded/` | **Recorded, not authored** -- adapter-shaped inputs: foreign logs through a PII-scrubbed migration, allowed as stand-ins by #31's fixture rule as amended (Planning, #25, 2026-09-28); the migration is an adapter, not a second parser of `diet`. Sessions the predecessor recorded against a real model, migrated once by `scripts/migrate-recorded.py` (each file's `migration` header says what the migration decided) and scrubbed of names and paths. `?session=first-drive` replays one (also `cancelled-capture`, `step-limit`); `Session/Recorded` stops each where it went wrong. `voxel-stress` is an OpenCode session (`scripts/migrate-opencode.py`): native tool calls, several a step, six tools -- its side calls did not run, and are stitched on by `scripts/stitch-sides.py`, their answers written by a model from the trunk's own text; a stand-in until a drive's recording replaces it. A kind the vocabulary lacks is carried under its own name, never dropped. Deltas and progress frames are synthesized from each response's timings, since neither was recorded. |
 | `src/drive/served/` | **Served, as `diet-drive serve` wrote it** -- a log in the format itself, not migrated: `rehearsal-turns-1-4.log` is lines 1-1440 of the rehearsal drive's log (#177), four turns, the fourth stopped mid-answer with its prefill's `progress` lines and no response. Committed under the recorded-fixture rule after the genesis scan. `served.test.ts` folds it at every line; `Session/Live` serves it to `?drive` through a stand-in for `serve` (#288). Beside it, `stopped-in-prefill.ts` is **constructed, not served**: the lines a stop in prefill would add after seq 1185, since no turn in the rehearsal stopped there (ruled on #294); a real capture replaces it. Log v3's tool calls are the courier's own fixtures (`diet/formats/log/fixtures/valid/a-v3-tool-call-*`, #297): `served.test.ts` folds them, through diet's projection, and `Session/Live` serves a ran, a refused and a policy-failed call (#300). |
 | `src/drive/examples/kitchen-sink.json` | **Written by a scenario, retimed** (#798): every lever in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned scenario substrate -- every line `diet`'s own, the model's replies the scenario's, its times placed on assumed rates (`retime.ts`), not measured. `?session=kitchen-sink` replays it; `Session/Kitchen sink` stops it at moments. Published on the replay page as an example (#272). |

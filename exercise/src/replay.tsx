@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 
 import { importedFiles } from './drive/files.ts';
 import { examplePath, load } from './drive/recorded.ts';
-import { isExample, isPublished } from './replay/published.ts';
+import { isExample, isPublished, startSpeed } from './replay/published.ts';
 import { Replay, ReplayIndex } from './replay/Replay.tsx';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
@@ -21,7 +21,7 @@ import { Preferred } from './ui/Prefs.tsx';
  */
 const params = new URLSearchParams(window.location.search);
 const asked = params.get('session');
-const speed = Number(params.get('speed') ?? '1') || 1;
+const speed = Number(params.get('speed')) || startSpeed(asked);
 const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, params.get(name)]));
 
 /** Where a published recording's file is: beside the page, under its base. */
