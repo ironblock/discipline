@@ -1,9 +1,9 @@
-import { Lexer } from 'marked';
 import type { MarkedToken, Token } from 'marked';
-import { Fragment, Profiler, createContext, memo, useContext, useMemo } from 'react';
+import { Fragment, Profiler, createContext, memo, useContext, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { Copy } from './Copy.tsx';
+import { lexing } from './lexing.ts';
 import './prose.css';
 
 /**
@@ -15,8 +15,8 @@ import './prose.css';
  * unlinked), and images (a link to the image; nothing is fetched).
  *
  * While streaming, each top-level block keeps its identity by its source:
- * a finished block is never rendered again, so an update costs the growing
- * block, not the answer.
+ * a finished block is never read (`lexing`) or rendered again, so an update
+ * costs the growing block, not the answer.
  */
 export function Prose({
   text,
@@ -28,7 +28,8 @@ export function Prose({
   /** Streaming: a caret at the point the text is growing from. */
   readonly caret?: boolean;
 }) {
-  const blocks = useMemo(() => Lexer.lex(text, { gfm: true }).filter((t) => t.type !== 'space' && t.type !== 'def'), [text]);
+  const [read] = useState(lexing);
+  const blocks = useMemo(() => read(text).filter((t) => t.type !== 'space' && t.type !== 'def'), [text]);
   return (
     <div className={`ex-prose ex-prose--${kind}`}>
       {blocks.map((token, i) => (
