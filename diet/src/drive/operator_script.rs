@@ -7,9 +7,10 @@
 //! The script fixes the inputs, not what comes back. Each step keeps its
 //! place (`place`, which the runner does not read): the turn it belongs to,
 //! and for every ask after the first, the response it followed. A scenario's
-//! steps run once the session has settled, so every derived move runs
-//! between turns; a background job that ended between turns, before the
-//! next move, is waited for, as the operator's next move came after it.
+//! steps run once the session has settled, so every derived move but a wrap
+//! runs between turns; a background job, or a command of the operator's own,
+//! that ended between turns, before the next move, is waited for, as the
+//! operator's next move came after it.
 //! Only the first ask is fixed: every later one was typed in
 //! answer to what the model did, and a scripted run of it is not that
 //! answer. The header lists the fixed asks (`fixed_asks`), and a person who
@@ -19,14 +20,19 @@
 //! dropped: a stop, a call moved to the background, an approval answered
 //! call by call, a tangent closed with more than one ruling, a meditation
 //! declared with a phase move, a refused command that is not an ask, a keep
-//! from an ask, a message sent while a turn ran, a wrap that keeps
-//! nothing, a gesture whose line the runner would not find again, a chip
-//! answered out of order, a fork queued mid-turn that fired before the
-//! turn's next request (N4), and any other
-//! gesture serve admits while a turn runs -- a keep, a wrap, a flag, an
-//! edit, a retire, a chip's answer -- logged mid-turn (audit 14): a
-//! scripted step runs between turns, so it is never moved after the turn.
+//! from an ask, a message sent while a turn ran, a command of the operator's
+//! own that they stopped, a gesture whose line the runner would not find
+//! again, a chip answered out of order, a fork queued mid-turn that fired
+//! before the turn's next request (N4), and any other gesture serve admits
+//! while a turn runs -- a keep, a flag, an edit, a retire, a chip's answer, a
+//! command of the operator's own -- logged mid-turn (audit 14): a scripted
+//! step runs between turns, so it is never moved after the turn.
 //! One queued that fired at the gap derives as a fork posted then.
+//!
+//! A wrap made while a turn ran keeps its place in the turn (#1035): it says
+//! how many requests the turn had sent, its turn's ask is not waited for, and
+//! the turn's end is. Each wrap that was applied names the head digest of the
+//! request that first carried it, which the replay's is compared with.
 //!
 //! A ruling on the model's phase proposal derives naming no call (audit
 //! 14): the runner rules the proposal pending then, as MCP's `rule_phase`
@@ -41,18 +47,28 @@ use std::fmt;
 use serde_json::{Map, Value, json};
 
 /// Whether `line` is one of the operator's gestures serve admits while a
-/// turn runs (#1038, #1113): a keep, an edit or a retire (the operator's
-/// `patch`), a flag, a wrap, or a chip's answer.
-fn mid_turn_gesture(line: &Map<String, Value>) -> bool {
+/// turn runs (#1038, #1113), and that has no step there: a keep, an edit or a
+/// retire (the operator's `patch`), a flag, a chip's answer, or a command of
+/// their own. An entry that a wrap wrote, one of `wrapping`, is the wrap's.
+fn mid_turn_gesture(line: &Map<String, Value>, wrapping: &BTreeSet<&str>) -> bool {
     match text(line, "kind") {
-        Some("flag" | "wrap.accepted") => true,
+        Some("flag" | "shell") => true,
         // The operator's answer; serve logs a chip let go or withdrawn itself.
         Some("suggestion" | "correction") => {
             matches!(text(line, "outcome"), Some("accepted" | "rejected"))
         }
-        Some("patch") => text(line, "lane") == Some("operator"),
+        Some("patch") => {
+            text(line, "lane") == Some("operator")
+                && !entry_id(line).is_some_and(|id| wrapping.contains(id))
+        }
         _ => false,
     }
+}
+
+/// The id of the entry that a `patch` line writes or retires.
+fn entry_id(line: &Map<String, Value>) -> Option<&str> {
+    let entry = line.get("entry").and_then(Value::as_object)?;
+    text(entry, "id")
 }
 
 /// A run's operator moves, as a scenario's parts.
@@ -420,8 +436,14 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
     let mut held_open = false;
     let mut approvals: Option<(String, u64)> = None;
     let mut awaiting = false;
-    // Whether a turn runs (audit 14): a gesture logged then has no step.
+    // Whether a turn runs (audit 14): a gesture logged then has no step, but
+    // for a wrap. Then its place is said by the trunk requests that the turn
+    // had sent, its ask, by its index among the steps, is not waited for, and
+    // the turn's end is, once it has come (#1035).
     let mut in_turn = false;
+    let mut requests = 0_u64;
+    let mut turns_ask: Option<usize> = None;
+    let mut end_due = false;
     // The open grade step (#942): its task, its index among the steps, and
     // the latest grade of it, which the next ask of its task answers.
     let mut grading: Option<OpenGrade> = None;
@@ -448,11 +470,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                 && text(line, "lane") == Some("operator")
                 && text(line, "op") == Some("retire")
         })
-        .filter_map(|line| {
-            line.get("entry")
-                .and_then(Value::as_object)
-                .and_then(|entry| text(entry, "id"))
-        })
+        .filter_map(entry_id)
         .collect();
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     let mut shadows: Vec<u64> = Vec::new();
@@ -463,7 +481,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
         let kind = text(line, "kind").unwrap_or_default();
         let seq = line.get("seq").and_then(Value::as_u64).unwrap_or_default();
         let turn = line.get("turn").and_then(Value::as_u64);
-        if in_turn && mid_turn_gesture(line) {
+        if in_turn && mid_turn_gesture(line, &wrapping) {
             return Err(refused(
                 line,
                 format!(
@@ -474,7 +492,9 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
         }
         match kind {
             "request" => {
-                lane_of.insert(seq, text(line, "lane").unwrap_or_default().to_owned());
+                let lane = text(line, "lane").unwrap_or_default();
+                requests += u64::from(lane == "trunk");
+                lane_of.insert(seq, lane.to_owned());
             }
             "response" => {
                 let to = line.get("to_request").and_then(Value::as_u64);
@@ -493,6 +513,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
             // A feedback ask (#942): the grade step sends it, so it is no
             // step of its own; its text, filled, stands in for its template.
             "ask" if fed_back(grading.as_ref(), text(line, "task")) => {
+                (requests, turns_ask) = (0, None);
                 if let Some((_, at, Some((attempt, attempts, right)))) = grading
                     .as_mut()
                     .map(|(task, at, last)| (task, *at, last.take()))
@@ -588,6 +609,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                     place["compose_ms"] = json!(compose);
                 }
                 step["place"] = place;
+                (requests, turns_ask) = (0, Some(steps.len()));
                 steps.push(step);
                 asks += 1;
             }
@@ -612,8 +634,30 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                      names",
                 ));
             }
-            "shell" => {
-                return Err(refused(line, "a command of the operator's own has no step"));
+            "shell" => steps.push(json!({
+                "step": "shell",
+                "command": text(line, "command").unwrap_or_default(),
+                "place": {"between": true},
+            })),
+            "shell.ended" => {
+                if text(line, "outcome") == Some("stopped") {
+                    // The end of the session stops what still runs, and so
+                    // does the replay's.
+                    if !ends_with_the_session(&lines[at..]) {
+                        return Err(refused(
+                            line,
+                            "a command of their own that the operator stopped has no step",
+                        ));
+                    }
+                } else if awaiting {
+                    // As with a background job: what came after its end waits.
+                    steps.push(json!({
+                        "step": "wait",
+                        "until": "shell.ended",
+                        "where": {"outcome": text(line, "outcome").unwrap_or_default()},
+                        "place": {"between": true},
+                    }));
+                }
             }
             "refused" => {
                 if text(line, "command") != Some("ask") {
@@ -743,26 +787,47 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                 steps.push(step);
             }
             "wrap.accepted" => {
-                let entry = text(line, "entry")
-                    .ok_or_else(|| refused(line, "a wrap that keeps nothing has no step"))?;
-                let span = live
-                    .0
-                    .get(entry)
-                    .ok_or_else(|| refused(line, format!("entry `{entry}` is not live")))?;
-                let (Some(call), Some(from)) = (
-                    line.get("call").and_then(Value::as_u64),
-                    line.get("from").and_then(Value::as_u64),
-                ) else {
-                    return Err(refused(line, "it names no call or no source"));
-                };
-                let call = line_pick(before, call, line)?;
-                steps.push(json!({
+                let call = line
+                    .get("call")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| refused(line, "it names no call"))?;
+                let mut step = json!({
                     "step": "wrap",
-                    "call": call["call"],
-                    "from": line_pick(before, from, line)?,
-                    "span": span,
-                    "place": {"between": true},
-                }));
+                    "call": line_pick(before, call, line)?["call"],
+                });
+                // With no entry the result was cleared, and nothing kept.
+                if let Some(entry) = text(line, "entry") {
+                    let span = live
+                        .0
+                        .get(entry)
+                        .ok_or_else(|| refused(line, format!("entry `{entry}` is not live")))?;
+                    let from = line
+                        .get("from")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| refused(line, "it names no source"))?;
+                    step["from"] = line_pick(before, from, line)?;
+                    step["span"] = json!(span);
+                }
+                let applied = lines[at..].iter().find(|later| {
+                    text(later, "kind") == Some("wrapped")
+                        && later.get("call").and_then(Value::as_u64) == Some(call)
+                });
+                if let Some(prefix) = applied.and_then(|applied| text(applied, "prefix_after")) {
+                    step["prefix"] = json!(prefix);
+                }
+                if in_turn {
+                    let ask = turns_ask.ok_or_else(|| {
+                        refused(
+                            line,
+                            "it was made in a turn that no ask of the script begins",
+                        )
+                    })?;
+                    steps[ask]["wait"] = json!(false);
+                    step["after_requests"] = json!(requests);
+                    end_due = true;
+                }
+                step["place"] = json!({"between": !in_turn});
+                steps.push(step);
             }
             "fork.shadowed" => shadows.push(seq),
             "patch.refused" => refusals.push(seq),
@@ -928,6 +993,14 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
             "settlement" => {
                 awaiting = text(line, "to") == Some("awaiting");
                 in_turn = text(line, "to") == Some("turn");
+                if !in_turn && std::mem::take(&mut end_due) {
+                    steps.push(json!({
+                        "step": "wait",
+                        "until": "idle",
+                        "timeout": crate::drive::scenario::STEP_PATIENCE.as_secs(),
+                        "place": {"between": true},
+                    }));
+                }
                 if text(line, "to") == Some("ended") {
                     steps.push(json!({"step": "end"}));
                 }
@@ -952,6 +1025,14 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
         approvals: approvals.map(|(scope, _)| scope),
         files,
     })
+}
+
+/// Whether `rest`, from a `shell.ended` line on, is the session's end: only
+/// ends of the operator's commands and an idle gap come before it.
+fn ends_with_the_session(rest: &[Map<String, Value>]) -> bool {
+    rest.iter()
+        .find(|line| !matches!(text(line, "kind"), Some("shell.ended" | "idle.gap")))
+        .is_some_and(|line| text(line, "to") == Some("ended"))
 }
 
 /// The open grade step (#942): its task, its index among the steps, and
@@ -1069,12 +1150,14 @@ pub fn operator_lines(log: &str) -> Result<Vec<Value>, Refusal> {
                 out.push(fork);
             }
             "wrap.accepted" => {
-                let entry = text(line, "entry").unwrap_or_default();
-                out.push(json!({
-                    "kind": kind,
-                    "entry": texts.get(entry).cloned().unwrap_or_else(|| entry.to_owned()),
-                }));
+                let mut wrap = pick(&[]);
+                if let Some(entry) = text(line, "entry") {
+                    let kept = texts.get(entry).cloned();
+                    wrap["entry"] = json!(kept.unwrap_or_else(|| entry.to_owned()));
+                }
+                out.push(wrap);
             }
+            "shell" => out.push(pick(&["command"])),
             "suggestion" | "correction"
                 if matches!(text(line, "outcome"), Some("accepted" | "rejected")) =>
             {
@@ -1307,10 +1390,11 @@ mod tests {
         );
     }
 
-    /// Audit 14: serve admits a keep, a wrap, a flag, an edit and a retire
-    /// while a turn runs (#1038, #1113), but a scripted step runs between
-    /// turns: each one logged mid-turn is refused, naming its line, never
-    /// moved after the turn. Logged after the turn settled, it derives.
+    /// Audit 14: serve admits a keep, a flag, an edit, a retire and a command
+    /// of the operator's own while a turn runs (#1038, #1113), but a scripted
+    /// step runs between turns: each one logged mid-turn is refused, naming
+    /// its line, never moved after the turn. Logged after the turn settled, it
+    /// derives.
     #[test]
     fn a_gesture_made_mid_turn_is_refused_naming_its_line() {
         let turn = json!({"kind": "settlement", "from": "awaiting", "to": "turn"});
@@ -1319,7 +1403,7 @@ mod tests {
             json!({"kind": "patch", "lane": "operator", "op": "add", "entry": {"id": "operator-1", "text": "x"}}),
             json!({"kind": "patch", "lane": "operator", "op": "supersede", "supersedes": "e", "entry": {"id": "operator-2", "text": "y"}}),
             json!({"kind": "patch", "lane": "operator", "op": "retire", "entry": {"id": "operator-1"}}),
-            json!({"kind": "wrap.accepted", "call": 1, "from": 1, "entry": "operator-1"}),
+            json!({"kind": "shell", "command": "npm test", "cwd": "~/projects/my-app"}),
             json!({"kind": "steer", "turn": 1, "text": "x"}),
         ];
         for gesture in gestures {
@@ -1334,18 +1418,92 @@ mod tests {
         }
     }
 
-    /// A command that the operator ran in the project folder has no step: it
-    /// is refused, naming its line, so a script never leaves out what it told
-    /// the model.
+    /// A command that the operator ran in the project folder is a step
+    /// (#1197), and its end before their next move is waited for. One that the
+    /// session's end stopped is stopped by the replay's. One that the operator
+    /// stopped is refused, naming its line, so a script never leaves out what
+    /// they did.
     #[test]
-    fn a_command_the_operator_ran_is_refused_naming_its_line() {
+    fn a_command_the_operator_ran_is_a_step_and_its_end_is_waited_for() {
+        let place = json!({"between": true});
         let ran = json!({"kind": "shell", "command": "npm test", "cwd": "~/projects/my-app"});
-        let refused = refusal(&[ran]);
+        let ended = |outcome: &str| json!({"kind": "shell.ended", "shell": 2, "outcome": outcome});
+        let settles = |to: &str| json!({"kind": "settlement", "to": to});
+        let steps = |lines: &[Value]| derived(&log("h", lines), None).map(|derived| derived.steps);
+        let shell = json!({"step": "shell", "command": "npm test", "place": place});
         assert_eq!(
-            (refused.seq, refused.kind.as_deref()),
-            (Some(1), Some("shell"))
+            steps(&[settles("awaiting"), ran.clone(), ended("exited")]),
+            Ok(vec![
+                shell.clone(),
+                json!({
+                    "step": "wait", "until": "shell.ended", "where": {"outcome": "exited"},
+                    "place": place,
+                }),
+            ])
         );
-        assert!(refused.to_string().contains("no step"), "{refused}");
+        let gap = json!({"kind": "idle.gap"});
+        let to_the_end = [
+            settles("awaiting"),
+            ran.clone(),
+            ended("stopped"),
+            gap,
+            settles("ended"),
+        ];
+        assert_eq!(steps(&to_the_end), Ok(vec![shell, json!({"step": "end"})]));
+        let stopped = steps(&[settles("awaiting"), ran, ended("stopped")]).expect_err("refused");
+        assert_eq!(
+            (stopped.seq, stopped.kind.as_deref()),
+            (Some(3), Some("shell.ended"))
+        );
+        assert!(stopped.to_string().contains("no step"), "{stopped}");
+    }
+
+    /// #1035: a wrap made while a turn ran keeps its place in the turn: it
+    /// says how many requests the turn had sent, its turn's ask is not waited
+    /// for, and the turn's end is. One that was applied names the next
+    /// request's digest. One that keeps no span names its call alone.
+    #[test]
+    fn a_wrap_keeps_its_place_in_the_turn_and_one_with_no_span_names_its_call_alone() {
+        let settles = |to: &str| json!({"kind": "settlement", "to": to});
+        let request = |lane: &str| json!({"kind": "request", "lane": lane});
+        let kept = json!({"id": "user-9", "text": "one note"});
+        let steps = derived(
+            &log(
+                "h",
+                &[
+                    json!({"kind": "ask", "turn": 1, "text": "read both"}),
+                    settles("turn"),
+                    request("trunk"),
+                    json!({"kind": "tool_call", "id": "c-1", "shown": "one note"}),
+                    json!({"kind": "tool_call", "id": "c-2", "shown": "two notes"}),
+                    request("capture"),
+                    request("trunk"),
+                    json!({"kind": "patch", "lane": "operator", "op": "add", "entry": kept}),
+                    json!({"kind": "wrap.accepted", "call": 4, "from": 4, "entry": "user-9"}),
+                    json!({"kind": "wrapped", "call": 4, "from": 4, "prefix_after": "d1"}),
+                    request("trunk"),
+                    settles("awaiting"),
+                    json!({"kind": "wrap.accepted", "call": 5, "from": 5}),
+                ],
+            ),
+            None,
+        )
+        .expect("derived")
+        .steps;
+        assert_eq!(steps[0]["wait"], json!(false), "{steps:?}");
+        assert_eq!(
+            steps[1..],
+            [
+                json!({
+                    "step": "wrap", "call": "c-1", "from": {"call": "c-1"}, "span": "one note",
+                    "after_requests": 2, "prefix": "d1", "place": {"between": false},
+                }),
+                json!({
+                    "step": "wait", "until": "idle", "timeout": 900, "place": {"between": true},
+                }),
+                json!({"step": "wrap", "call": "c-2", "place": {"between": true}}),
+            ]
+        );
     }
 
     /// A pin derives as one, in the operator's own words, and an operator's

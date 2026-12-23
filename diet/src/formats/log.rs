@@ -537,8 +537,8 @@
 //! when the replacement is applied: the turn whose request first carries it, the `tool_call`
 //! it replaces, the line the span came from, the entry, the text the trunk
 //! now carries, the bytes before and after, the digest of the next trunk
-//! request's head before and after, and the tokens from the replaced
-//! result to the trunk's end, which the server prefills again. A wrap names
+//! request's head before and after, and the tokens from the text in the
+//! result's place to the trunk's end, which the server prefills again. A wrap names
 //! an earlier `tool_call` that was shown and no other wrap named; its span comes
 //! from that call's shown result or from the answer to an operator's fork
 //! cut at it, and is in that text; its entry is an earlier operator patch;
@@ -2788,8 +2788,8 @@ pub enum Event {
         prefix_before: String,
         /// The next trunk request's head digest with the replacement.
         prefix_after: String,
-        /// The estimated tokens from the replaced result to the trunk's end:
-        /// what the server prefills again.
+        /// The estimated tokens from the text in the result's place to the
+        /// trunk's end: what the server prefills again.
         tail_tokens: u64,
     },
     /// A tangent opened (v7, #22): its id, the turn it forks at, and how

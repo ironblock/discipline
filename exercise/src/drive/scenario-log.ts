@@ -122,7 +122,7 @@ export function residue(text: string, also: readonly string[] = []): string[] {
 }
 
 /** Fields that name another line by its `seq`: compared as the target's lane and place in it, never as a number. */
-const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by']);
+const REFERENCES = new Set(['request', 'to_request', 'fork', 'at', 'cut', 'after', 'last_seq', 'opened_by', 'shell']);
 /** A fork's trigger that names a line by its `seq` after its word (`open:102`, `trouble:139`): read the same way. */
 const TRIGGER_AT = /^([a-z_]+):(\d+)$/;
 /** Fields that name the build that ran, not what it wrote. */

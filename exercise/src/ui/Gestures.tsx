@@ -5,6 +5,7 @@ import type { ForkAsk } from '../../../diet/dogma/fork-asks.ts';
 import type { Ack, Command } from '../drive/transport.ts';
 import type { Correction, LoggedText, Shadowed } from '../session/fold.ts';
 import { pickerAsks } from './forkAsks.ts';
+import { count } from './format.ts';
 import { refusalOf } from './sets.ts';
 import { sends } from './typing.ts';
 import './gestures.css';
@@ -36,6 +37,8 @@ export interface GestureMoment {
   readonly onTrunk: (seq: number) => boolean;
   /** Whether the result at a call's line can still be wrapped: a result wraps once (the app audit's page walk, F17). */
   readonly wrappable?: (call: number) => boolean;
+  /** What a wrap of the result at a call's line has the server read again, in tokens, as the drive counts it now (#1035). */
+  readonly wrapPreview?: (call: number) => Promise<number | undefined>;
   /** The result at a call's line, named for the operator: which call, and what it ran. */
   readonly resultOf?: (call: number) => string | undefined;
   /** Each live entry's text, by id: what a correction would change (F9). */
@@ -304,7 +307,8 @@ function wrapTitle(result: string | undefined, label: string, itself: boolean): 
 /**
  * Wrap a tool result (#1030): a span of `from` -- the result as the model was shown it, or the answer to the operator's
  * fork cut at it -- takes the result's place on the trunk from the next request, and is kept as the operator's entry.
- * The request in flight stands as sent; everything after the result is prefilled again.
+ * The request in flight stands as sent; everything after the result is prefilled again, and the dialog says how much that
+ * is before the wrap is made (#1035).
  */
 export function WrapAction({ call, from, label }: { readonly call: number; readonly from: LoggedText; readonly label: string }) {
   const act = useGestures();
@@ -317,6 +321,18 @@ export function WrapAction({ call, from, label }: { readonly call: number; reado
   const raw = useRef<HTMLPreElement>(null);
   const close = () => setOpen(false);
   const dialog = useModal(open, close);
+  // Asked as the dialog opens: while a turn runs, more comes after the result.
+  const [again, setAgain] = useState<number>();
+  const { wrapPreview } = moment;
+  useEffect(() => {
+    if (!open || !wrapPreview) return;
+    let live = true;
+    setAgain(undefined);
+    void wrapPreview(call).then((tokens) => live && setAgain(tokens));
+    return () => {
+      live = false;
+    };
+  }, [open, wrapPreview, call]);
   useEffect(() => {
     if (open) raw.current?.focus();
   }, [open]);
@@ -363,7 +379,9 @@ export function WrapAction({ call, from, label }: { readonly call: number; reado
           <form onSubmit={(e) => void submit(e)}>
             {/* Which result it replaces, from what, and that it is once (the app audit's page walk, F17). */}
             <h2 className="ex-gesture__title">{wrapTitle(moment.resultOf?.(call), label, from.seq === call)}</h2>
-            <p className="ex-gesture__hint">select the span the trunk keeps in the result’s place, from the next request on; everything after it is prefilled again</p>
+            <p className="ex-gesture__hint">
+              select the span the trunk keeps in the result’s place, from the next request on; {again === undefined ? 'everything after it is prefilled again' : `everything after it is prefilled again, about ${count(again)} tokens`}
+            </p>
             <pre ref={raw} className="ex-gesture__raw" tabIndex={0} aria-label={`What ${label} logged, to wrap`}>
               {from.text}
             </pre>

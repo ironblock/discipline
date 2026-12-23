@@ -113,6 +113,7 @@ export function App({
       onSurface={setSurface}
       follow
       {...(transport.file ? { files: transport.file } : {})}
+      {...((transport as DriveTransport).wrapPreview ? { wrapPreview: (transport as DriveTransport).wrapPreview } : {})}
       {...(picking ? { picking } : {})}
       approving={approving}
       composer={{

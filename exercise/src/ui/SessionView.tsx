@@ -61,6 +61,8 @@ export interface SessionViewProps {
   readonly approving?: Approving;
   /** Where a tool call's files are read from, by digest (#372). Absent: none can be, and each says so. */
   readonly files?: FileSource;
+  /** What a wrap of a call's result has the server read again, in tokens (#1035). Absent: the wrap's dialog does not say. */
+  readonly wrapPreview?: (call: number) => Promise<number | undefined>;
   /** How the operator changes to another of the server's models (#1182). Absent: the model never changes. */
   readonly picking?: Picking;
   /** How many of the trunk's newest blocks are mounted per page asked for: TRUNK_SHOWN on the page; a story of a
@@ -93,7 +95,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, onReadEarlier, follow = false, approving = NOTHING_WAITS, files, wrapPreview, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -299,6 +301,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     ...(waiting ? { queued: waiting.question } : {}),
     onTrunk: (seq) => onTrunk.has(seq),
     wrappable: (call) => results.get(call)?.wrapped !== true,
+    ...(wrapPreview ? { wrapPreview } : {}),
     resultOf: (call) => results.get(call)?.name,
     entryText: (id) => texts.get(id),
   }), [session.memory, session.state, waiting]);
