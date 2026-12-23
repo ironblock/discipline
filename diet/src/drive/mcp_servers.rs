@@ -593,9 +593,11 @@ struct Server {
 /// The servers of a session.
 #[derive(Debug, Default)]
 pub struct Servers {
-    servers: Vec<Server>,
+    all: Vec<Server>,
     /// How long a call may take.
     to_answer: Duration,
+    /// The empty folder that they start in.
+    empty: PathBuf,
 }
 
 /// A server that stopped while its session ran.
@@ -677,14 +679,18 @@ impl Servers {
                 taken.insert(offered.definition.name.clone());
             }
         }
-        Self { servers, to_answer }
+        Self {
+            all: servers,
+            to_answer,
+            empty: folders.1.to_owned(),
+        }
     }
 
     /// The servers' tools, as a session's requests declare them.
     #[must_use]
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let offered = self
-            .servers
+            .all
             .iter()
             .filter_map(|server| server.offers.as_ref().ok());
         offered
@@ -696,7 +702,7 @@ impl Servers {
     /// The servers, as a log's start names them.
     #[must_use]
     pub fn logged(&self) -> Vec<log::McpServer> {
-        self.servers
+        self.all
             .iter()
             .map(|server| log::McpServer {
                 name: server.name.clone(),
@@ -726,7 +732,7 @@ impl Servers {
     #[must_use]
     pub fn kept(&self) -> Vec<(Vec<u8>, String)> {
         let offered = self
-            .servers
+            .all
             .iter()
             .filter_map(|server| server.offers.as_ref().ok());
         offered
@@ -738,7 +744,7 @@ impl Servers {
     #[must_use]
     pub fn tokens(&self) -> u64 {
         let offered = self
-            .servers
+            .all
             .iter()
             .filter_map(|server| server.offers.as_ref().ok());
         offered.map(|offered| tokens(&kept(offered))).sum()
@@ -752,7 +758,7 @@ impl Servers {
     pub fn crowding(&self, window: u64, room: u64) -> Option<String> {
         let number = |tokens: u64| with_separators(usize::try_from(tokens).unwrap_or(usize::MAX));
         let each: Vec<String> = self
-            .servers
+            .all
             .iter()
             .filter_map(|server| Some((&server.name, tokens(&kept(server.offers.as_ref().ok()?)))))
             .map(|(name, tokens)| format!("`{name}` {}", number(tokens)))
@@ -782,7 +788,7 @@ impl Servers {
     }
 
     fn found(&self, name: &str) -> Option<(&Server, &Offered)> {
-        self.servers.iter().find_map(|server| {
+        self.all.iter().find_map(|server| {
             let offered = server.offers.as_ref().ok()?;
             let named = offered
                 .iter()
@@ -867,14 +873,14 @@ impl Servers {
     /// How many servers there are.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.servers.len()
+        self.all.len()
     }
 
     /// Wait until the server at `at` stops by itself. `None` for one that did
     /// not start, and once the session lets go of it.
     #[must_use]
     pub fn until_gone(&self, at: usize) -> Option<Gone> {
-        let server = self.servers.get(at)?;
+        let server = self.all.get(at)?;
         server.link.as_ref()?.until_gone().then(|| server.stopped())
     }
 
@@ -886,9 +892,11 @@ impl Servers {
 
     /// Wait until the servers that were let go of have ended. A session or a
     /// try that starts the same ones next may need what they hold, such as a
-    /// port.
+    /// port. The folder that they started in goes with them, unless one of them
+    /// has written into it.
     pub fn until_ended(&self) {
         self.links().for_each(Link::until_ended);
+        let _ = std::fs::remove_dir(&self.empty);
     }
 
     /// How many of them have not ended.
@@ -898,14 +906,14 @@ impl Servers {
     }
 
     fn links(&self) -> impl Iterator<Item = &Link> {
-        let links = self.servers.iter().map(|server| server.link.as_ref());
+        let links = self.all.iter().map(|server| server.link.as_ref());
         links.flatten()
     }
 
     /// The names of those that did not start and were still waited for when
     /// their time was over. A session that starts them again waits again.
     pub fn late(&self) -> impl Iterator<Item = &str> {
-        let late = self.servers.iter().filter(|server| server.late);
+        let late = self.all.iter().filter(|server| server.late);
         late.map(|server| server.name.as_str())
     }
 }

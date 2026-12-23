@@ -4185,7 +4185,6 @@ fn a_drive_server_shows_no_key_of_its_mcp_servers() {
     );
     let announced = session.announced.to_string();
     let lines = session.ask("tell me all", &log);
-    assert_eq!(session.end(), Some(0));
 
     // What is no key may show, as a folder must.
     let told = &shown(server.chats().last().expect("a request"))[0];
@@ -4200,6 +4199,8 @@ fn a_drive_server_shows_no_key_of_its_mcp_servers() {
     assert!(std::fs::read_dir(folder).expect(folder).next().is_none());
     let project = std::fs::canonicalize(&desk.tree.0).expect("a path");
     assert!(!Path::new(folder).starts_with(project), "{folder}");
+    assert_eq!(session.end(), Some(0));
+    assert!(!Path::new(folder).exists(), "{folder} is left");
     let last_lines: Vec<&str> = lines
         .iter()
         .filter(|line| line["kind"] == "mcp.ended")
@@ -4292,15 +4293,19 @@ fn a_drive_server_refuses_a_block_of_mcp_servers_that_it_cannot_start() {
 /// `diet-drive mcp-tools`: its line and exit code, for a block whose servers
 /// start or do not, for a text that is no JSON, and for no file. It says of a
 /// server what a session's log says, since it starts it as a session does. None
-/// runs any more as it says so, since a session may start the same ones then.
+/// runs any more as it says so, since a session may start the same ones then,
+/// and nothing of them is left in the temporary folder.
 #[test]
 fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line() {
     let desk = Desk::new();
     let tree = desk.tree.0.to_string_lossy().into_owned();
+    let temporary = desk.kept.at("temporary");
+    std::fs::create_dir(&temporary).expect("a folder");
     let tried = |block: &str, text: &str| {
         let args = ["mcp-tools", "--mcp", block, "--worktree", &tree].map(str::to_owned);
         let mut child = desk
             .command(&args)
+            .env("TMPDIR", &temporary)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -4337,6 +4342,8 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     }});
     assert_eq!(tried("/dev/stdin", &stay.to_string()).1["ok"], true);
     gone(&[pids(&starts), pids(&fails)].concat());
+    let left = std::fs::read_dir(&temporary).expect("the folder").count();
+    assert_eq!(left, 0, "{temporary}");
     // The desktop app writes what is in no file yet to its stdin.
     let text = std::fs::read_to_string(&block).expect("the block");
     let (_, piped) = tried("/dev/stdin", &text);
