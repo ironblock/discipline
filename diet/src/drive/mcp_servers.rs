@@ -305,34 +305,43 @@ fn keys_in(name: &str, value: &str, keys: &mut Vec<String>) {
     if a_key(name, value) && !value.contains("://") {
         keys.push(value.to_owned());
     }
+    // A password in an address may hold what divides the parts below.
+    if let Some((_, address)) = value.split_once("://") {
+        passwords_in(address, keys);
+    }
     // It may have parts with names of their own: `Authorization: Bearer KEY`,
     // `host=db;password=KEY`.
     let divides = |c: char| c.is_whitespace() || "\"';,".contains(c);
-    let mut before = "";
-    for part in value.split(divides).filter(|part| !part.is_empty()) {
+    let parts: Vec<&str> = value.split(divides).filter(|one| !one.is_empty()).collect();
+    // What names the next part, and whether a scheme stands between them.
+    let (mut of, mut scheme) = (if parts.len() == 2 { name } else { "" }, false);
+    for part in parts {
         if part.contains("://") {
             keys_in_an_address(part, keys);
-            before = part;
+            (of, scheme) = ("", false);
             continue;
         }
         let pair = part.split_once(['=', ':']);
         let pair = pair.filter(|(_, held)| !held.trim_matches('=').is_empty());
-        let names = before.ends_with([':', '=']) || before.eq_ignore_ascii_case("bearer");
-        let own = pair.map(|(own, _)| own).or(Some(before).filter(|_| names));
-        let held = pair.map_or(part, |(_, held)| held);
-        let looks = looks_like_a_key(held) && !says_an_id(own.unwrap_or(name));
-        if !is_a_path(held) && (looks || own.is_some_and(|own| a_key(own, held))) {
-            keys.push(held.to_owned());
+        let whole = Some((of, part)).filter(|_| pair.is_none() || !of.is_empty());
+        for (own, held) in whole.into_iter().chain(pair) {
+            let told = if own.is_empty() { name } else { own };
+            let looks = looks_like_a_key(held) && !says_an_id(told);
+            if !is_a_path(held) && (looks || a_key(own, held)) {
+                keys.push(held.to_owned());
+            }
         }
-        // A scheme stands between a header's name and its key.
-        let schemes = ["bearer", "basic", "token"];
-        if !(names
-            && schemes
-                .iter()
-                .any(|scheme| part.eq_ignore_ascii_case(scheme)))
-        {
-            before = part;
-        }
+        // A header's name also names what follows a word after it, which is a
+        // scheme: `Bearer`, or any other that a server asks for.
+        let (own, held) = pair.unwrap_or((of, part));
+        let word = held.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+        (of, scheme) = if word && !scheme && says_a_key(own) {
+            (own, true)
+        } else if part.ends_with([':', '=']) || part.eq_ignore_ascii_case("bearer") {
+            (part, false)
+        } else {
+            ("", false)
+        };
     }
 }
 
@@ -350,31 +359,68 @@ fn keys_in_json(name: &str, value: &Value, keys: &mut Vec<String>) {
     }
 }
 
-/// Add to `keys` each key in `address`: its password, and what looks like a key
-/// in its path or is one in its query.
+/// Add to `keys` each key in `address`: its password, and what is one in its
+/// path or its query.
 fn keys_in_an_address(address: &str, keys: &mut Vec<String>) {
     let (_, rest) = address.split_once("://").unwrap_or_default();
-    let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+    passwords_in(rest, keys);
+    let (place, query) = rest.split_once(['?', '#']).unwrap_or((rest, ""));
     let (host, path) = place.split_once('/').unwrap_or((place, ""));
-    let person = host.rsplit_once('@').map_or("", |(person, _)| person);
-    if let Some((user, password)) = person.split_once(':') {
-        keys.push(person.to_owned());
-        // A password that is the user's name would hide the name everywhere.
-        if password.len() >= SHORTEST_KEY && password != user {
-            keys.push(password.to_owned());
+    // One may stand before the host with no user beside it.
+    let person = host.split_once('@').map_or("", |(person, _)| person);
+    let mut before = "";
+    for part in std::iter::once(person).chain(path.split('/')) {
+        if looks_like_a_key(part) && !names_an_id(before) {
+            keys.push(part.to_owned());
+        }
+        before = part;
+    }
+    for (name, value) in query.split(['&', '#']).filter_map(|it| it.split_once('=')) {
+        let looks = looks_like_a_key(value) && !says_an_id(name);
+        if looks || (says_a_key(name) && value.len() >= SHORTEST_KEY) {
+            keys.push(value.to_owned());
         }
     }
-    let pairs = query
-        .split(['&', '#'])
-        .filter_map(|pair| pair.split_once('='));
-    let of_the_query = pairs
-        .filter(|(name, value)| {
-            looks_like_a_key(value) || (says_a_key(name) && value.len() >= SHORTEST_KEY)
-        })
-        .map(|(_, value)| value);
-    let of_the_path = path.split('/').chain([person]);
-    let looks = of_the_path.filter(|part| looks_like_a_key(part));
-    keys.extend(looks.chain(of_the_query).map(str::to_owned));
+}
+
+/// Add to `keys` the password in `address`, which stands there without its
+/// scheme: what is between the first colon and an `@`. One that nobody escaped
+/// may hold any character. A program that cannot read such an address says it
+/// whole, and one that can may say an escaped password as it was before.
+fn passwords_in(address: &str, keys: &mut Vec<String>) {
+    let Some((user, after)) = address.split_once(':') else {
+        return;
+    };
+    let digits = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    let a_port = digits.is_empty() || digits.starts_with(['/', '?', '#']);
+    if a_port || user.contains(['/', '?', '#', '[']) {
+        return;
+    }
+    for (at, _) in after.match_indices('@') {
+        let password = &after[..at];
+        keys.push(format!("{user}:{password}"));
+        let bare = super::serve::unescaped(password).unwrap_or_default();
+        for password in [password, &bare] {
+            // One that is the user's name would hide the name everywhere.
+            if password.len() >= SHORTEST_KEY && password != user {
+                keys.push(password.to_owned());
+            }
+        }
+    }
+}
+
+/// Whether what follows `before` in the path of an address is an id: a word
+/// there says of what, as in `commit/…` and in `spreadsheets/d/…`. It may be a
+/// key where that is a word for one or for a hook, or no word at all: the host,
+/// a number or a version.
+fn names_an_id(before: &str) -> bool {
+    let letters = |c: char| c.is_alphabetic() || c == '-' || c == '_';
+    let word = before == "d" || before.len() > 2 && before.chars().all(letters);
+    let hook = words(before).last().is_some_and(|last| {
+        let one = last.strip_suffix('S').unwrap_or(last);
+        one.ends_with("HOOK") || one == "MCP"
+    });
+    word && !hook && !says_a_key(before)
 }
 
 /// The words of `name`, in capitals: `apiKey` has two, as `API_KEY` has.
@@ -506,7 +552,11 @@ impl Named {
         let mut before = "";
         for argument in &self.arguments {
             let named = option(before) && !option(argument);
-            keys_in(if named { before } else { "" }, argument, &mut keys);
+            // `--header=Authorization: Bearer KEY`
+            let own = argument.split_once('=').filter(|_| option(argument));
+            let unnamed = (if named { before } else { "" }, argument.as_str());
+            let (name, value) = own.unwrap_or(unnamed);
+            keys_in(name, value, &mut keys);
             before = argument;
         }
         Keys(repeated(keys.iter().map(String::as_str)))
@@ -1653,9 +1703,13 @@ mod tests {
             "args": ["-y", "--api-key", "sk-a-first", "--token=sk-a-second", "-e",
                 "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", address("me", "sk-a-fourth"),
                 "https://a.test/mcp?apiKey=sk-a-fifth", "--header",
-                "Authorization: Bearer sk-a-sixth", "--header", "X-Auth-Token:sk-a-seventh"],
+                "Authorization: Bearer sk-a-sixth", "--header", "X-Auth-Token:sk-a-seventh",
+                "--header", "Authorization:Bearer sk-a-thirteenth",
+                "--header", "Authorization: ApiKey sk-a-fourteenth",
+                "--header=Authorization: Splunk sk-a-fifteenth"],
             "env": {"NOTES_KEY": "sk-\"an\"-eighth", "GITHUB_PAT": "sk-a-ninth",
                 "OPENAPI_MCP_HEADERS": headers.to_string(), "DB_PWD": "sk-an-eleventh",
+                "AUTHORIZATION": "ApiKey sk-a-sixteenth",
                 "DSN": "host=db.test;user=somebody;password=sk-a-twelfth",
                 "LEVEL": "verbose", "AUTH": "on", "MAX_TOKENS": "4096",
                 "GIT_AUTHOR_NAME": "A. Somebody", "PATH": "/usr/bin:/bin",
@@ -1675,6 +1729,10 @@ mod tests {
             "a-tenth",
             "an-eleventh",
             "a-twelfth",
+            "a-thirteenth",
+            "a-fourteenth",
+            "a-fifteenth",
+            "a-sixteenth",
         ] {
             let key = format!("sk-{number}");
             assert_eq!(keys.hidden(&key), "[hidden]", "{key}");
@@ -1694,9 +1752,56 @@ mod tests {
         assert_eq!(keys.hidden(others), others);
     }
 
+    /// A password may stand in an address as it is, with what divides one there.
+    /// A program that cannot read the address says it whole. One that can may
+    /// say a password that was escaped as it was before. A port is none.
+    #[test]
+    fn a_password_in_an_address_is_hidden_whatever_it_holds() {
+        let address = |scheme: &str, password: &str| {
+            [
+                scheme,
+                "://me@corp:",
+                password,
+                "@db.test:5432/notes?mail=me%40a.test",
+            ]
+            .concat()
+        };
+        for scheme in ["postgres", "https"] {
+            for (password, said) in [
+                ("one-two-three", "one-two-three"),
+                ("one/two?three", "one/two?three"),
+                ("one@two#three", "one@two#three"),
+                ("one;two, 'three", "one;two, 'three"),
+                ("one%2Ftwo%40three", "one/two@three"),
+                ("12345678", "12345678"),
+            ] {
+                let mut keys = Vec::new();
+                keys_in("NOTES_DB", &address(scheme, password), &mut keys);
+                let keys = Keys(repeated(keys.iter().map(String::as_str)));
+                assert_eq!(
+                    keys.hidden(&format!("cannot read {}", address(scheme, password))),
+                    format!("cannot read {scheme}://[hidden]@db.test:5432/notes?mail=me%40a.test")
+                );
+                assert_eq!(keys.hidden(&format!("({said})")), "([hidden])");
+            }
+        }
+        for address in [
+            "https://a.test:8080/notes/@somebody/and-more@b.test",
+            "https://a.test/@somebody/notes:and-more@b.test",
+            "mongodb://one.test:27017,two.test:27017/notes",
+            "http://[::1]:8080/notes/@somebody",
+            &["ssh://somebody", "@a.test:2222/notes"].concat(),
+        ] {
+            let mut keys = Vec::new();
+            keys_in("NOTES", address, &mut keys);
+            assert!(keys.is_empty(), "{address}: {keys:?}");
+        }
+    }
+
     /// A key that no name tells of is known by its look, a long run of letters
     /// and digits with no words in it. A path stays whatever its name says, and
-    /// so does an id. Of an address only the part that is a key goes.
+    /// so does an id. Of an address only the part that is a key goes. What
+    /// follows a word there is an id.
     #[test]
     fn a_key_is_known_by_its_look_and_a_path_stays() {
         let drawn = "k7Hq2ZpX9vRt4LmW8sBn";
@@ -1713,8 +1818,38 @@ mod tests {
         ] {
             assert_eq!(found("NOTES_SETTING", &value), [value.as_str()]);
         }
-        let hook = format!("https://hooks.a.test/services/T0/{drawn}");
-        assert_eq!(found("NOTES_HOOK", &hook), [drawn]);
+        for place in [
+            "hooks.a.test/services/T0/KEY",
+            "a.test/api/webhooks/1234/KEY",
+            "a.test/IncomingWebhook/KEY",
+            "a.test/api/mcp/KEY/sse",
+            "a.test/s/KEY/mcp",
+            "rpc.a.test/v2/KEY",
+            "rpc.a.test/KEY",
+            "a.test/with/key/KEY",
+            "KEY@a.test/notes",
+            "a.test/notes?sig=KEY",
+            "a.test/notes#KEY=KEY",
+        ] {
+            let address = ["https://", &place.replace("KEY", drawn)].concat();
+            assert!(
+                found("NOTES_URL", &address).contains(&drawn.to_owned()),
+                "{place}"
+            );
+        }
+        for place in [
+            "docs.a.test/spreadsheets/d/ID/edit?gid=0#gid=0",
+            "drive.a.test/drive/folders/ID",
+            "git.a.test/notes/notes-mcp/commit/ID",
+            "git.a.test/api/v3/repos/notes/notes/git/commits/ID",
+            "a.test/open?id=ID",
+            "a.test/open?sheetId=ID&gid=0",
+        ] {
+            for id in [drawn, "3f2a9c01b7de4458a6c0e1f29b84d7aa3f2a9c01"] {
+                let address = ["https://", &place.replace("ID", id)].concat();
+                assert_eq!(found("NOTES_URL", &address), none, "{place}");
+            }
+        }
         for (name, value) in [
             ("MODEL", "claude-sonnet-4-5-20250929"),
             ("MODEL", "Qwen3-235B-A22B-Instruct-2507-FP8"),

@@ -2109,9 +2109,9 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
 /// searched as far as it was read.
 const LISTED_FOR: Duration = Duration::from_secs(30);
 
-/// A query's value as it was before a browser escaped it: each `%XX` its
-/// byte. `None` when an escape is not one, or the bytes are not text.
-fn unescaped(value: &str) -> Option<String> {
+/// A part of an address as it was before it was escaped: each `%XX` its byte.
+/// `None` when an escape is not one, or the bytes are not text.
+pub(super) fn unescaped(value: &str) -> Option<String> {
     let mut parts = value.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {
