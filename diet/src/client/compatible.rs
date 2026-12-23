@@ -381,9 +381,10 @@ fn named_window(words: &str) -> Option<u64> {
 }
 
 /// How a person makes the conversation shorter themselves. A declared
-/// meditation is refused while nothing is held, so a line is kept first.
-const SHORTER: &str =
-    "keep a line of the conversation, then declare a meditation (`refill` on the page)";
+/// meditation is refused while nothing is held, so a line is kept first. It
+/// does not bring back the message that was refused (#1200).
+const SHORTER: &str = "keep a line of the conversation, declare a meditation (`refill` on the \
+     page), then send your message again";
 
 /// The sentence for a prompt that is longer than the server takes, sized to
 /// `window`. The session rebuilds its context by itself when it holds
@@ -1376,7 +1377,7 @@ mod tests {
             "(HTTP 413)",
             "send a smaller one",
             "keep a line",
-            "`refill`",
+            "(`refill` on the page), then send your message again",
             "The server said: Request Entity Too Large",
         ] {
             assert!(sentence.contains(said), "{sentence}");
