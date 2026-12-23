@@ -16,6 +16,7 @@ This file says what changed in each version for a person who uses it, newest fir
 ### Fixed
 
 - When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- When you quit the app after a long session, the session's record is kept. The app closes at once. `diet-drive`, the program that runs the session, goes on until it has written `session.record.jsonl`. Before, the app stopped it after ten seconds, and the file stayed empty. ([#1183](https://github.com/ironblock/discipline/issues/1183))
 
 ## [0.4.0] - 2026-12-22
 
