@@ -92,18 +92,18 @@ export const BlockTones: Story = {
 };
 
 /**
- * The header and footer are quiet, not illegible: on every trunk fill, what
- * went in and came out, and a number, read at WCAG AA for small text
- * (4.5:1), and a unit and the role chip at 3:1.
+ * The header and footer are quiet, not illegible: on every fill, the trunk's
+ * and the lanes', what went in and came out, and a number, read at WCAG AA for
+ * small text (4.5:1), and a unit and the role chip at 3:1.
  * Checked here in the default look, and in bloom in daylight below.
  */
 export const BlockFooterContrast: Story = {
   name: 'Block · footer contrast',
   render: () => (
     <div style={{ display: 'grid', gap: '0.9rem' }}>
-      {TRUNK_TONES.map((tone) => (
-        <Block key={tone} tone={tone} label={tone} input="+1,507 tok in 1.2 s (1,256 t/s pp)" output="+64 tok in 2.6 s (24.2 t/s tg)" stats={[{ value: 'exit 0' }, { value: '64', unit: 'tok' }]} provenance={{ from: [0], needs: [] }}>
-          <p style={{ margin: 0 }}>The {tone} fill.</p>
+      {[...TRUNK_TONES.map((tone) => ({ tone, label: tone })), ...LANES.map((lane) => ({ tone: 'lane' as const, lane, label: lane }))].map((fill) => (
+        <Block key={fill.label} {...fill} input="+1,507 tok in 1.2 s (1,256 t/s pp)" output="+64 tok in 2.6 s (24.2 t/s tg)" stats={[{ value: 'exit 0' }, { value: '64', unit: 'tok' }]} provenance={{ from: [0], needs: [] }}>
+          <p style={{ margin: 0 }}>The {fill.label} fill.</p>
         </Block>
       ))}
     </div>
@@ -115,7 +115,7 @@ export const BlockFooterContrast: Story = {
       [...canvasElement.querySelectorAll(selector)]
         .map((el) => ({ el, ratio: contrast(el) }))
         .filter(({ ratio }) => ratio < floor)
-        .map(({ el, ratio }) => `${el.closest('[data-tone]')?.getAttribute('data-tone') ?? '?'} ${selector} ${ratio.toFixed(2)} < ${floor}`),
+        .map(({ el, ratio }) => `${el.closest('[data-tone]')?.querySelector('.ex-block__label')?.textContent ?? '?'} ${selector} ${ratio.toFixed(2)} < ${floor}`),
     );
     await expect([...new Set(failing)]).toEqual([]);
   },

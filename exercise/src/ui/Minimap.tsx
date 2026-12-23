@@ -54,6 +54,8 @@ export function Minimap({ stage, revision, curtain }: { readonly stage: RefObjec
   // A lens drag: where the pointer and the page were when it began.
   const drag = useRef<{ readonly y: number; readonly scroll: number } | null>(null);
   const frame = useRef(0);
+  // A scroll's look has a frame of its own: a page often scrolls as it changes, and must be measured all the same.
+  const scrolled = useRef(0);
 
   // The header and the composer bound what is in view. Found once and kept: this runs every frame of a
   // scroll, and the composer, last on the page, is a search of all of it (scripts/perf.mjs).
@@ -106,8 +108,8 @@ export function Minimap({ stage, revision, curtain }: { readonly stage: RefObjec
     if (map.current) observer.observe(map.current);
     // One look a frame, however many scroll events the frame had.
     const onScroll = () => {
-      cancelAnimationFrame(frame.current);
-      frame.current = requestAnimationFrame(look);
+      cancelAnimationFrame(scrolled.current);
+      scrolled.current = requestAnimationFrame(look);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onScroll);
@@ -116,6 +118,7 @@ export function Minimap({ stage, revision, curtain }: { readonly stage: RefObjec
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onScroll);
       cancelAnimationFrame(frame.current);
+      cancelAnimationFrame(scrolled.current);
     };
   }, [stage, remeasure, look]);
 
