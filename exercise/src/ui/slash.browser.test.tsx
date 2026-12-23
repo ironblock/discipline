@@ -4,7 +4,7 @@ import type { Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
-import type { Command, SlashCommand, SlashCommands } from '../drive/transport.ts';
+import type { Ack, Command, SlashCommand, SlashCommands } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { PHASES } from './phases.ts';
 import { Composer } from './Composer.tsx';
@@ -24,7 +24,7 @@ const OWN: readonly SlashCommand[] = [
 ];
 
 /** The box of a driven session in STATE, whose person has COMMANDS: what it posts, and how often the files were read. */
-async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>) {
+async function mount(commands: readonly SlashCommand[] = OWN, state: SessionState = 'awaiting', left_out: SlashCommands['left_out'] = [], draft = '', answer?: () => Promise<SlashCommands>, ack: (command: Command) => Ack = () => ({ ok: true })) {
   sessionStorage.clear();
   sessionStorage.setItem('exercise.composer.draft', draft);
   const sent: Command[] = [];
@@ -34,7 +34,7 @@ async function mount(commands: readonly SlashCommand[] = OWN, state: SessionStat
   document.body.append(host);
   root = createRoot(host);
   const files = async () => ((reads.count += 1), answer ? answer() : { commands, left_out });
-  await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), { ok: true })} tangents slashCommands={files} />));
+  await act(async () => root!.render(<Composer state={state} phase="spec" phases={PHASES} dispatch={async (command) => (sent.push(command), ack(command))} tangents slashCommands={files} />));
   await userEvent.click(page.getByLabelText('your ask'));
   return { sent, reads };
 }
@@ -50,7 +50,7 @@ const read = () => new Promise((resolve) => setTimeout(resolve, 600));
 test('/ in an empty box lists the commands, and one that is taken puts its text in the box, to be sent as any message', async () => {
   const { sent } = await mount();
   await userEvent.keyboard('/');
-  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory and the newest turns, as the refill button does']);
+  await expect.poll(listed).toEqual(['/explain', '/review from the project · Review a file', '/refill rebuilds the context from working memory and the newest turns, as the refill button does', '/pin and a fact, for the model to keep']);
   expect(page.getByRole('listbox', { name: 'commands' }).element()).toBeTruthy();
   await userEvent.keyboard('ex');
   await expect.poll(listed).toEqual(['/explain']);
@@ -170,6 +170,26 @@ test('a slash command does what its button does: /refill refills, and with words
   await userEvent.keyboard('{Backspace}{Backspace}{Backspace}{Backspace}{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'meditation' }]);
   expect(value()).toBe('');
+});
+
+test('/pin waits for the fact, and pins it while a turn runs as at any time; what is refused stays in the box', async () => {
+  const { sent } = await mount(OWN, 'turn', [], '', undefined, (command) => (command.kind === 'pin' && command.text === 'Use pnpm.' ? { ok: false, refused: 'restates' } : { ok: true }));
+  await userEvent.keyboard('/pin');
+  await expect.poll(() => listed()[0]).toMatch(/^\/pin and a fact/);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(value).toBe('/pin ');
+  await expect.poll(says).toBe('enter pins it for the model to keep');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(says).toBe('not taken: /pin needs what to pin after it');
+  await userEvent.keyboard('Use pnpm.{Enter}');
+  await expect.poll(says).toBe('not taken: working memory already holds that text');
+  expect(value()).toBe('/pin Use pnpm.');
+  await userEvent.keyboard('{Shift>}{Enter}{/Shift}Never npm.{Enter}');
+  await expect.poll(value).toBe('');
+  expect(sent).toEqual([
+    { kind: 'pin', text: 'Use pnpm.' },
+    { kind: 'pin', text: 'Use pnpm.\nNever npm.' },
+  ]);
 });
 
 test('while a turn runs, /refill is refused as the button is, and a person’s own command still puts its text in the box', async () => {

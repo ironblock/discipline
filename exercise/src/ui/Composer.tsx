@@ -376,6 +376,15 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
       setDraft('');
       refill();
     },
+    pin: async (text) => {
+      if (!dispatch) return;
+      sending.current = true;
+      const ack = await dispatch({ kind: 'pin', text }).finally(() => {
+        sending.current = false;
+      });
+      answer(ack);
+      if (ack.ok) taken();
+    },
     refuse: (why) => setRefusal(`not taken: ${why}`),
   });
   const list = useCompletion({

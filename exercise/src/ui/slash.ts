@@ -2,15 +2,21 @@ import type { SlashCommand, SlashCommands } from '../drive/transport.ts';
 import type { Choice, Found } from './completion.ts';
 
 /**
- * The slash commands of the ask box: the one that is built in, and a person's own, whose text is put in the box. A text
+ * The slash commands of the ask box: those that are built in, and a person's own, whose text is put in the box. A text
  * is filled in as `OpenCode` 2 fills it in, whose files these are (`diet/src/drive/slash.rs`), so that a file does the
  * same in both.
  */
 
-/** The command that is built in. The page's own menu has no part in it: a new session and the settings are the app's. */
-export const REFILL = 'refill';
+/** The commands that are built in, and what each does. The page's own menu has no part in them: a new session and the settings are the app's. */
+const BUILT_IN = {
+  refill: 'rebuilds the context from working memory and the newest turns, as the refill button does',
+  pin: 'and a fact, for the model to keep',
+} as const;
 
-const BUILT_IN: Choice = { name: `/${REFILL}`, about: 'rebuilds the context from working memory and the newest turns, as the refill button does' };
+export type BuiltIn = keyof typeof BUILT_IN;
+
+/** Whether NAME is a command that is built in. */
+export const isBuiltIn = (name: string): name is BuiltIn => Object.hasOwn(BUILT_IN, name);
 
 /** Where the words typed after a command's name go. */
 const PLACE = /\$ARGUMENTS|\$([1-9])(?!\d)/g;
@@ -38,10 +44,11 @@ export function filledIn(text: string, words: string): string {
 }
 
 /** The command that TEXT, the whole of a box, names, and the words after its name. A name may hold spaces: the longest is meant. */
-export function commandIn(text: string, commands: readonly SlashCommand[]): { readonly command: SlashCommand | typeof REFILL; readonly words: string } | undefined {
+export function commandIn(text: string, commands: readonly SlashCommand[]): { readonly command: SlashCommand | BuiltIn; readonly words: string } | undefined {
   const named = (name: string) => text.startsWith(`/${name}`) && /^(\s|$)/.test(text.slice(name.length + 1));
   const words = (name: string) => text.slice(name.length + 1).trim();
-  if (named(REFILL)) return { command: REFILL, words: words(REFILL) };
+  const builtIn = Object.keys(BUILT_IN).filter(isBuiltIn).find(named);
+  if (builtIn) return { command: builtIn, words: words(builtIn) };
   const [command] = commands.filter(({ name }) => named(name)).sort((a, b) => b.name.length - a.name.length);
   return command && { command, words: words(command.name) };
 }
@@ -60,11 +67,11 @@ function like(name: string, typed: string): number | undefined {
 const LEFT_OUT_SHOWN = 5;
 
 /**
- * The commands like TYPED as the list shows them, and the files that did not read. The built-in one comes after a
- * person's own that is as like: it changes the session at once, and theirs only put a text in the box.
+ * The commands like TYPED as the list shows them, and the files that did not read. A built-in one comes after a person's
+ * own that is as like: it changes the session at once, and theirs only put a text in the box.
  */
 export function foundCommands({ commands, left_out }: SlashCommands, typed: string): Found {
-  const own = commands.filter(({ name }) => name !== REFILL);
+  const own = commands.filter(({ name }) => !isBuiltIn(name));
   const choices = own.map(({ name, description, from }): Choice => {
     // Whose it is comes first, where no description hides it.
     const about = [from === 'project' ? 'from the project' : undefined, description].filter((part) => part !== undefined).join(' · ');
@@ -72,7 +79,7 @@ export function foundCommands({ commands, left_out }: SlashCommands, typed: stri
   });
   return {
     label: 'commands',
-    choices: [...choices, BUILT_IN]
+    choices: [...choices, ...Object.entries(BUILT_IN).map(([name, about]): Choice => ({ name: `/${name}`, about }))]
       .map((choice) => ({ choice, rank: like(choice.name.slice(1).toLowerCase(), typed.toLowerCase()) }))
       .filter(({ rank }) => rank !== undefined)
       .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
@@ -81,7 +88,7 @@ export function foundCommands({ commands, left_out }: SlashCommands, typed: stri
     beside: [
       ...left_out.slice(0, LEFT_OUT_SHOWN).map(({ file, reason }) => `${file} is left out: ${reason}`),
       ...(left_out.length > LEFT_OUT_SHOWN ? [`and ${left_out.length - LEFT_OUT_SHOWN} more are left out`] : []),
-      ...(own.length < commands.length ? [`a file for /${REFILL} is left out: that command is built in`] : []),
+      ...commands.filter(({ name }) => isBuiltIn(name)).map(({ name }) => `a file for /${name} is left out: that command is built in`),
     ],
     keys: 'enter takes the command · esc closes the list',
   };

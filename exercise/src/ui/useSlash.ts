@@ -3,7 +3,7 @@ import { useRef } from 'react';
 import type { SlashCommands } from '../drive/transport.ts';
 import { asMessage } from './completion.ts';
 import type { Found } from './completion.ts';
-import { commandIn, filledIn, foundCommands, REFILL, takesWords } from './slash.ts';
+import { commandIn, filledIn, foundCommands, isBuiltIn, takesWords } from './slash.ts';
 import { within } from './within.ts';
 
 /** How long a message waits to learn whether it is a command: one that a reload kept in the box, whose files are not read yet. */
@@ -11,13 +11,14 @@ const READS_WITHIN_MS = 1_000;
 
 /**
  * What the slash commands of the box do (`slash.ts`). READ answers a person's own, read from their files each time; PUT
- * puts a text in the box; REFILL does what the refill button does; REFUSE says why nothing was done. Without READ, `/`
- * is a letter like any other.
+ * puts a text in the box; REFILL does what the refill button does; PIN pins the words after its name; REFUSE says why
+ * nothing was done. Without READ, `/` is a letter like any other.
  */
-export function useSlash({ read, put, refill, refuse }: {
+export function useSlash({ read, put, refill, pin, refuse }: {
   readonly read: ((signal?: AbortSignal) => Promise<SlashCommands | undefined>) | undefined;
   readonly put: (text: string) => void;
   readonly refill: () => void;
+  readonly pin: (text: string) => void;
   readonly refuse: (why: string) => void;
 }) {
   /** What the files said when they were last read. */
@@ -28,11 +29,13 @@ export function useSlash({ read, put, refill, refuse }: {
   /** What TEXT, the whole of the box, does when it names a command. */
   const meant = (text: string): (() => void) | undefined => {
     const named = commandIn(text, held.current?.commands ?? []);
-    if (named?.command === REFILL) return named.words === '' ? refill : () => refuse(`/${REFILL} takes no words after it`);
     if (!named) return undefined;
-    const { name, text: written } = named.command;
+    const { command, words } = named;
+    if (command === 'refill') return words === '' ? refill : () => refuse('/refill takes no words after it');
+    if (command === 'pin') return words === '' ? () => refuse('/pin needs what to pin after it') : () => pin(words);
+    const { name, text: written } = command;
     // With the line breaks that a text field has, whatever the file's are.
-    const filled = filledIn(written, named.words).replace(/\r\n?/g, '\n');
+    const filled = filledIn(written, words).replace(/\r\n?/g, '\n');
     return () => {
       // What a file says is text, and never a command of the box's.
       given.current = { text: asMessage(filled), name, at: performance.now() };
@@ -52,8 +55,8 @@ export function useSlash({ read, put, refill, refuse }: {
     },
     /** The list's choice NAME is taken: one that has a place for words waits for them, after its name. */
     take: (name: string) => {
-      const own = held.current?.commands.find((command) => `/${command.name}` === name);
-      if (own && name !== `/${REFILL}` && takesWords(own.text)) return put(`${name} `);
+      const own = held.current?.commands.find((command) => `/${command.name}` === name && !isBuiltIn(command.name));
+      if (name === '/pin' || (own && takesWords(own.text))) return put(`${name} `);
       meant(name)?.();
     },
     /** What the message TEXT does in place of being sent, when it names a command. */
@@ -69,7 +72,9 @@ export function useSlash({ read, put, refill, refuse }: {
       if (!read || text === '') return undefined;
       if (text === given.current.text) return `the text of /${given.current.name} · enter sends it`;
       const named = text.startsWith('/') ? commandIn(text, held.current?.commands ?? []) : undefined;
-      return named && (named.command === REFILL ? 'enter refills' : `enter puts the text of /${named.command.name} in the box`);
+      if (!named) return undefined;
+      if (named.command === 'refill') return 'enter refills';
+      return named.command === 'pin' ? 'enter pins it for the model to keep' : `enter puts the text of /${named.command.name} in the box`;
     },
   };
 }

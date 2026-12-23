@@ -1623,6 +1623,7 @@ export const ServedCommandList: Story = {
         '/commit Commit what is staged',
         '/team/review from the project · Review a file for the team',
         '/refill rebuilds the context from working memory and the newest turns, as the refill button does',
+        '/pin and a fact, for the model to keep',
       ]),
     );
     const list = canvasElement.querySelector('.ex-choices')!;
