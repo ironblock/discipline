@@ -67,6 +67,7 @@ use std::time::{Duration, SystemTime};
 use super::call_changes::{RACY, Stat, listed};
 use super::carry::SNAPSHOT_MAX_BYTES;
 use super::tool_loop::{GIT_FREE_CONFIG, git_reading};
+use crate::isolation;
 
 /// The most files that a project may have for its states to be taken.
 pub const MOST_FILES: usize = 100_000;
@@ -872,7 +873,7 @@ impl Copies {
             let why = "the session's own log is kept in the project folder";
             return Err(NoState::Failed(why.to_owned()));
         }
-        let said = Command::new(self.program).arg("--version").output();
+        let said = isolation::said_by(Command::new(self.program).arg("--version"));
         let said = said.map_err(|_| NoState::NoGit)?;
         if !said.status.success() {
             return Err(NoState::NoGit);
@@ -1434,14 +1435,12 @@ impl Git<'_> {
                 NoState::Failed(format!("git could not run: {why}"))
             }
         };
-        let mut child = self
-            .command
+        self.command
             .args(&self.arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|why| failed(&why))?;
+            .stderr(Stdio::piped());
+        let mut child = isolation::started(&mut self.command).map_err(|why| failed(&why))?;
         let stdin = child.stdin.take();
         std::thread::scope(|scope| {
             // Beside the reading: git writes while it is still given names.
@@ -2471,6 +2470,28 @@ mod tests {
         assert_eq!(place.all("project")["a"].1, b"two\n");
         copies.most.0 = 0;
         assert_eq!(late(&mut copies), Err(NoState::TooLarge(1)));
+    }
+
+    /// A git of the copies does not start while another program is being started: one
+    /// that runs on could hold what it reads and writes open.
+    #[test]
+    fn a_git_of_the_copies_waits_until_another_program_has_started() {
+        let place = Place::plain("one");
+        let copies = place.copies();
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let (begins, begun) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                isolation::one_at_a_time(|| {
+                    begins.send(()).expect("the test waits");
+                    std::thread::sleep(Duration::from_millis(80));
+                    over.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+            });
+            begun.recv().expect("the first one starts");
+            copies.git(&["version"]).run(b"").expect("git runs");
+            assert!(over.load(std::sync::atomic::Ordering::SeqCst));
+        });
     }
 
     /// A call that did not wait can delete files while they are copied. git stops at

@@ -135,7 +135,8 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::client::vocabulary;
@@ -1520,6 +1521,30 @@ fn spawned<T>(spawn: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     }
 }
 
+/// Starts `command`, while this program starts no other. macOS makes a pipe, and is
+/// told only then that no other program is to have it. One that starts in between
+/// has it for as long as it runs. Whoever reads what the first one says to its end
+/// would wait for that long: a git, for a server that the operator had started.
+pub(crate) fn started(command: &mut Command) -> std::io::Result<Child> {
+    one_at_a_time(|| command.spawn())
+}
+
+/// What `does` gives, while nobody else is here.
+pub(crate) fn one_at_a_time<T>(does: impl FnOnce() -> T) -> T {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    does()
+}
+
+/// What `command` has said once it is over, [`started`] with nothing to read.
+pub(crate) fn said_by(command: &mut Command) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    started(command)?.wait_with_output()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1543,6 +1568,37 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    /// No program starts while another one is being started: no command, and no git
+    /// that is read to its end.
+    #[test]
+    fn programs_start_one_at_a_time() {
+        let command = || {
+            let mut leads = process::Command::new("true");
+            let mut child = seatbelt::spawn_leading_a_group(&mut leads).expect("it starts");
+            child.wait().expect("it ends");
+        };
+        let git = || {
+            let said = crate::drive::tool_loop::git_reading(Path::new("."), &["--version"]);
+            assert!(said.is_some());
+        };
+        for starts in [&command as &dyn Fn(), &git] {
+            let over = std::sync::atomic::AtomicBool::new(false);
+            let (begins, begun) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    super::one_at_a_time(|| {
+                        begins.send(()).expect("the test waits");
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        over.store(true, std::sync::atomic::Ordering::SeqCst);
+                    });
+                });
+                begun.recv().expect("the first one starts");
+                starts();
+                assert!(over.load(std::sync::atomic::Ordering::SeqCst));
+            });
+        }
     }
 
     /// A worktree, and a sibling directory the policy does not bind.

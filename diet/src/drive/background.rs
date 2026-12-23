@@ -364,14 +364,14 @@ fn escaped(text: &str) -> String {
 /// grace, 200 ms later, on a thread of its own -- `KILL`.
 pub fn stop_group(pid: u32) {
     let group = format!("-{pid}");
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-TERM", "--", &group])
-        .output();
+    let signal = |how: &str, group: &str| {
+        let mut kill = std::process::Command::new("/bin/kill");
+        let _ = crate::isolation::said_by(kill.args([how, "--", group]));
+    };
+    signal("-TERM", &group);
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-KILL", "--", &group])
-            .output();
+        signal("-KILL", &group);
     });
 }
 

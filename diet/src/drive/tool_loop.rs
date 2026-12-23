@@ -1207,10 +1207,8 @@ pub(crate) fn git_reading(worktree: &Path, args: &[&str]) -> Option<std::process
     command
         .args(GIT_FREE_CONFIG)
         .args(args)
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
+        .current_dir(worktree);
+    crate::isolation::said_by(&mut command).ok()
 }
 
 /// git's own reading of what a free read depends on in `worktree`:

@@ -614,7 +614,7 @@ pub(super) fn kill() -> Command {
 #[cfg(unix)]
 pub(super) fn spawn_leading_a_group(command: &mut Command) -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt as _;
-    command.process_group(0).spawn()
+    super::started(command.process_group(0))
 }
 
 /// Process groups are a Unix notion; on any other target (the wasm32 read
