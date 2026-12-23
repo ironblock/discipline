@@ -18,6 +18,13 @@
   margin-left: 0;
 }
 
+/* A request that waits for a server that limits how fast it is asked: it goes on by itself. */
+.ex-heldback {
+  margin: 0.3rem 0 0;
+  color: var(--warn);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+}
+
 /* A request that failed: what the server or the drive said, verbatim, under the answer so far. */
 .ex-failure[data-level='bad'],
 .ex-stop[data-level='bad'] { color: var(--bad); }
@@ -25,6 +32,16 @@
 /* A cancelled turn's ask and answer: gone from what the model reads next (#289). */
 .ex-context-out { color: var(--warn); }
 .ex-scope-answer { color: var(--ink-interview); }
+/* What the operator said while a turn runs: not the model's to read yet, so its block is not filled in. */
+.ex-trunk__node[data-kind='waiting'] .ex-block {
+  opacity: 0.75;
+}
+.ex-trunk__node[data-kind='waiting'] .ex-more {
+  margin-top: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+/* The warrant gate on a step (#850): quiet when nothing fired; a probe that fired warrants the interview fork, so its ink. */
 
 /* Where a turn stopped without finishing: a quiet rule across the trunk, the reason in its level's colour. */
 .ex-turnend {
@@ -48,6 +65,14 @@
   flex: 1 1 auto;
   height: 1px;
   background: color-mix(in oklab, currentColor 30%, transparent);
+}
+
+/* What a change of model costs (#1182), under its rule. */
+.ex-model-change__cost {
+  margin: 0.35rem 0 0;
+  color: var(--ink-muted);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  text-align: center;
 }
 
 /* A note the harness sent after the ask (#574): set apart from the operator's words, and named as the harness's. */

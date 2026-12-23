@@ -36,32 +36,49 @@ use super::shell_gate::{self, Approval, Denylist, Judgement, Scope, Segment, Sha
 /// The one tool the loop runs.
 pub const BASH: &str = "bash";
 
-/// The regimen key whose presence says the session runs commands: the
-/// pre-seeded session allow set, a list of command lines, empty for a
-/// session whose approval trace is the measurement (#29 5981447912; Q2's
-/// key).
-pub const ALLOWED_COMMANDS: &str = "allowed_commands";
+levers! {
+    /// The regimen key whose presence says the session runs commands: the
+    /// pre-seeded session allow set, a list of command lines, empty for a
+    /// session whose approval trace is the measurement (#29 5981447912; Q2's
+    /// key).
+    pub ALLOWED_COMMANDS = "allowed_commands";
 
-/// The regimen key for the approval lever's state: `"none"` turns
-/// approvals off -- every command runs with no gate decision and no prompt,
-/// under the regimen's isolation -- and needs no `allowed_commands`. Absent,
-/// the gate decides as it always has.
-pub const APPROVAL: &str = "approval";
+    /// The regimen key for the approval lever's state: `"none"` turns
+    /// approvals off -- every command runs with no gate decision and no prompt,
+    /// under the regimen's isolation -- and needs no `allowed_commands`. Absent,
+    /// the gate decides as it always has.
+    pub APPROVAL = "approval";
 
-/// The regimen key for reading a tool call the model writes as text (#560):
-/// `"on"` recovers one, Qwen Code's way, when a turn makes no native call;
-/// `"off"`, the default, reads such a turn as an answer, as Pi and
-/// `OpenCode` 2 do (`docs/harness-baseline.md`).
-pub const TOOL_CALL_TEXT_FALLBACK: &str = "tool_call_text_fallback";
+    /// The regimen key for reading a tool call the model writes as text (#560):
+    /// `"on"` recovers one, Qwen Code's way, when a turn makes no native call;
+    /// `"off"`, the default, reads such a turn as an answer, as Pi and
+    /// `OpenCode` 2 do (`docs/harness-baseline.md`).
+    pub TOOL_CALL_TEXT_FALLBACK = "tool_call_text_fallback";
 
-/// The regimen's stance, a sentence carried into the receipt (#29
-/// 5981606817).
-pub const APPROVAL_POLICY: &str = "approval_policy";
+    /// The regimen's stance, a sentence carried into the receipt (#29
+    /// 5981606817).
+    pub APPROVAL_POLICY = "approval_policy";
 
-/// The table and key bounding the loop's steps.
-pub const LIMITS: &str = "limits";
-/// See [`LIMITS`].
-pub const MAX_STEPS: &str = "max_steps";
+    /// The table of limits on the tool loop. Its `max_steps` is the most steps
+    /// one turn may take.
+    pub LIMITS = "limits";
+
+    /// The most steps one turn may take: at the top level, or inside
+    /// [`LIMITS`].
+    pub MAX_STEPS = "max_steps";
+
+    /// The regimen key for the default timeout, in milliseconds (#613): a
+    /// positive whole number, 0 for none, read leniently.
+    pub BASH_TIMEOUT_MS = "bash_timeout_ms";
+
+    /// The tools a session offers (#557): `bash` (the default), or `standard`,
+    /// which adds read, write, edit, grep and glob.
+    pub TOOL_SURFACE = "tool_surface";
+
+    /// The table for the cap on tool output (#554): `cap = false` keeps each
+    /// output whole, and `max_lines` and `max_bytes` set the limits.
+    pub TOOL_OUTPUT = "tool_output";
+}
 
 /// What the receipt says of dependencies' lifecycle scripts: not gated
 /// (#298 5981578399 point 6).
@@ -177,23 +194,15 @@ pub const BASH_DESCRIPTION_BACKGROUND: &str = "Executes a bash command (as `bash
      - There is no timeout. A command that does not exit on its own, such as a server or a \
      watcher, holds the call until the turn is cancelled: run it with `is_background: true`.\n\
      - With `is_background: true` the call returns at once with the job's id, its output file \
-     and its status file, and the command keeps running; `task_stop` stops it, and when it ends \
-     a notification says so.\n\
+     and its status file, and the command keeps running. To stop it, call the `task_stop` tool \
+     with the job's id: it is a tool, not a shell command. When the job ends a notification \
+     says so.\n\
      - The command may run in a sandbox: writes outside the working directory, some reads, and \
      network access can be refused.";
-
-/// The most a call's `timeout` may say, in milliseconds (#613): `OpenCode`
-/// 2's and Qwen Code's 600000, which agree (`core/src/tool/bash.ts:20`,
-/// `tools/shell.ts:5765-5769`).
-pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
 /// The default timeout when the regimen names none (#613): `OpenCode` 2's
 /// and Qwen Code's 120000 ms, where Pi has none and so breaks no tie.
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-
-/// The regimen key for the default timeout, in milliseconds (#613): a
-/// positive whole number, 0 for none, read leniently.
-pub const BASH_TIMEOUT_MS: &str = "bash_timeout_ms";
 
 /// The default timeout the regimen declares (#613): `None` for 0, else its
 /// whole number of milliseconds, else [`DEFAULT_TIMEOUT_MS`].
@@ -206,31 +215,57 @@ pub fn bash_timeout_ms(regimen: &Regimen) -> Option<u64> {
     }
 }
 
-/// A call's own `timeout` (#613): none, or its milliseconds; refused with
-/// Qwen Code's words (`tools/shell.ts:5813-5826`) when it is not a whole
-/// number of milliseconds between 1 and [`MAX_TIMEOUT_MS`].
+/// What a call's own `timeout` says (#613, #931).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallTimeout {
+    /// None given: the session's default holds.
+    Unset,
+    /// 0: no timeout, as `OpenCode` 2's call
+    /// (`oc:packages/core/src/tool/plugin/shell.ts:54-56` at `v2.0.32`) and
+    /// Qwen Code's setting have it.
+    Never,
+    /// Its milliseconds.
+    After(u64),
+}
+
+impl CallTimeout {
+    /// The timeout the call runs under, `default` when it gave none.
+    #[must_use]
+    pub fn or(self, default: Option<u64>) -> Option<u64> {
+        match self {
+            Self::Unset => default,
+            Self::Never => None,
+            Self::After(ms) => Some(ms),
+        }
+    }
+}
+
+/// A call's own `timeout` (#613): none, 0 for no timeout, or its
+/// milliseconds, with no upper bound: Pi
+/// (`pi:packages/coding-agent/src/core/tools/bash.ts:40-43` at `v1.3.0`) and
+/// `OpenCode` 2 (`oc:packages/core/src/tool/plugin/shell.ts:54-56` at
+/// `v2.0.32`) agree on none (#931). Refused with Qwen Code's words
+/// (`tools/shell.ts:5813-5826`) when it is not a whole number of
+/// milliseconds, and when it is negative.
 ///
 /// # Errors
 ///
 /// The words the model is answered with.
-pub fn timeout_of(arguments: &str) -> Result<Option<u64>, &'static str> {
+pub fn timeout_of(arguments: &str) -> Result<CallTimeout, &'static str> {
     let Some(value) = serde_json::from_str::<serde_json::Value>(arguments)
         .ok()
         .and_then(|value| value.get("timeout").cloned())
     else {
-        return Ok(None);
+        return Ok(CallTimeout::Unset);
     };
     let Some(ms) = value.as_i64().filter(|_| value.is_i64() || value.is_u64()) else {
         return Err("Timeout must be an integer number of milliseconds.");
     };
-    if ms <= 0 {
-        return Err("Timeout must be a positive number.");
+    match ms {
+        0 => Ok(CallTimeout::Never),
+        ms if ms < 0 => Err("Timeout must be 0 or a positive number."),
+        ms => Ok(CallTimeout::After(ms.unsigned_abs())),
     }
-    let ms = ms.unsigned_abs();
-    if ms > MAX_TIMEOUT_MS {
-        return Err("Timeout cannot exceed 600000ms (10 minutes).");
-    }
-    Ok(Some(ms))
 }
 
 /// `ms` in the words Qwen Code's description gives its default: `(2
@@ -255,8 +290,8 @@ fn in_words(ms: u64) -> String {
 pub fn bash_description(background: bool, timeout: Option<u64>) -> String {
     let timeout_line = match timeout {
         Some(ms) => format!(
-            "- You can specify an optional timeout in milliseconds (up to 600000ms / 10 minutes). \
-             If not specified, commands will timeout after {ms}ms{}. A command at its timeout is \
+            "- You can specify an optional timeout in milliseconds, 0 for none. If not \
+             specified, commands will timeout after {ms}ms{}. A command at its timeout is \
              ended, and what it printed is returned.{}",
             in_words(ms),
             if background {
@@ -265,15 +300,12 @@ pub fn bash_description(background: bool, timeout: Option<u64>) -> String {
                 ""
             }
         ),
-        None => "- You can specify an optional timeout in milliseconds (up to 600000ms / 10 \
-                 minutes). If not specified, a command runs until it exits or the turn is \
-                 cancelled."
+        None => "- You can specify an optional timeout in milliseconds, 0 for none. If not \
+                 specified, a command runs until it exits or the turn is cancelled."
             .to_owned(),
     };
     let running = if background {
-        "- With `is_background: true` the call returns at once with the job's id, its output \
-         file and its status file, and the command keeps running, with no timeout; `task_stop` \
-         stops it, and when it ends a notification says so."
+        BACKGROUND_RUNNING
     } else {
         "- The call returns when the command exits. A process left running in the background \
          keeps running, but nothing it prints after the call returns is shown."
@@ -289,9 +321,46 @@ pub fn bash_description(background: bool, timeout: Option<u64>) -> String {
     )
 }
 
-/// The `bash` tool once calls time out (#613): #614's, with `timeout`, its
-/// bounds `OpenCode` 2's and Qwen Code's and its words Qwen Code's
-/// (`tools/shell.ts:5765-5769`), and [`bash_description`].
+/// The timed background `bash` line on a running job, in the maintainer's
+/// words: it names `task_stop` as a tool, which the model had run as a shell
+/// command.
+pub const BACKGROUND_RUNNING: &str = "- With `is_background: true` the call returns at once with \
+     the job's id, its output file and its status file, and the command keeps running, with no \
+     timeout. To stop it, call the `task_stop` tool with the job's id: it is a tool, not a shell \
+     command. When the job ends a notification says so.";
+
+/// [`BACKGROUND_RUNNING`] as a log before it sent the line, so its heads
+/// still rebuild (the digest decides).
+pub const BACKGROUND_RUNNING_BEFORE_THE_TASK_STOP_TOOL: &str = "- With `is_background: true` the \
+     call returns at once with the job's id, its output file and its status file, and the command \
+     keeps running, with no timeout; `task_stop` stops it, and when it ends a notification says \
+     so.";
+
+/// `tools` with a timed background `bash`, if it is there, described as it
+/// was before [`BACKGROUND_RUNNING`].
+#[must_use]
+pub fn with_bash_before_the_task_stop_tool(
+    tools: &[ToolDefinition],
+) -> Option<Vec<ToolDefinition>> {
+    let at = tools.iter().position(|tool| {
+        tool.name == BASH
+            && tool
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains(BACKGROUND_RUNNING))
+    })?;
+    let mut earlier = tools.to_vec();
+    earlier[at].description = earlier[at].description.as_deref().map(|text| {
+        text.replace(
+            BACKGROUND_RUNNING,
+            BACKGROUND_RUNNING_BEFORE_THE_TASK_STOP_TOOL,
+        )
+    });
+    Some(earlier)
+}
+
+/// The `bash` tool once calls time out (#613): #614's, with `timeout`, no
+/// upper bound and 0 for none (#931), and [`bash_description`].
 #[must_use]
 pub fn bash_tool_timed(background: bool, timeout: Option<u64>) -> ToolDefinition {
     let mut tool = bash_tool_with(background);
@@ -304,10 +373,9 @@ pub fn bash_tool_timed(background: bool, timeout: Option<u64>) -> ToolDefinition
             Value::Object(BTreeMap::from([
                 (
                     "description".to_owned(),
-                    Value::String("Optional timeout in milliseconds (max 600000)".to_owned()),
+                    Value::String("Optional timeout in milliseconds, 0 for none".to_owned()),
                 ),
-                ("maximum".to_owned(), Value::Integer(600_000)),
-                ("minimum".to_owned(), Value::Integer(1)),
+                ("minimum".to_owned(), Value::Integer(0)),
                 ("type".to_owned(), Value::String("integer".to_owned())),
             ])),
         );
@@ -473,20 +541,6 @@ pub fn background_of(arguments: &str) -> bool {
         .ok()
         .and_then(|value| value.get(super::background::IS_BACKGROUND)?.as_bool())
         .unwrap_or(false)
-}
-
-/// The regimen key for background commands (#614): on (the default) unless
-/// it says `false` or `"off"`, read leniently.
-pub const BACKGROUND_COMMANDS: &str = "background_commands";
-
-/// Whether the regimen leaves background commands on.
-#[must_use]
-pub fn background_commands(regimen: &Regimen) -> bool {
-    match regimen.get(BACKGROUND_COMMANDS) {
-        Some(regimen::Value::Boolean(false)) => false,
-        Some(regimen::Value::String(word)) => word != "off",
-        _ => true,
-    }
 }
 
 /// The argv the drive runs a `bash` call's command as, and what its
@@ -1117,7 +1171,7 @@ pub type RepositoryReader = fn(&Path) -> Option<Repository>;
 
 /// git, read-only, in `worktree` with nothing but `PATH` and `HOME` and
 /// the free read's own overrides.
-fn git_reading(worktree: &Path, args: &[&str]) -> Option<std::process::Output> {
+pub(crate) fn git_reading(worktree: &Path, args: &[&str]) -> Option<std::process::Output> {
     let mut command = Command::new("git");
     command.env_clear();
     for key in ["PATH", "HOME"] {
@@ -1565,7 +1619,7 @@ pub fn refusal_text(reason: log::ToolRefusal, detail: &str) -> String {
              no approval grants.)\n"
         ),
         log::ToolRefusal::Declined => {
-            "(the drive did not run this command: the operator declined it.)\n".to_owned()
+            "(the drive did not run this command: the user declined it.)\n".to_owned()
         }
         log::ToolRefusal::Unparsable => format!(
             "(the drive did not run this call: its arguments are not the JSON object \
@@ -1593,6 +1647,8 @@ pub fn cwd_label(worktree: &Path, home: Option<&Path>) -> String {
 }
 
 /// What a regimen declares for the loop.
+// Each flag is one of the regimen's own on-or-off switches, as it wrote it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     /// The pre-seeded session allow set, as written.
@@ -1611,7 +1667,8 @@ pub struct Declared {
     pub output_cap: OutputCap,
     /// `tool_surface`: the tools the model is offered (#557).
     pub surface: ToolSurface,
-    /// Whether background commands are on (#614).
+    /// Whether background commands are on (#614): always, in a served
+    /// session.
     pub background: bool,
     /// The default timeout of a call, in milliseconds (#613); `None`,
     /// none.
@@ -1670,9 +1727,6 @@ impl ToolSurface {
     }
 }
 
-/// The regimen's key for the tool surface (#557).
-pub const TOOL_SURFACE: &str = "tool_surface";
-
 /// `tool_surface` read: `bash` (the default) or `standard`.
 ///
 /// # Errors
@@ -1688,9 +1742,6 @@ pub fn tool_surface(regimen: &Regimen) -> Result<ToolSurface, String> {
         )),
     }
 }
-
-/// The regimen's table for the cap on tool output (#554).
-pub const TOOL_OUTPUT: &str = "tool_output";
 
 /// `[tool_output]` read: the default cap when absent; `cap = false` turns it
 /// off (the output kept whole); `max_lines` and `max_bytes` set the limits.
@@ -1782,6 +1833,8 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             ));
         }
     };
+    // A call hook's lever with a value it does not take is refused at start.
+    super::call_hook::check(regimen)?;
     let Some(value) = regimen.get(ALLOWED_COMMANDS) else {
         // Approvals off runs commands with no allow set to seed.
         return Ok(approvals_off.then(|| Declared {
@@ -1792,7 +1845,7 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
             text_fallback,
             output_cap,
             surface,
-            background: background_commands(regimen),
+            background: true,
             timeout_ms: bash_timeout_ms(regimen),
         }));
     };
@@ -1818,7 +1871,7 @@ pub fn declared(regimen: &Regimen) -> Result<Option<Declared>, String> {
         text_fallback,
         output_cap,
         surface,
-        background: background_commands(regimen),
+        background: true,
         timeout_ms: bash_timeout_ms(regimen),
     }))
 }
@@ -2045,39 +2098,187 @@ pub struct Counts {
     pub declined: u64,
 }
 
-/// `git status --porcelain` on each of `policy`'s writable directories that
-/// is a git checkout, keyed as the regimen wrote it (#301 5981929426: the
-/// reference checkout's `reference_modified`). Run with git's programs off.
+/// What each writable directory holding no repository held at the
+/// session's start (#830): every file under it, by its path relative to the
+/// directory, with its length and modification time -- what
+/// [`reference_modified`] compares it with at the end. A directory too large
+/// to list, or unreadable, has none, and is reported as not judged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Baseline(BTreeMap<String, Option<Listing>>);
+
+/// A directory's files: each relative path, its length and its mtime.
+type Listing = BTreeMap<String, (u64, Option<std::time::SystemTime>)>;
+
+/// The most files a baseline lists before it gives up on a directory.
+const BASELINE_FILES: usize = 200_000;
+
+/// How deep under a writable directory a repository is looked for.
+const REPOSITORY_DEPTH: usize = 3;
+
+/// The baseline of `policy`'s writable directories (#830), taken when the
+/// session opens: a listing of each that is no repository and holds none.
 #[must_use]
-pub fn reference_modified(policy: &Policy) -> BTreeMap<String, String> {
+pub fn reference_baseline(policy: &Policy) -> Baseline {
+    Baseline(
+        policy
+            .writable
+            .iter()
+            // The session's own TMPDIR is scratch, not a reference.
+            .filter(|dir| policy.tmpdir.as_ref() != Some(*dir))
+            .filter_map(|dir| {
+                let path = crate::isolation::policy::home_expanded(dir);
+                (path.is_dir() && repositories(&path).is_empty())
+                    .then(|| (dir.clone(), listing(&path)))
+            })
+            .collect(),
+    )
+}
+
+/// The git repositories at or under `path`, at most [`REPOSITORY_DEPTH`]
+/// directories down, in path order; none is looked into.
+fn repositories(path: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if dir.join(".git").exists() {
+            out.push(dir.to_path_buf());
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .filter(|child| child.file_name().is_some_and(|name| name != "node_modules"))
+            .collect();
+        children.sort();
+        for child in children {
+            walk(&child, depth - 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(path, REPOSITORY_DEPTH, &mut out);
+    out
+}
+
+/// Every file under `path`, or `None` past [`BASELINE_FILES`] or when it
+/// cannot be read.
+fn listing(path: &Path) -> Option<Listing> {
+    let mut out = Listing::new();
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).ok()?.filter_map(Result::ok) {
+            let kind = entry.file_type().ok()?;
+            let at = entry.path();
+            if kind.is_dir() {
+                pending.push(at);
+            } else {
+                let meta = entry.metadata().ok()?;
+                let relative = at.strip_prefix(path).ok()?.to_string_lossy().into_owned();
+                out.insert(relative, (meta.len(), meta.modified().ok()));
+                if out.len() > BASELINE_FILES {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `git status --porcelain` in `repo`, with git's programs off.
+fn porcelain(repo: &Path) -> String {
+    let mut command = Command::new("git");
+    command.env_clear();
+    for key in ["PATH", "HOME"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let status = command
+        .args(GIT_FREE_CONFIG)
+        .args(["status", "--porcelain"])
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .output();
+    match status {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        Ok(output) => format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        ),
+        Err(why) => format!("git status could not run: {why}"),
+    }
+}
+
+/// `then` against `now`, in git's porcelain letters: each file deleted
+/// (` D`), then modified (` M`), then added (`??`), in path order.
+fn compared(then: &Listing, now: &Listing) -> String {
+    let mut out = String::new();
+    for path in then.keys().filter(|path| !now.contains_key(*path)) {
+        let _ = writeln!(out, " D {path}");
+    }
+    for (path, was) in then {
+        if now.get(path).is_some_and(|is| is != was) {
+            let _ = writeln!(out, " M {path}");
+        }
+    }
+    for path in now.keys().filter(|path| !then.contains_key(*path)) {
+        let _ = writeln!(out, "?? {path}");
+    }
+    out
+}
+
+/// What became of each of `policy`'s writable directories (#301
+/// 5981929426; #830), keyed as the regimen wrote it:
+/// - a git checkout: its `git status --porcelain`;
+/// - a directory of checkouts (T1's `~/git/reference/Babylon`): each
+///   repository under it, keyed `<dir>/<repository>`, with its own status;
+/// - a directory holding no repository: its files against `baseline`,
+///   their state at the session's start, in the same letters;
+/// - one that cannot be judged: `not judged: <why>`, never left out.
+#[must_use]
+pub fn reference_modified(policy: &Policy, baseline: &Baseline) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for dir in &policy.writable {
-        let path = crate::isolation::policy::home_expanded(dir);
-        if !path.join(".git").exists() {
+        // The session's own TMPDIR is scratch, named on its own.
+        if policy.tmpdir.as_ref() == Some(dir) {
             continue;
         }
-        let mut command = Command::new("git");
-        command.env_clear();
-        for key in ["PATH", "HOME"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
+        let path = crate::isolation::policy::home_expanded(dir);
+        if !path.is_dir() {
+            out.insert(dir.clone(), "not judged: no such directory".to_owned());
+            continue;
         }
-        let status = command
-            .args(GIT_FREE_CONFIG)
-            .args(["status", "--porcelain"])
-            .current_dir(&path)
-            .stdin(Stdio::null())
-            .output();
-        let said = match status {
-            Ok(output) if output.status.success() => {
-                String::from_utf8_lossy(&output.stdout).into_owned()
+        let found = repositories(&path);
+        if found.as_slice() == [path.clone()] {
+            out.insert(dir.clone(), porcelain(&path));
+            continue;
+        }
+        if !found.is_empty() {
+            for repo in found {
+                let under = repo
+                    .strip_prefix(&path)
+                    .unwrap_or(&repo)
+                    .to_string_lossy()
+                    .into_owned();
+                out.insert(
+                    format!("{}/{under}", dir.trim_end_matches('/')),
+                    porcelain(&repo),
+                );
             }
-            Ok(output) => format!(
-                "git status failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim_end()
-            ),
-            Err(why) => format!("git status could not run: {why}"),
+            continue;
+        }
+        let said = match (baseline.0.get(dir), listing(&path)) {
+            (Some(Some(then)), Some(now)) => compared(then, &now),
+            (Some(None), _) | (_, None) => {
+                format!("not judged: more than {BASELINE_FILES} files, or unreadable")
+            }
+            (None, _) => "not judged: no record of it at the session's start".to_owned(),
         };
         out.insert(dir.clone(), said);
     }
@@ -2147,14 +2348,46 @@ pub fn receipt(
     if let Some(stance) = approval_policy {
         fields.insert(APPROVAL_POLICY.to_owned(), text(stance));
     }
+    // The Unix sockets its commands could connect to.
+    if !policy.unix_sockets.is_empty() {
+        fields.insert(
+            "unix_sockets".to_owned(),
+            Value::Array(policy.unix_sockets.iter().map(|path| text(path)).collect()),
+        );
+    }
+    // The run's own secrets (#942): how many, and the digest of the sorted
+    // list, never the paths, which name the operator's private files.
+    if !policy.run_secrets.is_empty() {
+        let mut sorted = policy.run_secrets.clone();
+        sorted.sort();
+        fields.insert(
+            "run_secrets".to_owned(),
+            Value::Object(BTreeMap::from([
+                ("count".to_owned(), count(sorted.len() as u64)),
+                (
+                    "sha256".to_owned(),
+                    text(&crate::digest::sha256_hex(sorted.join("\n").as_bytes())),
+                ),
+            ])),
+        );
+    }
+    // The session's own TMPDIR, where its commands' scratch went.
+    if let Some(tmpdir) = &policy.tmpdir {
+        fields.insert("tmpdir".to_owned(), text(tmpdir));
+    }
     Value::Object(fields)
 }
 
 /// What the loop runs a call under, held by the session for its length.
+// Each flag is one of the regimen's own on-or-off switches, as it wrote it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Tools {
     /// The confinement, opened at start.
     pub confinement: Confinement,
+    /// What the writable directories held at start, for the receipt's
+    /// `reference_modified` (#830).
+    pub baseline: Baseline,
     /// The policy it was opened for.
     pub policy: Policy,
     /// The worktree, absolute: where commands run.
@@ -2194,6 +2427,12 @@ pub struct Tools {
     pub background: bool,
     /// A call's default timeout, in milliseconds (#613); `None`, none.
     pub timeout_ms: Option<u64>,
+    /// The roots the model is shown in place of where it ran: a scenario's
+    /// on a canned substrate (`--shown-root`); none, otherwise.
+    pub shown_roots: super::shown::ShownRoots,
+    /// The call hooks the regimen turned on ([`super::call_hook`]): each
+    /// acts just before a `bash`, `edit` or `write` call and on its result.
+    pub call_hooks: Vec<Box<dyn super::call_hook::CallHook>>,
 }
 
 vocabulary! {
@@ -2512,22 +2751,29 @@ pub(in crate::drive) mod tests {
 
     /// Before #558, `bash` was I0's definition byte for byte, and no
     /// description.
-    /// A call's own timeout (#613): none, a whole number of milliseconds
-    /// up to 600000, or refused in Qwen Code's words.
+    /// A call's own timeout (#613): none, 0 for no timeout, a whole number
+    /// of milliseconds with no upper bound (#931), or refused in Qwen Code's
+    /// words.
     #[test]
     fn a_calls_timeout_is_read_or_refused_in_qwens_words() {
-        assert_eq!(timeout_of(r#"{"command":"ls"}"#), Ok(None));
+        assert_eq!(timeout_of(r#"{"command":"ls"}"#), Ok(CallTimeout::Unset));
         assert_eq!(
             timeout_of(r#"{"command":"ls","timeout":5000}"#),
-            Ok(Some(5000))
+            Ok(CallTimeout::After(5000))
         );
         assert_eq!(
-            timeout_of(r#"{"command":"ls","timeout":600001}"#),
-            Err("Timeout cannot exceed 600000ms (10 minutes).")
+            timeout_of(r#"{"command":"ls","timeout":3600000}"#),
+            Ok(CallTimeout::After(3_600_000))
         );
         assert_eq!(
             timeout_of(r#"{"command":"ls","timeout":0}"#),
-            Err("Timeout must be a positive number.")
+            Ok(CallTimeout::Never)
+        );
+        assert_eq!(CallTimeout::Never.or(Some(120_000)), None);
+        assert_eq!(CallTimeout::Unset.or(Some(120_000)), Some(120_000));
+        assert_eq!(
+            timeout_of(r#"{"command":"ls","timeout":-1}"#),
+            Err("Timeout must be 0 or a positive number.")
         );
         assert_eq!(
             timeout_of(r#"{"command":"ls","timeout":"soon"}"#),
@@ -2553,6 +2799,10 @@ pub(in crate::drive) mod tests {
         );
         assert!(with.contains("use `is_background: true` instead of a larger timeout"));
         assert!(!with.contains("There is no timeout"));
+        assert!(
+            with.contains("0 for none") && !with.contains("600000"),
+            "{with}"
+        );
         let without = bash_description(false, None);
         assert!(without.contains("a command runs until it exits or the turn is cancelled"));
         assert!(!without.contains("is_background"));
@@ -2561,8 +2811,8 @@ pub(in crate::drive) mod tests {
         json::render(&tool.schema, &mut out);
         assert!(
             out.contains(
-                "\"timeout\":{\"description\":\"Optional timeout in milliseconds (max 600000)\",\
-             \"maximum\":600000,\"minimum\":1,\"type\":\"integer\"}"
+                "\"timeout\":{\"description\":\"Optional timeout in milliseconds, 0 for none\",\
+             \"minimum\":0,\"type\":\"integer\"}"
             ),
             "{out}"
         );
@@ -2570,6 +2820,26 @@ pub(in crate::drive) mod tests {
             bash_timeout_ms(&crate::formats::regimen::parse("").expect("a regimen")),
             Some(120_000)
         );
+    }
+
+    /// What a timed background session sends (`tools_timed`, live serve's
+    /// surface) names `task_stop` as a tool, in the maintainer's words, with
+    /// a timeout or with none.
+    #[test]
+    fn a_timed_background_bash_names_task_stop_as_a_tool() {
+        const LINE: &str = "- With `is_background: true` the call returns at once with the job's \
+             id, its output file and its status file, and the command keeps running, with no \
+             timeout. To stop it, call the `task_stop` tool with the job's id: it is a tool, not \
+             a shell command. When the job ends a notification says so.";
+        for timeout in [None, Some(120_000)] {
+            let tools = ToolSurface::Bash.tools_timed(true, timeout);
+            let description = tools[0].description.clone().expect("a description");
+            assert!(description.contains(LINE), "{description}");
+            assert!(
+                !description.contains("`task_stop` stops it"),
+                "{description}"
+            );
+        }
     }
 
     #[test]
@@ -3400,6 +3670,31 @@ pub(in crate::drive) mod tests {
             .expect("runs commands");
         assert!(on.text_fallback);
         assert!(read("approval = \"none\"\ntool_call_text_fallback = \"yes\"\n").is_err());
+        // #1149: the per-call changes, `off` unless declared `on`, and
+        // refused at start for any other word, commands or none.
+        assert!(
+            read("approval = \"none\"\ncall_changes = \"on\"\n")
+                .expect("declared")
+                .is_some()
+        );
+        assert!(read("approval = \"none\"\ncall_changes = \"yes\"\n").is_err());
+        assert!(read("call_changes = \"yes\"\n").is_err());
+        // #1150: the edit lever likewise, and only where the surface offers
+        // `edit`: `bash` alone has none to refuse.
+        assert!(
+            read(
+                "approval = \"none\"\ntool_surface = \"standard\"\nedit_requires_shown = \"on\"\n",
+            )
+            .expect("declared")
+            .is_some()
+        );
+        assert!(read("approval = \"none\"\nedit_requires_shown = \"on\"\n").is_err());
+        assert!(
+            read("approval = \"none\"\nedit_requires_shown = \"off\"\n").is_ok(),
+            "off asks nothing of the surface"
+        );
+        assert!(read("approval = \"none\"\nedit_requires_shown = \"yes\"\n").is_err());
+        assert!(read("edit_requires_shown = \"yes\"\n").is_err());
         assert!(read("allowed_commands = \"ls\"\n").is_err());
         assert!(read("allowed_commands = [\"\"]\n").is_err());
         assert!(read("allowed_commands = []\n[limits]\nmax_steps = 0\n").is_err());
@@ -3481,33 +3776,161 @@ pub(in crate::drive) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A scratch git checkout at `dir`, its programs off as the receipt's.
+    fn checkout(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("a checkout's directory");
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .expect("git runs");
+        assert!(init.success());
+    }
+
+    /// The Unix sockets a session's commands could connect to are named on
+    /// its receipt (the browser-testing design).
+    #[test]
+    fn the_receipt_names_the_unix_sockets_its_commands_could_reach() {
+        let mut policy = Policy::merged_usr();
+        policy.unix_sockets = vec!["/private/tmp/cd-1.sock".to_owned()];
+        let receipt = receipt(&[], Counts::default(), None, &policy, &BTreeMap::new());
+        let Value::Object(fields) = receipt else {
+            panic!("a receipt is an object")
+        };
+        assert_eq!(
+            fields.get("unix_sockets"),
+            Some(&Value::Array(vec![Value::String(
+                "/private/tmp/cd-1.sock".to_owned()
+            )]))
+        );
+    }
+
+    /// The session's own TMPDIR is named on the receipt and is not a
+    /// reference: a scratch file there is no change to report.
+    #[test]
+    fn the_receipt_names_the_sessions_tmpdir_and_reports_nothing_of_its_scratch() {
+        let mut policy = Policy::merged_usr();
+        let tmp = policy.session_tmpdir().expect("a TMPDIR");
+        let baseline = reference_baseline(&policy);
+        std::fs::write(tmp.join("scratch"), "x").expect("scratch");
+        assert!(reference_modified(&policy, &baseline).is_empty());
+        let receipt = receipt(&[], Counts::default(), None, &policy, &BTreeMap::new());
+        let Value::Object(fields) = receipt else {
+            panic!("a receipt is an object")
+        };
+        assert_eq!(
+            fields.get("tmpdir"),
+            Some(&Value::String(tmp.to_string_lossy().into_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn a_writable_reference_checkouts_changes_are_its_porcelain_status() {
         let dir = scratch("reference");
         let reference = dir.join("reference");
-        let plain = dir.join("plain");
-        std::fs::create_dir_all(&reference).expect("a reference");
-        std::fs::create_dir_all(&plain).expect("a plain dir");
-        let init = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&reference)
-            .status()
-            .expect("git runs");
-        assert!(init.success());
+        checkout(&reference);
         std::fs::write(reference.join("touched.txt"), "x").expect("a change");
         let mut policy = Policy::unconfined();
-        policy.writable = vec![
-            reference.to_string_lossy().into_owned(),
-            plain.to_string_lossy().into_owned(),
-        ];
-        let modified = reference_modified(&policy);
+        policy.writable = vec![reference.to_string_lossy().into_owned()];
+        let baseline = reference_baseline(&policy);
+        let modified = reference_modified(&policy, &baseline);
         assert_eq!(
             modified,
             BTreeMap::from([(
                 reference.to_string_lossy().into_owned(),
                 "?? touched.txt\n".to_owned()
             )]),
-            "only the checkout, and its status as git prints it"
+            "the checkout, and its status as git prints it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #830, from T1 on the floor: a writable directory holding checkouts --
+    /// `~/git/reference/Babylon`, three repositories side by side -- names
+    /// each repository under it with its own status, a file added and one
+    /// edited during the session; an untouched one is named, clean.
+    #[test]
+    fn a_writable_directory_of_checkouts_names_each_repository_and_its_changes() {
+        let dir = scratch("reference-tree");
+        let tree = dir.join("Babylon");
+        let lite = tree.join("Babylon-Lite");
+        let docs = tree.join("Documentation");
+        checkout(&lite);
+        checkout(&docs);
+        std::fs::write(lite.join("vite.config.ts"), "export default {}\n").expect("a file");
+        let commit = |repo: &Path| {
+            for args in [
+                &["add", "-A"][..],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-qm",
+                    "base",
+                ][..],
+            ] {
+                let ran = Command::new("git").args(args).current_dir(repo).status();
+                assert!(ran.expect("git runs").success());
+            }
+        };
+        commit(&lite);
+        let mut policy = Policy::unconfined();
+        policy.writable = vec![tree.to_string_lossy().into_owned()];
+        let baseline = reference_baseline(&policy);
+        std::fs::write(
+            lite.join("vite.config.ts"),
+            "export default { plugins: [] }\n",
+        )
+        .expect("an edit");
+        std::fs::write(lite.join("scene252.ts"), "// new\n").expect("an addition");
+        let modified = reference_modified(&policy, &baseline);
+        let key = |repo: &str| format!("{}/{repo}", tree.to_string_lossy());
+        assert_eq!(
+            modified,
+            BTreeMap::from([
+                (
+                    key("Babylon-Lite"),
+                    " M vite.config.ts\n?? scene252.ts\n".to_owned()
+                ),
+                (key("Documentation"), String::new()),
+            ]),
+            "each repository under the writable path, never {{}}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #830: a writable directory holding no repository is compared against
+    /// its files at the session's start -- added, modified, deleted, in
+    /// git's porcelain letters -- and one that cannot be judged says so.
+    #[test]
+    fn a_writable_directory_without_a_repository_is_compared_with_its_start() {
+        let dir = scratch("reference-plain");
+        let plain = dir.join("plain");
+        std::fs::create_dir_all(plain.join("lab")).expect("a plain dir");
+        std::fs::write(plain.join("kept.txt"), "same").expect("a file");
+        std::fs::write(plain.join("lab/edited.txt"), "before").expect("a file");
+        std::fs::write(plain.join("gone.txt"), "x").expect("a file");
+        let missing = dir.join("never-made");
+        let mut policy = Policy::unconfined();
+        policy.writable = vec![
+            plain.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        ];
+        let baseline = reference_baseline(&policy);
+        std::fs::write(plain.join("lab/edited.txt"), "after, and longer").expect("an edit");
+        std::fs::write(plain.join("added.txt"), "new").expect("an addition");
+        std::fs::remove_file(plain.join("gone.txt")).expect("a deletion");
+        let modified = reference_modified(&policy, &baseline);
+        assert_eq!(
+            modified[&plain.to_string_lossy().into_owned()],
+            " D gone.txt\n M lab/edited.txt\n?? added.txt\n"
+        );
+        assert!(
+            modified[&missing.to_string_lossy().into_owned()].starts_with("not judged:"),
+            "{modified:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -108,7 +108,7 @@ pub const CANONICAL_LANE: &str = "main";
 /// they will register is this file's bytes, not a rendering of a struct that
 /// happens to agree with it today.
 /// The contract, as the dogma pins it: self-capture set `c1` (#609).
-const CONTRACT: &str = include_str!("../../dogma/self-capture/c1/contract.jsonl");
+const CONTRACT: &str = crate::dogma::capture::C1_CONTRACT;
 
 // ---------------------------------------------------------------------------
 // the contract
@@ -676,6 +676,78 @@ pub struct Effect {
     pub confirmation: Option<Confirmed>,
     /// The advisory proposal, when the call made one.
     pub proposal: Option<Proposal>,
+    /// Who vouches for the note it wrote, under a contract whose
+    /// `update_record` takes no field kind (#1016).
+    pub authority: Option<Authority>,
+    /// The words it corrects and their replacement, under c4 (#1050): its
+    /// `Supersede` patch's content is the voided entry's, those words
+    /// replaced, which only the working object holds -- [`replaced`]
+    /// writes it.
+    pub replaces: Option<(String, String)>,
+    /// The entry the note checks against tool output, under c4 (#1050).
+    pub confirms: Option<EntryId>,
+}
+
+/// `effect`'s supersede under c4's replace by detail (#1050), written with
+/// `held`, the content of the entry it voids: that content with the first
+/// occurrence of the words it corrects replaced. `None` when those words are
+/// not in it -- the call is refused `not-in-source`.
+#[must_use]
+pub fn replaced(effect: &Effect, held: &str) -> Option<Vec<Patch>> {
+    let Some((replaces, with)) = &effect.replaces else {
+        return Some(effect.patches.clone());
+    };
+    if !held.contains(replaces.as_str()) {
+        return None;
+    }
+    Some(
+        effect
+            .patches
+            .iter()
+            .map(|patch| match patch {
+                Patch::Supersede {
+                    id,
+                    voids,
+                    provenance,
+                    refuted,
+                    ..
+                } => Patch::Supersede {
+                    id: id.clone(),
+                    content: held.replacen(replaces.as_str(), with, 1),
+                    voids: voids.clone(),
+                    provenance: provenance.clone(),
+                    refuted: refuted.clone(),
+                },
+                other => other.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// Who vouches for a note written under a contract whose `update_record`
+/// takes no field kind (#1016, contract set c3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authority {
+    /// Its evidence quote was found verbatim in that turn's tool output,
+    /// never in the model's own prose.
+    Observed,
+    /// Its evidence quote was found verbatim in the user's ask that turn,
+    /// and not in its tool output (#1050).
+    UserStated,
+    /// It gave no quote, or one that was not found there.
+    SelfStated,
+}
+
+impl Authority {
+    /// The log's word for it (`log::AUTHORITIES`).
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::UserStated => "user-stated",
+            Self::SelfStated => "self-stated",
+        }
+    }
 }
 
 /// Why a tool call produced nothing.
@@ -683,6 +755,12 @@ pub struct Effect {
 pub enum ToolError {
     /// The event is not a tool call at all.
     NotAToolCall(&'static str),
+    /// c4's `content` beside `replaces` and `with` (#1050): the note is the
+    /// corrected entry, so its words would be said twice.
+    ContentBesideReplaces,
+    /// c4's `confirms` from a note whose quote is not the turn's tool output
+    /// (#1050): only what was observed checks an entry.
+    NotObserved,
     /// A tool this lane does not own. A harness tool call is not ours, and
     /// reading one as a capture is how another system's output becomes a fact
     /// about this session.
@@ -736,6 +814,17 @@ impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAToolCall(kind) => write!(f, "a `{kind}` row is not a tool call"),
+            // The maintainer's words (#1050), adopted for now; the model reads
+            // each after the harness's `refused: `.
+            Self::ContentBesideReplaces => write!(
+                f,
+                "send `content` to rewrite the whole entry, or `replaces` and `with` to \
+                 change part of it, not both."
+            ),
+            Self::NotObserved => write!(
+                f,
+                "only a note that quotes a tool's output can confirm an entry."
+            ),
             Self::NotACaptureTool(name) => write!(
                 f,
                 "`{name}` is not a capture tool: a harness tool call is not \
@@ -798,10 +887,22 @@ impl Error for ToolError {}
 pub struct Seen {
     source: String,
     session_prefix: String,
+    /// This turn's tool output (#1016): its source less the model's prose
+    /// and, since #1050, less the user's ask.
+    observed: String,
+    /// This turn's ask (#1050), apart from its tool output.
+    user_words: String,
 }
 
 impl Seen {
     /// What the model saw by turn `turn`.
+    ///
+    /// Its `observed` holds the turn's tool output alone: it reads no
+    /// request's sent text, where an archive record keeps the ask, so a quote
+    /// of the user's message is not found here. Nothing re-derives a c3
+    /// note's authority from a record -- the served path's `session::seen_by`
+    /// decides it, ask included, and the log's `patch.entry.authority` is
+    /// what a reader reads (#1016).
     ///
     /// The source is that turn's tool output and that turn's own prose on the
     /// canonical lane. Everything from earlier turns is the session prefix:
@@ -822,7 +923,13 @@ impl Seen {
                     tool,
                     output: Some(output),
                     ..
-                } if CaptureTool::from_tag(tool).is_none() => seen.push(*at_turn, turn, output),
+                } if CaptureTool::from_tag(tool).is_none() => {
+                    seen.push(*at_turn, turn, output);
+                    if *at_turn == turn {
+                        seen.observed.push_str(output);
+                        seen.observed.push('\n');
+                    }
+                }
                 Event::Response {
                     to_request,
                     text: Some(text),
@@ -846,16 +953,24 @@ impl Seen {
         bucket.push('\n');
     }
 
-    /// What the model saw, from its two parts (#609): `source`, this turn's
-    /// tool output and prose, and `session_prefix`, everything earlier. A
-    /// served session assembles them from its own log, as [`Seen::of_turn`]
-    /// does from a record, and with the same exclusions: no capture tool's
+    /// What the model saw, from its parts (#609): `source`, this turn's
+    /// tool output and prose, `session_prefix`, everything earlier,
+    /// `observed`, the turn's tool output (#1016), and `user_words`, its ask
+    /// (#1050). A served
+    /// session assembles them from its own log, as [`Seen::of_turn`] does
+    /// from a record, and with the same exclusions: no capture tool's
     /// output, and no call's arguments.
     #[must_use]
-    pub fn from_parts(source: String, session_prefix: String) -> Self {
+    pub fn from_parts(
+        source: String,
+        session_prefix: String,
+        (observed, user_words): (String, String),
+    ) -> Self {
         Self {
             source,
             session_prefix,
+            observed,
+            user_words,
         }
     }
 
@@ -865,6 +980,8 @@ impl Seen {
         ContractInput {
             source: &self.source,
             session_prefix: &self.session_prefix,
+            observed: &self.observed,
+            user_words: &self.user_words,
         }
     }
 }
@@ -949,10 +1066,27 @@ pub fn apply_call(
     index: u32,
     saw: ContractInput<'_>,
 ) -> Result<Effect, ToolError> {
+    let specs = contract().map_err(ToolError::NoContract)?;
+    apply_call_under(&specs, (id, at_turn), (tool, args), index, saw)
+}
+
+/// [`apply_call`] under the contract `specs` a session offered (#1016):
+/// its arguments admitted against that contract's parameters, and an
+/// `update_record` grounded as that contract says.
+///
+/// # Errors
+///
+/// As [`apply`].
+pub fn apply_call_under(
+    specs: &[ToolSpec],
+    (id, at_turn): (&str, u32),
+    (tool, args): (&str, &BTreeMap<String, Value>),
+    index: u32,
+    saw: ContractInput<'_>,
+) -> Result<Effect, ToolError> {
     let Some(named) = CaptureTool::from_tag(tool) else {
         return Err(ToolError::NotACaptureTool(tool.to_owned()));
     };
-    let specs = contract().map_err(ToolError::NoContract)?;
     // The phase tool is described by its own pin (#788), not a contract.
     let phase = phase_spec();
     let spec = if named == CaptureTool::ProposePhaseTransition {
@@ -982,7 +1116,7 @@ pub fn apply_call(
         index,
     };
     match named {
-        CaptureTool::UpdateRecord => update_record(id, &args, saw, provenance),
+        CaptureTool::UpdateRecord => update_record(spec, (id, &args), saw, provenance),
         CaptureTool::ResolveEntry => resolve_entry(&args, provenance),
         CaptureTool::ProposePhaseTransition => Ok(advisory(Proposal {
             from_call: id.to_owned(),
@@ -1032,6 +1166,11 @@ fn admissible(
                 parameter: name.clone(),
             });
         };
+        // An optional argument given empty -- `""` -- is one not given (N8): a model that fills every field of a schema it was
+        // shown writes the ones it has nothing for as empty.
+        if !param.required && is_empty_argument(value) {
+            continue;
+        }
         let Value::String(text) = value else {
             return Err(ToolError::WrongArgument {
                 tool,
@@ -1068,22 +1207,71 @@ fn admissible(
     Ok(given)
 }
 
+/// Whether `value` is an empty argument (N8): text that is nothing but
+/// whitespace. (The value space has no `null`.)
+fn is_empty_argument(value: &Value) -> bool {
+    matches!(value, Value::String(text) if text.trim().is_empty())
+}
+
 /// A required argument's text. Present because [`admissible`] has established
 /// it is.
 fn text_argument(args: &BTreeMap<String, String>, name: &str) -> String {
     args.get(name).cloned().unwrap_or_default()
 }
 
+/// The `update_record` parameter that carries a note's evidence quote,
+/// under a contract that declares it (#1016).
+pub const EVIDENCE: &str = "evidence";
+
+/// The `update_record` parameter that names a fact's field kind; a contract
+/// whose `update_record` declares none takes notes (#1016).
+const FIELD: &str = "field";
+
 /// `update_record`: a fact, if the model actually saw it.
+///
+/// Under a contract whose `update_record` takes no [`FIELD`] (#1016, set
+/// c3), it is a note in the model's own words: always kept, `observed` when
+/// its [`EVIDENCE`] quote is found in this turn's tool output, `user-stated`
+/// when it is found in the user's ask and not there (#1050), and
+/// `self-stated` otherwise -- never by its own prose. Under any other contract, the content itself is grounded, as
+/// before.
 fn update_record(
-    call: &str,
-    args: &BTreeMap<String, String>,
+    spec: &ToolSpec,
+    (call, args): (&str, &BTreeMap<String, String>),
     saw: ContractInput<'_>,
     provenance: Provenance,
 ) -> Result<Effect, ToolError> {
-    let named = text_argument(args, "field");
-    let field = field_kind(&named).ok_or(ToolError::UnknownField(named.clone()))?;
     let content = text_argument(args, "content");
+    if spec.parameter(FIELD).is_none() {
+        let id = EntryId::new(&format!("{call}/note")).map_err(ToolError::BadEntry)?;
+        let replaces = by_detail(spec, args)?;
+        let found = |text: &str| {
+            args.get(EVIDENCE)
+                .is_some_and(|quote| grounded::present(text, quote))
+        };
+        let authority = if found(saw.observed) {
+            Authority::Observed
+        } else if found(saw.user_words) {
+            Authority::UserStated
+        } else {
+            Authority::SelfStated
+        };
+        let confirms = match args.get(CONFIRMS) {
+            Some(_) if authority != Authority::Observed => return Err(ToolError::NotObserved),
+            Some(checked) => Some(EntryId::new(checked).map_err(ToolError::BadEntry)?),
+            None => None,
+        };
+        let patch = written(args, (id, content), provenance)?;
+        return Ok(Effect {
+            patches: vec![patch],
+            authority: Some(authority),
+            replaces,
+            confirms,
+            ..Effect::default()
+        });
+    }
+    let named = text_argument(args, FIELD);
+    let field = field_kind(&named).ok_or(ToolError::UnknownField(named.clone()))?;
     // Derived from the row that carried it, never minted. An entry that cannot
     // be walked back to the event it came from is an entry whose provenance is
     // a claim.
@@ -1093,25 +1281,65 @@ fn update_record(
     let kept = !report.kept().is_empty();
     let mut patches = Vec::new();
     if kept {
-        patches.push(match args.get("supersedes") {
-            Some(voids) => Patch::Supersede {
-                id,
-                content,
-                voids: EntryId::new(voids).map_err(ToolError::BadEntry)?,
-                provenance,
-            },
-            None => Patch::Add {
-                id,
-                content,
-                provenance,
-            },
-        });
+        patches.push(written(args, (id, content), provenance)?);
     }
     Ok(Effect {
         patches,
         grounding: Some(report),
         ..Effect::default()
     })
+}
+
+/// The patch an `update_record` writes: an add, or a supersede of the entry
+/// its `supersedes` names.
+fn written(
+    args: &BTreeMap<String, String>,
+    (id, content): (EntryId, String),
+    provenance: Provenance,
+) -> Result<Patch, ToolError> {
+    Ok(match args.get("supersedes") {
+        Some(voids) => Patch::Supersede {
+            id,
+            content,
+            voids: EntryId::new(voids).map_err(ToolError::BadEntry)?,
+            provenance,
+            refuted: None,
+        },
+        None => Patch::Add {
+            id,
+            content,
+            provenance,
+        },
+    })
+}
+
+/// c4's `update_record` parameter naming an entry a note checks (#1050).
+pub const CONFIRMS: &str = "confirms";
+
+/// c4's replace by detail (#1050), from a call under a contract that takes
+/// `replaces`: the words and their replacement when it gives them, each only
+/// with the other and with `supersedes`, and never beside `content`; under
+/// such a contract `content` is required otherwise.
+fn by_detail(
+    spec: &ToolSpec,
+    args: &BTreeMap<String, String>,
+) -> Result<Option<(String, String)>, ToolError> {
+    let missing = |parameter: &str| ToolError::MissingArgument {
+        tool: CaptureTool::UpdateRecord.tag(),
+        parameter: parameter.to_owned(),
+    };
+    if spec.parameter("replaces").is_none() {
+        return Ok(None);
+    }
+    match (args.get("replaces"), args.get("with")) {
+        (None, None) if args.contains_key("content") => Ok(None),
+        (None, None) => Err(missing("content")),
+        (Some(_), None) => Err(missing("with")),
+        (None, Some(_)) => Err(missing("replaces")),
+        (Some(_), Some(_)) if !args.contains_key("supersedes") => Err(missing("supersedes")),
+        (Some(_), Some(_)) if args.contains_key("content") => Err(ToolError::ContentBesideReplaces),
+        (Some(replaces), Some(with)) => Ok(Some((replaces.clone(), with.clone()))),
+    }
 }
 
 /// `resolve_entry`: a verdict, and the one patch a verdict alone can justify.
@@ -1251,10 +1479,19 @@ impl AskKind {
     /// must not be an order.
     #[must_use]
     pub fn opening(self) -> &'static str {
-        match self {
-            Self::Reminder => include_str!("../../dogma/self-capture/c1/reminder.txt"),
-            Self::Sweep => include_str!("../../dogma/self-capture/c1/sweep.txt"),
-        }
+        self.opening_in(crate::dogma::capture::DEFAULT)
+    }
+
+    /// The words this kind asks in under `set` (the audit of 2026-11-11):
+    /// its `reminder.txt` or `sweep.txt`, the set a session declares.
+    #[must_use]
+    pub fn opening_in(self, set: &crate::dogma::capture::CaptureSet) -> &'static str {
+        let file = match self {
+            Self::Reminder => "reminder.txt",
+            Self::Sweep => "sweep.txt",
+        };
+        set.text(file)
+            .unwrap_or_else(|| unreachable!("set {} has no {file}", set.name))
     }
 }
 
@@ -1267,18 +1504,18 @@ pub struct Ask {
     pub at_turn: u32,
     /// What the router put off in that turn, when it put something off.
     pub about: Option<String>,
+    /// The contract set whose words it asks in.
+    pub set: &'static crate::dogma::capture::CaptureSet,
 }
 
 impl Ask {
-    /// The ask, in words.
+    /// The ask, in words: its set's.
     #[must_use]
     pub fn text(&self) -> String {
+        let opening = self.kind.opening_in(self.set);
         match &self.about {
-            Some(about) => format!(
-                "{} It went by without an answer: {about}.",
-                self.kind.opening()
-            ),
-            None => self.kind.opening().to_owned(),
+            Some(about) => format!("{opening} It went by without an answer: {about}."),
+            None => opening.to_owned(),
         }
     }
 }
@@ -1293,17 +1530,26 @@ impl Ask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reminder {
     cadence: Cadence,
+    set: &'static crate::dogma::capture::CaptureSet,
     since: u32,
     silent: BTreeSet<u32>,
     deferred: BTreeMap<u32, String>,
 }
 
 impl Reminder {
-    /// A reminder on `cadence`.
+    /// A reminder on `cadence`, in the default set's words.
     #[must_use]
     pub fn on(cadence: Cadence) -> Self {
+        Self::in_set(cadence, crate::dogma::capture::DEFAULT)
+    }
+
+    /// A reminder on `cadence` whose asks are `set`'s words: the set a
+    /// session declares (the audit of 2026-11-11).
+    #[must_use]
+    pub fn in_set(cadence: Cadence, set: &'static crate::dogma::capture::CaptureSet) -> Self {
         Self {
             cadence,
+            set,
             since: 0,
             silent: BTreeSet::new(),
             deferred: BTreeMap::new(),
@@ -1337,6 +1583,7 @@ impl Reminder {
             kind: AskKind::Reminder,
             at_turn: turn,
             about: self.deferred.get(&turn).cloned(),
+            set: self.set,
         })
     }
 
@@ -1370,6 +1617,7 @@ impl Reminder {
                 kind: AskKind::Sweep,
                 at_turn,
                 about: self.deferred.get(&at_turn).cloned(),
+                set: self.set,
             })
             .collect()
     }
@@ -1408,6 +1656,8 @@ mod tests {
         ContractInput {
             source: SOURCE,
             session_prefix: PREFIX,
+            observed: SOURCE,
+            user_words: "",
         }
     }
 
@@ -1444,6 +1694,270 @@ mod tests {
             .iter()
             .find(|spec| spec.tool == tool)
             .unwrap_or_else(|| panic!("the contract describes `{}`", tool.tag()))
+    }
+
+    // -----------------------------------------------------------------
+    // a note and its evidence: contract set c3 (#1016)
+    // -----------------------------------------------------------------
+
+    /// The model's prose this turn, what it observed -- the tool output --
+    /// and the user's ask (#1050).
+    const PROSE: &str = "I think supersede voids the old entry and links the pair.";
+    const ASKED: &str = "Keep the schema to two tables, please.";
+    const OBSERVED: &str = "diet/src/object.rs:412: fn supersede\n\
+                            It voids the old entry and links the pair.";
+
+    /// A c3 `update_record` of `pairs`, seen against this turn's prose and
+    /// what it observed.
+    fn note(pairs: &[(&str, &str)]) -> Result<Effect, ToolError> {
+        let source = format!("{ASKED}\n{OBSERVED}\n{PROSE}");
+        let args: BTreeMap<String, Value> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), Value::String((*value).to_owned())))
+            .collect();
+        super::apply_call_under(
+            &super::contract_of(&crate::dogma::capture::C3).expect("c3"),
+            ("c1", 1),
+            (CaptureTool::UpdateRecord.tag(), &args),
+            0,
+            ContractInput {
+                source: &source,
+                session_prefix: PREFIX,
+                observed: OBSERVED,
+                user_words: ASKED,
+            },
+        )
+    }
+
+    /// The one note an effect wrote, and who vouches for it.
+    fn kept(effect: &Effect) -> (String, Option<super::Authority>) {
+        let [Patch::Add { content, .. }] = &effect.patches[..] else {
+            panic!("one note kept: {:?}", effect.patches);
+        };
+        (content.clone(), effect.authority)
+    }
+
+    /// #1016: under c3 a note is the model's own words, kept as written;
+    /// with a quote that is a run of one line of what it observed, it is
+    /// `observed`. The same words under c2 are a fact the gate drops.
+    #[test]
+    fn a_paraphrased_note_with_a_verbatim_quote_is_kept_observed() {
+        let claim = "supersede retires an entry and pairs it with its replacement";
+        let effect = note(&[
+            ("content", claim),
+            (super::EVIDENCE, "It voids the old entry"),
+        ])
+        .expect("a well-formed call");
+        assert_eq!(
+            kept(&effect),
+            (claim.to_owned(), Some(super::Authority::Observed))
+        );
+        let c2 = super::contract_of(&crate::dogma::capture::C2).expect("c2");
+        let args: BTreeMap<String, Value> = [
+            ("content", claim),
+            ("field", FieldKind::Fact.canonical_tag()),
+        ]
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), Value::String((*value).to_owned())))
+        .collect();
+        let effect = super::apply_call_under(
+            &c2,
+            ("c2", 1),
+            (CaptureTool::UpdateRecord.tag(), &args),
+            0,
+            saw(),
+        )
+        .expect("a well-formed call");
+        assert!(effect.patches.is_empty(), "c2 grounds the claim itself");
+    }
+
+    /// A c4 `update_record` of `pairs`, seen as [`note`] sees one.
+    fn note_c4(pairs: &[(&str, &str)]) -> Result<Effect, ToolError> {
+        let source = format!("{ASKED}\n{OBSERVED}\n{PROSE}");
+        let args: BTreeMap<String, Value> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), Value::String((*value).to_owned())))
+            .collect();
+        super::apply_call_under(
+            &super::contract_of(&crate::dogma::capture::C4).expect("c4"),
+            ("c1", 1),
+            (CaptureTool::UpdateRecord.tag(), &args),
+            0,
+            ContractInput {
+                source: &source,
+                session_prefix: PREFIX,
+                observed: OBSERVED,
+                user_words: ASKED,
+            },
+        )
+    }
+
+    /// #1050: under c4 a note corrects an entry by detail -- the words it
+    /// corrects and their replacement, beside `supersedes` -- and the
+    /// supersede is written from the voided entry's content, its first
+    /// occurrence of those words replaced; words not in it are none.
+    #[test]
+    fn a_c4_note_replaces_by_detail() {
+        let effect = note_c4(&[
+            ("supersedes", "r3/call-1/note"),
+            ("replaces", "port 5180"),
+            ("with", "port 5182"),
+        ])
+        .expect("a well-formed call");
+        assert_eq!(
+            effect.replaces,
+            Some(("port 5180".to_owned(), "port 5182".to_owned()))
+        );
+        let written = super::replaced(
+            &effect,
+            "the dev server is on port 5180; port 5180 is taken",
+        )
+        .expect("the words are in it");
+        let [Patch::Supersede { content, voids, .. }] = &written[..] else {
+            panic!("one supersede: {written:?}");
+        };
+        assert_eq!(voids.as_str(), "r3/call-1/note");
+        assert_eq!(
+            content, "the dev server is on port 5182; port 5180 is taken",
+            "the first match"
+        );
+        assert!(super::replaced(&effect, "the dev server is down").is_none());
+    }
+
+    /// #1050: c4's shape, in the existing words: each of `replaces` and
+    /// `with` only with the other and `supersedes`, never beside `content`,
+    /// and `content` required otherwise.
+    #[test]
+    fn a_c4_call_out_of_shape_is_refused_in_the_existing_words() {
+        let refused = |pairs: &[(&str, &str)]| note_c4(pairs).expect_err("refused").to_string();
+        assert_eq!(
+            refused(&[("supersedes", "e1"), ("replaces", "a")]),
+            "update_record: no `with`"
+        );
+        assert_eq!(
+            refused(&[("supersedes", "e1"), ("with", "b")]),
+            "update_record: no `replaces`"
+        );
+        assert_eq!(
+            refused(&[("replaces", "a"), ("with", "b")]),
+            "update_record: no `supersedes`"
+        );
+        assert_eq!(refused(&[]), "update_record: no `content`");
+        assert!(matches!(
+            note_c4(&[
+                ("supersedes", "e1"),
+                ("replaces", "a"),
+                ("with", "b"),
+                ("content", "c")
+            ]),
+            Err(ToolError::ContentBesideReplaces)
+        ));
+        assert!(
+            note_c4(&[("content", "a note")]).is_ok(),
+            "a plain note, as c3's"
+        );
+    }
+
+    /// N8 (the maintainer, 2026-11-11): an optional argument given empty is
+    /// absent -- drive g's c4 note sent `"with": ""` beside its `content` and
+    /// was refused "no `replaces`" -- so the call is the plain note it is.
+    /// A required argument given empty is still that argument, and an
+    /// empty `replaces` beside a `with` still lacks its pair.
+    #[test]
+    fn an_empty_optional_argument_is_absent() {
+        let effect = note_c4(&[("content", "the dev server is on port 5182"), ("with", "")])
+            .expect("a plain note, its empty `with` absent");
+        assert_eq!(effect.replaces, None);
+        let [Patch::Add { content, .. }] = &effect.patches[..] else {
+            panic!("one add: {:?}", effect.patches);
+        };
+        assert_eq!(content, "the dev server is on port 5182");
+        assert!(
+            note_c4(&[("content", "a note"), ("supersedes", ""), ("confirms", "")]).is_ok(),
+            "empty `supersedes` and `confirms` are absent too"
+        );
+        assert_eq!(
+            note_c4(&[("supersedes", "e1"), ("replaces", ""), ("with", "b")])
+                .expect_err("still out of shape")
+                .to_string(),
+            "update_record: no `replaces`"
+        );
+    }
+
+    /// #1050: a c4 note confirms an entry only when its quote is the turn's
+    /// tool output.
+    #[test]
+    fn only_an_observed_note_confirms() {
+        let effect = note_c4(&[
+            ("content", "supersede links the pair"),
+            (
+                super::EVIDENCE,
+                "It voids the old entry and links the pair.",
+            ),
+            (super::CONFIRMS, "e1"),
+        ])
+        .expect("observed");
+        assert_eq!(effect.confirms.as_ref().map(EntryId::as_str), Some("e1"));
+        for evidence in ["Keep the schema to two tables, please.", "nowhere"] {
+            assert!(matches!(
+                note_c4(&[
+                    ("content", "a note"),
+                    (super::EVIDENCE, evidence),
+                    (super::CONFIRMS, "e1"),
+                ]),
+                Err(ToolError::NotObserved)
+            ));
+        }
+    }
+
+    /// #1050: a quote found in the user's ask and not in the tool output is
+    /// `user-stated`; one in both is `observed`.
+    #[test]
+    fn a_quote_of_the_users_ask_is_kept_user_stated() {
+        let effect = note(&[
+            ("content", "the user wants two tables"),
+            (super::EVIDENCE, "Keep the schema to two tables, please."),
+        ])
+        .expect("a well-formed call");
+        assert_eq!(
+            kept(&effect),
+            (
+                "the user wants two tables".to_owned(),
+                Some(super::Authority::UserStated)
+            )
+        );
+        assert_eq!(super::Authority::UserStated.tag(), "user-stated");
+    }
+
+    /// #1016: a quote only the model's own reply holds is not evidence: the
+    /// note is kept, `self-stated`; so is one with no quote at all.
+    #[test]
+    fn a_quote_only_in_the_models_own_reply_is_kept_self_stated() {
+        let effect = note(&[
+            ("content", "supersede voids the old entry"),
+            (super::EVIDENCE, "I think supersede voids the old entry"),
+        ])
+        .expect("a well-formed call");
+        assert_eq!(kept(&effect).1, Some(super::Authority::SelfStated));
+        let effect =
+            note(&[("content", "the resolver wants a fresh binary")]).expect("a well-formed call");
+        assert_eq!(kept(&effect).1, Some(super::Authority::SelfStated));
+    }
+
+    /// #1016: c3 takes no field kind: a call naming one is refused as a
+    /// parameter the contract does not have, and c2's `field` is unchanged.
+    #[test]
+    fn a_c3_note_takes_no_field_kind() {
+        assert_eq!(
+            note(&[
+                ("content", "supersede voids the old entry"),
+                ("field", FieldKind::Fact.canonical_tag()),
+            ]),
+            Err(ToolError::UnknownArgument {
+                tool: CaptureTool::UpdateRecord.tag(),
+                parameter: "field".to_owned(),
+            })
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1862,6 +2376,7 @@ mod tests {
                 content,
                 voids,
                 provenance,
+                ..
             },
         ] = effect.patches.as_slice()
         else {
@@ -2284,8 +2799,31 @@ mod tests {
             kind: AskKind::Reminder,
             at_turn: 3,
             about: None,
+            set: crate::dogma::capture::DEFAULT,
         };
         assert_eq!(ask.text(), AskKind::Reminder.opening());
+    }
+
+    /// The audit of 2026-11-11 (`reminder-reads-c1`): a reminder's asks and
+    /// its sweep's are its set's words -- a test set's, whose words are its
+    /// own -- and no c1 file is read outside the dogma's capture sets.
+    #[test]
+    fn a_reminder_and_its_sweep_ask_in_the_words_of_its_set() {
+        let set = &crate::dogma::capture::DISTINCT_WORDS;
+        let mut reminder = Reminder::in_set(Cadence::every(1).expect("a cadence"), set);
+        let ask = reminder.observe(1, false).expect("the cadence came round");
+        assert_eq!(ask.text(), set.text("reminder.txt").expect("a reminder"));
+        let swept = reminder.recovery_sweep(1..2);
+        assert_eq!(
+            swept.iter().map(Ask::text).collect::<Vec<_>>(),
+            [set.text("sweep.txt").expect("a sweep")]
+        );
+        let source = include_str!("tools.rs");
+        let c1 = ["self-capture", "/c1/"].concat();
+        assert!(
+            !source.contains(&c1),
+            "capture::tools reads no c1 file of its own"
+        );
     }
 
     #[test]

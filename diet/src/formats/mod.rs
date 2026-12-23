@@ -28,9 +28,9 @@ pub mod operating_points;
 pub mod phase;
 pub mod record;
 pub mod regimen;
+pub mod rows;
 pub mod shell;
 pub mod spelling;
-pub mod verdict;
 
 /// A format with a grammar and a conformance-fixture directory.
 #[derive(Debug, Clone, Copy)]
@@ -114,15 +114,15 @@ pub const FORMATS: &[Format] = &[
         decode: std::str::from_utf8,
     },
     Format {
-        name: "shell",
-        case_extension: "sh",
-        project: shell::project,
+        name: "rows",
+        case_extension: "txt",
+        project: rows::project,
         decode: std::str::from_utf8,
     },
     Format {
-        name: "verdict",
-        case_extension: "txt",
-        project: verdict::project,
+        name: "shell",
+        case_extension: "sh",
+        project: shell::project,
         decode: std::str::from_utf8,
     },
 ];

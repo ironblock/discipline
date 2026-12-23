@@ -121,51 +121,47 @@ mod tests {
             .collect()
     }
 
-    /// The committed levers-run-c log, which a run's README cites by seq.
-    const RUN_C: &str =
-        include_str!("../../../runs/2026-10-11-levers-run-c-agent-driven/session.log");
+    /// A log with a flag, two refused patches and a held meditation.
+    const LOG: &str = include_str!(
+        "../../formats/log/fixtures/valid/a-v8-meditation-held-for-the-operator-then-refilled-anyway.jsonl"
+    );
 
-    /// #757: the README's cited seqs come back from queries: the forks a
-    /// call triggered, the flag, the held meditation, the refusal.
+    /// #757: the seqs a report cites come back from queries: the patches
+    /// refused for one reason, the flag, the held meditation, the refill.
     #[test]
-    fn a_query_finds_the_seqs_a_run_cites() {
-        let called = find(
-            RUN_C,
+    fn a_query_finds_the_seqs_a_report_cites() {
+        let refused = find(
+            LOG,
             &[
-                Filter::parse("kind=fork").expect("a filter"),
-                Filter::parse("trigger~call:").expect("a filter"),
+                Filter::parse("kind=patch.refused").expect("a filter"),
+                Filter::parse("reason~operator").expect("a filter"),
             ],
         )
         .expect("the log reads");
-        assert_eq!(seqs(&called), [1346, 1994, 2343, 2946, 3230, 4269, 4705]);
+        assert_eq!(seqs(&refused), [14, 15]);
         let one = |filter: &str| {
-            seqs(&find(RUN_C, &[Filter::parse(filter).expect("a filter")]).expect("it reads"))
+            seqs(&find(LOG, &[Filter::parse(filter).expect("a filter")]).expect("it reads"))
         };
-        assert_eq!(one("kind=flag"), [5552]);
-        assert_eq!(one("kind=meditation.held"), [10034]);
-        assert_eq!(one("because=meditation-held"), [10035]);
-        assert_eq!(one("refilled_anyway=true"), [10038]);
-        assert_eq!(
-            one("supersedes=interview-t1-f3970-0"),
-            [5550],
-            "a key reached by name, wherever the line keeps it"
-        );
+        assert_eq!(one("kind=flag"), [13]);
+        assert_eq!(one("kind=meditation.held"), [16]);
+        assert_eq!(one("refilled_anyway=true"), [17]);
+        assert_eq!(one("entry.id=d2"), [12], "a key inside an object");
     }
 
     #[test]
     fn terms_as_spelled_find_what_their_filters_do() {
-        let terms = ["kind=fork", "trigger~call:"];
+        let terms = ["kind=patch.refused", "reason~operator"];
         let filters: Vec<Filter> = terms
             .iter()
             .map(|term| Filter::parse(term).expect("a filter"))
             .collect();
         assert_eq!(
-            find_terms(RUN_C, &terms),
-            find(RUN_C, &filters),
+            find_terms(LOG, &terms),
+            find(LOG, &filters),
             "one matcher, two spellings of its input"
         );
         assert!(
-            find_terms(RUN_C, &["kind"]).is_err(),
+            find_terms(LOG, &["kind"]).is_err(),
             "a term that is no filter"
         );
     }

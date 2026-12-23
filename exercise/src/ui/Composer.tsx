@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { PhaseDocument, PhaseEvidence, SessionState } from '../session/fold.ts';
-import type { Ack, Command, Disposition, Link, PhaseChoice, Uploaded } from '../drive/transport.ts';
+import type { Ack, Command, Disposition, Link, Paths, PhaseChoice, SlashCommands, Uploaded } from '../drive/transport.ts';
+import { Choices } from './Choices.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
 import { Segments } from './Segments.tsx';
 import { refusalOf } from './sets.ts';
+import { asMessage, foundPaths, pathFor, putIn } from './completion.ts';
+import { hold, letGo } from './inHand.ts';
+import { captureLine } from './stateWords.ts';
+import type { Capturing } from './stateWords.ts';
+import { composes, sends } from './typing.ts';
+import { useCompletion } from './useCompletion.ts';
+import { useSlash } from './useSlash.ts';
 import './panel.css';
 import './composer.css';
 
@@ -23,6 +32,10 @@ export interface ComposerProps {
   readonly hint?: string | undefined;
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
   readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
+  /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
+  readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
+  /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
+  readonly slashCommands?: ((signal?: AbortSignal) => Promise<SlashCommands | undefined>) | undefined;
   /** The drive takes tangents (#608): offer to open one, and to end the one open. Absent: no tangent control. */
   readonly tangents?: boolean;
   /** The tangent open now and the live entries born in it, with their text; and the id the next one opens as. */
@@ -46,6 +59,10 @@ export interface ComposerProps {
   readonly noMeditation?: string;
   /** A meditation held for the operator (#150's gate): the changes its reconcile left unaddressed, each with its entry's text. */
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
+  /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
+  readonly capturing?: Capturing;
+  /** What was said while a turn ran and came back unsent (log v53): this page's goes back in the box. */
+  readonly returned?: readonly { readonly steer: number; readonly text: string }[];
 }
 
 const DISPOSITIONS: readonly Disposition[] = ['keep', 'drop', 'park'];
@@ -62,19 +79,56 @@ const STATE_LINE: Readonly<Record<SessionState, string>> = {
   connecting: 'connecting…',
   awaiting: 'your turn',
   turn: 'working · esc cancels',
-  capture: 'interview running · send when it settles',
+  capture: captureLine('interview', false),
   ratify: 'ratifying before the refill',
   ended: 'the session has ended',
 };
 
+/** The same line for a turn whose drive takes what is said while it works. */
+const STEER_LINE = 'working · enter sends after this step · esc cancels';
+
+/** Whether FIELD holds more than it shows: more lines, or a letter that is wider than it, as a long row of joined emoji is one. */
+const holdsMore = (field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1;
+
+/** None came back: one array, so a page with none runs nothing on each line of the log. */
+const NONE_RETURNED: NonNullable<ComposerProps['returned']> = [];
+
+/** Where the draft is kept across a reload. */
+const DRAFT_KEY = 'exercise.composer.draft';
+
+/** The draft a reload left, or none. */
+function storedDraft(): string {
+  try {
+    return sessionStorage.getItem(DRAFT_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Keep DRAFT for the next reload; an empty one is nothing to keep. */
+function storeDraft(draft: string): void {
+  try {
+    if (draft === '') sessionStorage.removeItem(DRAFT_KEY);
+    else sessionStorage.setItem(DRAFT_KEY, draft);
+  } catch {
+    // No session storage here: the draft lives as long as the page.
+  }
+}
+
+/** How long an armed cancel waits for its second Esc before it lets go. */
+const CANCEL_ARMED_MS = 3_000;
+
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
-  const [draft, setDraft] = useState('');
+  // Kept in the tab's session storage (the app audit, finding 4), so "your draft is kept" holds across a reload; a
+  // browser that keeps none keeps the draft for the page's life.
+  const [draft, setDraft] = useState(storedDraft);
+  useEffect(() => storeDraft(draft), [draft]);
   // The operator's attachments (#372): uploaded as they are added, named by digest on the next ask, cleared once taken.
   const [attached, setAttached] = useState<readonly Attached[]>([]);
   // Uploads still out: an ask waits for them, so a screenshot never rides the ask after the one it was meant for.
@@ -85,11 +139,17 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
   // The operator's mark on the next ask: the scope answer (#453). It rides on that ask only, and clears once taken.
   const [scoping, setScoping] = useState(false);
   const [refusal, setRefusal] = useState<string | undefined>();
-  const next = phases[phases.indexOf(phase) + 1] ?? phases.find((p) => p !== phase) ?? phase;
-  const [to, setTo] = useState(next);
-  // The phase moved (#733): the move offered is the new phase's next, and nothing else resets -- not the draft, the
-  // attachments or the scope mark, which a remount per phase used to lose.
-  useEffect(() => setTo(next), [next]);
+  // A refusal says why the last command was not taken; once the session's state moves, the state line says what it is now.
+  useEffect(() => setRefusal(undefined), [state]);
+  // Where a refill goes (the app audit, finding 1): '' stays in the phase, and is the default; a move is picked.
+  const [to, setTo] = useState('');
+  // The phase moved (#733): the refill stays again, and nothing else resets -- not the draft, the attachments or the
+  // scope mark, which a remount per phase used to lose.
+  useEffect(() => setTo(''), [phase]);
+  // The moves a refill may name: the graph's from here, where the operator may move alone (#788); else none.
+  const moves = unilateral ? phases.filter((p) => p !== phase) : [];
+  // An ask out and not yet answered (the app audit, finding 9): a second Enter sends nothing until it is.
+  const sending = useRef(false);
   // Ending cannot be taken back: the first press asks, a second one sends (#289) -- a second the person chose after
   // seeing the question, not the other half of a double click or a held key.
   const [ending, setEnding] = useState(false);
@@ -100,6 +160,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     if (!idle) setEnding(false);
   }, [idle]);
   const running = state === 'turn' || state === 'capture' || state === 'ratify';
+  // The served drive takes what is said while it works (log v53): the model reads it after the step in flight, or, the
+  // turn over, it starts the next one.
+  const steering = tangents && dispatch !== undefined && link === 'live' && (state === 'turn' || state === 'capture');
+  // The pictures of what was sent that way, by its `steer` line: they come back with it.
+  const handed = useRef(new Map<number, readonly Attached[]>());
+  const [sent, setSent] = useState(0);
+  // What came back unsent goes back in the box, ahead of what was typed since. The log says so a line at a time, so one
+  // that comes back next goes after those that did just before it, which still head the box.
+  const box = useRef(draft);
+  box.current = draft;
+  const head = useRef('');
+  useEffect(() => {
+    const back = returned.filter(({ steer, text }) => letGo(steer, text));
+    if (back.length === 0) return;
+    const joined = (texts: readonly string[]) => asMessage(texts.filter((text) => text.trim() !== '').join('\n\n'));
+    const before = head.current !== '' && `${box.current}\n\n`.startsWith(`${head.current}\n\n`) ? head.current : '';
+    head.current = joined([before, ...back.map(({ text }) => text)]);
+    setDraft(joined([head.current, box.current.slice(before.length).replace(/^\n\n/, '')]));
+    const chips = back.flatMap(({ steer }) => handed.current.get(steer) ?? []);
+    if (chips.length > 0) setAttached((now) => [...chips, ...now.filter((a) => !chips.some((b) => b.sha256 === a.sha256))]);
+  }, [returned, sent]);
 
   const answer = (ack: Ack) => {
     if (ack.ok) return setRefusal(undefined);
@@ -107,6 +188,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
     setRefusal(refused.known ? refused.label : `not taken: ${refused.label}`);
   };
   const run = (command: Command) => dispatch && void dispatch(command).then(answer);
+  const refill = () => run(to !== '' && moves.includes(to) ? { kind: 'meditation', to } : { kind: 'meditation' });
 
   const open = tangent?.open;
   // Every entry the tangent has, ruled: keep unless the operator said otherwise.
@@ -175,26 +257,165 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!dispatch || !idle || draft.trim() === '' || uploading > 0) return;
+    if (!dispatch || !(idle || steering) || draft.trim() === '' || uploading > 0 || sending.current) return;
+    // The second half of a double click or a double press, before the text that the first one put here could be read.
+    if (slash.justPut(draft, CONFIRM_AFTER_MS)) return;
+    if (draft.startsWith('/')) {
+      sending.current = true;
+      const does = await slash.meaning(draft).finally(() => {
+        sending.current = false;
+      });
+      // What was typed on meanwhile is another message.
+      if (box.current !== draft) return;
+      if (does) return does();
+    }
+    const text = draft.trim();
     const files = attached.map((a) => a.sha256);
-    const ack = await dispatch({ kind: 'ask', text: draft.trim(), ...(scoping ? { scoping: true as const } : {}), ...(files.length > 0 ? { files } : {}) });
+    const named = files.length > 0 ? { files } : {};
+    sending.current = true;
+    let ack: Ack;
+    try {
+      ack = await dispatch(steering ? { kind: 'steer', text, ...named } : { kind: 'ask', text, ...(scoping ? { scoping: true as const } : {}), ...named });
+    } finally {
+      sending.current = false;
+    }
     answer(ack);
     if (ack.ok) {
-      setDraft('');
+      // What was typed while it was out stays. The box is drawn at once: a letter that came before a later drawing
+      // would be read off a box that still held the message, and bring it back.
+      flushSync(() => setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now)));
       setScoping(false);
       // Only what this ask named: a chip added while it was out rides the next one.
-      detach(files);
+      const steer = ack.answer?.['steer'];
+      if (typeof steer === 'number') {
+        // Held, it may come back: its pictures are kept until then.
+        hold(steer, text);
+        handed.current.set(steer, attached);
+        setAttached((now) => now.filter((a) => !files.includes(a.sha256)));
+        setSent((n) => n + 1);
+      } else detach(files);
     }
   };
 
+  // The list at the box (`useCompletion.ts`): `@` begins a file's name, whose path then stands in the message, and `/` in
+  // an empty box a command (`slash.ts`), whose text then does. The caret goes after what was put there.
+  const input = useRef<HTMLTextAreaElement>(null);
+  // The box is as tall as its text, up to a part of the window (composer.css), so that a person sees what they send,
+  // whoever wrote it; and where it holds more than it shows, it says so. A height that they dragged it to stands until the
+  // text needs more.
+  const [hides, setHides] = useState(false);
+  const height = useRef('');
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    if (field.style.height === height.current) field.style.height = height.current = '';
+    if (field.scrollHeight > field.clientHeight) field.style.height = height.current = `${field.scrollHeight}px`;
+    setHides(holdsMore(field));
+  }, [draft]);
+  useEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    const watch = new ResizeObserver(() => setHides(holdsMore(field)));
+    watch.observe(field);
+    return () => watch.disconnect();
+  }, []);
+  const slash = useSlash({
+    read: slashCommands,
+    put: (text) => {
+      if (!input.current) return;
+      setRefusal(undefined);
+      putIn(input.current, 0, input.current.value.length, text);
+    },
+    refill: () => {
+      // As the button, which cannot be pressed now.
+      if (!idle) return answer({ ok: false, refused: 'in-flight' });
+      setDraft('');
+      refill();
+    },
+    refuse: (why) => setRefusal(`not taken: ${why}`),
+  });
+  const typeable = state !== 'ended' && state !== 'connecting';
+  const list = useCompletion({
+    input,
+    find:
+      typeable && link === 'live'
+        ? async (word, signal) => {
+            if (word.sign === '/') return slash.find(word.typed, signal);
+            const found = await paths?.(word.typed, signal);
+            return found && foundPaths(found);
+          }
+        : undefined,
+    take: ({ folder = '', name }, word) => {
+      if (word.sign === '/') return slash.take(name);
+      if (!input.current) return;
+      const path = pathFor(input.current.value, word, folder + name);
+      putIn(input.current, word.from, path.to, path.text);
+    },
+    send: () => void send(),
+  });
+  const listId = useId();
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Not while an input method is composing: that Enter picks a candidate.
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void send(e);
-    if (e.key === 'Escape' && running && dispatch) {
-      e.preventDefault();
-      run({ kind: 'cancel' });
-    }
+    if (list.key(e) || !sends(e)) return;
+    // A held Enter repeats: the press that took a path sends nothing after it.
+    if (e.repeat) return e.preventDefault();
+    void send(e);
   };
+
+  // Esc, from anywhere on the page, arms a cancel of the running turn, and a second one sends it (the app audit's page
+  // walk, F5): a cancel throws the turn away, so it asks first, as end does (#289). Out of a turn, it disarms.
+  const [cancelling, setCancelling] = useState(false);
+  const cancelArmedAt = useRef(0);
+  useEffect(() => {
+    if (!running) setCancelling(false);
+  }, [running]);
+  // Armed, it lets go after a few seconds, on any other key, or on a click: an Esc meant for something else is never
+  // the first half of a cancel minutes later.
+  useEffect(() => {
+    if (!cancelling) return;
+    const disarm = () => setCancelling(false);
+    const timer = setTimeout(disarm, CANCEL_ARMED_MS);
+    const other = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') disarm();
+    };
+    document.addEventListener('keydown', other);
+    document.addEventListener('pointerdown', disarm);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('keydown', other);
+      document.removeEventListener('pointerdown', disarm);
+    };
+  }, [cancelling]);
+  useEffect(() => {
+    if (!running || !dispatch) return;
+    const escape = (e: globalThis.KeyboardEvent) => {
+      // An open dialog's Esc closes the dialog, and is no answer here.
+      if (e.key !== 'Escape' || composes(e) || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (!cancelling) {
+        cancelArmedAt.current = performance.now();
+        return setCancelling(true);
+      }
+      if (performance.now() - cancelArmedAt.current < CONFIRM_AFTER_MS) return;
+      setCancelling(false);
+      void dispatch({ kind: 'cancel' }).then(answer);
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  });
+
+  // "/" outside a text field takes the focus to the ask box (F18): in a long session it is hundreds of tab stops away.
+  useEffect(() => {
+    const slash = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const at = e.target instanceof HTMLElement ? e.target : undefined;
+      if (at && (at.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName))) return;
+      if (!input.current || input.current.disabled) return;
+      e.preventDefault();
+      input.current.focus();
+    };
+    document.addEventListener('keydown', slash);
+    return () => document.removeEventListener('keydown', slash);
+  }, []);
 
   return (
     <form
@@ -284,16 +505,27 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
           ))}
         </ul>
       ) : null}
+      {list.found ? <Choices id={listId} found={list.found} active={list.active} onPick={list.pick} /> : null}
       <textarea
+        ref={input}
         className="ex-composer__input"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          list.typed();
+        }}
+        onSelect={list.moved}
+        onBlur={list.left}
         onKeyDown={onKey}
         onPaste={onPaste}
-        placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : ''}
-        disabled={state === 'ended' || state === 'connecting'}
+        placeholder={idle ? (scoping ? 'The scope answer…' : 'Ask…') : steering ? 'Say something while it works…' : ''}
+        disabled={!typeable}
         rows={2}
         aria-label="your ask"
+        // A text field, until its list is open: then a combobox, whose marked choice a screen reader says.
+        {...(list.choices.length > 0
+          ? { role: 'combobox', 'aria-expanded': true, 'aria-haspopup': 'listbox', 'aria-autocomplete': 'list', 'aria-controls': listId, 'aria-activedescendant': `${listId}-${list.active}` }
+          : {})}
       />
       <div className="ex-composer__bar">
         <span className="ex-composer__state" role="status">
@@ -301,7 +533,12 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
             ? 'reconnecting to the drive · your draft is kept'
             : link === 'lost'
               ? 'the connection to the drive is lost · your draft is kept'
-              : (refusal ?? STATE_LINE[state])}
+              : cancelling
+                ? 'cancel the turn? esc again'
+                : list.found && list.choices.length > 0
+                  ? list.found.keys
+                  : (refusal ?? slash.says(draft) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
+          {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
         {/* As `diet` takes it: only while awaiting. Leaving the button, or the composer leaving idle, disarms it. */}
@@ -322,19 +559,18 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         </span>
         <span className="ex-composer__meditation">
           {/* The moves the graph allows from here (#563); with none -- no graph, or the last phase -- a refill names no phase. */}
-          {phases.length > 0 ? (
+          {moves.length > 0 ? (
             <>
               <span className="ex-composer__label" aria-hidden="true">move to</span>
               <select aria-label="move to" value={to} onChange={(e) => setTo(e.target.value)} disabled={!idle}>
-                {phases
-                  .filter((p) => p !== phase)
-                  .map((p) => (
-                    <option key={p}>{p}</option>
-                  ))}
+                <option value="">stay in {phase || 'this phase'}</option>
+                {moves.map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
               </select>
             </>
           ) : null}
-          <button type="button" disabled={!idle || !dispatch} onClick={() => run(phases.length > 0 ? { kind: 'meditation', to } : { kind: 'meditation' })}>
+          <button type="button" disabled={!idle || !dispatch} onClick={refill}>
             refill
           </button>
         </span>
@@ -411,11 +647,11 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         <button
           type="submit"
           className="ex-composer__send"
-          hidden={running}
-          disabled={!idle || !dispatch || draft.trim() === '' || uploading > 0}
-          title={uploading > 0 ? 'waiting for the attachment to reach the drive' : undefined}
+          hidden={running && !steering}
+          disabled={!(idle || steering) || !dispatch || draft.trim() === '' || uploading > 0}
+          title={uploading > 0 ? 'waiting for the attachment to reach the drive' : steering ? (state === 'turn' ? 'the model reads it after the step it is on, and nothing is stopped' : 'it starts the next turn when this settles') : undefined}
         >
-          {scoping ? 'send as scope answer' : 'send'}
+          {steering ? (state === 'turn' ? 'send after this step' : 'send next') : scoping ? 'send as scope answer' : 'send'}
         </button>
       </div>
       {hint ? <p className="ex-composer__hint">{hint}</p> : null}

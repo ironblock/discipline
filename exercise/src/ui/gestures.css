@@ -1,0 +1,160 @@
+/* The operator's gestures (#1021): a fork's picker and a keep's raw view, each a modal dialog over the session. */
+.ex-gesture {
+  max-width: min(46rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 4rem);
+  padding: 1rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  /* The theme's own panel fill, as settings has it (the app audit's page walk, F15), never the system canvas. */
+  background-color: var(--page);
+  background-image: var(--glass-overlay);
+  color: var(--ink);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  /* Opened from a block's corner, which takes no pointer until hovered: the dialog always does. */
+  pointer-events: auto;
+}
+
+.ex-gesture::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+
+.ex-gesture__title {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.ex-gesture__hint {
+  margin: 0 0 0.5rem;
+  opacity: 0.7;
+}
+
+.ex-gesture__asks {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.ex-gesture__ask {
+  display: grid;
+  gap: 0.125rem;
+  width: 100%;
+  text-align: start;
+}
+
+.ex-gesture__ask-name {
+  font-family: var(--font-tool);
+  font-weight: 600;
+}
+
+.ex-gesture__ask-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  opacity: 0.8;
+  white-space: pre-wrap;
+}
+
+/* Opened to read (F4): the whole ask, and its own send. */
+.ex-gesture__ask-text[data-whole] {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+.ex-gesture__send {
+  margin: 0.25rem 0 0.25rem auto;
+  display: block;
+}
+
+.ex-gesture__more {
+  margin: 0 0 0.5rem;
+}
+
+.ex-gesture__own {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.ex-gesture__own textarea {
+  min-height: 4rem;
+}
+
+.ex-gesture__raw {
+  max-height: 50vh;
+  overflow: auto;
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid var(--rule);
+  font-family: var(--font-tool);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+/* What the line reasoned, kept from as its text is (the app audit, finding 3): italic, as the trunk draws reasoning. */
+.ex-gesture__raw--reasoning {
+  font-style: italic;
+}
+
+/* The span the keep will post, shown before it does (finding 2). */
+.ex-gesture__captured {
+  margin: 0 0 0.5rem;
+  font-size: var(--size-chrome, 0.85em);
+}
+
+.ex-gesture__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ex-gesture__refusal {
+  opacity: 0.85;
+}
+
+/* Where a shadow warrant would have forked (#1021): quiet, never asked for. */
+.ex-shadow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-tool);
+  font-size: var(--size-aside);
+  opacity: 0.55;
+}
+
+.ex-shadow__mark {
+  padding: 0 0.25rem;
+  border: 1px dashed currentColor;
+  border-radius: 3px;
+}
+
+/* A shadow offered as a suggestion (#1031): asked of the operator, so read at full strength. */
+.ex-shadow--offered {
+  flex-direction: column;
+  opacity: 1;
+}
+
+.ex-shadow__chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px dashed var(--rule);
+  border-radius: 3px;
+}
+
+.ex-shadow__question {
+  flex-basis: 100%;
+  /* What the operator judges before Accept or Reject, at the size the trunk is read at (F15). */
+  font: var(--size-prose) / 1.45 var(--font-answer);
+}
+
+.ex-shadow__why {
+  opacity: 0.7;
+}

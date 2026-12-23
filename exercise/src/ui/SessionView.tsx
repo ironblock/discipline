@@ -18,17 +18,22 @@ import { Memory, isUnseen } from './Memory.tsx';
 import { chain } from './chain.ts';
 import type { Pointed } from './chain.ts';
 import { Minimap } from './Minimap.tsx';
+import type { Picking } from './Models.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
-import { AssistantMessage, SystemMessage, TurnEnd, UserMessage } from './Message.tsx';
+import { hold } from './inHand.ts';
+import { AssistantMessage, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
-import { laneStyle } from './sets.ts';
+import { callOf, laneStyle } from './sets.ts';
 import { ClockContext, HotEntriesContext, SurfaceContext, TargetContext } from './surface.tsx';
 import type { Room, Surface } from './surface.tsx';
 import { ToolBlock } from './ToolCall.tsx';
 import { ApprovalContext, ApprovalPrompt } from './Approval.tsx';
+import { GestureContext, GestureMomentContext } from './Gestures.tsx';
+import { capturingOf } from './stateWords.ts';
+import type { GestureMoment } from './Gestures.tsx';
 import type { Approving } from './Approval.tsx';
 import { FilesContext } from './Files.tsx';
 import type { FileSource } from '../drive/files.ts';
@@ -40,20 +45,30 @@ export interface SessionViewProps {
   readonly link?: Link;
   /** Why the link is not live, when the transport says (finding 17: a status the author must see). */
   readonly linkWhy?: string;
+  /** The operator's own retry of a lost link (the app audit, finding 4). */
+  readonly onReconnect?: () => void;
   readonly surface: Surface;
   readonly onSurface?: (next: Surface) => void;
-  readonly composer: Omit<ComposerProps, 'state' | 'phase'>;
+  /** The box to ask in, and where commands go. Absent: a session to read, which takes none. */
+  readonly composer?: Omit<ComposerProps, 'state' | 'phase'>;
   /** Keep the newest content in view while it arrives, unless the person scrolled away. */
   readonly follow?: boolean;
   /** The call waiting on the operator, and how to answer it (#389). Absent: nothing waits. */
   readonly approving?: Approving;
   /** Where a tool call's files are read from, by digest (#372). Absent: none can be, and each says so. */
   readonly files?: FileSource;
+  /** How the operator changes to another of the server's models (#1182). Absent: the model never changes. */
+  readonly picking?: Picking;
+  /** How many of the trunk's newest blocks are mounted per page asked for: TRUNK_SHOWN on the page; a story of a
+   * whole session's layout mounts them all. */
+  readonly trunkShown?: number;
 }
 
 /** Vertical space between two branches stacked in one slot: whole, and condensed to bars. */
 const STACK_GAP = 14;
 const STACK_GAP_CONDENSED = 4;
+/** How many of the trunk's blocks are mounted, newest first, per page the person has asked for. */
+export const TRUNK_SHOWN = 80;
 /** How near the bottom still counts as at it, for following. */
 const LOCK_SLACK = 48;
 /** How long after a wheel, a touch or a key a scroll is still the person's: a trackpad's momentum, a smooth scroll's animation. */
@@ -74,7 +89,7 @@ interface Placement extends Placed {
  */
 const NOTHING_WAITS: Approving = { waiting: undefined };
 
-export function SessionView({ session, link = 'live', linkWhy, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files }: SessionViewProps) {
+export function SessionView({ session, link = 'live', linkWhy, onReconnect, surface, onSurface, composer, follow = false, approving = NOTHING_WAITS, files, picking, trunkShown = TRUNK_SHOWN }: SessionViewProps) {
   // What the row has room for beside the trunk (measured below): whole side calls, bars, or neither. With
   // less room than the curtain asks for, side calls condense to bars; with none, the curtain draws closed.
   // Either way a side call that cannot open in its lane opens under the message it came from (`inline`).
@@ -220,10 +235,68 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
   }, [follow, running]);
   const now = follow && running ? session.now + (performance.now() - receivedAt) : session.now;
 
+  // The operator's fork queued for the turn's next step (N4), as the log carries it (audit 7): every window, and one
+  // reloaded, shows it until it fires.
+  const waiting = session.queuedFork;
   const trunkOrder = session.eras.flatMap((era) => era.nodes.map((n) => n.id));
+  // The trunk as mounted: its newest TRUNK_SHOWN blocks, and as many pages before them as the person asked for. A
+  // three-hour session mounted every block it had (28.5k DOM nodes at 105k log lines), and every click waited on them.
+  const [pages, setPages] = useState(0);
+  const locked = useRef(true);
+  // The window's start holds while a dialog is open on the trunk -- a keep, fork or wrap picker on a block near its top
+  // would unmount with that block as newer ones land -- or while the reader has scrolled away from the newest, and lets
+  // go when both are over.
+  const [dialogOpen, setDialogOpen] = useState(false);
+  useEffect(() => {
+    const root = stage.current;
+    if (!root) return;
+    const seen = () => setDialogOpen(root.querySelector('dialog[open]') !== null);
+    const observer = new MutationObserver(seen);
+    observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['open'] });
+    seen();
+    return () => observer.disconnect();
+  }, []);
+  const heldFirst = useRef<string>(undefined);
+  const natural = Math.max(0, trunkOrder.length - trunkShown * (pages + 1));
+  if (!(dialogOpen || (follow && !locked.current))) heldFirst.current = undefined;
+  else heldFirst.current ??= trunkOrder[natural];
+  const heldAt = heldFirst.current === undefined ? -1 : trunkOrder.indexOf(heldFirst.current);
+  const hidden = heldAt >= 0 ? Math.min(natural, heldAt) : natural;
+  const shown = new Set(trunkOrder.slice(hidden));
+  // What the mounted side calls wrote: the entries their lines into working memory run to, kept mounted there.
+  const linked = new Set([...session.branches.entries()].flatMap(([at, branches]) => (shown.has(at) ? branches.flatMap((b) => b.patches.map((p) => p.entryId)) : [])));
+  // A link to a block, or to a side call off one, the window has not reached widens it to reach it.
+  useEffect(() => {
+    if (target === undefined) return;
+    const side = [...session.branches.values()].flat().find((b) => b.id === target);
+    const at = trunkOrder.indexOf(side?.at ?? target);
+    if (at >= 0 && at < hidden) setPages(Math.ceil((trunkOrder.length - at) / trunkShown) - 1);
+    // `trunkOrder` is derived from `session`.
+  }, [target, hidden, session, trunkShown]);
   const eraOf = new Map(session.eras.flatMap((era) => era.nodes.map((n) => [n.id, era.index] as const)));
+  // What serve takes a fork or a wrap at (the app audit, finding 10): a line of the latest era's, while the session awaits.
+  const onTrunk = new Set(session.eras.at(-1)?.nodes.flatMap((n) => ((n as { readonly logged?: { readonly seq: number } }).logged ? [(n as { readonly logged: { readonly seq: number } }).logged.seq] : [])) ?? []);
+  // Each result on the trunk by its call's line: named for the wrap dialog, and whether it can still be wrapped (F17).
+  const results = new Map(
+    (session.eras.at(-1)?.nodes ?? []).flatMap((n) =>
+      n.kind === 'tool' && n.logged
+        ? [[n.logged.seq, { name: `call ${n.call?.id ?? n.id}'s result (${callOf(n.tool, n.args).text.split('\n')[0]})`, wrapped: n.wrapped !== undefined || n.wrapWaiting === true }] as const]
+        : [],
+    ),
+  );
+  const texts = new Map(session.memory.filter((e) => e.state === 'live').map((e) => [e.id, e.text] as const));
+  const moment: GestureMoment = {
+    awaiting: session.state === 'awaiting',
+    queueing: session.state === 'turn',
+    ...(waiting ? { queued: waiting.question } : {}),
+    onTrunk: (seq) => onTrunk.has(seq),
+    wrappable: (call) => results.get(call)?.wrapped !== true,
+    resultOf: (call) => results.get(call)?.name,
+    entryText: (id) => texts.get(id),
+  };
+  // A side call is mounted with the block it came off.
   const laneBranches = (slot: number) =>
-    trunkOrder.flatMap((id) => (session.branches.get(id) ?? []).filter((b) => b.slot === slot));
+    trunkOrder.flatMap((id) => (shown.has(id) ? (session.branches.get(id) ?? []).filter((b) => b.slot === slot) : []));
 
   // The trunk's cables routed as a harness (harness.ts), when the surface asks.
   // How lines are drawn, and which: the person's preferences.
@@ -300,8 +373,8 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
     sides.sort((x, y) => (order.get(x.at) ?? 0) - (order.get(y.at) ?? 0));
     const spots = place(sides, trunk, session.now, gap);
     const next = new Map<string, Placement>();
-    // The lowest branch bottom per era, for the meditation that closes it.
-    const eraBottom = new Map<number, number>();
+    // When each branch settled and where it was placed, for the meditations after it.
+    const spans: { readonly settled: number; readonly bottom: number }[] = [];
     let bottom = 0;
     for (const side of sides) {
       const spot = spots.get(side.id);
@@ -312,18 +385,27 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
       const opened = inlines.current.get(side.id);
       const leave = opened ? opened.getBoundingClientRect().top - base + ENTER : spot.leave;
       next.set(side.id, { ...spot, leave, reach: cellEl.getBoundingClientRect().left - anchorEl.getBoundingClientRect().right });
-      const era = eraOf.get(side.at) ?? 0;
-      eraBottom.set(era, Math.max(eraBottom.get(era) ?? 0, spot.top + side.height));
+      if (side.endedAt !== undefined) spans.push({ settled: side.endedAt, bottom: spot.top + side.height });
       bottom = Math.max(bottom, spot.top + side.height + gap);
     }
     // A meditation is a barrier: the refill happens after every side call before it
     // has finished, so it is drawn below all of them, and only it moves the trunk.
+    // Before it is settled before its line -- its audit's chunks, stacked in
+    // their slot below one another, among them (#854). One still running when it
+    // refilled (a window meditation does not wait for the forks in flight,
+    // diet/src/formats/log.rs:2603) runs across it, and is not counted. `place`
+    // puts a side call by when it started, or settled if it never did: for one
+    // settled before the meditation, above everything that came after it, so it
+    // does not move with the pad, and the pad settles. One placed at `now` would
+    // move down with the trunk the pad pushed, and be padded below again on every
+    // layout (#862).
     const pads = new Map<number, number>();
     for (const [era, el] of meditations.current) {
       // The wrapper's own top does not move with its padding: the pad is inside it.
       const natural = el.getBoundingClientRect().top - base;
+      const at = session.eras[era]?.meditation?.t ?? Number.NEGATIVE_INFINITY;
       let before = 0;
-      for (const [e, b] of eraBottom) if (e < era) before = Math.max(before, b);
+      for (const span of spans) if (span.settled < at) before = Math.max(before, span.bottom);
       const pad = Math.max(0, Math.ceil(before + gap - natural));
       if (pad > 0) pads.set(era, pad);
     }
@@ -383,7 +465,7 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
   // Following: the bottom of the page is now -- the newest trunk node, or the
   // side calls queued past it -- so the view is locked to it while the page
   // grows, until the person scrolls away from it, and again once they return.
-  const locked = useRef(true);
+  // (`locked` is declared above, where the trunk's window reads it.)
   useEffect(() => {
     if (!follow) return;
     const page = document.documentElement;
@@ -468,6 +550,9 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
     <FilesContext.Provider value={files}>
       <ClockContext.Provider value={now}>
       <TargetContext.Provider value={target}>
+      {/* The operator's fork and keep (#1021): where the drive takes them, as it does the edit and flag. */}
+      <GestureContext.Provider value={composer?.tangents && composer.dispatch ? composer.dispatch : undefined}>
+      <GestureMomentContext.Provider value={moment}>
       <HotEntriesContext.Provider value={hot.entries}>
       <div
         ref={root}
@@ -494,7 +579,7 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
         <div className="ex-session__need" data-for="bars" ref={needBars} aria-hidden="true" />
         {minimap ? <Minimap stage={stage} revision={[session, placed, meditationPad, curtain]} curtain={curtain} /> : null}
         <div className="ex-session__header">
-          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} />
+          <SessionHeader session={session} link={link} {...(linkWhy !== undefined ? { linkWhy } : {})} {...(onReconnect ? { onReconnect } : {})} surface={surface} room={room} {...(onSurface ? { onSurface } : {})} {...(picking ? { picking } : {})} />
         </div>
         <div className="ex-session__main">
           <div className="ex-session__columns">
@@ -519,7 +604,12 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
             ) : null}
             <div className="ex-stage" ref={stage}>
               <div className="ex-trunk">
-                {session.eras.map((era) => (
+                {hidden > 0 ? (
+                  <button type="button" className="ex-trunk__earlier" onClick={() => setPages((n) => n + 1)}>
+                    show {Math.min(trunkShown, hidden)} earlier blocks ({hidden} not shown)
+                  </button>
+                ) : null}
+                {session.eras.map((era) => (era.nodes.length > 0 && !era.nodes.some((n) => shown.has(n.id)) ? null : (
                   <section className="ex-era" key={era.index} data-era={era.index}>
                     {era.meditation ? (
                       <div
@@ -540,7 +630,7 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
                           : ' Behind the curtain, side calls run in the slots to the right while you read, and what they learn lands in working memory.'}
                       </p>
                     ) : null}
-                    {era.nodes.map((node) => {
+                    {era.nodes.filter((node) => shown.has(node.id)).map((node) => {
                       const branches = session.branches.get(node.id) ?? [];
                       return (
                         <div
@@ -585,8 +675,28 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
                         </div>
                       );
                     })}
+                    {/* What the operator said since, under the step that runs, until a request carries it (log v53). */}
+                    {era.index === lastEra
+                      ? session.waiting.map((said) => (
+                          <div className="ex-trunk__node" key={`waiting/${said.steer}`} data-kind="waiting">
+                            <WaitingMessage
+                              node={said}
+                              inTurn={session.state === 'turn'}
+                              over={session.state === 'ended'}
+                              {...(composer?.tangents && composer.dispatch
+                                ? {
+                                    onTakeBack: () => {
+                                      hold(said.steer, said.text);
+                                      void composer.dispatch?.({ kind: 'take-back', steer: said.steer });
+                                    },
+                                  }
+                                : {})}
+                            />
+                          </div>
+                        ))
+                      : null}
                   </section>
-                ))}
+                )))}
               </div>
               {cabled.length > 0 ? <Wiring nets={cabled} lit={hot.branches} /> : null}
               {lanes.map((slot) => (
@@ -601,7 +711,8 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
                       condensed={condensed}
                       wired={wiring !== undefined}
                       hot={hot.branches.has(branch.id)}
-                      open={branch.id === revealed}
+                      // The operator's own fork is what they forked to read: it opens unfolded (the app audit's page walk, F10).
+                      open={branch.id === revealed || branch.why === 'operator'}
                       {...(room === 'bars'
                         ? { onOpen: () => toggleInline([branch.id]) }
                         : onSurface
@@ -619,10 +730,19 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
               ))}
             </div>
             {/* The composer: its own width from the trunk's left edge, whatever the lanes (--composer-width). */}
+            {composer ? (
             <div ref={composerStrip} className="ex-session__composer" data-waiting={approving.waiting ? '' : undefined}>
               {approving.waiting && approving.decide ? <ApprovalPrompt key={`${approving.waiting.request}/${approving.waiting.id}`} prompt={approving.waiting} decide={approving.decide} /> : null}
+              {/* The fork the operator queued during the turn (N4), until it fires. */}
+              {waiting ? (
+                <p className="ex-session__queued" role="status">
+                  fork queued for the next step: {waiting.question}
+                </p>
+              ) : null}
               <Composer
                 state={session.state}
+                returned={session.returned}
+                capturing={capturingOf(session)}
                 link={link}
                 phase={session.phase}
                 tangent={{
@@ -655,6 +775,7 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
                 {...composer}
               />
             </div>
+            ) : null}
           </div>
           <aside className="ex-session__memory" data-open={drawer && drawerOpen ? '' : undefined}>
             {drawer ? (
@@ -672,10 +793,12 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
             <div className="ex-drawer__body" inert={drawer && !drawerOpen}>
               <Memory
                 entries={session.memory}
+                linked={linked}
                 seenThrough={seenThrough}
                 onSeen={() => setSeenThrough(session.events - 1)}
                 // The served drive takes the operator's edits and flags (#150); the canned script and a replay do not.
-                {...(composer.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                {...(composer?.tangents && composer.dispatch ? { act: composer.dispatch } : {})}
+                pinnable={session.keepsMemory && session.state !== 'ended'}
               />
               <Receipt receipt={session.receipt} />
             </div>
@@ -683,6 +806,8 @@ export function SessionView({ session, link = 'live', linkWhy, surface, onSurfac
         </div>
       </div>
       </HotEntriesContext.Provider>
+      </GestureMomentContext.Provider>
+      </GestureContext.Provider>
       </TargetContext.Provider>
       </ClockContext.Provider>
     </FilesContext.Provider>
@@ -709,6 +834,8 @@ function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: rea
     }
     case 'settled':
       return <TurnEnd node={node} />;
+    case 'model':
+      return <ModelChange node={node} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;

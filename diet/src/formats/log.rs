@@ -138,6 +138,453 @@
 //! may share a gap, each opened after the one before it settled; a fork
 //! with none is still its gap's only fork.
 //!
+//! v10 (#904) adds a fork cut as the operator's message arrives: `timing`
+//! `arrival`, its `at` the turn's `ask`. It is the refutation interview's
+//! operator fork, on `interview`, of the latest turn, logged before that
+//! turn's first trunk `request`, which waits for it: no trunk `request` of
+//! the turn while it is unsettled. A log that declares 9 or less and carries
+//! one is refused. For a reader of v9 logs, the migration is this one line
+//! shape: a v9 log's operator refutation fork is a gap fork, `at` its turn's
+//! trunk `request`, and reads in v10 unchanged; a v10 log's is an arrival
+//! fork, and its `at` names an `ask`, never a `request`.
+//!
+//! v11 (#555) adds `api_unchecked` to `session.start`: on a hosted API's
+//! session, the registry keys its entry leaves out of what the API would
+//! refuse with a 400 (`serving_context`, `max_output_tokens`, `efforts`,
+//! `api_temperature`, `api_top_p`, `api_top_k`,
+//! `api_temperature_with_top_p`), which serve therefore did not check at
+//! start. Never empty: a session that checked every one carries none. With
+//! it, `sampler_pins`: `none` when the regimen pinned no sampler setting on
+//! purpose (`[sampler] pins = "none"`), the provider's defaults sampling. A
+//! log that declares 10 or less and carries either is refused. For a reader of v10
+//! logs, the migration is nothing: no v10 log carries it, and a v10 hosted
+//! session's start checked nothing the entry declared.
+//!
+//! v12 (#555) adds a hosted API's request cap. `session.start` carries
+//! `max_api_requests`, the requests the session may send, every lane's and
+//! every retry. The request that would pass it is never sent: its
+//! `request.failed` says `api_cap`, without a `status`, and its turn settles
+//! `api_cap`; every later ask is refused `api-cap`. A meditation's
+//! pre-warm, sent before v12 with no line of its own, is a `request` on lane
+//! `warm`, `max_tokens` 1 and no `fork`, answered like any other. A log that
+//! declares 11 or less and carries any of them is refused. For a reader of
+//! v11 logs, the migration is this: a v11 meditation's `warm` timings were
+//! a request the log does not show; from v12 the request is shown, and the
+//! meditation's `warm` still carries its timings.
+//!
+//! v13 (#555) adds `request.retried`: a hosted API's 429 or 529, retried
+//! under the regimen's `api_retries` and `api_retry_after_max_seconds`. It
+//! names its `request`, the refused attempt's `status`, its `retry_after`
+//! when it sent one, which retry it is (`attempt`, from 1), and `wait_ms`,
+//! the wait before the next attempt, which counts against
+//! `max_api_requests` as the first did. It comes after its `request` and
+//! before that request's answer. `session.start` names the policy beside
+//! the cap: `api_retries` and `api_retry_after_max_seconds`. A log that
+//! declares 12 or less and carries any of them is refused. For a reader of v12 logs, the migration is nothing: no
+//! v12 session retried.
+//!
+//! v14 (#555) adds `sized_tokens` to `request`: the session's own estimate
+//! of the request's prompt, in tokens, its messages' text estimated as the
+//! session sizes them, with no pad and nothing measured, on every lane. A
+//! dry run sums it; a live run's `usage.prompt_tokens` can be read against
+//! it. A log that declares 13 or less and carries it is refused. For a
+//! reader of v13 logs, the migration is nothing: no v13 request carried it.
+//!
+//! v15 (#931) adds `native_reserve` and `fork_room` to a `window`
+//! meditation: the two parts of the reserve its line was drawn at, the
+//! native reserve and, with interview forks on, a fork's room on top. A log
+//! that declares 14 or less and carries either is refused, and no other
+//! meditation carries them. For a reader of v14 logs, the migration is
+//! nothing: a v14 window meditation's reserve was the larger of 20,000 and
+//! the output cap, and it named neither part.
+//!
+//! v16 (#936) adds what a meditation carries: `carry` on `meditation`,
+//! `render` or `native_summary`, and under `native_summary` the summary's
+//! `summary_tokens`; the `summary` lane, the request that asks the model for
+//! that summary; and the settle reason `summary_failed`, a turn whose
+//! native summary failed. A log that declares 15 or less and carries any of
+//! them is refused. For a reader of v15 logs, the migration is nothing:
+//! every v15 meditation carried its render.
+//!
+//! v17 (#910) adds `run` on `session.start`: which repeat of which script
+//! the session is, as `diet-drive scenario --repeat` or `pair` told serve.
+//! It holds `script_sha256`, the scenario file's digest; `repeat`, from 1;
+//! and `of`, the repeats asked for. A paired run (#912) adds `arm`, `a` or
+//! `b`, and `pair`, the digest of the two regimens' digests, both or
+//! neither. A log that declares 16 or less and carries it is refused. For a
+//! reader of v16 logs, the migration is nothing: a v16 session was no
+//! repeat anyone counted.
+//!
+//! v18 (#942) adds the scenario runner's grades: the `grade` line, one per
+//! graded attempt -- its `turn`, `task`, `attempt` of `attempts`, whether it was `right`,
+//! `timed_out` when the check ran out of time, and the check command's
+//! `check_sha256` -- logged from the operator command `grade`, which no
+//! request carries; and an optional `task` on `ask`, the task an ask asks
+//! or answers the grade of. A log that declares 17 or less and carries any
+//! of them is refused. For a reader of v17 logs, the migration is nothing:
+//! no v17 session was graded.
+//!
+//! v19 (#926) adds `rehearsing_as` on `session.start`: the rung a
+//! rehearsal on a canned substrate ran under the declarations of -- its
+//! window, output cap, efforts, sampler, vision and thinking -- while its
+//! claim stays the canned one. A log that declares 18 or less and carries
+//! it is refused. For a reader of v18 logs, the migration is nothing: every
+//! v18 session ran under its own substrate's declarations.
+//!
+//! v20 (#932) adds `head_nonce` on `session.start`: the nonce the
+//! `head_nonce` lever put on the head's first line, so no two runs share a
+//! prefix a server could carry its cache across. A log that declares 19 or
+//! less and carries it is refused. For a reader of v19 logs, the migration
+//! is nothing: no v19 head carried one.
+//!
+//! v21 (#932) adds `meditation.skipped`: a meditation a session under
+//! compaction depth `none` (never meditate) was asked for and did not make,
+//! its `at_turn`, its `reason`, and the phase `to` it named, which the
+//! session moved to with no refill. A log that declares 20 or less and
+//! carries one is refused. For a reader of v20 logs, the migration is
+//! nothing: no v20 session declined a meditation.
+//!
+//! v22 (#932) widens `run` to a k-arm batch: its `arm` is the arm's name,
+//! not `a` or `b` alone, and the batch's digest -- of every arm's regimen
+//! digest, in name order -- is `arms`, where v17 to v21 wrote `pair`. A log
+//! that declares 21 or less and carries `arms` is refused. For a reader of
+//! v17 to v21 logs, the migration is nothing: their `pair` reads as the
+//! batch's digest, and their `a` and `b` as arm names.
+//!
+//! v24 (#948) carries a session into the next. A `meditation` names the
+//! refilled trunk and the working object it kept in the recording,
+//! `trunk_sha256` and `object_sha256`, and a session started from that
+//! carry says so on its `session.start`: `carried_from`, the first log's
+//! digest, the meditation's `seq` and the two digests, and `carried_source`,
+//! the files the carry restored from under the run's sealed paths. A log
+//! that declares 23 or less and carries them is refused. For a reader of
+//! earlier logs, the migration is nothing: no session was carried.
+//!
+//! v29 (#971) names an answer tool. A session whose scenario's tasks are
+//! answered through a supplied tool (`serve --answer-tool FILE`: its name,
+//! description, parameters and the result a well-formed call is shown)
+//! names the file's sha256 as `answer_tool_sha256` on `session.start`. A
+//! call to it is a `tool_call` like any other, its arguments on the line. A
+//! log that declares 28 or less and carries it is refused. For a reader of
+//! earlier logs, the migration is nothing: no session declared one.
+//!
+//! v54 (#1182) changes the model within a session, between turns, on a server
+//! that nobody registered. A `model.changed` line names the model that was
+//! asked before it, `from`, and the one that every later `request` asks,
+//! `to`: a reader rebuilds every later head with that name. Its `window` is
+//! the context window in force from there, in tokens, and `window_by` who said
+//! so: `reported`, the server for that model; `flag` or `regimen`, the
+//! session's own upper bound; `default`, the bound that serve takes where the
+//! session has none of its own and the server offers more; `kept`, the server
+//! says none for it, so the one that the conversation was last read in stands.
+//! Where `from` is `to`, the operator picked the model in use again, and its
+//! window is another now. A `fork` of a meditation's interview carries `model`
+//! when it asks a model that the session changed from: one whose window still
+//! holds the conversation where the present one's does not. Such a fork, cut on
+//! `arrival`, may follow the turn's first `request` where that was refused as
+//! longer than the window. The command `change-model` arrives, with three
+//! refusals: `model-fixed`, for a session on any other server;
+//! `no-such-model`; and `too-long`, for a conversation that the model has no
+//! room for, in a session that makes no rebuild with it. Each is refused in a
+//! log that declares an earlier version. For a reader of earlier logs, the
+//! migration is nothing: the model stood for the session.
+//!
+//! v53 carries what the operator says while a turn runs. A `steer` line is
+//! their message as it was taken, its `turn` the latest, its `text` and its
+//! `files` as an `ask`'s: the conversation does not hold it yet. A
+//! `steered` line names one, by its `seq`, as the conversation takes it: a
+//! user message after the results of the turn's latest step, which the
+//! turn's next trunk `request` is the first to carry. A `notice` between
+//! the two rides in that message. Messages join in the order they were
+//! taken, and never between a call and its result. A refill made under the
+//! turn compacts none: what joined after a step that it compacts rides on
+//! behind the turn's `ask`, in order. A turn that ends before
+//! another request starts the next one with the oldest: an `ask` that names
+//! it as its `steer`, in its words, and a `steered` line for each other one
+//! before that turn's first request. A `steer.returned`
+//! line names one the conversation never took: its turn was cancelled or
+//! failed, the operator took it back, or the session ended. The commands
+//! `steer` and `take-back` arrive. Each is refused in a log that declares 52
+//! or less. For a reader of earlier logs, the migration is nothing: an ask
+//! sent while a turn ran was refused.
+//!
+//! v52 carries the operator's pins, facts they wrote in their own words. A
+//! `patch` entry's `pinned`, `true` or absent, says the entry is a pin: on
+//! the operator's `add` that wrote it, and on the operator's `supersede` of
+//! one, which is the pin from there. No other patch carries it. The next
+//! ask tells the model of it in a `notice`, and each refill's render
+//! carries it word for word. The command `pin` arrives. Each is refused in
+//! a log that declares 51 or less. For a reader of earlier logs, the
+//! migration is nothing: no session wrote one.
+//!
+//! v51 names the steps a refill under a running turn kept with their outputs
+//! collapsed (`meditation_collapsed_tokens`): a `meditation` line's
+//! `turn_steps_collapsed` is how many of its `turn_steps_kept` they are, the
+//! oldest of them. Each rode as it was but for its tool results, collapsed by
+//! `meditation::render::collapsed`, so a reader rebuilds every later head from
+//! the calls' own lines. It is written only when it is above 0, and it is
+//! never more than one less than `turn_steps_kept`, since the turn's last step
+//! rides whole. A step kept whole that an earlier refill of the turn collapsed
+//! rides as that one left it. A log that declares 50 or less and carries the
+//! key is refused. For a reader of earlier logs, the migration is nothing: no
+//! step rode collapsed.
+//!
+//! v50 (#1151) stops a session where it was told to: a `turn.settled`
+//! whose `reason` is `stopped` is a turn whose next trunk request was never
+//! sent because the session's stop came first (`serve --stop-after N`): its
+//! Nth trunk call was made, or it refilled, since it started. The session
+//! ends after it. A log that declares 49 or less and carries it is refused.
+//! For a reader of earlier logs, the migration is nothing: no session was
+//! told to stop. An `ask` that resumes a turn a carried refill cut names
+//! that meditation's `seq` in the carried log, `resumed_meditation_seq`, and
+//! how many of its steps rode after the refill, `resumed_turn_steps_kept`,
+//! and the sha256 of those steps' messages kept in the recording,
+//! `resumed_steps_sha256`: all three or none, and its `text` and `files`
+//! are the ask that rode. A log
+//! that declares 49 or less and carries them is refused too.
+//!
+//! v49 (audit 9) logs what an operator's fork was sent: under a set whose
+//! operator forks carry the fields route's imperative (v6), a `fork`
+//! line's `imperative` is the line sent before its `question`, which stays
+//! the operator's own words or the pinned ask, so the message the fork
+//! sent is `imperative`, a newline, then `question`. It is carried only by
+//! a fork whose `why` is `operator`, and refused in a log that declares 48
+//! or less. For a reader of earlier logs, the migration is a reading: a v6
+//! operator fork before v49 was sent its set's imperative too, which only
+//! `session.start`'s `fork_asks` names.
+//!
+//! v48 (audit 7) logs the operator's fork as it is queued: a `fork.queued`
+//! line, its `question` the one the fork will ask, written when the
+//! operator posts a fork while a turn runs, so that a reader of the log --
+//! a page reloaded, or a second one -- knows a fork is waiting. The `fork`
+//! that fires names that line's `t` as its `queued_at`, with the same
+//! question; a v48 `queued_at` naming no unnamed `fork.queued` line is
+//! refused. One whose turn ended with no trunk answer to cut at is refused
+//! `not-a-source` at the gap, and one the session ended before is never
+//! named. It is refused in a log that declares 47 or less. For a reader of
+//! earlier logs, the migration is nothing: a v46 or v47 fork's `queued_at`
+//! is the moment it was posted, as before.
+//!
+//! v47 (N2) makes a move at the turn's next request boundary: a
+//! `meditation` whose `reason` is `phase` -- the move the model accepted to
+//! meditate into -- may refill under the running turn, as a `window` one may
+//! since v7, the turn's exchange riding after the refill. A log that declares
+//! 46 or less still refuses one under a turn. For a reader of earlier logs,
+//! the migration is nothing: none refilled under a turn.
+//!
+//! v46 (N4) queues the operator's fork posted while a turn runs: a
+//! `fork` line's `queued_at` is when the operator posted it, a count of
+//! milliseconds on the line's own clock, never greater than the line's
+//! `t` (the line itself is when it fired). It is carried only by an
+//! operator's fork that waited for the turn: fired at the next request
+//! boundary, `timing` `during_turn` and `cut` at the step's last
+//! `tool_call`, or at the gap. It is refused in a log that declares 45
+//! or less, and on any other fork. For a reader of earlier logs, the
+//! migration is nothing: no fork was queued.
+//!
+//! v45 (N3, the maintainer's ruling of 2026-11-11) carries the operator's
+//! asks through a refill: a `meditation` line's `asks` is the section of the
+//! refill, after the render and any `outputs`, holding every ask the refill
+//! compacts away, verbatim and in the order asked -- present exactly when it
+//! carried one. It is refused in a log that declares 44 or less. For a reader
+//! of earlier logs, the migration is nothing: their refills carried none.
+//!
+//! v44 withdraws a chip that can no longer be accepted: a `suggestion`
+//! line's `outcome` may be `withdrawn`, logged when the step the shadow
+//! would fork at left the trunk -- a refill or a tangent's close replaced
+//! it -- so that what the log offers is what the `suggestion` command
+//! admits. It is refused in a log that declares 43 or less, and on a
+//! `correction` line. For a reader of earlier logs, the migration is
+//! nothing: no session declared one.
+//!
+//! v43 (#1094) names the tools of a fork's calls that ran nothing: a
+//! `fork.settled` line's `not_run_tools` is the tool each such call named,
+//! in call order, where v8 to v42 wrote only their count as `not_run`.
+//! `not_run_tools` is required from v43 -- the validator enforces it, the
+//! schema declaring it optional because `fork.settled` is older than the
+//! key -- and is `[]` when every call ran. A log that declares 42 or less
+//! and carries it is refused, and so is one that declares 43 or more and
+//! carries `not_run` or lacks `not_run_tools`. For a reader of earlier logs,
+//! the migration is nothing: their `not_run` reads as written.
+//!
+//! v42 (#1050) carries a note's check: a `patch` entry's `confirms`
+//! names the entry an `observed` note checks against tool output (c4's
+//! `confirms`). It is refused in a log that declares 41 or less. For a
+//! reader of earlier logs, the migration is nothing.
+//!
+//! v41 (#1050) carries the operator's corrections: a `patch.refused` line
+//! may name what a refused supersede would have written (`text`) and the
+//! model's reason (`why`), for the chip that offers it; a `correction` line
+//! answers that chip -- `accepted`, naming the entry the change wrote or
+//! ruled on, `rejected` or `unanswered`; and the commands `correction` and
+//! `retire-entry`, with the refusal `not-the-operators`, arrive. Each is
+//! refused in a log that declares 40 or less. For a reader of earlier logs,
+//! the migration is nothing.
+//!
+//! v40 (#1050) carries a wrap that keeps nothing: `wrap.accepted` and
+//! `wrapped` may name no `entry`, the trunk carrying Qwen Code's
+//! `[Old tool result content cleared]` in the result's place. A line with no
+//! `entry` is refused in a log that declares 39 or less. For a reader of
+//! earlier logs, the migration is nothing.
+//!
+//! v39 (#1050) carries where working memory's words came from: a
+//! `patch` entry's `authority` may be `user-stated`, a note whose quote was
+//! found in the user's ask and not the turn's tool output; and an operator's
+//! keep names what it kept from in its entry's `kept_from` -- `ask`,
+//! `tool-result` or `answer`. Both are refused in a log that declares 38 or
+//! less. For a reader of earlier logs, the migration is nothing.
+//!
+//! v38 (#1050) changes no line: it marks what a session sent the model in
+//! a phase. The phase tool's `to` is an enum of `session.start`'s `phases`,
+//! with `to` and `reason` described, and a refill's ground rules close with
+//! the sentence naming the phase's moves; a log of 37 or less rebuilds the
+//! fixed tool and the rules alone. For a reader of earlier logs, the
+//! migration is nothing.
+//!
+//! v37 (#1038) carries the operator's keep by anchors: its refusal
+//! `anchor-not-unique`, a start or end anchor found more than once in the
+//! line it names. It is refused in a log that declares 36 or less. And a
+//! fork in the operator's own words now writes `ask: operator-text`, where
+//! it wrote `generic`: `ask` is text, so no reader changes. For a reader
+//! of earlier logs, the migration is nothing.
+//!
+//! v36 (#1037) carries the operator's reasons, and what the operator-entry
+//! guard refused. An `operator.note` line holds the note the operator gave
+//! a gesture -- `fork`, `keep`, `wrap`, `suggestion`, `edit-entry`,
+//! `ratify-phase`, `start-phase`, `propose-phase` or `move-phase` -- logged
+//! immediately before that gesture's outcome, as an idle gap is: its
+//! `command`, and its `note`. A refused gesture's note is not logged. And a
+//! `fork.settled` line's `passed_over` may say `guarded`: a field whose
+//! patch the operator-entry guard refused, its text as written. Each is
+//! refused in a log that declares 35 or less. For a reader of earlier logs,
+//! the migration is nothing: no session wrote them.
+//!
+//! v35 (#1030) carries the operator's wrap, the one rewrite of the trunk
+//! between meditations (#553's exception, for the operator alone). The
+//! command `wrap` names a tool result on the trunk and a span the operator
+//! keeps from its text or from an operator's fork's answer cut at it; the
+//! span becomes an operator entry, as `keep`'s does, and takes the result's
+//! place on the trunk at the next trunk request. A `wrap.accepted` line
+//! says it was admitted: the call, the line the span came from and the
+//! entry -- the operator's label that the result was too large, kept even
+//! when the session ends before the next request. A `wrapped` line says so
+//! when the replacement is applied: the turn whose request first carries it, the `tool_call`
+//! it replaces, the line the span came from, the entry, the text the trunk
+//! now carries, the bytes before and after, the digest of the next trunk
+//! request's head before and after, and the tokens from the replaced
+//! result to the trunk's end, which the server prefills again. A wrap names
+//! an earlier `tool_call` that ran and no other wrap named; its span comes
+//! from that call's shown result or from the answer to an operator's fork
+//! cut at it, and is in that text; its entry is an earlier operator patch;
+//! `bytes_after` is the text's length. Each `wrapped` follows the
+//! `wrap.accepted` of its call, source and entry; an accepted wrap with no
+//! `wrapped` line was never applied. The command's refusal is
+//! `wrapped-already`. Each is refused in a log that declares 34 or less.
+//! For a reader of earlier logs, the migration is nothing: no session wrote
+//! them.
+//!
+//! v34 (#1031) offers the shadow warrants' forks to the operator. A
+//! `fork.shadowed` line carries `question`, the question its fork would
+//! have asked. Under `interview_shadow_offer = "chips"` each is a
+//! suggestion the operator answers with the command `suggestion`, and each
+//! answer is a `suggestion` line: the `fork.shadowed` line it answers, the
+//! outcome (`accepted`, `rejected`, or `unanswered` when the turn moved on
+//! or the session ended first) and, accepted, the operator's fork it fired.
+//! A suggestion names an earlier `fork.shadowed` line no other suggestion
+//! answered; accepted, it names an earlier fork of `why: operator` at the
+//! shadow's trunk request, and otherwise none. The command's refusals are `not-a-suggestion` and
+//! `answered-already`. Each is refused in a log that declares 33 or less.
+//! For a reader of earlier logs, the migration is nothing: no session wrote
+//! them.
+//!
+//! v33 (#1022) records what a fork's answer wrote nothing of. A
+//! `fork.settled` line may carry `passed_over`: each region of a
+//! fields-route answer that wrote no entry, with why (`untagged`, prose or a
+//! tag the grammar does not accept; `declined`; `no-value`; `refused`, an
+//! answer the grammar refused whole), the tag as written when it carried
+//! one, and the text as written. Any other `why`, an empty list, or the key
+//! in a log that declares 32 or less is refused. For a reader of earlier
+//! logs, the migration is nothing: no session wrote it.
+//!
+//! v32 (#1021) carries the operator's gestures and the shadow warrants,
+//! under manual first. The commands `keep` (a span of a logged line, kept
+//! as the operator's entry) and `fork` (the operator's fork at a step, a
+//! tool result or the trunk's end), and their refusals `not-a-source`,
+//! `not-in-source`, `no-working-memory`, `not-on-the-trunk` and
+//! `not-a-pinned-ask`. A fork's `why` may be `operator`: on `interview`,
+//! following the latest turn, at an answered trunk request -- that turn's or
+//! an earlier one's -- the latest meditation did not replace, cut, when it
+//! names one, at a `tool_call` at or after it; it answers to no gap.
+//! And `fork.shadowed`, a fork a shadow warrant would have cut, never sent:
+//! its turn, the trunk request at it, the warrant, the trigger and the ask.
+//! Each is refused in a log that declares 31 or less. For a reader of
+//! earlier logs, the migration is nothing: no session wrote them.
+//!
+//! v31 (#1016) names who vouches for a self-capture note. Under contract
+//! set c3 a `patch`'s entry may carry `authority`: `observed` when the
+//! note's evidence quote was found verbatim in what the model observed that
+//! turn (its ask and tool output, never its own prose), `self-stated`
+//! otherwise. Any other word is refused, and so is the key in a log that
+//! declares 30 or less. For a reader of earlier logs, the migration is
+//! nothing: no session wrote it.
+//!
+//! v30 (#971) names several supplied tools. `serve --answer-tool FILE` may
+//! be given more than once, each tool declared in the order given, and
+//! `session.start` names each file's sha256 in that order as the list
+//! `answer_tools_sha256`, where v29 wrote one `answer_tool_sha256`. A log
+//! that declares 29 or less and carries the list is refused, and so is one
+//! that declares 30 or more and carries v29's key. For a reader of v29
+//! logs, the migration is nothing: their `answer_tool_sha256` is a list of
+//! one.
+//!
+//! v28 (#948) names a rerooted carry. A carried session runs in a worktree
+//! of its own, and the carried text -- the refilled trunk and the working
+//! object -- named the first session's. Every occurrence of the first
+//! session's worktree root in it is replaced, mechanically, with the new
+//! session's, and `carried_from` says so: `rerooted`, how many occurrences
+//! were replaced (0 when the runner rerooted it and nothing named the old
+//! root), with `rerooted_trunk_sha256` and, when an object crossed,
+//! `rerooted_object_sha256`, the digests of the text as the session started
+//! from it (the kept digests stay beside them). Neither root is named: they
+//! are paths. A log that declares 27 or less and carries them is refused.
+//! For a reader of earlier logs, the migration is nothing: no carry was
+//! rerooted.
+//!
+//! v27 (#948) names a delivery variant. A carried session started from a
+//! trunk other than the one its meditation kept -- the same notes delivered
+//! another way, for the delivery screen -- names that trunk's sha256 as
+//! `carried_from.variant_sha256`, beside the kept trunk it is a variant of.
+//! A session whose phase tool's description was supplied names the text's
+//! sha256 as `phase_tool_description_sha256` on `session.start`. A log that
+//! declares 26 or less and carries either is refused. For a reader of
+//! earlier logs, the migration is nothing: every session sent the trunk its
+//! carry kept, and the pinned description.
+//!
+//! v26 (#948) carries the worktree. A `meditation` names a snapshot of the
+//! session's worktree kept in the recording, `worktree_sha256`: a manifest of
+//! every file by its path and sha256, each file kept by digest. A session
+//! carried from it restores that worktree, and its `carried_from` names the
+//! snapshot it restored, `worktree_sha256`, and where it came from,
+//! `worktree_from`: `meditation`, or `given` for one supplied beside a log
+//! written before v26. A log that declares 25 or less and carries either is
+//! refused. For a reader of earlier logs, the migration is nothing: no
+//! worktree crossed.
+//!
+//! v25 (#932) names a run's batch: `run.batch`, an id the runner draws
+//! once per invocation, 16 hex digits, the same on every run of the batch
+//! and on a void attempt's re-run at its slot. It is part of what the head
+//! nonce is drawn from, so two batches of one manifest send different
+//! nonces, and a run's nonce still re-derives from its `run` alone. A log
+//! that declares 24 or less and carries it is refused. For a reader of
+//! earlier logs, the migration is nothing: their nonces were drawn without
+//! one, so two batches of one manifest shared them.
+//!
+//! v23 (#942) names an empty refill: a `meditation` that refilled from an
+//! empty working memory, carrying nothing (`meditation_empty = "refill"`),
+//! says `empty: true`. A log that declares 22 or less and carries it is
+//! refused. For a reader of earlier logs, the migration is nothing: before
+//! v23 a declared meditation over an empty working memory was refused.
+//!
 //! # A torn final line
 //!
 //! A writer killed mid-write leaves the start of an event with no line break
@@ -169,10 +616,18 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 54;
 
 /// Every version this module reads.
-pub const READS: &[i64] = &[0, 1, 2, 3, 4, 5, 6, 7, 8];
+pub const READS: &[i64] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54,
+];
+
+/// The version a change of model arrived in (#1182): its line, its command
+/// and its refusals, and a `fork`'s `model`.
+const CHANGED_MODEL: i64 = 54;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -234,9 +689,27 @@ vocabulary! {
         MeditationHeld => "meditation.held",
         /// A model's patch refused: its target is the operator's (v7, #150).
         PatchRefused => "patch.refused",
-        /// A tool result the model pruned, replaced at a later meditation (v7,
-        /// #612).
-        Pruned => "pruned",
+        /// A tool result the operator wrapped, replaced on the trunk at the
+        /// next trunk request (v35, #1030).
+        Wrapped => "wrapped",
+        /// The operator's wrap of a tool result, accepted, applied at the
+        /// next trunk request (v35, #1030).
+        WrapAccepted => "wrap.accepted",
+        /// The operator's note on a gesture, before its outcome (v36,
+        /// #1037).
+        OperatorNote => "operator.note",
+        /// The operator's fork posted while a turn runs, queued for the
+        /// turn's next request boundary (v48, audit 7).
+        ForkQueued => "fork.queued",
+        /// The operator's message taken while a turn runs, which the
+        /// conversation does not hold yet (v53).
+        Steer => "steer",
+        /// A held message joined the conversation (v53).
+        Steered => "steered",
+        /// A held message the conversation never took (v53).
+        SteerReturned => "steer.returned",
+        /// The operator changed the model that the session asks (v54, #1182).
+        ModelChanged => "model.changed",
         /// The operator's ruling on the model's phase proposal (v7, #124).
         PhaseRuled => "phase.ruled",
         /// A phase move proposed, by the model or the operator, with the
@@ -267,8 +740,33 @@ vocabulary! {
         /// A fork the turn's own self-capture already recorded, screened out
         /// of its gap (v7, #611).
         ForkSkipped => "fork.skipped",
+        /// A fork a shadow warrant would have cut, never fired (v32, #1021).
+        ForkShadowed => "fork.shadowed",
+        /// The operator's answer to a shadow's fork offered as a suggestion
+        /// (v34, #1031).
+        Suggestion => "suggestion",
+        /// The operator's answer to a model's refused change to their entry,
+        /// offered as a chip (v41, #1050).
+        Correction => "correction",
         /// A phase's ground rules, as a note on an ask (v8, #787).
         PhaseNoted => "phase.noted",
+        /// A trunk request's output cap cut below what the window alone
+        /// gives it, to what the forks in flight leave of the pool (v8).
+        TrunkClamped => "trunk.clamped",
+        /// A trunk request held until the forks in flight settled: even its
+        /// prompt and the clamp's floor did not fit beside them (v8).
+        TrunkWaited => "trunk.waited",
+        /// A hosted API's 429 or 529, retried (v13, #555): the next attempt
+        /// of the same request, after a wait. Or a refusal of an optional
+        /// field, by a server nobody registered: the same request without it,
+        /// with no wait.
+        RequestRetried => "request.retried",
+        /// A scenario runner's grade of an attempt (v18, #942): logged at the
+        /// operator's word, never sent to the model.
+        Grade => "grade",
+        /// A meditation a session that never meditates was asked for and
+        /// did not make (v21, #932).
+        MeditationSkipped => "meditation.skipped",
     }
 }
 
@@ -375,6 +873,24 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// What a meditation's refill carries in place of the trunk (v16, #936).
+    MeditationCarry {
+        /// Working memory, rendered: today's behaviour, the default.
+        Render => "render",
+        /// A compaction summary the model writes with the vote's prompt,
+        /// and what Qwen Code puts beside it.
+        NativeSummary => "native_summary",
+    }
+}
+
+impl Default for MeditationCarry {
+    /// `render`: today's behaviour.
+    fn default() -> Self {
+        Self::Render
+    }
+}
+
 impl Default for MeditationToolOutputs {
     /// `evict`: today's behaviour.
     fn default() -> Self {
@@ -413,8 +929,8 @@ vocabulary! {
         Operator => "operator",
         /// The phase graph ratified a transition.
         Phase => "phase",
-        /// The declared budget was reached: the working set's byte count, or
-        /// a share of the context window (#520).
+        /// The declared budget was reached: a share of the context window
+        /// (#520).
         Budget => "budget",
         /// The declared cadence came round.
         Cadence => "cadence",
@@ -422,9 +938,6 @@ vocabulary! {
         /// window with room for its output (v7, #617): the automatic meditation,
         /// checked before every trunk request, between a turn's steps too.
         Window => "window",
-        /// The model pruned a tool result, applied as its turn settled (v7,
-        /// #612).
-        Prune => "prune",
     }
 }
 
@@ -487,6 +1000,28 @@ vocabulary! {
         ProposePhase => "propose-phase",
         /// The operator moved the phase alone (v8, #788).
         MovePhase => "move-phase",
+        /// A scenario runner graded an attempt (v18, #942).
+        Grade => "grade",
+        /// The operator kept a span of a logged line (v32, #1021).
+        Keep => "keep",
+        /// The operator forked off the trunk (v32, #1021).
+        Fork => "fork",
+        /// The operator answered a shadow's suggestion (v34, #1031).
+        Suggestion => "suggestion",
+        /// The operator wrapped a tool result (v35, #1030).
+        Wrap => "wrap",
+        /// The operator answered a correction's chip (v41, #1050).
+        Correction => "correction",
+        /// The operator retired an entry of their own (v41, #1050).
+        RetireEntry => "retire-entry",
+        /// The operator pinned a fact in their own words (v52).
+        Pin => "pin",
+        /// The operator said something while a turn ran (v53).
+        Steer => "steer",
+        /// The operator took back what they said before it was sent (v53).
+        TakeBack => "take-back",
+        /// The operator picked another of the server's models (v54, #1182).
+        ChangeModel => "change-model",
     }
 }
 
@@ -538,7 +1073,8 @@ vocabulary! {
         Empty => "empty",
         /// An ask while a meditation is held for the operator (v7, #150's gate).
         MeditationHeld => "meditation-held",
-        /// A refill-anyway with no meditation held (v7, #150's gate).
+        /// A refill-anyway with no meditation held (v7, #150's gate), or a
+        /// take-back of a message that is not held (v53).
         NothingHeld => "nothing-held",
         /// An edit that restates an entry working memory holds (v8, #729).
         Restates => "restates",
@@ -553,6 +1089,42 @@ vocabulary! {
         /// An ask carrying an image to a substrate served without vision
         /// (v8, #815).
         NoVision => "no-vision",
+        /// An ask after the session's `max_api_requests` was reached (v12,
+        /// #555): nothing more is sent.
+        ApiCap => "api-cap",
+        /// A keep naming no line with text to keep from (v32, #1021).
+        NotASource => "not-a-source",
+        /// A keep whose span is not in the line it names (v32, #1021).
+        NotInSource => "not-in-source",
+        /// A keep in a session that keeps no working memory (v32, #1021).
+        NoWorkingMemory => "no-working-memory",
+        /// An operator's fork at a line the trunk no longer holds (v32,
+        /// #1021): a meditation replaced it.
+        NotOnTheTrunk => "not-on-the-trunk",
+        /// An operator's fork naming no pinned fork ask (v32, #1021).
+        NotAPinnedAsk => "not-a-pinned-ask",
+        /// A suggestion's answer naming no shadow offered to the operator
+        /// (v34, #1031).
+        NotASuggestion => "not-a-suggestion",
+        /// A suggestion's answer to a shadow already answered, or logged
+        /// unanswered (v34, #1031); or a correction's (v41, #1050).
+        AnsweredAlready => "answered-already",
+        /// A retire of an entry the operator did not write (v41, #1050).
+        NotTheOperators => "not-the-operators",
+        /// A wrap of a tool result already wrapped, or waiting to be (v35,
+        /// #1030).
+        WrappedAlready => "wrapped-already",
+        /// A keep by anchors whose start or end anchor is in its line more
+        /// than once (v37, #1038).
+        AnchorNotUnique => "anchor-not-unique",
+        /// Another model asked for in a session that is not on the operator's
+        /// own server, and keeps the one it started with (v54, #1182).
+        ModelFixed => "model-fixed",
+        /// A model that the server's list does not name (v54, #1182).
+        NoSuchModel => "no-such-model",
+        /// A model with no room for the conversation, in a session that makes
+        /// no rebuild with it (v54, #1182).
+        TooLong => "too-long",
     }
 }
 
@@ -567,6 +1139,12 @@ vocabulary! {
         /// A meditation's audit (v7, #504): a fork's call, put the dogma's audit
         /// ask over working memory before the refill.
         Audit => "audit",
+        /// A meditation's pre-warm (v12, #555): the refilled trunk sent once
+        /// with an output cap of one, so its forks read a cache it wrote.
+        Warm => "warm",
+        /// A meditation's native summary (v16, #936): the history put to
+        /// the model under the vote's compaction prompt.
+        Summary => "summary",
     }
 }
 
@@ -578,8 +1156,10 @@ vocabulary! {
         Read => "read",
         /// The settled turn's ask was marked a scoping question.
         Scoping => "scoping",
-        /// A meditation (v7, #504): its audit, on the `audit` lane. Never a
-        /// regimen's interview warrant.
+        /// A meditation (v7, #504): its audit, on the `audit` lane; or, on
+        /// the `interview` lane, the interview it asks before it rebuilds
+        /// the context (`meditation_interview`). Never a regimen's interview
+        /// warrant.
         Meditation => "meditation",
         /// A step's large output (v8, #783): the EVIDENCE ask.
         Evidence => "evidence",
@@ -588,6 +1168,13 @@ vocabulary! {
         Trouble => "trouble",
         /// Every so many steps (v8, #783): the `OPEN_NEXT` ask.
         Open => "open",
+        /// A failed command, or the operator's message (v9, #878): the
+        /// `REFUTE_Q` ask, what it shows was wrong of what the model believed.
+        Refutation => "refutation",
+        /// The operator, at the moment it was needed (v32, #1021): a pinned
+        /// ask or the operator's own words, at a step or tool result. Never
+        /// a regimen's interview warrant.
+        Operator => "operator",
     }
 }
 
@@ -608,6 +1195,23 @@ vocabulary! {
         Cancelled => "cancelled",
         /// It was never sent (v7, #406): `refused` names why.
         Refused => "refused",
+    }
+}
+
+vocabulary! {
+    /// How the operator answered a shadow's suggestion (v34, #1031).
+    SuggestionOutcome {
+        /// Accepted: its fork fired as the operator's.
+        Accepted => "accepted",
+        /// Rejected.
+        Rejected => "rejected",
+        /// Not answered before the turn moved on or the session ended.
+        Unanswered => "unanswered",
+        /// Withdrawn unanswered (v44): the step it would fork at left the
+        /// trunk -- a refill or a tangent's close replaced it -- so it could
+        /// no longer be accepted. A suggestion's word only; a correction is
+        /// never withdrawn.
+        Withdrawn => "withdrawn",
     }
 }
 
@@ -658,6 +1262,9 @@ vocabulary! {
         /// The model refused to answer: a hosted API's `stop_reason`
         /// `refusal` (v7, #555).
         Refusal => "refusal",
+        /// Never sent: the session's `max_api_requests` was reached (v12,
+        /// #555).
+        ApiCap => "api_cap",
     }
 }
 
@@ -691,6 +1298,17 @@ vocabulary! {
         Failed => "failed",
         /// Its trunk call stopped at its output cap (v3, #290).
         Capped => "capped",
+        /// Its trunk's next request was never sent: the session's
+        /// `max_api_requests` was reached (v12, #555).
+        ApiCap => "api_cap",
+        /// A window meditation under it carries a native summary, and the
+        /// summary's request failed or its answer was empty (v16, #936):
+        /// the render is never carried in its place.
+        SummaryFailed => "summary_failed",
+        /// Its trunk's next request was never sent: the session's stop
+        /// (`serve --stop-after N`) came first, its Nth trunk call made or
+        /// a refill made since it started (v50, #1151). The session ends.
+        Stopped => "stopped",
     }
 }
 
@@ -839,17 +1457,6 @@ pub enum Piece {
     },
 }
 
-/// The offboard seat a `fork`'s call ran on (v7, #570): the registry id of
-/// its substrate and the model its request named. Its two keys come
-/// together or not at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkSeat {
-    /// The seat's registry id.
-    pub substrate: String,
-    /// The model the fork's request named.
-    pub model: String,
-}
-
 /// What a fork refused for the pool did not fit beside (v8, #782): the
 /// window it was sized against, the trunk's prompt in it, the prompts of
 /// the forks in flight beside it, and its own prompt, in tokens. Its four
@@ -859,7 +1466,7 @@ pub struct PoolRoom {
     /// The pool's window.
     pub window: u64,
     /// The trunk's prompt, resident in it, and since #826 its output cap:
-    /// the room its next request is sized into; 0 offboard.
+    /// the room its next request is sized into.
     pub trunk: u64,
     /// The prompts of the forks in flight beside it, and since #826 their
     /// output caps.
@@ -952,6 +1559,29 @@ pub struct OperatorChange {
     /// `edit` or `flag`.
     pub kind: String,
 }
+
+/// One region of a fields-route fork answer that wrote nothing (v33,
+/// #1022): why, the tag as written when it carried one, and its text as
+/// written -- so nothing a fork answers is lost without a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// One of [`PASSED_OVER_WHYS`]: `untagged`, prose or a tag the grammar
+    /// does not accept; `declined`, a decline such as `NONE`, its reason
+    /// with it; `no-value`, a tag with nothing after it; `refused`, an
+    /// answer the grammar refused whole.
+    pub why: String,
+    /// The tag as written, when the region carried one the grammar read.
+    pub tag: Option<String>,
+    /// The region's text exactly as written; the whole answer, when refused.
+    pub text: String,
+}
+
+/// What a [`PassedOver`] region's `why` may say (v33, #1022).
+pub const PASSED_OVER_WHYS: &[&str] = &["untagged", "declined", "no-value", "refused", "guarded"];
+
+/// The [`PASSED_OVER_WHYS`] word that arrived in v36 (#1037): a field whose
+/// patch the operator-entry guard refused.
+pub const PASSED_OVER_GUARDED: &str = "guarded";
 
 /// One item a recall carried (v7, #566): its archive key, the digest of its
 /// text, and its score -- under `literal`, how many of the ask's anchors it
@@ -1048,7 +1678,8 @@ pub struct ServedField {
 pub struct Output {
     /// What it printed.
     pub text: String,
-    /// How many bytes that is.
+    /// How many bytes the command produced on this stream, which may differ
+    /// from the text's length.
     pub bytes: u64,
 }
 
@@ -1081,7 +1712,26 @@ pub struct RecordedFile {
     pub bytes: u64,
 }
 
+/// Where a resumed turn came from (v50, #1151): the meditation of the
+/// carried log that cut it, by its `seq`, and how many of its steps rode
+/// after that refill: no line of this log records them, and their messages
+/// are kept beside it by `steps_sha256`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resumed {
+    /// The `seq` of the meditation in the log the session was carried from.
+    pub meditation_seq: u64,
+    /// The steps that rode, each an assistant message and its results.
+    pub turn_steps_kept: u64,
+    /// The sha256 of those steps' messages, kept in the recording as a
+    /// trunk is (#1151's re-review): what a reader rebuilds the turn's heads
+    /// from.
+    pub steps_sha256: String,
+}
+
 /// What happened.
+// `SessionStart` is the large one, and a log holds one: the size each other
+// event carries for it is not worth a box per field (as session's `Event`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The session opened.
@@ -1127,6 +1777,11 @@ pub enum Event {
         /// absent, an earlier log's notes followed the ask as messages of
         /// their own.
         notes_in_the_ask: Option<bool>,
+        /// Whether a window meditation's compaction of a running turn
+        /// persists (v8, #886): `true` from this build on; absent, an
+        /// earlier log's compacted steps rejoined the trunk when the turn
+        /// settled.
+        compaction_persists: Option<bool>,
         /// The commit the serving binary was built from (v8, #757): 40 hex
         /// digits, from the build script, so a run's build is read off its
         /// log rather than typed from memory. With `build_dirty`, or neither.
@@ -1164,6 +1819,59 @@ pub enum Event {
         /// #613), when the session runs commands; 0 is none. Absent, a
         /// session before #613: no call timed out.
         bash_timeout_ms: Option<u64>,
+        /// The roots a scenario's model was shown in place of where it ran
+        /// (v8, path-free scenario outputs): each placeholder, with the real
+        /// root it stood for. Absent, the model was shown the real paths.
+        shown_roots: Option<BTreeMap<String, String>>,
+        /// What else a scenario fixed in what its model was shown (v8):
+        /// `job_ids`, each background job's id derived from its count, and
+        /// `pids`, each background shell's pid shown as 0. The real pid
+        /// stays the one the job is stopped by. Absent, both were real.
+        scenario_fixed: Option<Vec<String>>,
+        /// On a hosted API's session (v11, #555): the registry keys its entry
+        /// leaves out of what the API would refuse with a 400, unchecked at
+        /// start. Never empty.
+        api_unchecked: Option<Vec<String>>,
+        /// `none` when the regimen pinned no sampler setting on purpose (v11,
+        /// #555): `[sampler] pins = "none"`, on a hosted API or the operator's
+        /// own server, whose defaults sampled. Absent, the regimen's pins were
+        /// sent.
+        sampler_pins: Option<String>,
+        /// On a hosted API's session (v12, #555): the requests it may send,
+        /// every lane's and every retry.
+        max_api_requests: Option<u64>,
+        /// On a hosted API's session (v13, #555), or the operator's own
+        /// server's: the retries a 429 or 529 is given after its first attempt.
+        api_retries: Option<u64>,
+        /// Beside it: the longest `retry-after` waited, in seconds, and the
+        /// backoff's ceiling.
+        api_retry_after_max_seconds: Option<u64>,
+        /// Which repeat of which script the session is (v17, #910), when a
+        /// repeating runner started it.
+        run: Option<Run>,
+        /// The rung whose declarations a rehearsal on a canned substrate
+        /// ran under (v19, #926); the claim stays the canned one.
+        rehearsing_as: Option<String>,
+        /// The nonce the head's first line carries (v20, #932), under the
+        /// `head_nonce` lever; under a carry, the carried head's (#969).
+        head_nonce: Option<String>,
+        /// The sha256 of the phase tool's description, when one was supplied
+        /// in place of the pinned template (v27, #948).
+        phase_tool_description_sha256: Option<String>,
+        /// The sha256 of the answer tool's file, when the session declared
+        /// one (v29, #971); read in a v29 log, never written: v30 writes
+        /// `answer_tools_sha256`.
+        answer_tool_sha256: Option<String>,
+        /// The sha256 of each supplied tool's file, in the order the tools
+        /// are declared, when the session declared any (v30, #971).
+        answer_tools_sha256: Option<Vec<String>>,
+        /// The session's start from another's meditation (v24, #948): the
+        /// first log, the meditation and what it carried.
+        carried_from: Option<CarriedFrom>,
+        /// The files the carry restored that lie under the run's sealed paths
+        /// (v24, #948), relative to them: a sealed arm whose carry held
+        /// source, told apart from memory alone.
+        carried_source: Option<Vec<String>>,
     },
     /// An ask was admitted.
     Ask {
@@ -1177,6 +1885,15 @@ pub enum Event {
         /// model as image parts of this message, never inlined here (v5,
         /// #372, ruled at 5989411005).
         files: Option<Vec<RecordedFile>>,
+        /// The task it asks, or answers the grade of (v18, #942), as the
+        /// scenario's `grade` step names it.
+        task: Option<String>,
+        /// The turn a carried refill cut, resumed (v50, #1151): this ask is
+        /// the one that rode after the kept trunk, its steps sent with it.
+        resumed: Option<Resumed>,
+        /// The `steer` line it was taken on (v53), when the turn it was sent
+        /// during ended before the conversation took it.
+        steer: Option<u64>,
     },
     /// The state moved.
     Settlement {
@@ -1205,6 +1922,11 @@ pub enum Event {
         /// session whose forks run during the turn (v8, #782): what its
         /// `timings` are read against for the decode penalty.
         beside: Option<u64>,
+        /// The session's own estimate of its prompt, in tokens (v14, #555):
+        /// its messages' text estimated as the session sizes them, with no
+        /// pad and nothing measured. What a dry run sums, and what a live
+        /// run's `usage.prompt_tokens` can be read against.
+        sized_tokens: Option<u64>,
     },
     /// A command was refused.
     Refused {
@@ -1375,9 +2097,10 @@ pub enum Event {
         approval: Option<Approval>,
         /// The files it left, by reference (v4).
         files: Option<Vec<RecordedFile>>,
-        /// Exactly what the model was given as this call's result, when it
-        /// was given one (v5, #472): what the next step's head is rebuilt
-        /// with.
+        /// The result message this call produced, exactly (v5, #472): what
+        /// the next step's head is rebuilt with. The model is given it only
+        /// when the step's results reach the trunk: a turn that settles
+        /// `failed` or `max_steps` on this step logs it and never sends it.
         shown: Option<String>,
         /// The text this call was recovered from (v7, #560): the block the
         /// model wrote in its answer, when the call was not a native one.
@@ -1410,14 +2133,12 @@ pub enum Event {
         /// or `call:<class>:<id>` -- the router's class of the call and its
         /// id. A gap may hold several forks that carry one, each after the
         /// last settled; absent (a log before #564), the gap's only fork.
+        /// A meditation's interview says `meditation:<reason>`, the reason
+        /// of the meditation it is asked before.
         trigger: Option<String>,
-        /// The role it was asked in (v7, #599): `system` or `developer`;
-        /// absent is `user`.
-        role: Option<String>,
-        /// Where its call ran (v7, #570): an offboard seat's substrate and
-        /// model, together; absent is the trunk's own server, warm.
-        seat: Option<ForkSeat>,
-        /// Which ask of its set it sent (v7, #595): the router kind's tag.
+        /// Which ask of its set it sent (v7, #595): the router kind's tag;
+        /// a pinned template's name, lower case (#783); or, from v37,
+        /// `operator-text` for the operator's own words (#1038).
         ask: Option<String>,
         /// What its call may do to the trunk's server (v7, #406):
         /// `may-displace-trunk-cache` when it is sent to the trunk's own
@@ -1432,7 +2153,10 @@ pub enum Event {
         /// The `seq` of the step's last `tool_call` it was cut at, during the
         /// turn (v8, #782): the trunk as it stood after that result.
         cut: Option<u64>,
-        /// When it ran (v8, #782): `during_turn`; absent is the gap.
+        /// When it ran (v8, #782): `during_turn`; absent is the gap. Or
+        /// `arrival` (v10, #904): cut as the operator's message arrived, at
+        /// that `ask` (`at` names its seq), before the turn's first trunk
+        /// `request`, which waits for it.
         timing: Option<String>,
         /// The `fork_view` the regimen declared that a cut during the turn
         /// overrode (v8, #782): such a fork sees the whole trunk at the cut,
@@ -1448,6 +2172,32 @@ pub enum Event {
         /// `served_prefix_shared`, and the fork sends from the trunk's own
         /// server.
         prefix_shared: Option<bool>,
+        /// Which chunk of its meditation's audit it asks over, from 1 (v8):
+        /// a meditation's audit only, written at every
+        /// `meditation_audit_concurrency`. Chunks of one audit may run beside
+        /// each other; the gate's re-ask over the notes left carries none.
+        chunk: Option<u64>,
+        /// The live notes a refutation interview offered, by id (v9, #878):
+        /// those most like its trigger's text, in that order; on every
+        /// refutation fork, empty when no note was live. Or the rows a
+        /// meditation's interview showed, by id, in the order its ask
+        /// numbered them, which is what a `drop N` in its answer names; on
+        /// every such fork, empty when no row was kept.
+        offered: Option<Vec<String>>,
+        /// When the operator posted it, on the line's own clock, never after
+        /// its `t` (v46, N4): an operator's fork posted while a turn ran,
+        /// which waited for the next request boundary or the gap. Absent, it
+        /// fired as it was posted.
+        queued_at: Option<u64>,
+        /// The line sent before `question` (v49, audit 9): an operator's
+        /// fork under a set whose operator forks carry the fields route's
+        /// imperative (v6). Absent, `question` was sent alone.
+        imperative: Option<String>,
+        /// The model it asked (v54, #1182), when that is not the session's: a
+        /// meditation's interview that the present model's window could not
+        /// hold, asked of the one that read the conversation before the
+        /// change.
+        model: Option<String>,
     },
     /// How a fork ended (v5, #374).
     ForkSettled {
@@ -1455,12 +2205,6 @@ pub enum Event {
         fork: u64,
         /// How.
         outcome: ForkOutcome,
-        /// The prompt tokens an offboard fork's server evaluated -- its
-        /// `prompt_n`, the prefill -- as it reported them (v7, #570).
-        prompt_tokens: Option<u64>,
-        /// An offboard fork's call, wall time from request to its end, in
-        /// milliseconds (v7, #570).
-        wall_ms: Option<u64>,
         /// Why a fork settled `refused` was never sent (v7, #406): `pool`,
         /// its prompt and tail not fitting the window. Present exactly when
         /// the outcome is `refused`.
@@ -1471,11 +2215,22 @@ pub enum Event {
         trailer: Option<String>,
         /// What a fork refused for the pool did not fit beside (v8, #782).
         pool: Option<PoolRoom>,
-        /// The calls the fork made that ran nothing (v8, #806): every call
-        /// but a record tool's (`update_record`, `resolve_entry`), each on its
-        /// `tool_call` line. A fork runs nothing it calls; absent when it
-        /// made no such call.
+        /// How many calls the fork made that ran nothing (v8 to v42, #806):
+        /// every call but a record tool's (`update_record`, `resolve_entry`),
+        /// each on its `tool_call` line; absent when it made no such call.
+        /// Read from a log that declares 42 or less; v43 writes
+        /// `not_run_tools` in its place.
         not_run: Option<u64>,
+        /// The tool each call the fork made that ran nothing named, in call
+        /// order (v43, #1094): the calls v8's `not_run` counted. Required
+        /// from v43 -- the validator enforces it -- and written `[]` when
+        /// every call ran; `None` only on a line from a log that declares 42
+        /// or less.
+        not_run_tools: Option<Vec<String>>,
+        /// Each region of a fields-route answer that wrote nothing, its text
+        /// as written (v33, #1022); empty, and absent from the line, when
+        /// every region wrote or there was no such answer.
+        passed_over: Vec<PassedOver>,
     },
     /// One entry a fork's answer patched into working memory (v5, #374).
     Patch {
@@ -1497,6 +2252,8 @@ pub enum Event {
         /// `SUPERSEDE: <id> — <reason>`. Only on a `supersede` or a
         /// `retire`.
         reason: Option<String>,
+        /// What showed the entry a `supersede` voids wrong (v9, #878).
+        refuted: Option<Refuted>,
     },
     /// Forks' patches delivered to the trunk (v7, the fork delivery lever):
     /// one note at the tail of turn `turn`'s first request, after its ask,
@@ -1511,6 +2268,35 @@ pub enum Event {
         /// Each line, in order: the patch it delivers and the template it
         /// was written with.
         lines: Vec<NoteLine>,
+    },
+    /// A meditation a session under compaction depth `none` was asked for
+    /// and did not make (v21, #932): never meditates.
+    MeditationSkipped {
+        /// The latest turn when it was asked for.
+        at_turn: u32,
+        /// What asked for it.
+        reason: MeditationReason,
+        /// The phase it named, which the session moved to with no refill.
+        to: Option<String>,
+    },
+    /// A scenario runner's grade of an attempt (v18, #942), at the
+    /// operator's word: never sent to the model.
+    Grade {
+        /// The turn graded.
+        turn: u32,
+        /// The task, as the scenario's `grade` step names it.
+        task: String,
+        /// Which attempt, from 1.
+        attempt: u64,
+        /// How many attempts the task is given: `attempt` is at most it.
+        attempts: u64,
+        /// Whether the check found it right.
+        right: bool,
+        /// The check ran out of time, and the attempt is wrong: `true`, or
+        /// absent.
+        timed_out: Option<bool>,
+        /// The sha256 of the check command's text.
+        check_sha256: String,
     },
     /// The operator flagged an entry (v7, #150): a note on it, kept until a
     /// meditation addresses it. The entry is unchanged.
@@ -1548,6 +2334,11 @@ pub enum Event {
         entry: String,
         /// Why: `operator-entry`.
         reason: String,
+        /// What a refused supersede would have written (v41, #1050): what its
+        /// correction's chip shows.
+        text: Option<String>,
+        /// The model's reason for the change, when it gave one (v41, #1050).
+        why: Option<String>,
     },
     /// Archived items recalled (v7, #566): one note after turn `turn`'s
     /// ask, at the tail of its first request, which stays on the trunk.
@@ -1645,6 +2436,51 @@ pub enum Event {
         /// Why, in the model's words.
         reason: Option<String>,
     },
+    /// A trunk request's output cap cut to what the forks in flight leave
+    /// of the pool (v8): below what the window alone gives it. Every job is
+    /// counted as the engine holds it, in whole chunks and two more.
+    TrunkClamped {
+        /// The turn.
+        turn: u32,
+        /// The cap the window alone gives the request.
+        window_cap: u64,
+        /// The cap it is sent with.
+        cap: u64,
+        /// The forks in flight beside it, `f/<seq>`.
+        forks: Vec<String>,
+    },
+    /// A hosted API's 429 or 529, retried (v13, #555): logged before the
+    /// next attempt of `request` is sent, which counts against the session's
+    /// `max_api_requests` as the first did. On a server nobody registered, the
+    /// same, and a 400 or 422 that refused an optional field, sent again
+    /// without it (`crate::client::compatible`).
+    RequestRetried {
+        /// The `request` retried.
+        request: u64,
+        /// The refused attempt's HTTP status: 429 or 529, or 400 or 422.
+        status: u16,
+        /// Its `retry-after`, in seconds, when it sent one.
+        retry_after: Option<u64>,
+        /// Which retry: 1 for the second attempt.
+        attempt: u64,
+        /// How long the next attempt waits, in milliseconds.
+        wait_ms: u64,
+    },
+    /// A trunk request held until the forks in flight settled (v8): its
+    /// prompt and the clamp's floor did not fit beside them. Logged before
+    /// the request, once it fits.
+    TrunkWaited {
+        /// The turn.
+        turn: u32,
+        /// The forks it waited on, `f/<seq>`.
+        forks: Vec<String>,
+        /// How long it waited, in milliseconds.
+        wait_ms: u64,
+        /// The cap the window alone gives the request.
+        window_cap: u64,
+        /// The cap it is sent with.
+        cap: u64,
+    },
     /// The starting phase the operator chose before the first ask (v8,
     /// #788).
     PhaseStarted {
@@ -1662,20 +2498,99 @@ pub enum Event {
         /// The note as sent.
         text: String,
     },
-    /// A tool result the model pruned (v7, #612), logged when the tool
-    /// answered: a later meditation carries `text` in its place.
-    Pruned {
-        /// The turn the prune was called in.
+    /// The operator's wrap of a tool result, accepted (v35, #1030): applied
+    /// at the next trunk request, when a `wrapped` line says so, or never.
+    WrapAccepted {
+        /// The `seq` of the `tool_call` whose result it wraps.
+        call: u64,
+        /// The `seq` of the line the span came from: the call itself for a
+        /// wrap with no span.
+        from: u64,
+        /// The operator entry that holds the span; absent for a wrap with no
+        /// span, which keeps nothing (v40, #1050).
+        entry: Option<String>,
+    },
+    /// The operator's note on a gesture (v36, #1037), logged immediately
+    /// before the gesture's outcome.
+    OperatorNote {
+        /// The gesture it is the reason for.
+        command: Command,
+        /// The note, as the operator wrote it.
+        note: String,
+    },
+    /// The operator's fork posted while a turn runs (v48, audit 7), queued
+    /// for the turn's next request boundary: the `fork` that fires names
+    /// this line's `t` as its `queued_at`.
+    ForkQueued {
+        /// The question the fork will ask, as its `fork` line will carry it.
+        question: String,
+    },
+    /// The operator's message taken while a turn runs (v53), held until a
+    /// `steered` line, an `ask` or a `steer.returned` line names it.
+    Steer {
+        /// The latest turn: the one that runs, or the one whose gap does.
         turn: u32,
-        /// The id of the call whose result it pruned.
-        call: String,
-        /// The sha256 of that result's whole, as saved.
-        sha256: String,
-        /// The bytes of the result the trunk carried, which the meditation
-        /// removes.
-        bytes: u64,
-        /// The reference line the meditation carries in its place (#596).
+        /// What the operator said.
         text: String,
+        /// The files the operator attached to it, as an ask's.
+        files: Option<Vec<RecordedFile>>,
+    },
+    /// A held message joined the conversation (v53): after the results of
+    /// the turn's latest step, or, before the turn's first request, after
+    /// its ask. The turn's next trunk request is the first to carry it.
+    Steered {
+        /// The turn it joined.
+        turn: u32,
+        /// Its `steer` line, by `seq`.
+        steer: u64,
+    },
+    /// A held message the conversation never took (v53): its turn was
+    /// cancelled or failed, the operator took it back, or the session
+    /// ended.
+    SteerReturned {
+        /// Its `steer` line, by `seq`.
+        steer: u64,
+    },
+    /// The operator changed the model (v54, #1182): between turns, on a
+    /// server that nobody registered. Or they picked the same one again, and
+    /// its context window is another now.
+    ModelChanged {
+        /// The model asked before this line.
+        from: String,
+        /// The one that every later request asks.
+        to: String,
+        /// The context window in force from here, in tokens.
+        window: u64,
+        /// Who said it: `reported`, `default`, `flag`, `regimen` or `kept`.
+        window_by: String,
+    },
+    /// A tool result the operator wrapped (v35, #1030): replaced on the
+    /// trunk, from the trunk request this names on, by a span the operator
+    /// kept.
+    Wrapped {
+        /// The turn whose trunk request first carries the replacement.
+        turn: u32,
+        /// The `seq` of the `tool_call` whose result it replaced.
+        call: u64,
+        /// The `seq` of the line the span came from: that `tool_call`, or the
+        /// `response` of an operator's fork cut at it.
+        from: u64,
+        /// The operator entry that holds the span; absent for a wrap with no
+        /// span (v40, #1050).
+        entry: Option<String>,
+        /// What the trunk carries in the result's place.
+        text: String,
+        /// The result's bytes as the trunk carried it.
+        bytes_before: u64,
+        /// The replacement's bytes.
+        bytes_after: u64,
+        /// The next trunk request's head digest had the result stayed.
+        prefix_before: String,
+        /// The next trunk request's head digest with the replacement.
+        prefix_after: String,
+        /// The estimated tokens from the replaced result to the trunk's end:
+        /// what the server prefills again.
+        tail_tokens: u64,
     },
     /// A tangent opened (v7, #22): its id, the turn it forks at, and how
     /// many messages the trunk held there, the fork point a close rolls the
@@ -1761,6 +2676,48 @@ pub enum Event {
         /// with `reason`.
         cut: Option<u64>,
     },
+    /// A fork a shadow warrant would have cut (v32, #1021): evaluated as
+    /// the warrant is, logged here, never sent -- so a manual session can
+    /// score the automated policy against the operator's own forks, offline.
+    ForkShadowed {
+        /// The turn it would have been cut in, or followed.
+        of_turn: u32,
+        /// The `seq` of the trunk `request` whose step or answer warranted it.
+        at: u64,
+        /// The warrant that would have fired it.
+        why: Warrant,
+        /// What would have fired it, as a real fork's `trigger` says.
+        trigger: String,
+        /// The ask it would have used: its pinned template's name, or the
+        /// router's ask.
+        ask: String,
+        /// The question it would have asked (v34, #1031): what a suggestion
+        /// shows the operator. Absent before v34.
+        question: Option<String>,
+    },
+    /// The operator's answer to a shadow's fork offered as a suggestion
+    /// (v34, #1031): accepted, rejected, or left unanswered.
+    Suggestion {
+        /// The `seq` of the `fork.shadowed` line it answers.
+        shadow: u64,
+        /// How it was answered.
+        outcome: SuggestionOutcome,
+        /// Accepted, the `seq` of the operator's fork it fired; otherwise
+        /// absent.
+        fork: Option<u64>,
+    },
+    /// The operator's answer to a model's refused change to their entry,
+    /// offered as a chip (v41, #1050): accepted, rejected, or left
+    /// unanswered.
+    Correction {
+        /// The `seq` of the `patch.refused` line it answers.
+        refused: u64,
+        /// How it was answered.
+        outcome: SuggestionOutcome,
+        /// Accepted, the entry the change wrote -- a supersede's -- or ruled
+        /// on; otherwise absent.
+        entry: Option<String>,
+    },
     Reminded {
         /// The turn whose request carried it.
         turn: u32,
@@ -1809,6 +2766,10 @@ pub enum Event {
         /// The section of the refill after the render carrying them, as
         /// sent (v7, #553): present exactly when it carried any.
         outputs: Option<String>,
+        /// The section of the refill after the render and `outputs` carrying
+        /// the operator's asks it compacted away, verbatim and in order, as
+        /// sent (v45, N3): present exactly when it carried one.
+        asks: Option<String>,
         /// How many outputs the section carried (v7, #553).
         carried_outputs: Option<u64>,
         /// The section's bytes (v7, #553).
@@ -1829,9 +2790,6 @@ pub enum Event {
         /// with an output cap of one, so the next ask finds its prefix
         /// cached. Absent when none was sent, or it was cancelled or failed.
         warm: Option<Timings>,
-        /// The calls whose results the model pruned that this meditation replaced
-        /// with their `pruned` lines' text (v7, #612).
-        pruned: Option<Vec<String>>,
         /// The operator's edits and flags this meditation carried (v7, #150).
         operator_changes: Option<Vec<OperatorChange>>,
         /// Of those, the entries the model's answer did not address (v7,
@@ -1854,9 +2812,32 @@ pub enum Event {
         /// The operator refilled this meditation over the changes it was held for
         /// (v7, #150's gate): `true`, or absent.
         refilled_anyway: Option<bool>,
+        /// It refilled from an empty working memory, carrying nothing (v23,
+        /// #942, `meditation_empty = "refill"`): `true`, or absent.
+        empty: Option<bool>,
+        /// The refilled trunk, exactly as sent, kept in the recording by its
+        /// sha256 (v24, #948): what a session carried from it starts from.
+        trunk_sha256: Option<String>,
+        /// The working object's dump, kept in the recording by its sha256
+        /// (v24, #948), when the session keeps working memory.
+        object_sha256: Option<String>,
+        /// The files a native refill embedded the content of (v24, #948), as
+        /// the worktree joined them.
+        restored_files: Option<Vec<String>>,
+        /// The session's worktree as it stood at the refill, a manifest kept
+        /// in the recording by its sha256 (v26, #948).
+        worktree_sha256: Option<String>,
+        /// What its refill carried (v16, #936): working memory's render, or
+        /// a native summary; absent before v16, when it was always the
+        /// render.
+        carry: Option<MeditationCarry>,
+        /// The native summary's estimated tokens, as its refill carried it
+        /// (v16): under `native_summary` only.
+        summary_tokens: Option<u64>,
         /// A `window` meditation under a running turn (v8, #813): its steps
         /// kept after its ask, and those compacted with the turns before
-        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither.
+        /// it. `turn_steps_kept` and `turn_steps_compacted`, both or neither,
+        /// and beside them `turn_steps_collapsed` (v51) when it is above 0.
         turn_steps: Option<TurnSteps>,
         /// Its audit fitted to the window (v8, #821): the trunk at the cut
         /// and every live note numbered would have passed the window's line,
@@ -1864,6 +2845,10 @@ pub enum Event {
         /// they were. `audit_notes`, `audit_notes_left` and
         /// `audit_window_line`, all or none.
         audit_notes: Option<AuditNotes>,
+        /// The notes its audit asked over and never reached (v8): its answer
+        /// was cut off by its output cap, so it folded nothing, and they
+        /// stand as they were.
+        audit_notes_unreached: Option<u64>,
     },
 }
 
@@ -1885,6 +2870,9 @@ pub struct TurnSteps {
     pub kept: u64,
     /// Its earlier steps, compacted.
     pub compacted: u64,
+    /// Of the kept, how many rode with their outputs collapsed (v51), the
+    /// oldest of them; 0 when the line names none.
+    pub collapsed: u64,
 }
 
 /// What fired a `window` meditation (v7, #617).
@@ -1894,6 +2882,11 @@ pub struct MeditationFired {
     pub prompt_tokens: u64,
     /// The engine's context window, in tokens.
     pub window: u64,
+    /// The native reserve its line was drawn at (v15, #931).
+    pub native_reserve: Option<u64>,
+    /// The room kept on top of it for an interview fork (v15, #931): its
+    /// longest ask and its output cap; `None` with interview forks off.
+    pub fork_room: Option<u64>,
 }
 
 /// A meditation's render budget and what it did (v7, #565): `render_budget_tokens`,
@@ -1920,6 +2913,19 @@ pub struct RenderBudget {
     pub window_line: Option<u64>,
 }
 
+/// What showed the entry a `supersede` voids wrong (v9, #878): how firmly it
+/// was held then, why it is wrong, and where that was shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refuted {
+    /// How firmly it was held then, not now: 1, absolute uncertainty, to 10,
+    /// complete conviction.
+    pub confidence: u64,
+    /// What shows it wrong.
+    pub because: String,
+    /// Where that was shown: `call <id>`, or `log seq <n>`.
+    pub pointer: String,
+}
+
 /// A patch's entry (v5, #374): its id, its text, and its category when the
 /// fold names one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1930,6 +2936,24 @@ pub struct PatchEntry {
     pub text: String,
     /// Its category, when named.
     pub category: Option<String>,
+    /// Who vouches for it (v31, #1016): `observed`, a self-capture note
+    /// whose evidence quote was found in what the model observed that turn,
+    /// or `self-stated`, one whose was not or that gave none, written by
+    /// contract set c3 alone; or `operator` (v32, #1021), the operator's
+    /// keep -- a new entry, or their endorsement of one already held; or
+    /// `user-stated` (v39, #1050), a note whose quote was found in the user's
+    /// ask and not in the turn's tool output.
+    pub authority: Option<String>,
+    /// What the operator's keep kept from (v39, #1050): `ask`,
+    /// `tool-result` or `answer` -- a trunk's or a fork's. Only on the keep's
+    /// own patch line.
+    pub kept_from: Option<String>,
+    /// The entry this note checks against tool output (v42, #1050): c4's
+    /// `confirms`, on an `observed` note's line.
+    pub confirms: Option<String>,
+    /// Whether it is the operator's pin (v52): `true`, or absent. Only on
+    /// the operator's own `add` or `supersede`.
+    pub pinned: Option<bool>,
 }
 
 /// A call's token counts as the server reported them in its `usage`
@@ -1951,6 +2975,106 @@ pub struct Usage {
     pub cache_creation_5m_tokens: Option<u64>,
     /// Of those, written for an hour (v7, #555).
     pub cache_creation_1h_tokens: Option<u64>,
+}
+
+/// Where a carried session started (v24, #948): what `serve --carry`
+/// read, by digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedFrom {
+    /// The sha256 of the first session's log, as it stood at the start.
+    pub log_sha256: String,
+    /// The `seq` of the meditation it carried from.
+    pub meditation_seq: u64,
+    /// The sha256 of the refilled trunk it started from.
+    pub trunk_sha256: String,
+    /// The sha256 of the working object's dump it started from, when the
+    /// first session kept working memory.
+    pub object_sha256: Option<String>,
+    /// The worktree snapshot it restored (v26), and where it came from:
+    /// the meditation's own, or one given beside a log written before v26.
+    pub worktree: Option<(String, WorktreeFrom)>,
+    /// The trunk it was started from in place of the kept one (v27): a
+    /// delivery variant of `trunk_sha256`, by its own sha256.
+    pub variant_sha256: Option<String>,
+    /// The carried text rerooted into this session's worktree (v28).
+    pub rerooted: Option<Box<Rerooted>>,
+}
+
+/// A carry's text rerooted (v28, #948): every occurrence of the first
+/// session's worktree root replaced with the new session's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rerooted {
+    /// How many occurrences were replaced, the trunk's (and what rode after
+    /// it, #1151) and the object's.
+    pub replaced: u64,
+    /// The sha256 of the trunk as the session started from it.
+    pub trunk_sha256: String,
+    /// The sha256 of the working object's dump as loaded, when one crossed.
+    pub object_sha256: Option<String>,
+}
+
+/// Where a carried session's worktree came from (v26, #948).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeFrom {
+    /// The snapshot the carried log's meditation kept.
+    Meditation,
+    /// A snapshot supplied beside a log written before v26, verified
+    /// against that log by whoever made it.
+    Given,
+}
+
+impl WorktreeFrom {
+    /// The tag the log writes.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Meditation => "meditation",
+            Self::Given => "given",
+        }
+    }
+}
+
+/// Which repeat of which script a session is (v17, #910): what
+/// `diet-drive scenario --repeat` and `pair` tell serve with `--run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// The sha256 of the scenario file's bytes.
+    pub script_sha256: String,
+    /// Which repeat, from 1.
+    pub repeat: u64,
+    /// How many repeats were asked for.
+    pub of: u64,
+    /// A batch's arm and digest (#912, #932): the arm's name -- `a` and
+    /// `b` for a pair -- and the digest of every arm's regimen digest, in
+    /// name order. Both or neither.
+    pub paired: Option<(String, String)>,
+    /// The batch's id (v25, #932): drawn once per invocation of a repeating
+    /// runner, 16 hex digits, and part of what the head nonce is drawn from.
+    pub batch: Option<String>,
+}
+
+/// Whether `id` is a batch's id (v25, #932): 16 lowercase hex digits.
+#[must_use]
+pub fn is_a_batch_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `name` names an arm (#932): a directory a batch keeps its runs
+/// in, so lowercase letters, digits, `-` and `_`, from a letter or digit,
+/// at most 32.
+#[must_use]
+pub fn is_an_arm(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 /// What serves a session, as the client declares it (v2, #30 D7/N10).
@@ -2075,6 +3199,97 @@ pub fn line(text: &str) -> Result<Line, String> {
         None => super::spelling::to_current_either(&mut object),
     }
     from_object(&object)
+}
+
+/// A `session.start`'s `run` (v17, #910) from its JSON text, as serve's
+/// `--run` takes it: read by the reader that reads it on the line.
+///
+/// # Errors
+///
+/// When the text is not one JSON object of [`RUN`]'s keys, each as the
+/// line's reader takes it.
+pub fn run_of(text: &str) -> Result<Run, String> {
+    let object = BTreeMap::from([(
+        "run".to_owned(),
+        Value::Object(json::line(text).map_err(|err| err.to_string())?),
+    )]);
+    Fields(&object).run("run")
+}
+
+/// The JSON text of `run`, as [`run_of`] reads it back.
+#[must_use]
+pub fn run_text(run: &Run) -> String {
+    let mut out = String::new();
+    json::render(&run_value(run), &mut out);
+    out
+}
+
+/// `run` as `session.start` writes it (v17).
+/// A `carried_from` as the log writes it (v24, #948).
+fn carried_from_value(carried: &CarriedFrom) -> Value {
+    let mut members = BTreeMap::from([
+        (
+            "log_sha256".to_owned(),
+            Value::String(carried.log_sha256.clone()),
+        ),
+        (
+            "meditation_seq".to_owned(),
+            Value::Integer(i64::try_from(carried.meditation_seq).unwrap_or(i64::MAX)),
+        ),
+        (
+            "trunk_sha256".to_owned(),
+            Value::String(carried.trunk_sha256.clone()),
+        ),
+    ]);
+    if let Some(object) = &carried.object_sha256 {
+        members.insert("object_sha256".to_owned(), Value::String(object.clone()));
+    }
+    if let Some(variant) = &carried.variant_sha256 {
+        members.insert("variant_sha256".to_owned(), Value::String(variant.clone()));
+    }
+    if let Some(rerooted) = &carried.rerooted {
+        members.insert(
+            "rerooted".to_owned(),
+            Value::Integer(i64::try_from(rerooted.replaced).unwrap_or(i64::MAX)),
+        );
+        members.insert(
+            "rerooted_trunk_sha256".to_owned(),
+            Value::String(rerooted.trunk_sha256.clone()),
+        );
+        if let Some(object) = &rerooted.object_sha256 {
+            members.insert(
+                "rerooted_object_sha256".to_owned(),
+                Value::String(object.clone()),
+            );
+        }
+    }
+    if let Some((sha256, from)) = &carried.worktree {
+        members.insert("worktree_sha256".to_owned(), Value::String(sha256.clone()));
+        members.insert(
+            "worktree_from".to_owned(),
+            Value::String(from.tag().to_owned()),
+        );
+    }
+    Value::Object(members)
+}
+
+fn run_value(run: &Run) -> Value {
+    let mut object = BTreeMap::from([
+        (
+            "script_sha256".to_owned(),
+            Value::String(run.script_sha256.clone()),
+        ),
+        ("repeat".to_owned(), count(run.repeat)),
+        ("of".to_owned(), count(run.of)),
+    ]);
+    if let Some((arm, arms)) = &run.paired {
+        object.insert("arm".to_owned(), Value::String(arm.clone()));
+        object.insert("arms".to_owned(), Value::String(arms.clone()));
+    }
+    if let Some(batch) = &run.batch {
+        object.insert("batch".to_owned(), Value::String(batch.clone()));
+    }
+    Value::Object(object)
 }
 
 /// [`line`], in a log declaring `declared`: its words respelled from the
@@ -2282,13 +3497,17 @@ fn starts_a_number(token: &str) -> bool {
 /// Whether `text` is a STRICT PREFIX of an object the record's GRAMMAR
 /// accepts: every byte a valid continuation, and the text ending before the
 /// object does. Syntax only: a prefix the grammar could finish but the value
-/// reader would then refuse (a duplicate key, a lone surrogate, nesting past
-/// the depth limit) is still torn here, and none is what a writer of valid
-/// events leaves. That is what a writer killed mid-write leaves, and nothing
-/// else is: a complete object, an object with anything after it, and a byte
-/// no object has there are not torn writes.
+/// reader would then refuse (a duplicate key, a lone surrogate) is still
+/// torn here, and none is what a writer of valid events leaves. That is what
+/// a writer killed mid-write leaves, and nothing else is: a complete object,
+/// an object with anything after it, and a byte no object has there are not
+/// torn writes. Nor is text nested past the record's depth limit, which is
+/// counted from the bytes first: the scan recurses, and past the limit it
+/// would run out of stack.
 fn is_a_torn_write(text: &str) -> bool {
-    text.starts_with('{') && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
+    text.starts_with('{')
+        && super::record::nesting_depth(text) <= super::record::MAX_DEPTH
+        && matches!(Prefix { text, at: 0 }.object(), Err(Stop::Ended))
 }
 
 /// A log's text from its bytes. A writer killed mid-write can cut a
@@ -2372,6 +3591,20 @@ pub fn parse(text: &str) -> Result<Vec<Line>, LogError> {
 }
 
 fn parse_complete(text: &str) -> Result<Vec<Line>, LogError> {
+    // Counted from the bytes, before the grammar: it recurses, and on a line
+    // nested past the limit it would run out of stack.
+    for (index, line) in text.split('\n').enumerate() {
+        let depth = super::record::nesting_depth(line);
+        if depth > super::record::MAX_DEPTH {
+            return Err(LogError {
+                line: index + 1,
+                why: format!(
+                    "nested {depth} deep, and the limit is {}",
+                    super::record::MAX_DEPTH
+                ),
+            });
+        }
+    }
     let document = LogParser::parse(Rule::log_document, text).map_err(|err| {
         let line = match err.line_col {
             pest::error::LineColLocation::Pos((line, _))
@@ -2415,6 +3648,18 @@ fn parse_complete(text: &str) -> Result<Vec<Line>, LogError> {
     }
     check(&lines)?;
     Ok(lines)
+}
+
+/// The kind `line` is written as (#1037), without rendering it to text.
+#[must_use]
+pub fn kind_of(line: &Line) -> Option<String> {
+    match to_value(line) {
+        Value::Object(fields) => match fields.get("kind") {
+            Some(Value::String(kind)) => Some(kind.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Write one line: sorted keys, no raw line break, so one event is one line.
@@ -2496,7 +3741,7 @@ fn gap_once(
 /// awaits and no fork is unsettled.
 fn meditation_at(
     at_turn: u32,
-    reason: MeditationReason,
+    (reason, declared): (MeditationReason, i64),
     turns: u32,
     settled: &BTreeSet<u32>,
     state: State,
@@ -2511,6 +3756,16 @@ fn meditation_at(
     // so it may refill under the turn whose next request it makes fit; that
     // turn's own exchange rides after the refill, as it rode after the trunk.
     if reason == MeditationReason::Window && state == State::Turn && !settled.contains(&turns) {
+        return Ok(());
+    }
+    // A move the model accepted to meditate into (v47, N2): made at the
+    // turn's next request boundary as a window refill is, so it refills under
+    // the turn too, its exchange riding after the refill.
+    if reason == MeditationReason::Phase
+        && declared >= 47
+        && state == State::Turn
+        && !settled.contains(&turns)
+    {
         return Ok(());
     }
     if turns > 0 && !settled.contains(&turns) {
@@ -2537,6 +3792,100 @@ fn meditation_at(
 }
 
 /// What the whole-log rules of #374's forks (v5) carry from line to line.
+/// The shadows' suggestions a log has answered (v34, #1031).
+#[derive(Default)]
+struct Suggestions {
+    /// Each `fork.shadowed` line's `seq`, and the trunk request it is at.
+    shadows: BTreeMap<u64, u64>,
+    /// Each one a `suggestion` line answered.
+    answered: BTreeSet<u64>,
+    /// Each operator's fork's `seq`, and the trunk request it is at.
+    operator_forks: BTreeMap<u64, u64>,
+}
+
+impl Suggestions {
+    /// A `suggestion` line: it answers an earlier `fork.shadowed` line no
+    /// other answered; accepted, it names an earlier operator's fork at the
+    /// shadow's trunk request, and otherwise none.
+    fn answer(
+        &mut self,
+        shadow: u64,
+        outcome: SuggestionOutcome,
+        fork: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(&shadow_at) = self.shadows.get(&shadow) else {
+            return Err(format!(
+                "a suggestion answering seq {shadow}, which is no earlier `fork.shadowed` line"
+            ));
+        };
+        if !self.answered.insert(shadow) {
+            return Err(format!(
+                "a second suggestion answering the shadow at seq {shadow}"
+            ));
+        }
+        match (outcome, fork) {
+            (SuggestionOutcome::Accepted, Some(fork)) => match self.operator_forks.get(&fork) {
+                Some(&at) if at == shadow_at => Ok(()),
+                Some(&at) => Err(format!(
+                    "an accepted suggestion's fork at seq {at}, where its shadow is at {shadow_at}"
+                )),
+                None => Err(format!(
+                    "an accepted suggestion naming seq {fork}, which is no earlier operator's fork"
+                )),
+            },
+            (SuggestionOutcome::Accepted, None) => {
+                Err("an accepted suggestion naming no fork".to_owned())
+            }
+            (_, Some(_)) => Err(format!(
+                "a suggestion `{}` naming a fork: only an accepted one fired any",
+                outcome.tag()
+            )),
+            (_, None) => Ok(()),
+        }
+    }
+}
+
+/// The corrections a log has answered (v41, #1050).
+#[derive(Default)]
+struct Corrections {
+    /// Each `patch.refused` line's `seq`.
+    refused: BTreeSet<u64>,
+    /// Each one a `correction` line answered.
+    answered: BTreeSet<u64>,
+}
+
+impl Corrections {
+    /// A `correction` line: it answers an earlier `patch.refused` line no
+    /// other answered; accepted, it names an entry, and otherwise none.
+    fn answer(
+        &mut self,
+        refused: u64,
+        outcome: SuggestionOutcome,
+        entry: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.refused.contains(&refused) {
+            return Err(format!(
+                "a correction answering seq {refused}, which is no earlier `patch.refused` line"
+            ));
+        }
+        if !self.answered.insert(refused) {
+            return Err(format!(
+                "a second correction answering the refusal at seq {refused}"
+            ));
+        }
+        match (outcome, entry) {
+            (SuggestionOutcome::Accepted, None) => {
+                Err("an accepted correction naming no entry".to_owned())
+            }
+            (SuggestionOutcome::Accepted, Some(_)) | (_, None) => Ok(()),
+            (_, Some(_)) => Err(format!(
+                "a correction `{}` naming an entry: only an accepted one changed any",
+                outcome.tag()
+            )),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Forks {
     /// The turns settled `final`.
@@ -2559,6 +3908,20 @@ struct Forks {
     /// The forks cut during the turn (v8, #782): each runs beside the trunk
     /// and the others, never one after another.
     cut: BTreeSet<u64>,
+    /// The chunks of a meditation's audit (v8): each may run beside the
+    /// others.
+    chunked: BTreeSet<u64>,
+    /// Each turn's `ask`, by its `seq` (v10): where an arrival fork is cut.
+    asks: BTreeMap<u32, u64>,
+    /// The forks cut as the operator's message arrived (v10, #904): each
+    /// before its turn's first trunk `request`, which waits for it.
+    arrivals: BTreeSet<u64>,
+    /// The fork line being checked, when it is cut on arrival.
+    arrival: Option<u64>,
+    /// Whether that line asks a model that the session changed from (v54).
+    elsewhere: bool,
+    /// The requests refused as longer than the window.
+    overflowed: BTreeSet<u64>,
 }
 
 impl Forks {
@@ -2577,10 +3940,27 @@ impl Forks {
         &mut self,
         seq: u64,
         (lane, of_turn, at, triggered): (Lane, u32, u64, bool),
-        (after_meditation, cut): (Option<u64>, Option<u64>),
+        (after_meditation, cut, chunk): (Option<u64>, Option<u64>, Option<u64>),
         turns: u32,
         trunk: &BTreeMap<u32, u64>,
     ) -> Result<(), String> {
+        if self.arrival.take() == Some(seq) {
+            return self.arrival(
+                seq,
+                (lane, of_turn, at),
+                (cut, after_meditation),
+                (turns, trunk),
+            );
+        }
+        if let Some(chunk) = chunk
+            && lane != Lane::Audit
+        {
+            return Err(format!(
+                "a fork on the `{}` lane naming chunk {chunk}: only a meditation's audit is \
+                 asked in chunks",
+                lane.tag()
+            ));
+        }
         if let Some(cut) = cut {
             if lane != Lane::Interview || !triggered || after_meditation.is_some() {
                 return Err(format!(
@@ -2654,6 +4034,115 @@ impl Forks {
                  trunk the fork would be cut from"
             ));
         }
+        self.in_its_gap(seq, (of_turn, triggered), chunk)
+    }
+
+    /// A fork cut as the operator's message arrived (v10, #904): the
+    /// refutation interview's, on `interview`, of the latest turn, at its
+    /// `ask`, before the turn's first trunk `request`.
+    fn arrival(
+        &mut self,
+        seq: u64,
+        (lane, of_turn, at): (Lane, u32, u64),
+        (cut, after_meditation): (Option<u64>, Option<u64>),
+        (turns, trunk): (u32, &BTreeMap<u32, u64>),
+    ) -> Result<(), String> {
+        if lane != Lane::Interview || cut.is_some() || after_meditation.is_some() {
+            return Err(
+                "an `arrival` fork that is not an `interview` fork at an `ask`: only the \
+                 operator's refutation interview is cut as a message arrives"
+                    .to_owned(),
+            );
+        }
+        if of_turn != turns || self.asks.get(&of_turn) != Some(&at) {
+            return Err(format!(
+                "an `arrival` fork of turn {of_turn} at seq {at}, which is not the latest \
+                 turn's (here {turns}) `ask`"
+            ));
+        }
+        // The model before a change (v54, #1182) is also asked once the new
+        // one has refused that request as longer than its window.
+        let refused = |request: &u64| self.elsewhere && self.overflowed.contains(request);
+        if trunk.get(&of_turn).is_some_and(|sent| !refused(sent)) {
+            return Err(format!(
+                "an `arrival` fork of turn {of_turn} after its trunk `request`: the turn's \
+                 first request waits for it"
+            ));
+        }
+        self.arrivals.insert(seq);
+        self.of_turn.insert(seq, of_turn);
+        Ok(())
+    }
+
+    /// A trunk `request` of `turn` (v10): never while the turn's arrival fork
+    /// is unsettled, which it waits for.
+    fn trunk_after_arrival(&self, turn: u32) -> Result<(), String> {
+        match self
+            .arrivals
+            .iter()
+            .find(|fork| self.of_turn.get(fork) == Some(&turn) && !self.settled.contains_key(fork))
+        {
+            Some(fork) => Err(format!(
+                "a trunk request of turn {turn} while its `arrival` fork {fork} is unsettled: \
+                 the turn's first request waits for it"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The operator's fork (v32, #1021): on `interview`, following the
+    /// latest turn `of_turn`, at an answered trunk `request` -- of that turn
+    /// or an earlier one -- the latest meditation did not replace, cut, when
+    /// it names one, at a `tool_call` at or after it. It answers to no gap:
+    /// it is cut while the session awaits, whenever the operator asks.
+    fn operator(
+        &mut self,
+        seq: u64,
+        (lane, of_turn, at): (Lane, u32, u64),
+        cut: Option<u64>,
+    ) -> Result<(), String> {
+        if lane != Lane::Interview {
+            return Err(format!(
+                "an operator's fork on the `{}` lane: it is asked on `interview`",
+                lane.tag()
+            ));
+        }
+        if !self.answered.contains(&at) {
+            return Err(format!(
+                "an operator's fork at seq {at}, which is not an answered trunk `request`"
+            ));
+        }
+        if self
+            .last_meditation
+            .is_some_and(|meditation| meditation > at)
+        {
+            return Err(format!(
+                "an operator's fork at seq {at}, before the latest meditation: it replaced the \
+                 trunk the fork would be cut from"
+            ));
+        }
+        if let Some(cut) = cut
+            && (!self.tool_calls.contains_key(&cut) || cut < at)
+        {
+            return Err(format!(
+                "an operator's fork cut at {cut}, which is not a `tool_call` at or after \
+                 request {at}"
+            ));
+        }
+        self.cut.insert(seq);
+        self.of_turn.insert(seq, of_turn);
+        Ok(())
+    }
+
+    /// A gap's fork after the gap's others: one alone, or each named by its
+    /// `trigger`, each after the one before settled -- but a meditation's
+    /// audit's chunk, which runs beside its audit's other chunks.
+    fn in_its_gap(
+        &mut self,
+        seq: u64,
+        (of_turn, triggered): (u32, bool),
+        chunk: Option<u64>,
+    ) -> Result<(), String> {
         let earlier: Vec<u64> = self
             .of_turn
             .iter()
@@ -2666,31 +4155,44 @@ impl Forks {
                  unless each names the `trigger` the interview cadence fired it on"
             ));
         }
-        if let Some(open) = earlier.iter().find(|fork| !self.settled.contains_key(fork)) {
-            return Err(format!(
-                "a fork in the gap after turn {of_turn} while fork {open} is unsettled: a \
-                 gap's forks run one after another"
-            ));
+        if let Some(open) = earlier.iter().find(|fork| {
+            !(self.settled.contains_key(fork) || chunk.is_some() && self.chunked.contains(fork))
+        }) {
+            return Err(match chunk {
+                Some(chunk) => format!(
+                    "chunk {chunk} of an audit while fork {open}, no audit's chunk, is \
+                     unsettled: a chunk runs beside only its audit's other chunks"
+                ),
+                None => format!(
+                    "a fork in the gap after turn {of_turn} while fork {open} is unsettled: a \
+                     gap's forks run one after another, but for an audit's chunks"
+                ),
+            });
+        }
+        if chunk.is_some() {
+            self.chunked.insert(seq);
         }
         self.of_turn.insert(seq, of_turn);
         Ok(())
     }
 
     /// A `request`'s `fork` (#374): an `interview` request names an earlier
-    /// fork not yet settled; a trunk request names none.
+    /// fork not yet settled; a trunk request names none, and a meditation's
+    /// pre-warm none (v12, #555).
     fn request(&self, lane: Lane, fork: Option<u64>) -> Result<(), String> {
         let Some(fork) = fork else {
-            if lane != Lane::Trunk {
+            if !matches!(lane, Lane::Trunk | Lane::Warm | Lane::Summary) {
                 return Err(format!(
-                    "an `{}` request carries no `fork`: it names the fork it is the call of",
+                    "a `{}` request carries no `fork`: it names the fork it is the call of",
                     lane.tag()
                 ));
             }
             return Ok(());
         };
-        if lane == Lane::Trunk {
+        if matches!(lane, Lane::Trunk | Lane::Warm | Lane::Summary) {
             return Err(format!(
-                "a trunk request carries `fork` {fork}: only an `interview` request is a fork's"
+                "a {} request carries `fork` {fork}: only an `interview` request is a fork's",
+                lane.tag()
             ));
         }
         if !self.of_turn.contains_key(&fork) {
@@ -2746,13 +4248,14 @@ fn ends_once(event: &Event, request: u64, ended: &mut BTreeSet<u64>) -> Result<(
     ))
 }
 
-/// A line about a call cites an earlier `request`. A `delta` or a
-/// `progress` cites one still in flight; a `response`, `cancelled` or
-/// `request.failed` ends it, once.
+/// A line about a call cites an earlier `request`. A `delta`, a
+/// `progress` or a `request.retried` cites one still in flight; a
+/// `response`, `cancelled` or `request.failed` ends it, once.
 fn cites(event: &Event, requests: &BTreeSet<u64>, ended: &mut BTreeSet<u64>) -> Result<(), String> {
     let request = match event {
         Event::Delta { request, .. }
         | Event::Progress { request, .. }
+        | Event::RequestRetried { request, .. }
         | Event::Cancelled { request, .. }
         | Event::RequestFailed { request, .. } => *request,
         Event::Response { to_request, .. } => *to_request,
@@ -2762,12 +4265,12 @@ fn cites(event: &Event, requests: &BTreeSet<u64>, ended: &mut BTreeSet<u64>) -> 
         return Err(format!("seq {request} is not an earlier `request`"));
     }
     match event {
-        Event::Delta { .. } | Event::Progress { .. } => {
+        Event::Delta { .. } | Event::Progress { .. } | Event::RequestRetried { .. } => {
             if ended.contains(&request) {
-                let kind = if matches!(event, Event::Delta { .. }) {
-                    Kind::Delta
-                } else {
-                    Kind::Progress
+                let kind = match event {
+                    Event::Delta { .. } => Kind::Delta,
+                    Event::Progress { .. } => Kind::Progress,
+                    _ => Kind::RequestRetried,
                 };
                 return Err(format!(
                     "a `{}` for request {request}, which has already ended",
@@ -2878,6 +4381,25 @@ fn in_order(line: &Line, index: usize, last_t: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// A value -- not a key -- that arrived after its key did (#1050), with
+/// the version it arrived in: a wrap that keeps nothing (v40), and a note
+/// the user's words vouch for (v39).
+fn value_arrived(kind: Kind, object: &BTreeMap<String, Value>) -> Option<(i64, String)> {
+    if matches!(kind, Kind::WrapAccepted | Kind::Wrapped) && !object.contains_key("entry") {
+        return Some((40, format!("`{}` carries no `entry`", kind.tag())));
+    }
+    if kind == Kind::Patch
+        && let Some(Value::Object(entry)) = object.get("entry")
+        && entry.get("authority") == Some(&Value::String(USER_STATED.to_owned()))
+    {
+        return Some((
+            39,
+            "`patch`'s `entry.authority` is `user-stated`".to_owned(),
+        ));
+    }
+    None
+}
+
 /// What in `line` arrived after the version the log declares, if anything:
 /// its kind, a key it carries, or a tag it holds -- each read off
 /// [`introduced`], [`schema`]'s `since` and [`tag_introduced`], the one
@@ -2905,6 +4427,11 @@ fn beyond(line: &Line, declared: i64) -> Option<String> {
     {
         return Some(why);
     }
+    if let Some((since, what)) = value_arrived(kind, &object)
+        && let Some(why) = arrived(since, what)
+    {
+        return Some(why);
+    }
     for field in schema(kind) {
         let Some(value) = object.get(field.key) else {
             continue;
@@ -2923,10 +4450,42 @@ fn beyond(line: &Line, declared: i64) -> Option<String> {
         {
             return Some(why);
         }
+        // A run's keys arrived after the run: `arms` in v22 (#932).
+        if let (Holds::Run, Value::Object(inner)) = (field.holds, value) {
+            for nested in RUN.iter().filter(|nested| inner.contains_key(nested.key)) {
+                if let Some(why) = arrived(
+                    nested.since,
+                    format!(
+                        "`{}`'s `{}` carries `{}`",
+                        kind.tag(),
+                        field.key,
+                        nested.key
+                    ),
+                ) {
+                    return Some(why);
+                }
+            }
+        }
         // One object down: a tag that arrived after its object did (the
         // approval scope `off`, v7).
         if let (Some(inner_fields), Value::Object(inner)) = (object_fields(field.holds), value) {
             for nested in inner_fields {
+                // A key that arrived after its object did (`carried_from`'s
+                // worktree, v26): every nested key's `since` is read, not
+                // only a run's.
+                if inner.contains_key(nested.key)
+                    && let Some(why) = arrived(
+                        nested.since,
+                        format!(
+                            "`{}`'s `{}` carries `{}`",
+                            kind.tag(),
+                            field.key,
+                            nested.key
+                        ),
+                    )
+                {
+                    return Some(why);
+                }
                 if let (Holds::Tag(tags), Some(Value::String(tag))) =
                     (nested.holds, inner.get(nested.key))
                     && let Some(why) = arrived(
@@ -2946,6 +4505,10 @@ fn beyond(line: &Line, declared: i64) -> Option<String> {
     }
     None
 }
+
+/// A fork's `timing` when it was cut as the operator's message arrived
+/// (v10, #904): the session's `Timing::Arrival` word.
+pub const ARRIVAL: &str = "arrival";
 
 /// Every rule that no single line can break alone.
 #[allow(clippy::too_many_lines)]
@@ -2972,6 +4535,18 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut jobs: BTreeMap<String, bool> = BTreeMap::new();
     // Self-capture calls (v7, #609), by id: what a skipped fork cites (#611).
     let mut captured: BTreeSet<String> = BTreeSet::new();
+    // The shadows' suggestions (v34, #1031): what each answers.
+    let mut suggestions = Suggestions::default();
+    let mut corrections = Corrections::default();
+    // The operator's queued forks (v48, audit 7), by their line's `t`, not
+    // yet named by the `fork` that fired: each with its question.
+    let mut queued_forks: BTreeMap<u64, String> = BTreeMap::new();
+    // What the operator said while a turn ran (v53).
+    let mut steers = Steers::default();
+    // Each entry a patch wrote, and whether it is the operator's pin (v52).
+    let mut pins: BTreeMap<&str, bool> = BTreeMap::new();
+    // The models asked so far, the one in force last (v54, #1182).
+    let mut models: Vec<&str> = Vec::new();
     let mut claimed = false;
     let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
@@ -2981,10 +4556,59 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
         }
         last_t = line.t;
         match &line.event {
+            Event::ForkQueued { question } => {
+                queued_forks.insert(line.t, question.clone());
+            }
+            Event::Steer { turn, text, files } => {
+                // Between a turn's end and the ask that a held message
+                // becomes, another is held behind it.
+                let runs = matches!(state, State::Turn | State::Capture)
+                    || (state == State::Awaiting && !steers.held.is_empty());
+                if !runs || *turn != turns {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a message held at turn {turn}, where the latest is {turns} and the \
+                             state is `{}`",
+                            state.tag()
+                        ),
+                    ));
+                }
+                steers.held.push((line.seq, text, files.as_ref()));
+            }
+            Event::Steered { turn, steer } => {
+                if state != State::Turn || *turn != turns {
+                    return Err(at(
+                        index,
+                        format!("a message joined turn {turn}, which does not run"),
+                    ));
+                }
+                steers
+                    .joins(*turn, trunk.get(turn).copied())
+                    .and_then(|()| steers.next(*steer))
+                    .map_err(|why| at(index, why))?;
+            }
+            Event::SteerReturned { steer } => {
+                steers.returned(*steer).map_err(|why| at(index, why))?;
+            }
             Event::SessionStart { .. } if index > 0 => {
                 return Err(at(index, "a second `session.start`".to_owned()));
             }
-            Event::SessionStart { claim, .. } => {
+            Event::SessionStart {
+                answer_tool_sha256: Some(_),
+                ..
+            } if declared >= 30 => {
+                // v30 replaced the one answer tool's digest with the list (#971).
+                return Err(at(
+                    index,
+                    format!(
+                        "`session.start` carries `answer_tool_sha256`, which v30 replaced \
+                         with `answer_tools_sha256`, and this log declares v{declared}"
+                    ),
+                ));
+            }
+            Event::SessionStart { claim, model, .. } => {
+                models.push(model);
                 // v7 replaced the claim's two older keys with `served` (#509).
                 if declared >= 7
                     && let Some(SubstrateClaim {
@@ -3002,6 +4626,24 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 }
                 claimed = claim.is_some();
             }
+            Event::ModelChanged { from, to, .. } => {
+                if state != State::Awaiting || !steers.held.is_empty() {
+                    return Err(at(
+                        index,
+                        "a change of model while a turn runs, or while a message waits".to_owned(),
+                    ));
+                }
+                if models.last() != Some(&from.as_str()) {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a change of model from `{from}` to `{to}`, where the model is `{}`",
+                            models.last().unwrap_or(&"")
+                        ),
+                    ));
+                }
+                models.push(to);
+            }
             Event::Settlement { from, to } => {
                 if *from != state {
                     return Err(at(
@@ -3014,23 +4656,71 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                     ));
                 }
                 state = *to;
+                if let (State::Ended, Some((held, ..))) = (state, steers.held.first()) {
+                    return Err(at(
+                        index,
+                        format!(
+                            "the session ended with the message at seq {held} neither sent nor \
+                             returned"
+                        ),
+                    ));
+                }
             }
-            Event::Ask { turn, .. } => {
+            Event::Ask {
+                turn,
+                text,
+                files,
+                steer,
+                ..
+            } => {
                 if *turn != turns + 1 {
                     return Err(at(index, format!("turn {turn} follows turn {turns}")));
                 }
+                // The oldest message still held, sent as the ask it is (v53),
+                // which no other ask goes ahead of.
+                if let (None, Some((held, ..))) = (steer, steers.held.first()) {
+                    return Err(at(
+                        index,
+                        format!("an ask went ahead of the message held since seq {held}"),
+                    ));
+                }
+                if let Some(steer) = steer {
+                    let held = steers.next(*steer).map_err(|why| at(index, why))?;
+                    if held != (text.as_str(), files.as_ref()) {
+                        return Err(at(
+                            index,
+                            format!(
+                                "an ask names the message at seq {steer}, and its words or its \
+                                 files are not that message's"
+                            ),
+                        ));
+                    }
+                    steers.opened.insert(*turn);
+                }
                 turns = *turn;
+                forks.asks.insert(*turn, line.seq);
             }
             Event::Request {
                 turn, lane, fork, ..
             } => {
-                if *turn == 0 || *turn != turns {
+                // A meditation's audit runs when the meditation does, which
+                // turns asked after it fired may precede (#945): its request
+                // names the turn its own fork was cut at, never a later one.
+                let late_audit = *lane == Lane::Audit
+                    && *turn <= turns
+                    && fork.is_some_and(|fork| forks.of_turn.get(&fork) == Some(turn));
+                if *turn == 0 || (*turn != turns && !late_audit) {
                     return Err(at(
                         index,
                         format!("a request for turn {turn} where the latest is {turns}"),
                     ));
                 }
                 forks.request(*lane, *fork).map_err(|why| at(index, why))?;
+                if *lane == Lane::Trunk {
+                    forks
+                        .trunk_after_arrival(*turn)
+                        .map_err(|why| at(index, why))?;
+                }
                 requests.insert(line.seq);
                 request_turns.insert(line.seq, *turn);
                 if *lane == Lane::Trunk {
@@ -3053,6 +4743,10 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 if *reason == SettleReason::Final {
                     forks.finals.insert(*turn);
                 }
+                if !matches!(reason, SettleReason::Final | SettleReason::MaxSteps) {
+                    let held = steers.held.iter().map(|(held, ..)| *held);
+                    steers.cut_short.extend(held);
+                }
                 settlings.insert(line.seq);
                 latest_settling = Some(line.seq);
             }
@@ -3062,10 +4756,26 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             }
             event @ (Event::Delta { .. }
             | Event::Progress { .. }
+            | Event::RequestRetried { .. }
             | Event::Response { .. }
             | Event::Cancelled { .. }
             | Event::RequestFailed { .. }) => {
                 cites(event, &requests, &mut ended).map_err(|why| at(index, why))?;
+                if let Event::Delta {
+                    request,
+                    piece: Piece::ToolCall { index: call, .. },
+                } = event
+                {
+                    steers.calls.entry(*request).or_default().0.insert(*call);
+                }
+                if let Event::RequestFailed {
+                    request,
+                    reason: FailReason::ContextOverflow,
+                    ..
+                } = event
+                {
+                    forks.overflowed.insert(*request);
+                }
                 if let Event::Response {
                     to_request,
                     capped: Some(true),
@@ -3084,36 +4794,254 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 lane,
                 of_turn,
                 at: forked_at,
+                why,
                 trigger,
                 after_meditation,
                 cut,
+                chunk,
+                timing,
+                queued_at,
+                question,
+                imperative,
+                model,
                 ..
-            } => forks
-                .fork(
-                    line.seq,
-                    (*lane, *of_turn, *forked_at, trigger.is_some()),
-                    (*after_meditation, *cut),
-                    turns,
-                    &trunk,
-                )
-                .map_err(|why| at(index, why))?,
-            Event::ForkSettled { fork, outcome, .. } => forks
-                .settle(*fork, *outcome)
-                .map_err(|why| at(index, why))?,
-            // The trunk's own patch (#609) answers to no fork.
+            } => {
+                // Asked of a model that the session changed from (v54, #1182).
+                if let Some(asked) = model.as_deref()
+                    && (models.last() == Some(&asked) || !models.contains(&asked))
+                {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a fork that asks `{asked}`, which is no model that the session \
+                             changed from"
+                        ),
+                    ));
+                }
+                // Sent with an imperative before its question (v49, audit 9):
+                // only the operator's fork is.
+                if imperative.is_some() && *why != Warrant::Operator {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a `{}` fork carries `imperative`: only an operator's fork is sent \
+                             one before its question",
+                            why.tag()
+                        ),
+                    ));
+                }
+                // Queued by the operator while a turn ran (v46, N4): posted
+                // no later than it fired, and only the operator's.
+                if let Some(posted) = queued_at {
+                    if *why != Warrant::Operator {
+                        return Err(at(
+                            index,
+                            format!(
+                                "a `{}` fork carries `queued_at`: only an operator's fork waits \
+                                 for the turn",
+                                why.tag()
+                            ),
+                        ));
+                    }
+                    if *posted > line.t {
+                        return Err(at(
+                            index,
+                            format!(
+                                "a fork's `queued_at` is {posted}, after its line's `t` {}: a \
+                                 fork fires after it is posted",
+                                line.t
+                            ),
+                        ));
+                    }
+                    // Named by its `fork.queued` line from v48 (audit 7).
+                    if declared >= 48 {
+                        match queued_forks.remove(posted) {
+                            Some(asked) if asked == *question => {}
+                            Some(asked) => {
+                                return Err(at(
+                                    index,
+                                    format!(
+                                        "a fork queued at {posted} asks {question:?}, where its \
+                                         `fork.queued` line asks {asked:?}"
+                                    ),
+                                ));
+                            }
+                            None => {
+                                return Err(at(
+                                    index,
+                                    format!(
+                                        "a fork's `queued_at` is {posted}, the `t` of no \
+                                         `fork.queued` line not yet fired"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                // Cut as the operator's message arrives (v10, #904).
+                if timing.as_deref() == Some(ARRIVAL) {
+                    if declared < 10 {
+                        return Err(at(
+                            index,
+                            format!(
+                                "a fork `timing` `{ARRIVAL}`, which arrived in v10, in a log \
+                                 that declares v{declared}"
+                            ),
+                        ));
+                    }
+                    forks.arrival = Some(line.seq);
+                    forks.elsewhere = model.is_some();
+                }
+                let checked = if *why == Warrant::Operator {
+                    suggestions.operator_forks.insert(line.seq, *forked_at);
+                    forks.operator(line.seq, (*lane, *of_turn, *forked_at), *cut)
+                } else {
+                    forks.fork(
+                        line.seq,
+                        (*lane, *of_turn, *forked_at, trigger.is_some()),
+                        (*after_meditation, *cut, *chunk),
+                        turns,
+                        &trunk,
+                    )
+                };
+                checked.map_err(|why| at(index, why))?;
+            }
+            Event::ForkSettled {
+                fork,
+                outcome,
+                passed_over,
+                not_run,
+                not_run_tools,
+                ..
+            } => {
+                // v43 replaced the count with the tools it counted, and
+                // requires the list (#1094).
+                if declared >= 43 && not_run.is_some() {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a `fork.settled` carries `not_run`, which v43 replaced with \
+                             `not_run_tools`, and this log declares v{declared}"
+                        ),
+                    ));
+                }
+                if declared >= 43 && not_run_tools.is_none() {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a `fork.settled` lacks `not_run_tools`, required from v43, and \
+                             this log declares v{declared}"
+                        ),
+                    ));
+                }
+                // What the guard refused, recorded as written (v36, #1037).
+                if declared < 36
+                    && passed_over
+                        .iter()
+                        .any(|region| region.why == PASSED_OVER_GUARDED)
+                {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a `passed_over` region `{PASSED_OVER_GUARDED}`, which arrived in v36, \
+                             in a log that declares v{declared}"
+                        ),
+                    ));
+                }
+                forks
+                    .settle(*fork, *outcome)
+                    .map_err(|why| at(index, why))?;
+            }
             Event::Patch {
-                fork: Some(fork), ..
-            } => forks.patch(*fork).map_err(|why| at(index, why))?,
+                fork,
+                op,
+                entry,
+                supersedes,
+                ..
+            } => {
+                // The trunk's own patch (#609) answers to no fork.
+                if let Some(fork) = fork {
+                    forks.patch(*fork).map_err(|why| at(index, why))?;
+                }
+                // An edit is a pin where what it edits is one (v52). A
+                // carried session holds entries that this log did not write.
+                let pinned = entry.pinned == Some(true);
+                if let (true, Some(over)) = (pinned, supersedes) {
+                    let carried = matches!(
+                        lines[0].event,
+                        Event::SessionStart {
+                            carried_from: Some(_),
+                            ..
+                        }
+                    );
+                    if !pins.get(over.as_str()).copied().unwrap_or(carried) {
+                        return Err(at(
+                            index,
+                            format!("an edit of `{over}` is `pinned`, and that entry is no pin"),
+                        ));
+                    }
+                }
+                if matches!(op, PatchOp::Add | PatchOp::Supersede) {
+                    *pins.entry(&entry.id).or_default() |= pinned;
+                }
+            }
             Event::Meditation {
                 at_turn, reason, ..
             } => {
-                meditation_at(*at_turn, *reason, turns, &settled, state, &forks)
-                    .map_err(|why| at(index, why))?;
+                meditation_at(
+                    *at_turn,
+                    (*reason, declared),
+                    turns,
+                    &settled,
+                    state,
+                    &forks,
+                )
+                .map_err(|why| at(index, why))?;
                 forks.meditated = Some(*at_turn);
                 forks.last_meditation = Some(line.seq);
             }
             Event::Capture { call, .. } => {
                 captured.insert(call.clone());
+            }
+            Event::ForkShadowed { at: shadow_at, .. } => {
+                suggestions.shadows.insert(line.seq, *shadow_at);
+            }
+            Event::Suggestion {
+                shadow,
+                outcome,
+                fork,
+            } => {
+                // A chip whose step left the trunk, withdrawn (v44).
+                if declared < 44 && *outcome == SuggestionOutcome::Withdrawn {
+                    return Err(at(
+                        index,
+                        format!(
+                            "a suggestion `withdrawn`, which arrived in v44, and this log \
+                             declares v{declared}"
+                        ),
+                    ));
+                }
+                suggestions
+                    .answer(*shadow, *outcome, *fork)
+                    .map_err(|why| at(index, why))?;
+            }
+            Event::PatchRefused { .. } => {
+                corrections.refused.insert(line.seq);
+            }
+            Event::Correction {
+                refused,
+                outcome,
+                entry,
+            } => {
+                if *outcome == SuggestionOutcome::Withdrawn {
+                    return Err(at(
+                        index,
+                        "a correction `withdrawn`: only a suggestion is withdrawn".to_owned(),
+                    ));
+                }
+                corrections
+                    .answer(*refused, *outcome, entry.as_deref())
+                    .map_err(|why| at(index, why))?;
             }
             Event::ForkSkipped {
                 call: Some(call), ..
@@ -3162,11 +5090,270 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
                 called_once(*request, *turn, id, &request_turns, &mut calls)
                     .map_err(|why| at(index, why))?;
                 forks.tool_calls.insert(line.seq, *turn);
+                steers.calls.entry(*request).or_default().1 += 1;
             }
             _ => {}
         }
     }
+    wraps(lines).map_err(|(index, why)| at(index, why))
+}
+
+/// The operator's messages sent while a turn ran (v53), and what each
+/// step's calls have come to, so that none joins between a call and its
+/// result.
+#[derive(Default)]
+struct Steers<'a> {
+    /// Each message no line has resolved yet, in the order taken: its
+    /// `steer` line's `seq`, its text and its files.
+    held: Vec<(u64, &'a str, Option<&'a Vec<RecordedFile>>)>,
+    /// The held messages whose turn was cut short: each is returned, and
+    /// never joins the conversation.
+    cut_short: BTreeSet<u64>,
+    /// Each request's streamed calls, by index, and how many have a line.
+    calls: BTreeMap<u64, (BTreeSet<u64>, usize)>,
+    /// The turns whose ask was a held message: what was held with it joins
+    /// before the turn's first request.
+    opened: BTreeSet<u32>,
+}
+
+impl<'a> Steers<'a> {
+    /// The oldest held message, which `named` must be: they join in the
+    /// order they were taken.
+    fn next(&mut self, named: u64) -> Result<(&'a str, Option<&'a Vec<RecordedFile>>), String> {
+        if self.cut_short.contains(&named) {
+            return Err(format!(
+                "the message at seq {named} went on after its turn was cut short"
+            ));
+        }
+        match self.held.first() {
+            Some((oldest, text, files)) if *oldest == named => {
+                let next = (*text, *files);
+                self.held.remove(0);
+                Ok(next)
+            }
+            Some((oldest, ..)) if self.held.iter().any(|(held, ..)| *held == named) => {
+                Err(format!(
+                    "the message at seq {named} taken by the conversation before the one at seq \
+                 {oldest}, which was sent first"
+                ))
+            }
+            _ => Err(format!(
+                "no message held from a `steer` line at seq {named}"
+            )),
+        }
+    }
+
+    /// The message at `named` returned, unsent.
+    fn returned(&mut self, named: u64) -> Result<(), String> {
+        let Some(at) = self.held.iter().position(|(held, ..)| *held == named) else {
+            return Err(format!(
+                "no message held from a `steer` line at seq {named}"
+            ));
+        };
+        self.held.remove(at);
+        Ok(())
+    }
+
+    /// Whether a message may join turn `turn` now, whose latest trunk
+    /// request is `latest`.
+    fn joins(&self, turn: u32, latest: Option<u64>) -> Result<(), String> {
+        let Some(latest) = latest else {
+            return if self.opened.contains(&turn) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "a message joined turn {turn} before its first request, and no held message \
+                     began it"
+                ))
+            };
+        };
+        match self.calls.get(&latest) {
+            Some((streamed, answered)) if *answered > 0 && *answered >= streamed.len() => Ok(()),
+            _ => Err(format!(
+                "a message joined turn {turn} while the step at seq {latest} had calls with no \
+                 result, or none"
+            )),
+        }
+    }
+}
+
+/// The operator's wraps (v35, #1030), each against what came before it. A
+/// `wrap.accepted`: an earlier `tool_call` that ran and was shown, accepted
+/// once; a source that is that call or the answer to an operator's fork cut
+/// at it; an earlier operator entry. A `wrapped`: the `wrap.accepted` of its
+/// call, source and entry, applied once; its text in that source;
+/// `bytes_before` the result's length as shown, and `bytes_after` the
+/// text's. An accepted wrap that is never applied reads.
+fn wraps(lines: &[Line]) -> Result<(), (usize, String)> {
+    let mut wraps = Wraps::default();
+    for (index, line) in lines.iter().enumerate() {
+        wraps.line(line).map_err(|why| (index, why))?;
+    }
     Ok(())
+}
+
+/// What [`wraps`] has read so far (v35, #1030).
+#[derive(Default)]
+struct Wraps<'a> {
+    /// Each `tool_call` that ran and was shown, by `seq`: what it showed.
+    shown: BTreeMap<u64, &'a str>,
+    /// Each operator's fork cut at a `tool_call`, by `seq`: that call.
+    operator_cuts: BTreeMap<u64, u64>,
+    /// Each fork's request, by `seq`: its fork.
+    fork_requests: BTreeMap<u64, u64>,
+    /// Each `response`, by `seq`: its request and its text.
+    answers: BTreeMap<u64, (u64, &'a str)>,
+    /// Each operator entry an operator patch wrote.
+    entries: BTreeSet<&'a str>,
+    /// Each call a wrap was accepted for: its source and entry.
+    accepted: BTreeMap<u64, (u64, Option<&'a str>)>,
+    /// Each call a wrap was applied to.
+    wrapped: BTreeSet<u64>,
+}
+
+impl<'a> Wraps<'a> {
+    fn line(&mut self, line: &'a Line) -> Result<(), String> {
+        match &line.event {
+            Event::ToolCall {
+                outcome: ToolOutcome::Ran,
+                shown: Some(text),
+                ..
+            } => {
+                self.shown.insert(line.seq, text);
+            }
+            Event::Fork {
+                why: Warrant::Operator,
+                cut: Some(cut),
+                ..
+            } => {
+                self.operator_cuts.insert(line.seq, *cut);
+            }
+            Event::Request {
+                fork: Some(fork), ..
+            } => {
+                self.fork_requests.insert(line.seq, *fork);
+            }
+            Event::Response {
+                to_request, text, ..
+            } => {
+                self.answers.insert(line.seq, (*to_request, text));
+            }
+            Event::Patch {
+                fork: None,
+                lane: Some(by),
+                entry,
+                ..
+            } if by == crate::object::OPERATOR => {
+                self.entries.insert(&entry.id);
+            }
+            Event::WrapAccepted { call, from, entry } => {
+                self.accept(*call, *from, entry.as_deref())?;
+            }
+            Event::Wrapped {
+                call,
+                from,
+                entry,
+                text,
+                bytes_before,
+                bytes_after,
+                ..
+            } => self.apply(
+                (*call, *from, entry.as_deref()),
+                text,
+                (*bytes_before, *bytes_after),
+            )?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The text a wrap of `call` takes its span from, when `from` names it:
+    /// the call's shown result, or the answer to an operator's fork cut at it.
+    fn source(&self, call: u64, from: u64) -> Option<&'a str> {
+        if from == call {
+            return self.shown.get(&call).copied();
+        }
+        self.answers
+            .get(&from)
+            .filter(|(request, _)| {
+                self.fork_requests
+                    .get(request)
+                    .and_then(|fork| self.operator_cuts.get(fork))
+                    == Some(&call)
+            })
+            .map(|(_, answer)| *answer)
+    }
+
+    fn accept(&mut self, call: u64, from: u64, entry: Option<&'a str>) -> Result<(), String> {
+        if !self.shown.contains_key(&call) {
+            return Err(format!(
+                "a wrap of seq {call}, which is no earlier `tool_call` that ran and was shown"
+            ));
+        }
+        if self.accepted.insert(call, (from, entry)).is_some() {
+            return Err(format!("a second wrap of the result at seq {call}"));
+        }
+        if self.source(call, from).is_none() {
+            return Err(format!(
+                "a wrap's span from seq {from}, which is neither the call nor the answer to an \
+                 operator's fork cut at it"
+            ));
+        }
+        match entry {
+            Some(entry) if !self.entries.contains(entry) => {
+                return Err(format!(
+                    "a wrap's entry `{entry}`, which no earlier operator patch wrote"
+                ));
+            }
+            // A wrap that keeps nothing (v40, #1050) has no source but the call.
+            None if from != call => {
+                return Err(format!(
+                    "a wrap with no entry, from seq {from} rather than its call's {call}"
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn apply(
+        &mut self,
+        (call, from, entry): (u64, u64, Option<&str>),
+        text: &str,
+        (before, after): (u64, u64),
+    ) -> Result<(), String> {
+        if self.accepted.get(&call) != Some(&(from, entry)) {
+            return Err(format!(
+                "a wrap applied to seq {call} with no `wrap.accepted` of its call, source and \
+                 entry before it"
+            ));
+        }
+        if !self.wrapped.insert(call) {
+            return Err(format!("a second wrap of the result at seq {call}"));
+        }
+        let (Some(result), Some(source)) = (self.shown.get(&call), self.source(call, from)) else {
+            unreachable!("an accepted wrap's call was shown and its source read");
+        };
+        // A wrap that keeps nothing carries Qwen Code's cleared stub (#1050).
+        let stub = crate::dogma::compaction::QWEN_CODE_CLEARED;
+        match entry {
+            None if text != stub => {
+                return Err(format!(
+                    "a wrap with no entry carries `{text}`, not `{stub}`"
+                ));
+            }
+            Some(_) if text.is_empty() || !source.contains(text) => {
+                return Err(format!(
+                    "a wrap's text is not in the line at seq {from} it came from"
+                ));
+            }
+            _ => {}
+        }
+        if before != result.len() as u64 || after != text.len() as u64 {
+            return Err("a wrap's bytes are not the result's and the text's lengths".to_owned());
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3274,6 +5461,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 fork_delivery: fields.optional_tag("fork_delivery", ForkDelivery::from_tag)?,
                 levers: fields.optional_words("levers")?,
                 notes_in_the_ask: fields.optional_flag("notes_in_the_ask")?,
+                compaction_persists: fields.optional_flag("compaction_persists")?,
                 build_commit: build_of(&fields)?.0,
                 build_dirty: build_of(&fields)?.1,
                 fork_asks: match fields.optional_string("fork_asks")? {
@@ -3290,6 +5478,65 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 instruction_files: fields.instruction_files("instruction_files")?,
                 tool_output: tool_output(&fields)?,
                 bash_timeout_ms: fields.optional_count("bash_timeout_ms")?,
+                shown_roots: fields.optional_words("shown_roots")?,
+                scenario_fixed: fields.optional_strings("scenario_fixed")?,
+                api_unchecked: match fields.optional_strings("api_unchecked")? {
+                    Some(keys) if keys.is_empty() => {
+                        return Err(
+                            "`api_unchecked` is empty: a session that checked every declaration \
+                             carries none"
+                                .to_owned(),
+                        );
+                    }
+                    keys => keys,
+                },
+                sampler_pins: match fields.optional_string("sampler_pins")? {
+                    Some(word) if word != "none" => {
+                        return Err(format!(
+                            "`sampler_pins` is \"{word}\": its one word is \"none\", a regimen \
+                             that pinned no sampler setting"
+                        ));
+                    }
+                    word => word,
+                },
+                max_api_requests: fields.optional_count("max_api_requests")?,
+                api_retries: fields.optional_count("api_retries")?,
+                api_retry_after_max_seconds: fields
+                    .optional_count("api_retry_after_max_seconds")?,
+                run: if object.contains_key("run") {
+                    Some(fields.run("run")?)
+                } else {
+                    None
+                },
+                rehearsing_as: fields.optional_string("rehearsing_as")?,
+                head_nonce: fields.optional_string("head_nonce")?,
+                phase_tool_description_sha256: match object.get("phase_tool_description_sha256") {
+                    None => None,
+                    Some(_) => Some(fields.digest("phase_tool_description_sha256")?),
+                },
+                answer_tool_sha256: match object.get("answer_tool_sha256") {
+                    None => None,
+                    Some(_) => Some(fields.digest("answer_tool_sha256")?),
+                },
+                answer_tools_sha256: match fields.optional_strings("answer_tools_sha256")? {
+                    Some(digests) if digests.is_empty() => {
+                        return Err("`answer_tools_sha256` is an empty list".to_owned());
+                    }
+                    Some(digests) if !digests.iter().all(|digest| is_a_digest(digest)) => {
+                        return Err(
+                            "`answer_tools_sha256` holds an item that is not a sha256 of 64 \
+                             lowercase hex digits"
+                                .to_owned(),
+                        );
+                    }
+                    digests => digests,
+                },
+                carried_from: if object.contains_key("carried_from") {
+                    Some(fields.carried_from("carried_from")?)
+                } else {
+                    None
+                },
+                carried_source: fields.optional_strings("carried_source")?,
                 phases: fields.optional_strings("phases")?,
                 phase_transitions: match object.get("phase_transitions") {
                     None => None,
@@ -3328,6 +5575,21 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 scoping => scoping,
             },
             files: fields.optional_files("files")?,
+            task: fields.optional_string("task")?,
+            // Built only when its two keys are carried ([`all_or_none`]).
+            resumed: match (
+                fields.optional_count("resumed_meditation_seq")?,
+                fields.optional_count("resumed_turn_steps_kept")?,
+                object.contains_key("resumed_steps_sha256"),
+            ) {
+                (Some(meditation_seq), Some(turn_steps_kept), true) => Some(Resumed {
+                    meditation_seq,
+                    turn_steps_kept,
+                    steps_sha256: fields.digest("resumed_steps_sha256")?,
+                }),
+                _ => None,
+            },
+            steer: fields.optional_count("steer")?,
         },
         Kind::Settlement => Event::Settlement {
             from: fields.tag("from", State::from_tag)?,
@@ -3340,6 +5602,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             fork: fields.optional_count("fork")?,
             max_tokens: fields.optional_count("max_tokens")?,
             beside: fields.optional_count("beside")?,
+            sized_tokens: fields.optional_count("sized_tokens")?,
         },
         Kind::Refused => Event::Refused {
             command: fields.tag("command", Command::from_tag)?,
@@ -3521,15 +5784,6 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             question: fields.string("question")?,
             view: fields.optional_string("view")?,
             trigger: fields.optional_string("trigger")?,
-            role: fields.optional_string("role")?,
-            // Built only when its two keys are carried ([`all_or_none`]).
-            seat: match (
-                fields.optional_string("substrate")?,
-                fields.optional_string("model")?,
-            ) {
-                (Some(substrate), Some(model)) => Some(ForkSeat { substrate, model }),
-                _ => None,
-            },
             ask: fields.optional_string("ask")?,
             hazard: fields.optional_string("hazard")?,
             after_meditation: fields.optional_count("after_meditation")?,
@@ -3538,12 +5792,15 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             view_overridden: fields.optional_string("view_overridden")?,
             reserved: fields.optional_count("reserved")?,
             prefix_shared: fields.optional_flag("prefix_shared")?,
+            chunk: fields.optional_count("chunk")?,
+            offered: fields.optional_strings("offered")?,
+            queued_at: fields.optional_count("queued_at")?,
+            imperative: fields.optional_string("imperative")?,
+            model: fields.optional_string("model")?,
         },
         Kind::ForkSettled => Event::ForkSettled {
             fork: fields.count("fork")?,
             outcome: fields.tag("outcome", ForkOutcome::from_tag)?,
-            prompt_tokens: fields.optional_count("prompt_tokens")?,
-            wall_ms: fields.optional_count("wall_ms")?,
             refused: {
                 let outcome = fields.tag("outcome", ForkOutcome::from_tag)?;
                 let refused = fields.optional_string("refused")?;
@@ -3578,6 +5835,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 _ => None,
             },
             not_run: fields.optional_count("not_run")?,
+            not_run_tools: fields.optional_strings("not_run_tools")?,
+            passed_over: match object.get("passed_over") {
+                None => Vec::new(),
+                Some(_) => fields.passed_over("passed_over")?,
+            },
         },
         Kind::Patch => {
             let op = fields.tag("op", PatchOp::from_tag)?;
@@ -3615,14 +5877,40 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     op.tag()
                 ));
             }
+            let refuted = match fields.0.get("refuted") {
+                None => None,
+                Some(_) => Some(fields.refuted("refuted")?),
+            };
+            if refuted.is_some() && op != PatchOp::Supersede {
+                return Err(format!(
+                    "a patch whose `op` is `{}` carries `refuted`: only a `supersede` voids \
+                     the claim it refutes",
+                    op.tag()
+                ));
+            }
+            let entry = fields.entry("entry")?;
+            // The operator pins, and an edit of a pin is one (v52).
+            if entry.pinned.is_some()
+                && (lane.as_deref() != Some(crate::object::OPERATOR)
+                    || !matches!(op, PatchOp::Add | PatchOp::Supersede))
+            {
+                return Err(format!(
+                    "a patch whose `op` is `{}`, by {}, carries a `pinned` entry: only the \
+                     operator's own `add` or `supersede` writes a pin",
+                    op.tag(),
+                    lane.as_deref()
+                        .map_or_else(|| "a fork".to_owned(), |lane| format!("`{lane}`"))
+                ));
+            }
             Event::Patch {
                 fork,
                 lane,
                 op,
-                entry: fields.entry("entry")?,
+                entry,
                 supersedes,
                 tangent: fields.optional_string("tangent")?,
                 reason,
+                refuted,
             }
         }
         Kind::Capture => Event::Capture {
@@ -3666,6 +5954,24 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                 cut,
             }
         }
+        Kind::ForkShadowed => Event::ForkShadowed {
+            of_turn: fields.turn("of_turn")?,
+            at: fields.count("at")?,
+            why: fields.tag("why", Warrant::from_tag)?,
+            trigger: fields.string("trigger")?,
+            ask: fields.string("ask")?,
+            question: fields.optional_string("question")?,
+        },
+        Kind::Suggestion => Event::Suggestion {
+            shadow: fields.count("shadow")?,
+            outcome: fields.tag("outcome", SuggestionOutcome::from_tag)?,
+            fork: fields.optional_count("fork")?,
+        },
+        Kind::Correction => Event::Correction {
+            refused: fields.count("refused")?,
+            outcome: fields.tag("outcome", SuggestionOutcome::from_tag)?,
+            entry: fields.optional_string("entry")?,
+        },
         Kind::Reminded => Event::Reminded {
             turn: fields.turn("turn")?,
             text: fields.string("text")?,
@@ -3739,6 +6045,31 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             phase: fields.string("phase")?,
             phase_document: fields.optional_phase_document("phase_document")?,
         },
+        Kind::TrunkClamped => Event::TrunkClamped {
+            turn: fields.turn("turn")?,
+            window_cap: fields.count("window_cap")?,
+            cap: fields.count("cap")?,
+            forks: fields
+                .optional_strings("forks")?
+                .ok_or_else(|| "no `forks`".to_owned())?,
+        },
+        Kind::RequestRetried => Event::RequestRetried {
+            request: fields.count("request")?,
+            status: u16::try_from(fields.count("status")?)
+                .map_err(|_| "`status` is not an HTTP status".to_owned())?,
+            retry_after: fields.optional_count("retry_after")?,
+            attempt: fields.count("attempt")?,
+            wait_ms: fields.count("wait_ms")?,
+        },
+        Kind::TrunkWaited => Event::TrunkWaited {
+            turn: fields.turn("turn")?,
+            forks: fields
+                .optional_strings("forks")?
+                .ok_or_else(|| "no `forks`".to_owned())?,
+            wait_ms: fields.count("wait_ms")?,
+            window_cap: fields.count("window_cap")?,
+            cap: fields.count("cap")?,
+        },
         Kind::PhaseRuled => Event::PhaseRuled {
             call: fields.optional_string("call")?,
             by: match fields.optional_string("by")?.as_deref() {
@@ -3763,17 +6094,85 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             to: fields.string("to")?,
             phase_document: fields.optional_phase_document("phase_document")?,
         },
-        Kind::Pruned => Event::Pruned {
+        Kind::OperatorNote => Event::OperatorNote {
+            command: fields.tag("command", Command::from_tag)?,
+            note: fields.string("note")?,
+        },
+        Kind::ForkQueued => Event::ForkQueued {
+            question: fields.string("question")?,
+        },
+        Kind::Steer => Event::Steer {
             turn: fields.turn("turn")?,
-            call: fields.string("call")?,
-            sha256: fields.digest("sha256")?,
-            bytes: fields.count("bytes")?,
             text: fields.string("text")?,
+            files: fields.optional_files("files")?,
+        },
+        Kind::Steered => Event::Steered {
+            turn: fields.turn("turn")?,
+            steer: fields.count("steer")?,
+        },
+        Kind::SteerReturned => Event::SteerReturned {
+            steer: fields.count("steer")?,
+        },
+        Kind::ModelChanged => Event::ModelChanged {
+            from: fields.string("from")?,
+            to: fields.string("to")?,
+            window: fields.count("window")?,
+            window_by: fields.string("window_by")?,
+        },
+        Kind::WrapAccepted => Event::WrapAccepted {
+            call: fields.count("call")?,
+            from: fields.count("from")?,
+            entry: fields.optional_string("entry")?,
+        },
+        Kind::Wrapped => Event::Wrapped {
+            turn: fields.turn("turn")?,
+            call: fields.count("call")?,
+            from: fields.count("from")?,
+            entry: fields.optional_string("entry")?,
+            text: fields.string("text")?,
+            bytes_before: fields.count("bytes_before")?,
+            bytes_after: fields.count("bytes_after")?,
+            prefix_before: fields.digest("prefix_before")?,
+            prefix_after: fields.digest("prefix_after")?,
+            tail_tokens: fields.count("tail_tokens")?,
         },
         Kind::Flag => Event::Flag {
             turn: fields.turn("turn")?,
             entry: fields.string("entry")?,
             note: fields.string("note")?,
+        },
+        Kind::MeditationSkipped => Event::MeditationSkipped {
+            at_turn: fields.turn("at_turn")?,
+            reason: fields.tag("reason", MeditationReason::from_tag)?,
+            to: fields.optional_string("to")?,
+        },
+        Kind::Grade => Event::Grade {
+            turn: fields.turn("turn")?,
+            task: fields.string("task")?,
+            attempt: match fields.count("attempt")? {
+                0 => return Err("`attempt` is 0: attempts count from 1".to_owned()),
+                attempt if attempt > fields.count("attempts")? => {
+                    return Err(format!(
+                        "`attempt` {attempt} is past `attempts` {}",
+                        fields.count("attempts")?
+                    ));
+                }
+                attempt => attempt,
+            },
+            attempts: fields.count("attempts")?,
+            right: fields
+                .optional_flag("right")?
+                .ok_or("a `grade` carries no `right`")?,
+            timed_out: match fields.optional_flag("timed_out")? {
+                Some(false) => {
+                    return Err(
+                        "`timed_out` is `false`: only `true` is written, and absent is in time"
+                            .to_owned(),
+                    );
+                }
+                timed_out => timed_out,
+            },
+            check_sha256: fields.digest("check_sha256")?,
         },
         Kind::MeditationHeld => Event::MeditationHeld {
             at_turn: fields.turn("at_turn")?,
@@ -3792,6 +6191,8 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             op: fields.tag("op", PatchOp::from_tag)?,
             entry: fields.string("entry")?,
             reason: fields.string("reason")?,
+            text: fields.optional_string("text")?,
+            why: fields.optional_string("why")?,
         },
         Kind::Recalled => Event::Recalled {
             turn: fields.turn("turn")?,
@@ -3823,11 +6224,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             phase_document: fields.optional_phase_document("phase_document")?,
             tool_outputs: fields.optional_tag("tool_outputs", MeditationToolOutputs::from_tag)?,
             outputs: fields.optional_string("outputs")?,
+            asks: fields.optional_string("asks")?,
             carried_outputs: fields.optional_count("carried_outputs")?,
             carried_output_bytes: fields.optional_count("carried_output_bytes")?,
             background: fields.optional_string("background")?,
             placement: fields.optional_tag("placement", RenderPlacement::from_tag)?,
-            pruned: fields.optional_strings("pruned")?,
             operator_changes: match object.get("operator_changes") {
                 None => None,
                 Some(_) => Some(fields.operator_changes("operator_changes")?),
@@ -3835,14 +6236,39 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             unaddressed: fields.optional_strings("unaddressed")?,
             newest_turn_tokens: fields.optional_count("newest_turn_tokens")?,
             refilled_anyway: fields.optional_flag("refilled_anyway")?,
-            // Built only when its two keys are carried ([`all_or_none`]).
-            turn_steps: match (
-                fields.optional_count("turn_steps_kept")?,
-                fields.optional_count("turn_steps_compacted")?,
-            ) {
-                (Some(kept), Some(compacted)) => Some(TurnSteps { kept, compacted }),
-                _ => None,
+            empty: fields.optional_flag("empty")?,
+            trunk_sha256: match object.get("trunk_sha256") {
+                None => None,
+                Some(_) => Some(fields.digest("trunk_sha256")?),
             },
+            object_sha256: match object.get("object_sha256") {
+                None => None,
+                Some(_) => Some(fields.digest("object_sha256")?),
+            },
+            restored_files: fields.optional_strings("restored_files")?,
+            worktree_sha256: match object.get("worktree_sha256") {
+                None => None,
+                Some(_) => Some(fields.digest("worktree_sha256")?),
+            },
+            carry: fields.optional_tag("carry", MeditationCarry::from_tag)?,
+            summary_tokens: fields.optional_count("summary_tokens")?,
+            // Built only when its two keys are carried ([`all_or_none`]).
+            turn_steps: {
+                let kept = fields.optional_count("turn_steps_kept")?;
+                let collapsed = collapsed_of(
+                    kept.unwrap_or(0),
+                    fields.optional_count("turn_steps_collapsed")?,
+                )?;
+                match (kept, fields.optional_count("turn_steps_compacted")?) {
+                    (Some(kept), Some(compacted)) => Some(TurnSteps {
+                        kept,
+                        compacted,
+                        collapsed,
+                    }),
+                    _ => None,
+                }
+            },
+            audit_notes_unreached: fields.optional_count("audit_notes_unreached")?,
             audit_notes: match (
                 fields.optional_count("audit_notes")?,
                 fields.optional_count("audit_notes_left")?,
@@ -3882,12 +6308,27 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
                     fields.optional_count("prompt_tokens")?,
                     fields.optional_count("window")?,
                 ) {
-                    (None, None) if reason != MeditationReason::Window => None,
+                    (None, None)
+                        if reason != MeditationReason::Window
+                            && !object.contains_key("native_reserve")
+                            && !object.contains_key("fork_room") =>
+                    {
+                        None
+                    }
                     (Some(prompt_tokens), Some(window)) if reason == MeditationReason::Window => {
                         Some(MeditationFired {
                             prompt_tokens,
                             window,
+                            native_reserve: fields.optional_count("native_reserve")?,
+                            fork_room: fields.optional_count("fork_room")?,
                         })
+                    }
+                    (None, None) => {
+                        return Err(format!(
+                            "a meditation whose reason is `{}` carries its reserve: only a \
+                             `window` meditation names `native_reserve` and `fork_room`",
+                            reason.tag()
+                        ));
                     }
                     _ => {
                         return Err(format!(
@@ -3914,6 +6355,20 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
         t: fields.count("t")?,
         event,
     })
+}
+
+/// A `meditation`'s `turn_steps_collapsed` (v51), 0 when it carries none:
+/// from 1 to one less than `kept`, its `turn_steps_kept`, since the turn's
+/// last step rides whole.
+fn collapsed_of(kept: u64, collapsed: Option<u64>) -> Result<u64, String> {
+    match collapsed {
+        None => Ok(0),
+        Some(n) if n > 0 && n < kept => Ok(n),
+        Some(n) => Err(format!(
+            "`turn_steps_collapsed` is {n} where `turn_steps_kept` is {kept}: the turn's last \
+             step rides whole, so it is from 1 to one less than the steps kept"
+        )),
+    }
 }
 
 /// Each output stream's text and the key that carries its length in bytes.
@@ -4343,10 +6798,14 @@ pub enum Tags {
     ToolOutputState,
     /// [`MeditationToolOutputs`] (v7).
     MeditationToolOutputs,
+    /// [`MeditationCarry`] (v16).
+    MeditationCarry,
     /// [`RenderPlacement`] (v7).
     RenderPlacement,
     /// [`BackgroundStatus`] (v7).
     BackgroundStatus,
+    /// [`SuggestionOutcome`] (v34).
+    SuggestionOutcome,
 }
 
 impl Tags {
@@ -4377,8 +6836,10 @@ impl Tags {
         Self::ForkDelivery,
         Self::ToolOutputState,
         Self::MeditationToolOutputs,
+        Self::MeditationCarry,
         Self::RenderPlacement,
         Self::BackgroundStatus,
+        Self::SuggestionOutcome,
     ];
 
     /// The Rust type's name, which the bindings name the union after.
@@ -4410,8 +6871,10 @@ impl Tags {
             Self::ForkDelivery => "ForkDelivery",
             Self::ToolOutputState => "ToolOutputState",
             Self::MeditationToolOutputs => "MeditationToolOutputs",
+            Self::MeditationCarry => "MeditationCarry",
             Self::RenderPlacement => "RenderPlacement",
             Self::BackgroundStatus => "BackgroundStatus",
+            Self::SuggestionOutcome => "SuggestionOutcome",
         }
     }
 
@@ -4449,8 +6912,10 @@ impl Tags {
             Self::MeditationToolOutputs => {
                 of(MeditationToolOutputs::ALL, MeditationToolOutputs::tag)
             }
+            Self::MeditationCarry => of(MeditationCarry::ALL, MeditationCarry::tag),
             Self::RenderPlacement => of(RenderPlacement::ALL, RenderPlacement::tag),
             Self::BackgroundStatus => of(BackgroundStatus::ALL, BackgroundStatus::tag),
+            Self::SuggestionOutcome => of(SuggestionOutcome::ALL, SuggestionOutcome::tag),
         }
     }
 }
@@ -4490,6 +6955,9 @@ pub enum Holds {
     /// A `recalled` line's `items` (v7): a non-empty list of objects of the
     /// keys [`RECALLED_ITEM`] declares.
     RecalledItems,
+    /// A `fork.settled` line's `passed_over` (v33, #1022): a non-empty list
+    /// of objects of the keys [`PASSED_OVER`] declares.
+    PassedOverRegions,
     /// A meditation's `operator_changes` (v7, #150): a non-empty list of objects
     /// of the keys [`OPERATOR_CHANGE`] declares.
     OperatorChanges,
@@ -4514,6 +6982,12 @@ pub enum Holds {
     /// A `session.start`'s [`Serving`]: an object of the keys [`SERVING`]
     /// declares (v2).
     Serving,
+    /// A `session.start`'s [`Run`]: an object of the keys [`RUN`] declares
+    /// (v17, #910).
+    Run,
+    /// A `session.start`'s [`CarriedFrom`]: an object of the keys
+    /// [`CARRIED_FROM`] declares (v24, #948).
+    CarriedFrom,
     /// A list of text (v3).
     Strings,
     /// An object of names to words (v7, #573): a `session.start`'s
@@ -4534,6 +7008,9 @@ pub enum Holds {
     /// A `patch`'s [`PatchEntry`]: an object of the keys [`PATCH_ENTRY`]
     /// declares (v5).
     Entry,
+    /// A `patch`'s [`Refuted`]: an object of the keys [`REFUTED`] declares
+    /// (v9, #878).
+    Refuted,
 }
 
 /// One key a kind carries.
@@ -4665,6 +7142,14 @@ pub const TEMPLATE_KWARGS: &[Field] = &[
 ];
 
 /// The keys of each of a meditation's `operator_changes`. Arrived in v7.
+/// The keys of each of a `fork.settled` line's `passed_over` regions.
+/// Arrived in v33.
+pub const PASSED_OVER: &[Field] = &[
+    must_v33("why", Holds::Text),
+    may_v33("tag", Holds::Text),
+    must_v33("text", Holds::Text),
+];
+
 pub const OPERATOR_CHANGE: &[Field] =
     &[must_v7("entry", Holds::Text), must_v7("kind", Holds::Text)];
 
@@ -4718,11 +7203,58 @@ pub const SERVED_FIELD: &[Field] = &[
 
 /// The keys of a `patch`'s entry: its id and text always, its category when
 /// the fold names one. Arrived in v5.
+/// The keys of a supersede's refutation (v9, #878): how firmly the claim it
+/// voids was held then (an integer, 1 to 10), what shows it wrong, and where
+/// that was shown.
+pub const REFUTED: &[Field] = &[
+    must_v9("confidence", Holds::Count),
+    must_v9("because", Holds::Text),
+    must_v9("pointer", Holds::Text),
+];
+
 pub const PATCH_ENTRY: &[Field] = &[
     must_v5("id", Holds::Text),
     must_v5("text", Holds::Text),
     may_v5("category", Holds::Text),
+    may_v31("authority", Holds::Text),
+    // What a keep kept from (#1050).
+    Field {
+        key: "kept_from",
+        holds: Holds::Text,
+        required: false,
+        since: 39,
+    },
+    // The entry a note checks (#1050).
+    Field {
+        key: "confirms",
+        holds: Holds::Text,
+        required: false,
+        since: 42,
+    },
+    // The operator's pin.
+    Field {
+        key: "pinned",
+        holds: Holds::Flag,
+        required: false,
+        since: 52,
+    },
 ];
+
+/// What a `patch` entry's `authority` may say: a self-capture note's (v31,
+/// #1016; `user-stated` from v39, #1050), or the operator's keep (v32,
+/// #1021).
+pub const AUTHORITIES: &[&str] = &["observed", "self-stated", OPERATOR_AUTHORITY, USER_STATED];
+
+/// A self-capture note's `authority` when its quote was found in the user's
+/// ask and not in the turn's tool output (v39, #1050).
+pub const USER_STATED: &str = "user-stated";
+
+/// What a `patch` entry's `kept_from` may say (v39, #1050).
+pub const KEPT_FROM: &[&str] = &["ask", "tool-result", "answer"];
+
+/// A `patch` entry's `authority` when the operator kept it (v32, #1021): a
+/// new entry, or their endorsement of one the model or a fork wrote.
+pub const OPERATOR_AUTHORITY: &str = "operator";
 
 /// An optional key that arrived in v5.
 const fn may_v5(key: &'static str, holds: Holds) -> Field {
@@ -4754,6 +7286,95 @@ const fn may_v8(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// A key that arrived in v9 and is required wherever its object is written.
+const fn must_v9(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 9,
+    }
+}
+
+const fn may_v9(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 9,
+    }
+}
+
+/// A key that arrived in v36 with its object, which always writes it.
+const fn must_v36(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 36,
+    }
+}
+
+/// A key that arrived in v35 with its object, which always writes it.
+const fn must_v35(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 35,
+    }
+}
+
+/// A key that arrived in v34, optional wherever its object is written.
+const fn may_v34(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 34,
+    }
+}
+
+/// A key that arrived in v34 with its object, which always writes it.
+const fn must_v34(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 34,
+    }
+}
+
+/// A key that arrived in v33, optional wherever its object is written.
+const fn may_v33(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 33,
+    }
+}
+
+/// A key that arrived in v33 with its object, which always writes it.
+const fn must_v33(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 33,
+    }
+}
+
+/// A key that arrived in v32 with its object, which always writes it.
+const fn must_v32(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 32,
+    }
+}
+
 /// A key that arrived in v8 and is required wherever its object is written.
 const fn must_v8(key: &'static str, holds: Holds) -> Field {
     Field {
@@ -4761,6 +7382,368 @@ const fn must_v8(key: &'static str, holds: Holds) -> Field {
         holds,
         required: true,
         since: 8,
+    }
+}
+
+/// A key that arrived in v48 with its kind, which always writes it.
+const fn must_v48(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 48,
+    }
+}
+
+/// A key that arrived in v53 and is required wherever its kind is written.
+const fn must_v53(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 53,
+    }
+}
+
+/// A key that arrived with a change of model, [`CHANGED_MODEL`].
+const fn of_a_change(key: &'static str, holds: Holds, required: bool) -> Field {
+    Field {
+        key,
+        holds,
+        required,
+        since: CHANGED_MODEL,
+    }
+}
+
+/// A key that arrived in v51, optional on its kind.
+const fn may_v51(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 51,
+    }
+}
+
+/// An optional key that arrived in v53.
+const fn may_v53(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 53,
+    }
+}
+
+/// A key that arrived in v46, optional wherever its object is written.
+/// A key that arrived in v50, optional on its kind.
+const fn may_v50(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 50,
+    }
+}
+
+/// A key that arrived in v49, optional on its kind.
+const fn may_v49(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 49,
+    }
+}
+
+const fn may_v46(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 46,
+    }
+}
+
+/// A key that arrived in v43, optional in the schema (#1094): a kind older
+/// than its key cannot declare it required there, so a key the validator
+/// requires from v43 is declared here.
+const fn may_v43(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 43,
+    }
+}
+
+/// A key that arrived in v45 (N3), optional wherever its line is written.
+const fn may_v45(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 45,
+    }
+}
+
+/// A key that arrived in v30, optional wherever its object is written.
+const fn may_v30(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 30,
+    }
+}
+
+/// A key that arrived in v31, optional wherever its object is written.
+const fn may_v31(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 31,
+    }
+}
+
+/// A key that arrived in v29, optional wherever its object is written.
+const fn may_v29(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 29,
+    }
+}
+
+/// A key that arrived in v28, optional wherever its object is written.
+const fn may_v28(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 28,
+    }
+}
+
+/// A key that arrived in v27, optional wherever its object is written.
+const fn may_v27(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 27,
+    }
+}
+
+/// A key that arrived in v26, optional wherever its object is written.
+const fn may_v26(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 26,
+    }
+}
+
+/// A key that arrived in v25, optional wherever its object is written.
+const fn may_v25(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 25,
+    }
+}
+
+/// A key that arrived in v24, optional wherever its object is written.
+const fn may_v24(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 24,
+    }
+}
+
+/// A key that arrived in v24 and is required wherever its object is written.
+const fn must_v24(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 24,
+    }
+}
+
+/// A key that arrived in v23, optional wherever its object is written.
+const fn may_v23(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 23,
+    }
+}
+
+/// A key that arrived in v22, optional wherever its object is written.
+const fn may_v22(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 22,
+    }
+}
+
+/// A key that arrived in v21, optional wherever its object is written.
+const fn may_v21(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 21,
+    }
+}
+
+/// A key that arrived in v21 and is required wherever its object is written.
+const fn must_v21(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 21,
+    }
+}
+
+/// A key that arrived in v20, optional wherever its object is written.
+const fn may_v20(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 20,
+    }
+}
+
+/// A key that arrived in v19, optional wherever its object is written.
+const fn may_v19(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 19,
+    }
+}
+
+/// A key that arrived in v18, optional wherever its object is written.
+const fn may_v18(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 18,
+    }
+}
+
+/// A key that arrived in v18 and is required wherever its object is written.
+const fn must_v18(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 18,
+    }
+}
+
+/// A key that arrived in v17, optional wherever its object is written.
+const fn may_v17(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 17,
+    }
+}
+
+/// A key that arrived in v17 and is required wherever its object is written.
+const fn must_v17(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 17,
+    }
+}
+
+/// A key that arrived in v16, optional wherever its object is written.
+const fn may_v16(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 16,
+    }
+}
+
+/// A key that arrived in v15, optional wherever its object is written.
+const fn may_v15(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 15,
+    }
+}
+
+/// A key that arrived in v14, optional wherever its object is written.
+const fn may_v14(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 14,
+    }
+}
+
+/// A key that arrived in v13, required wherever its object is written.
+const fn must_v13(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: true,
+        since: 13,
+    }
+}
+
+/// A key that arrived in v13, optional wherever its object is written.
+const fn may_v13(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 13,
+    }
+}
+
+/// A key that arrived in v12, optional wherever its object is written.
+const fn may_v12(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 12,
+    }
+}
+
+/// A key that arrived in v11, optional wherever its object is written.
+const fn may_v11(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: 11,
     }
 }
 
@@ -4823,6 +7806,38 @@ pub const SERVING: &[Field] = &[
     may_v2("concurrency", Holds::Count),
 ];
 
+/// The keys a `session.start`'s `run` carries (v17, #910): its script's
+/// digest, its repeat and their count, and a batch's `arm` and its digest:
+/// `arms` (v22, #932), or `pair`, as v17 to v21 wrote it.
+/// A `session.start`'s `carried_from` (v24, #948).
+pub const CARRIED_FROM: &[Field] = &[
+    must_v24("log_sha256", Holds::Digest),
+    must_v24("meditation_seq", Holds::Count),
+    must_v24("trunk_sha256", Holds::Digest),
+    may_v24("object_sha256", Holds::Digest),
+    may_v26("worktree_sha256", Holds::Digest),
+    may_v26("worktree_from", Holds::Text),
+    may_v27("variant_sha256", Holds::Digest),
+    may_v28("rerooted", Holds::Count),
+    may_v28("rerooted_trunk_sha256", Holds::Digest),
+    may_v28("rerooted_object_sha256", Holds::Digest),
+];
+
+pub const RUN: &[Field] = &[
+    must_v17("script_sha256", Holds::Digest),
+    must_v17("repeat", Holds::Count),
+    must_v17("of", Holds::Count),
+    may_v17("arm", Holds::Text),
+    may_v17("pair", Holds::Digest),
+    may_v22("arms", Holds::Digest),
+    may_v25("batch", Holds::Text),
+];
+
+/// Keys this module reads and no longer writes, each with the version that
+/// stopped writing it: a pair's `run.pair`, which v22 writes as `run.arms`
+/// (#932). The schema test asks every other declared key to be written.
+pub const READ_ONLY: &[(&str, &str, i64)] = &[("run", "pair", 22)];
+
 /// Whether `text` is a sha256 as this format writes one.
 /// A start's build (#757): `build_commit`, 40 lowercase hex digits, and
 /// `build_dirty`, both or neither.
@@ -4865,6 +7880,8 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
         Holds::Timings => Some(TIMINGS),
         Holds::Usage => Some(USAGE),
         Holds::Serving => Some(SERVING),
+        Holds::Run => Some(RUN),
+        Holds::CarriedFrom => Some(CARRIED_FROM),
         Holds::TemplateKwargs => Some(TEMPLATE_KWARGS),
         Holds::Unsent => Some(UNSENT),
         Holds::PhaseMove | Holds::PhaseMoves => Some(PHASE_MOVE),
@@ -4874,12 +7891,39 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
         Holds::DeliveredLines => Some(DELIVERED_LINE),
         Holds::RecalledItems => Some(RECALLED_ITEM),
         Holds::OperatorChanges => Some(OPERATOR_CHANGE),
+        Holds::PassedOverRegions => Some(PASSED_OVER),
         Holds::ToolCallPiece => Some(TOOL_CALL_PIECE),
         Holds::Approval => Some(APPROVAL),
         Holds::Files => Some(RECORDED_FILE),
         Holds::Served => Some(SERVED_FIELD),
         Holds::Entry => Some(PATCH_ENTRY),
+        Holds::Refuted => Some(REFUTED),
         _ => None,
+    }
+}
+
+/// Whether `event` says that the server would not take what a request held,
+/// and so would not take it in a later one either: it was longer than the
+/// context window, the model declined it, or a filter, a gateway or the
+/// server refused it by its status. A gateway that moderates answers `403`.
+/// An overflow that serve only inferred, from the size of a prompt that
+/// failed in any way, says nothing of the kind.
+#[must_use]
+pub fn not_taken(event: &Event) -> bool {
+    let Event::RequestFailed {
+        reason,
+        status,
+        overflow,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let inferred = overflow.is_some_and(|overflow| overflow.inferred);
+    match reason {
+        FailReason::Refusal => true,
+        FailReason::ContextOverflow if !inferred => true,
+        _ => matches!(status, Some(400 | 403 | 413 | 422)),
     }
 }
 
@@ -4896,7 +7940,6 @@ pub fn introduced(kind: Kind) -> i64 {
         | Kind::Flag
         | Kind::MeditationHeld
         | Kind::PatchRefused
-        | Kind::Pruned
         | Kind::PhaseRuled
         | Kind::TangentOpen
         | Kind::TangentClose
@@ -4906,7 +7949,23 @@ pub fn introduced(kind: Kind) -> i64 {
         | Kind::Notice
         | Kind::TimeoutNear
         | Kind::ForkSkipped => 7,
-        Kind::PhaseNoted | Kind::PhaseProposed | Kind::PhaseAnswered | Kind::PhaseStarted => 8,
+        Kind::PhaseNoted
+        | Kind::PhaseProposed
+        | Kind::PhaseAnswered
+        | Kind::PhaseStarted
+        | Kind::TrunkClamped
+        | Kind::TrunkWaited => 8,
+        Kind::RequestRetried => 13,
+        Kind::Grade => 18,
+        Kind::MeditationSkipped => 21,
+        Kind::ForkShadowed => 32,
+        Kind::Suggestion => 34,
+        Kind::Wrapped | Kind::WrapAccepted => 35,
+        Kind::OperatorNote => 36,
+        Kind::Correction => 41,
+        Kind::ForkQueued => 48,
+        Kind::Steer | Kind::Steered | Kind::SteerReturned => 53,
+        Kind::ModelChanged => CHANGED_MODEL,
         _ => 0,
     }
 }
@@ -4934,6 +7993,101 @@ fn two_keys(tags: Tags, tag: &str) -> bool {
 #[must_use]
 #[allow(clippy::too_many_lines)] // one table of arrivals, written out
 pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
+    let api_cap = (tags == Tags::Lane && Lane::from_tag(tag) == Some(Lane::Warm))
+        || (tags == Tags::FailReason && FailReason::from_tag(tag) == Some(FailReason::ApiCap))
+        || (tags == Tags::SettleReason
+            && SettleReason::from_tag(tag) == Some(SettleReason::ApiCap))
+        || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::ApiCap));
+    if api_cap {
+        return 12;
+    }
+    if (tags == Tags::Lane && Lane::from_tag(tag) == Some(Lane::Summary))
+        || (tags == Tags::SettleReason
+            && SettleReason::from_tag(tag) == Some(SettleReason::SummaryFailed))
+    {
+        return 16;
+    }
+    // A session's stop (#1151).
+    if tags == Tags::SettleReason && SettleReason::from_tag(tag) == Some(SettleReason::Stopped) {
+        return 50;
+    }
+    if tags == Tags::Warrant && Warrant::from_tag(tag) == Some(Warrant::Refutation) {
+        return 9;
+    }
+    if tags == Tags::Command && Command::from_tag(tag) == Some(Command::Grade) {
+        return 18;
+    }
+    // The operator's gestures (#1021).
+    let gesture = (tags == Tags::Command
+        && matches!(Command::from_tag(tag), Some(Command::Keep | Command::Fork)))
+        || (tags == Tags::Warrant && Warrant::from_tag(tag) == Some(Warrant::Operator))
+        || (tags == Tags::Refusal
+            && Refusal::from_tag(tag).is_some_and(|refusal| {
+                matches!(
+                    refusal,
+                    Refusal::NotASource
+                        | Refusal::NotInSource
+                        | Refusal::NoWorkingMemory
+                        | Refusal::NotOnTheTrunk
+                        | Refusal::NotAPinnedAsk
+                )
+            }));
+    if gesture {
+        return 32;
+    }
+    // The operator's pin.
+    if tags == Tags::Command && Command::from_tag(tag) == Some(Command::Pin) {
+        return 52;
+    }
+    // What the operator says while a turn runs.
+    if tags == Tags::Command
+        && matches!(
+            Command::from_tag(tag),
+            Some(Command::Steer | Command::TakeBack)
+        )
+    {
+        return 53;
+    }
+    // The operator's change of model (#1182).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::ChangeModel))
+        || (tags == Tags::Refusal
+            && matches!(
+                Refusal::from_tag(tag),
+                Some(Refusal::ModelFixed | Refusal::NoSuchModel | Refusal::TooLong)
+            ))
+    {
+        return CHANGED_MODEL;
+    }
+    // The operator's keep by anchors (#1038).
+    if tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::AnchorNotUnique) {
+        return 37;
+    }
+    // The operator's wrap (#1030).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::Wrap))
+        || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::WrappedAlready))
+    {
+        return 35;
+    }
+    // The operator's corrections and retires (#1050).
+    if (tags == Tags::Command
+        && matches!(
+            Command::from_tag(tag),
+            Some(Command::Correction | Command::RetireEntry)
+        ))
+        || (tags == Tags::Refusal && Refusal::from_tag(tag) == Some(Refusal::NotTheOperators))
+    {
+        return 41;
+    }
+    // The shadows' suggestions (#1031).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::Suggestion))
+        || (tags == Tags::Refusal
+            && matches!(
+                Refusal::from_tag(tag),
+                Some(Refusal::NotASuggestion | Refusal::AnsweredAlready)
+            ))
+    {
+        return 34;
+    }
     if tags == Tags::Refusal
         && matches!(
             Refusal::from_tag(tag),
@@ -5027,11 +8181,6 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
     if tags == Tags::ApprovalScope && ApprovalScope::from_tag(tag) == Some(ApprovalScope::Off) {
         return 7;
     }
-    if tags == Tags::MeditationReason
-        && MeditationReason::from_tag(tag) == Some(MeditationReason::Prune)
-    {
-        return 7;
-    }
     let capped =
         tags == Tags::SettleReason && SettleReason::from_tag(tag) == Some(SettleReason::Capped);
     if capped {
@@ -5083,6 +8232,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("fork_delivery", Tag(Tags::ForkDelivery)),
                 may_v7("levers", Holds::Words),
                 may_v7("notes_in_the_ask", Holds::Flag),
+                may_v8("compaction_persists", Holds::Flag),
                 may_v8("build_commit", Holds::Text),
                 may_v8("build_dirty", Holds::Flag),
                 may_v7("fork_asks", Text),
@@ -5097,6 +8247,21 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("tool_output_max_lines", Holds::Count),
                 may_v7("tool_output_max_bytes", Holds::Count),
                 may_v7("bash_timeout_ms", Holds::Count),
+                may_v8("shown_roots", Holds::Words),
+                may_v8("scenario_fixed", Holds::Strings),
+                may_v11("api_unchecked", Holds::Strings),
+                may_v11("sampler_pins", Text),
+                may_v12("max_api_requests", Count),
+                may_v13("api_retries", Count),
+                may_v13("api_retry_after_max_seconds", Count),
+                may_v17("run", Holds::Run),
+                may_v19("rehearsing_as", Text),
+                may_v20("head_nonce", Text),
+                may_v27("phase_tool_description_sha256", Holds::Digest),
+                may_v29("answer_tool_sha256", Holds::Digest),
+                may_v30("answer_tools_sha256", Holds::Strings),
+                may_v24("carried_from", Holds::CarriedFrom),
+                may_v24("carried_source", Holds::Strings),
             ];
             F
         }
@@ -5106,6 +8271,11 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must("text", Text),
                 may_v5("scoping", Holds::Flag),
                 may_v5("files", Holds::Files),
+                may_v18("task", Text),
+                may_v50("resumed_meditation_seq", Count),
+                may_v50("resumed_turn_steps_kept", Count),
+                may_v50("resumed_steps_sha256", Holds::Digest),
+                may_v53("steer", Count),
             ];
             F
         }
@@ -5121,6 +8291,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v5("fork", Count),
                 may_v7("max_tokens", Count),
                 may_v8("beside", Count),
+                may_v14("sized_tokens", Count),
             ];
             F
         }
@@ -5244,9 +8415,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must_v5("question", Text),
                 may_v7("view", Text),
                 may_v7("trigger", Text),
-                may_v7("role", Text),
-                may_v7("substrate", Text),
-                may_v7("model", Text),
                 may_v7("ask", Text),
                 may_v7("hazard", Text),
                 may_v7("after_meditation", Count),
@@ -5255,6 +8423,11 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("view_overridden", Text),
                 may_v8("reserved", Count),
                 may_v8("prefix_shared", Holds::Flag),
+                may_v8("chunk", Count),
+                may_v9("offered", Holds::Strings),
+                may_v46("queued_at", Count),
+                may_v49("imperative", Text),
+                of_a_change("model", Text, false),
             ];
             F
         }
@@ -5262,8 +8435,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             const F: &[Field] = &[
                 must_v5("fork", Count),
                 must_v5("outcome", Tag(Tags::ForkOutcome)),
-                may_v7("prompt_tokens", Count),
-                may_v7("wall_ms", Count),
                 may_v7("refused", Text),
                 may_v7("trailer", Text),
                 may_v8("window", Count),
@@ -5271,6 +8442,8 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("beside_tokens", Count),
                 may_v8("fork_tokens", Count),
                 may_v8("not_run", Count),
+                may_v43("not_run_tools", Holds::Strings),
+                may_v33("passed_over", Holds::PassedOverRegions),
             ];
             F
         }
@@ -5285,6 +8458,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v5("supersedes", Text),
                 may_v7("tangent", Text),
                 may_v8("reason", Text),
+                may_v9("refuted", Holds::Refuted),
             ];
             F
         }
@@ -5315,6 +8489,119 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("field", Text),
                 may_v8("reason", Text),
                 may_v8("cut", Count),
+            ];
+            F
+        }
+        Kind::ForkShadowed => {
+            const F: &[Field] = &[
+                must_v32("of_turn", Count),
+                must_v32("at", Count),
+                must_v32("why", Tag(Tags::Warrant)),
+                must_v32("trigger", Text),
+                must_v32("ask", Text),
+                may_v34("question", Text),
+            ];
+            F
+        }
+        Kind::OperatorNote => {
+            const F: &[Field] = &[
+                must_v36("command", Tag(Tags::Command)),
+                must_v36("note", Text),
+            ];
+            F
+        }
+        Kind::ForkQueued => {
+            const F: &[Field] = &[must_v48("question", Text)];
+            F
+        }
+        Kind::Steer => {
+            const F: &[Field] = &[
+                must_v53("turn", Count),
+                must_v53("text", Text),
+                may_v53("files", Holds::Files),
+            ];
+            F
+        }
+        Kind::Steered => {
+            const F: &[Field] = &[must_v53("turn", Count), must_v53("steer", Count)];
+            F
+        }
+        Kind::SteerReturned => {
+            const F: &[Field] = &[must_v53("steer", Count)];
+            F
+        }
+        Kind::ModelChanged => {
+            const F: &[Field] = &[
+                of_a_change("from", Text, true),
+                of_a_change("to", Text, true),
+                of_a_change("window", Count, true),
+                of_a_change("window_by", Text, true),
+            ];
+            F
+        }
+        Kind::WrapAccepted => {
+            const F: &[Field] = &[
+                must_v35("call", Count),
+                must_v35("from", Count),
+                // Absent from v40 (#1050): a wrap with no span.
+                Field {
+                    key: "entry",
+                    holds: Text,
+                    required: false,
+                    since: 35,
+                },
+            ];
+            F
+        }
+        Kind::Wrapped => {
+            const F: &[Field] = &[
+                must_v35("turn", Count),
+                must_v35("call", Count),
+                must_v35("from", Count),
+                // Absent from v40 (#1050): a wrap with no span.
+                Field {
+                    key: "entry",
+                    holds: Text,
+                    required: false,
+                    since: 35,
+                },
+                must_v35("text", Text),
+                must_v35("bytes_before", Count),
+                must_v35("bytes_after", Count),
+                must_v35("prefix_before", Holds::Digest),
+                must_v35("prefix_after", Holds::Digest),
+                must_v35("tail_tokens", Count),
+            ];
+            F
+        }
+        Kind::Suggestion => {
+            const F: &[Field] = &[
+                must_v34("shadow", Count),
+                must_v34("outcome", Tag(Tags::SuggestionOutcome)),
+                may_v34("fork", Count),
+            ];
+            F
+        }
+        Kind::Correction => {
+            const F: &[Field] = &[
+                Field {
+                    key: "refused",
+                    holds: Count,
+                    required: true,
+                    since: 41,
+                },
+                Field {
+                    key: "outcome",
+                    holds: Tag(Tags::SuggestionOutcome),
+                    required: true,
+                    since: 41,
+                },
+                Field {
+                    key: "entry",
+                    holds: Text,
+                    required: false,
+                    since: 41,
+                },
             ];
             F
         }
@@ -5362,6 +8649,7 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("phase_document", Holds::PhaseDocument),
                 may_v7("tool_outputs", Tag(Tags::MeditationToolOutputs)),
                 may_v7("outputs", Text),
+                may_v45("asks", Text),
                 may_v7("carried_outputs", Count),
                 may_v7("carried_output_bytes", Count),
                 may_v7("background", Text),
@@ -5374,17 +8662,27 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v8("render_window_line", Count),
                 may_v7("prompt_tokens", Count),
                 may_v7("window", Count),
-                may_v7("pruned", Holds::Strings),
+                may_v15("native_reserve", Count),
+                may_v15("fork_room", Count),
                 may_v7("operator_changes", Holds::OperatorChanges),
                 may_v7("unaddressed", Holds::Strings),
                 may_v7("newest_turn_tokens", Count),
                 may_v7("refilled_anyway", Holds::Flag),
+                may_v23("empty", Holds::Flag),
+                may_v24("trunk_sha256", Holds::Digest),
+                may_v24("object_sha256", Holds::Digest),
+                may_v24("restored_files", Holds::Strings),
+                may_v26("worktree_sha256", Holds::Digest),
+                may_v16("carry", Tag(Tags::MeditationCarry)),
+                may_v16("summary_tokens", Count),
                 may_v7("warm", Holds::Timings),
                 may_v8("turn_steps_kept", Count),
                 may_v8("audit_notes", Count),
                 may_v8("audit_notes_left", Count),
+                may_v8("audit_notes_unreached", Count),
                 may_v8("audit_window_line", Count),
                 may_v8("turn_steps_compacted", Count),
+                may_v51("turn_steps_collapsed", Count),
             ];
             F
         }
@@ -5418,6 +8716,35 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
+        Kind::TrunkClamped => {
+            const F: &[Field] = &[
+                must_v8("turn", Count),
+                must_v8("window_cap", Count),
+                must_v8("cap", Count),
+                must_v8("forks", Holds::Strings),
+            ];
+            F
+        }
+        Kind::RequestRetried => {
+            const F: &[Field] = &[
+                must_v13("request", Count),
+                must_v13("status", Count),
+                may_v13("retry_after", Count),
+                must_v13("attempt", Count),
+                must_v13("wait_ms", Count),
+            ];
+            F
+        }
+        Kind::TrunkWaited => {
+            const F: &[Field] = &[
+                must_v8("turn", Count),
+                must_v8("forks", Holds::Strings),
+                must_v8("wait_ms", Count),
+                must_v8("window_cap", Count),
+                must_v8("cap", Count),
+            ];
+            F
+        }
         Kind::PhaseRuled => {
             const F: &[Field] = &[
                 // Required until v8, which leaves it off the operator's move
@@ -5428,16 +8755,6 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v7("from", Text),
                 must_v7("to", Text),
                 may_v8("phase_document", Holds::PhaseDocument),
-            ];
-            F
-        }
-        Kind::Pruned => {
-            const F: &[Field] = &[
-                must_v7("turn", Count),
-                must_v7("call", Text),
-                must_v7("sha256", Holds::Digest),
-                must_v7("bytes", Count),
-                must_v7("text", Text),
             ];
             F
         }
@@ -5466,6 +8783,26 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
+        Kind::MeditationSkipped => {
+            const F: &[Field] = &[
+                must_v21("at_turn", Count),
+                must_v21("reason", Tag(Tags::MeditationReason)),
+                may_v21("to", Text),
+            ];
+            F
+        }
+        Kind::Grade => {
+            const F: &[Field] = &[
+                must_v18("turn", Count),
+                must_v18("task", Text),
+                must_v18("attempt", Count),
+                must_v18("attempts", Count),
+                must_v18("right", Holds::Flag),
+                may_v18("timed_out", Holds::Flag),
+                must_v18("check_sha256", Holds::Digest),
+            ];
+            F
+        }
         Kind::MeditationHeld => {
             const F: &[Field] = &[
                 must_v7("at_turn", Count),
@@ -5481,6 +8818,19 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 must_v7("op", Tag(Tags::PatchOp)),
                 must_v7("entry", Text),
                 must_v7("reason", Text),
+                // What its chip shows (#1050).
+                Field {
+                    key: "text",
+                    holds: Text,
+                    required: false,
+                    since: 41,
+                },
+                Field {
+                    key: "why",
+                    holds: Text,
+                    required: false,
+                    since: 41,
+                },
             ];
             F
         }
@@ -5525,9 +8875,14 @@ pub fn all_or_none(kind: Kind) -> &'static [&'static str] {
         Kind::SessionStart => &["substrate", "registry_sha256"],
         // A context overflow's sizes (v7, #616).
         Kind::RequestFailed => &["prompt_tokens", "window", "inferred"],
-        Kind::Fork => &["substrate", "model"],
         // The running turn a window meditation split (v8, #813).
         Kind::Meditation => &["turn_steps_kept", "turn_steps_compacted"],
+        // Where a resumed turn came from (v50, #1151).
+        Kind::Ask => &[
+            "resumed_meditation_seq",
+            "resumed_turn_steps_kept",
+            "resumed_steps_sha256",
+        ],
         // What a fork refused for the pool did not fit beside (v8, #782).
         Kind::ForkSettled => &["window", "trunk_tokens", "beside_tokens", "fork_tokens"],
         _ => &[],
@@ -5571,6 +8926,8 @@ fn ts_holds(holds: Holds) -> String {
         Holds::Flag => "boolean".to_owned(),
         Holds::Usage => "Usage".to_owned(),
         Holds::Serving => "Serving".to_owned(),
+        Holds::Run => "Run".to_owned(),
+        Holds::CarriedFrom => "CarriedFrom".to_owned(),
         Holds::TemplateKwargs => "TemplateKwargs".to_owned(),
         Holds::Unsent => "Unsent".to_owned(),
         Holds::PhaseMove => "PhaseMove".to_owned(),
@@ -5581,11 +8938,13 @@ fn ts_holds(holds: Holds) -> String {
         Holds::DeliveredLines => "NoteLine[]".to_owned(),
         Holds::RecalledItems => "RecalledItem[]".to_owned(),
         Holds::OperatorChanges => "OperatorChange[]".to_owned(),
+        Holds::PassedOverRegions => "PassedOverRegion[]".to_owned(),
         Holds::Strings => "string[]".to_owned(),
         Holds::Words => "Record<string, string>".to_owned(),
         Holds::ToolCallPiece => "ToolCallPiece".to_owned(),
         Holds::Approval => "Approval".to_owned(),
         Holds::Entry => "PatchEntry".to_owned(),
+        Holds::Refuted => "Refuted".to_owned(),
         Holds::Files => "RecordedFile[]".to_owned(),
         Holds::Served => "ServedField[]".to_owned(),
         Holds::Head => "HeadMessage[]".to_owned(),
@@ -5661,6 +9020,23 @@ pub fn typescript() -> String {
         out,
         "export const PRESENCE_WINDOW_MS = {PRESENCE_WINDOW_MS};\n\n"
     );
+    // The sets a reader must cover, as values too (the app audit): a test
+    // over them fails when the format gains a member its reader does not
+    // handle, where a type alone is checked only against what the reader
+    // already names.
+    let listed = |name: &str, tags: &[&str]| {
+        let quoted: Vec<String> = tags.iter().map(|tag| format!("\"{tag}\"")).collect();
+        format!("export const {name} = [{}] as const;\n", quoted.join(", "))
+    };
+    let kinds: Vec<&str> = Kind::ALL.iter().map(|kind| kind.tag()).collect();
+    out.push_str(&listed("KINDS", &kinds));
+    out.push_str(&listed("REFUSALS", &Tags::Refusal.tags()));
+    out.push_str(&listed("AUTHORITIES", AUTHORITIES));
+    out.push_str(&listed("KEPT_FROM", KEPT_FROM));
+    out.push_str(
+        "export type Authority = (typeof AUTHORITIES)[number];\n\
+         export type KeptFrom = (typeof KEPT_FROM)[number];\n\n",
+    );
     out.push_str("export type Kind =\n");
     for kind in Kind::ALL {
         let _ = writeln!(out, "  | \"{}\"", kind.tag());
@@ -5678,6 +9054,8 @@ pub fn typescript() -> String {
         ("Timings", TIMINGS),
         ("Usage", USAGE),
         ("Serving", SERVING),
+        ("Run", RUN),
+        ("CarriedFrom", CARRIED_FROM),
         ("TemplateKwargs", TEMPLATE_KWARGS),
         ("Unsent", UNSENT),
         ("PhaseMove", PHASE_MOVE),
@@ -5687,11 +9065,13 @@ pub fn typescript() -> String {
         ("NoteLine", DELIVERED_LINE),
         ("RecalledItem", RECALLED_ITEM),
         ("OperatorChange", OPERATOR_CHANGE),
+        ("PassedOverRegion", PASSED_OVER),
         ("ToolCallPiece", TOOL_CALL_PIECE),
         ("Approval", APPROVAL),
         ("RecordedFile", RECORDED_FILE),
         ("ServedField", SERVED_FIELD),
         ("PatchEntry", PATCH_ENTRY),
+        ("Refuted", REFUTED),
     ] {
         let _ = writeln!(out, "export interface {name} {{");
         for field in fields {
@@ -5793,12 +9173,28 @@ fn to_value(line: &Line) -> Value {
             fork_delivery,
             levers,
             notes_in_the_ask,
+            compaction_persists,
             build_commit,
             build_dirty,
             fork_asks,
             reasoning_effort_default,
             tool_output,
             bash_timeout_ms,
+            shown_roots,
+            scenario_fixed,
+            api_unchecked,
+            sampler_pins,
+            max_api_requests,
+            api_retries,
+            api_retry_after_max_seconds,
+            run,
+            rehearsing_as,
+            head_nonce,
+            phase_tool_description_sha256,
+            answer_tool_sha256,
+            answer_tools_sha256,
+            carried_from,
+            carried_source,
             phases,
             phase_transitions,
             opening_phase,
@@ -5852,6 +9248,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(in_the_ask) = notes_in_the_ask {
                 put("notes_in_the_ask", Value::Boolean(*in_the_ask));
             }
+            if let Some(persists) = compaction_persists {
+                put("compaction_persists", Value::Boolean(*persists));
+            }
             if let Some(commit) = build_commit {
                 put("build_commit", text(commit));
             }
@@ -5874,6 +9273,71 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(ms) = bash_timeout_ms {
                 put("bash_timeout_ms", count(*ms));
+            }
+            if let Some(fixed) = scenario_fixed {
+                put(
+                    "scenario_fixed",
+                    Value::Array(fixed.iter().map(|word| text(word)).collect()),
+                );
+            }
+            if let Some(word) = sampler_pins {
+                put("sampler_pins", text(word));
+            }
+            if let Some(cap) = max_api_requests {
+                put("max_api_requests", count(*cap));
+            }
+            if let Some(retries) = api_retries {
+                put("api_retries", count(*retries));
+            }
+            if let Some(seconds) = api_retry_after_max_seconds {
+                put("api_retry_after_max_seconds", count(*seconds));
+            }
+            if let Some(run) = run {
+                put("run", run_value(run));
+            }
+            if let Some(rung) = rehearsing_as {
+                put("rehearsing_as", text(rung));
+            }
+            if let Some(nonce) = head_nonce {
+                put("head_nonce", text(nonce));
+            }
+            if let Some(description) = phase_tool_description_sha256 {
+                put("phase_tool_description_sha256", text(description));
+            }
+            if let Some(answer) = answer_tool_sha256 {
+                put("answer_tool_sha256", text(answer));
+            }
+            if let Some(answers) = answer_tools_sha256 {
+                put(
+                    "answer_tools_sha256",
+                    Value::Array(answers.iter().map(|digest| text(digest)).collect()),
+                );
+            }
+            if let Some(carried) = carried_from {
+                put("carried_from", carried_from_value(carried));
+            }
+            if let Some(paths) = carried_source {
+                put(
+                    "carried_source",
+                    Value::Array(paths.iter().map(|path| text(path)).collect()),
+                );
+            }
+            if let Some(keys) = api_unchecked {
+                put(
+                    "api_unchecked",
+                    Value::Array(keys.iter().map(|key| text(key)).collect()),
+                );
+            }
+            if let Some(roots) = shown_roots {
+                put(
+                    "shown_roots",
+                    Value::Object(
+                        roots
+                            .iter()
+                            .map(|(shown, real)| (shown.clone(), text(real)))
+                            .collect(),
+                    ),
+                );
             }
             if let Some(cap) = tool_output {
                 put("tool_output", text(cap.state.tag()));
@@ -5958,9 +9422,23 @@ fn to_value(line: &Line) -> Value {
             text: asked,
             scoping,
             files,
+            task,
+            resumed,
+            steer,
         } => {
+            if let Some(steer) = steer {
+                put("steer", count(*steer));
+            }
+            if let Some(resumed) = resumed {
+                put("resumed_meditation_seq", count(resumed.meditation_seq));
+                put("resumed_turn_steps_kept", count(resumed.turn_steps_kept));
+                put("resumed_steps_sha256", text(&resumed.steps_sha256));
+            }
             put("turn", count(u64::from(*turn)));
             put("text", text(asked));
+            if let Some(task) = task {
+                put("task", text(task));
+            }
             if let Some(scoping) = scoping {
                 put("scoping", Value::Boolean(*scoping));
             }
@@ -5981,10 +9459,14 @@ fn to_value(line: &Line) -> Value {
             fork,
             max_tokens,
             beside,
+            sized_tokens,
         } => {
             put("turn", count(u64::from(*turn)));
             if let Some(beside) = beside {
                 put("beside", count(*beside));
+            }
+            if let Some(sized) = sized_tokens {
+                put("sized_tokens", count(*sized));
             }
             put("lane", text(lane.tag()));
             if let Some(digest) = head_sha256 {
@@ -6257,8 +9739,6 @@ fn to_value(line: &Line) -> Value {
             question,
             view,
             trigger,
-            role,
-            seat,
             ask,
             hazard,
             after_meditation,
@@ -6267,6 +9747,11 @@ fn to_value(line: &Line) -> Value {
             view_overridden,
             reserved,
             prefix_shared,
+            chunk,
+            offered,
+            queued_at,
+            imperative,
+            model,
         } => {
             put("lane", text(lane.tag()));
             put("of_turn", count(u64::from(*of_turn)));
@@ -6278,13 +9763,6 @@ fn to_value(line: &Line) -> Value {
             }
             if let Some(trigger) = trigger {
                 put("trigger", text(trigger));
-            }
-            if let Some(role) = role {
-                put("role", text(role));
-            }
-            if let Some(seat) = seat {
-                put("substrate", text(&seat.substrate));
-                put("model", text(&seat.model));
             }
             if let Some(ask) = ask {
                 put("ask", text(ask));
@@ -6310,21 +9788,65 @@ fn to_value(line: &Line) -> Value {
             if let Some(shared) = prefix_shared {
                 put("prefix_shared", Value::Boolean(*shared));
             }
+            if let Some(chunk) = chunk {
+                put("chunk", count(*chunk));
+            }
+            if let Some(offered) = offered {
+                put(
+                    "offered",
+                    Value::Array(offered.iter().map(|id| text(id)).collect()),
+                );
+            }
+            if let Some(line) = imperative {
+                put("imperative", text(line));
+            }
+            if let Some(posted) = queued_at {
+                put("queued_at", count(*posted));
+            }
+            if let Some(model) = model {
+                put("model", text(model));
+            }
             Kind::Fork
         }
         Event::ForkSettled {
             fork,
             outcome,
-            prompt_tokens,
-            wall_ms,
             refused,
             trailer,
             pool,
             not_run,
+            not_run_tools,
+            passed_over,
         } => {
             put("fork", count(*fork));
+            if !passed_over.is_empty() {
+                put(
+                    "passed_over",
+                    Value::Array(
+                        passed_over
+                            .iter()
+                            .map(|region| {
+                                let mut object = BTreeMap::from([
+                                    ("why".to_owned(), text(&region.why)),
+                                    ("text".to_owned(), text(&region.text)),
+                                ]);
+                                if let Some(tag) = &region.tag {
+                                    object.insert("tag".to_owned(), text(tag));
+                                }
+                                Value::Object(object)
+                            })
+                            .collect(),
+                    ),
+                );
+            }
             if let Some(calls) = not_run {
                 put("not_run", count(*calls));
+            }
+            if let Some(tools) = not_run_tools {
+                put(
+                    "not_run_tools",
+                    Value::Array(tools.iter().map(|tool| text(tool)).collect()),
+                );
             }
             if let Some(room) = pool {
                 put("window", count(room.window));
@@ -6339,12 +9861,6 @@ fn to_value(line: &Line) -> Value {
             if let Some(trailer) = trailer {
                 put("trailer", text(trailer));
             }
-            if let Some(tokens) = prompt_tokens {
-                put("prompt_tokens", count(*tokens));
-            }
-            if let Some(wall) = wall_ms {
-                put("wall_ms", count(*wall));
-            }
             Kind::ForkSettled
         }
         Event::Patch {
@@ -6355,9 +9871,25 @@ fn to_value(line: &Line) -> Value {
             supersedes,
             tangent,
             reason,
+            refuted,
         } => {
             if let Some(reason) = reason {
                 put("reason", text(reason));
+            }
+            if let Some(Refuted {
+                confidence,
+                because,
+                pointer,
+            }) = refuted
+            {
+                put(
+                    "refuted",
+                    Value::Object(BTreeMap::from([
+                        ("confidence".to_owned(), count(*confidence)),
+                        ("because".to_owned(), text(because)),
+                        ("pointer".to_owned(), text(pointer)),
+                    ])),
+                );
             }
             if let Some(fork) = fork {
                 put("fork", count(*fork));
@@ -6372,6 +9904,18 @@ fn to_value(line: &Line) -> Value {
             ]);
             if let Some(category) = &entry.category {
                 object.insert("category".to_owned(), text(category));
+            }
+            if let Some(authority) = &entry.authority {
+                object.insert("authority".to_owned(), text(authority));
+            }
+            if let Some(kept_from) = &entry.kept_from {
+                object.insert("kept_from".to_owned(), text(kept_from));
+            }
+            if let Some(confirms) = &entry.confirms {
+                object.insert("confirms".to_owned(), text(confirms));
+            }
+            if let Some(pinned) = entry.pinned {
+                object.insert("pinned".to_owned(), Value::Boolean(pinned));
             }
             put("entry", Value::Object(object));
             if let Some(replaced) = supersedes {
@@ -6441,6 +9985,112 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::ForkSkipped
         }
+        Event::ForkShadowed {
+            of_turn,
+            at,
+            why,
+            trigger,
+            ask,
+            question,
+        } => {
+            put("of_turn", count(u64::from(*of_turn)));
+            put("at", count(*at));
+            put("why", text(why.tag()));
+            put("trigger", text(trigger));
+            put("ask", text(ask));
+            if let Some(question) = question {
+                put("question", text(question));
+            }
+            Kind::ForkShadowed
+        }
+        Event::OperatorNote { command, note } => {
+            put("command", text(command.tag()));
+            put("note", text(note));
+            Kind::OperatorNote
+        }
+        Event::ForkQueued { question } => {
+            put("question", text(question));
+            Kind::ForkQueued
+        }
+        Event::Steer {
+            turn,
+            text: said,
+            files,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("text", text(said));
+            if let Some(files) = files {
+                put("files", files_value(files));
+            }
+            Kind::Steer
+        }
+        Event::Steered { turn, steer } => {
+            put("turn", count(u64::from(*turn)));
+            put("steer", count(*steer));
+            Kind::Steered
+        }
+        Event::SteerReturned { steer } => {
+            put("steer", count(*steer));
+            Kind::SteerReturned
+        }
+        Event::ModelChanged {
+            from,
+            to,
+            window,
+            window_by,
+        } => {
+            put("from", text(from));
+            put("to", text(to));
+            put("window", count(*window));
+            put("window_by", text(window_by));
+            Kind::ModelChanged
+        }
+        Event::WrapAccepted { call, from, entry } => {
+            put("call", count(*call));
+            put("from", count(*from));
+            if let Some(entry) = entry {
+                put("entry", text(entry));
+            }
+            Kind::WrapAccepted
+        }
+        Event::Wrapped {
+            turn,
+            call,
+            from,
+            entry,
+            text: carried,
+            bytes_before,
+            bytes_after,
+            prefix_before,
+            prefix_after,
+            tail_tokens,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("call", count(*call));
+            put("from", count(*from));
+            if let Some(entry) = entry {
+                put("entry", text(entry));
+            }
+            put("text", text(carried));
+            put("bytes_before", count(*bytes_before));
+            put("bytes_after", count(*bytes_after));
+            put("prefix_before", text(prefix_before));
+            put("prefix_after", text(prefix_after));
+            put("tail_tokens", count(*tail_tokens));
+            Kind::Wrapped
+        }
+        Event::Suggestion {
+            shadow,
+            outcome,
+            fork,
+        } => {
+            put("shadow", count(*shadow));
+            put("outcome", text(outcome.tag()));
+            if let Some(fork) = fork {
+                put("fork", count(*fork));
+            }
+            Kind::Suggestion
+        }
         Event::Reminded { turn, text: note } => {
             put("turn", count(u64::from(*turn)));
             put("text", text(note));
@@ -6495,25 +10145,39 @@ fn to_value(line: &Line) -> Value {
             phase_document,
             tool_outputs,
             outputs,
+            asks,
             carried_outputs,
             carried_output_bytes,
             background,
             placement,
             render_budget,
             fired,
-            pruned,
             operator_changes,
             unaddressed,
             newest_turn_tokens,
             refilled_anyway,
+            empty,
+            trunk_sha256,
+            object_sha256,
+            restored_files,
+            worktree_sha256,
+            carry,
+            summary_tokens,
             warm,
             turn_steps,
             audit_notes,
+            audit_notes_unreached,
         } => {
             put("at_turn", count(u64::from(*at_turn)));
+            if let Some(unreached) = audit_notes_unreached {
+                put("audit_notes_unreached", count(*unreached));
+            }
             if let Some(steps) = turn_steps {
                 put("turn_steps_kept", count(steps.kept));
                 put("turn_steps_compacted", count(steps.compacted));
+                if steps.collapsed > 0 {
+                    put("turn_steps_collapsed", count(steps.collapsed));
+                }
             }
             if let Some(notes) = audit_notes {
                 put("audit_notes", count(notes.audited));
@@ -6526,6 +10190,12 @@ fn to_value(line: &Line) -> Value {
             if let Some(fired) = fired {
                 put("prompt_tokens", count(fired.prompt_tokens));
                 put("window", count(fired.window));
+                if let Some(native) = fired.native_reserve {
+                    put("native_reserve", count(native));
+                }
+                if let Some(room) = fired.fork_room {
+                    put("fork_room", count(room));
+                }
             }
             if let Some(moved) = phase {
                 put("phase", phase_move_value(moved));
@@ -6552,6 +10222,9 @@ fn to_value(line: &Line) -> Value {
             if let Some(section) = outputs {
                 put("outputs", text(section));
             }
+            if let Some(section) = asks {
+                put("asks", text(section));
+            }
             if let Some(n) = carried_outputs {
                 put("carried_outputs", count(*n));
             }
@@ -6575,12 +10248,6 @@ fn to_value(line: &Line) -> Value {
                 if let Some(line) = budget.window_line {
                     put("render_window_line", count(line));
                 }
-            }
-            if let Some(calls) = pruned {
-                put(
-                    "pruned",
-                    Value::Array(calls.iter().map(|call| text(call)).collect()),
-                );
             }
             if let Some(changes) = operator_changes {
                 put(
@@ -6607,8 +10274,32 @@ fn to_value(line: &Line) -> Value {
             if let Some(tokens) = newest_turn_tokens {
                 put("newest_turn_tokens", count(*tokens));
             }
+            if let Some(empty) = empty {
+                put("empty", Value::Boolean(*empty));
+            }
+            if let Some(trunk) = trunk_sha256 {
+                put("trunk_sha256", text(trunk));
+            }
+            if let Some(object) = object_sha256 {
+                put("object_sha256", text(object));
+            }
+            if let Some(files) = restored_files {
+                put(
+                    "restored_files",
+                    Value::Array(files.iter().map(|file| text(file)).collect()),
+                );
+            }
+            if let Some(worktree) = worktree_sha256 {
+                put("worktree_sha256", text(worktree));
+            }
             if let Some(anyway) = refilled_anyway {
                 put("refilled_anyway", Value::Boolean(*anyway));
+            }
+            if let Some(carry) = carry {
+                put("carry", text(carry.tag()));
+            }
+            if let Some(tokens) = summary_tokens {
+                put("summary_tokens", count(*tokens));
             }
             Kind::Meditation
         }
@@ -6701,6 +10392,38 @@ fn to_value(line: &Line) -> Value {
             put("note", text(note));
             Kind::Flag
         }
+        Event::MeditationSkipped {
+            at_turn,
+            reason,
+            to,
+        } => {
+            put("at_turn", count(u64::from(*at_turn)));
+            put("reason", text(reason.tag()));
+            if let Some(to) = to {
+                put("to", text(to));
+            }
+            Kind::MeditationSkipped
+        }
+        Event::Grade {
+            turn,
+            task,
+            attempt,
+            attempts,
+            right,
+            timed_out,
+            check_sha256,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("task", text(task));
+            put("attempt", count(*attempt));
+            put("attempts", count(*attempts));
+            put("right", Value::Boolean(*right));
+            if let Some(timed_out) = timed_out {
+                put("timed_out", Value::Boolean(*timed_out));
+            }
+            put("check_sha256", text(check_sha256));
+            Kind::Grade
+        }
         Event::MeditationHeld {
             at_turn,
             reason,
@@ -6720,6 +10443,8 @@ fn to_value(line: &Line) -> Value {
             op,
             entry,
             reason,
+            text: changed,
+            why,
         } => {
             if let Some(fork) = fork {
                 put("fork", count(*fork));
@@ -6730,7 +10455,25 @@ fn to_value(line: &Line) -> Value {
             put("op", text(op.tag()));
             put("entry", text(entry));
             put("reason", text(reason));
+            if let Some(changed) = changed {
+                put("text", text(changed));
+            }
+            if let Some(why) = why {
+                put("why", text(why));
+            }
             Kind::PatchRefused
+        }
+        Event::Correction {
+            refused,
+            outcome,
+            entry,
+        } => {
+            put("refused", count(*refused));
+            put("outcome", text(outcome.tag()));
+            if let Some(entry) = entry {
+                put("entry", text(entry));
+            }
+            Kind::Correction
         }
         Event::PhaseProposed {
             by,
@@ -6789,6 +10532,54 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::PhaseStarted
         }
+        Event::TrunkClamped {
+            turn,
+            window_cap,
+            cap,
+            forks,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("window_cap", count(*window_cap));
+            put("cap", count(*cap));
+            put(
+                "forks",
+                Value::Array(forks.iter().map(|fork| text(fork)).collect()),
+            );
+            Kind::TrunkClamped
+        }
+        Event::RequestRetried {
+            request,
+            status,
+            retry_after,
+            attempt,
+            wait_ms,
+        } => {
+            put("request", count(*request));
+            put("status", count(u64::from(*status)));
+            if let Some(seconds) = retry_after {
+                put("retry_after", count(*seconds));
+            }
+            put("attempt", count(*attempt));
+            put("wait_ms", count(*wait_ms));
+            Kind::RequestRetried
+        }
+        Event::TrunkWaited {
+            turn,
+            forks,
+            wait_ms,
+            window_cap,
+            cap,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put(
+                "forks",
+                Value::Array(forks.iter().map(|fork| text(fork)).collect()),
+            );
+            put("wait_ms", count(*wait_ms));
+            put("window_cap", count(*window_cap));
+            put("cap", count(*cap));
+            Kind::TrunkWaited
+        }
         Event::PhaseRuled {
             call,
             by,
@@ -6812,20 +10603,6 @@ fn to_value(line: &Line) -> Value {
             }
             put("to", text(to));
             Kind::PhaseRuled
-        }
-        Event::Pruned {
-            turn,
-            call,
-            sha256,
-            bytes,
-            text: line,
-        } => {
-            put("turn", count(u64::from(*turn)));
-            put("call", text(call));
-            put("sha256", text(sha256));
-            put("bytes", count(*bytes));
-            put("text", text(line));
-            Kind::Pruned
         }
     };
     put("kind", text(kind.tag()));
@@ -7235,6 +11012,46 @@ impl Fields<'_> {
         Ok(items)
     }
 
+    /// A `fork.settled` line's `passed_over` (v33, #1022): a non-empty list,
+    /// each region the keys of [`PASSED_OVER`] and nothing else, its `why`
+    /// one of [`PASSED_OVER_WHYS`].
+    fn passed_over(&self, key: &str) -> Result<Vec<PassedOver>, String> {
+        let Value::Array(entries) = self.get(key)? else {
+            return Err(format!("`{key}` is not a list"));
+        };
+        if entries.is_empty() {
+            return Err(format!(
+                "`{key}` is empty: it is absent when there are none"
+            ));
+        }
+        let mut regions = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let at = |why: String| format!("`{key}[{index}]`: {why}");
+            let Value::Object(entry) = entry else {
+                return Err(at("is not an object".to_owned()));
+            };
+            if let Some(extra) = entry
+                .keys()
+                .find(|field| !PASSED_OVER.iter().any(|f| f.key == field.as_str()))
+            {
+                return Err(at(format!("carries `{extra}`")));
+            }
+            let inner = Fields(entry);
+            let why = inner.string("why").map_err(at)?;
+            if !PASSED_OVER_WHYS.contains(&why.as_str()) {
+                return Err(at(format!(
+                    "`why` is `{why}`, not one of {PASSED_OVER_WHYS:?}"
+                )));
+            }
+            regions.push(PassedOver {
+                why,
+                tag: inner.optional_string("tag").map_err(at)?,
+                text: inner.string("text").map_err(at)?,
+            });
+        }
+        Ok(regions)
+    }
+
     fn operator_changes(&self, key: &str) -> Result<Vec<OperatorChange>, String> {
         let Value::Array(entries) = self.get(key)? else {
             return Err(format!("`{key}` is not a list"));
@@ -7425,6 +11242,24 @@ impl Fields<'_> {
     }
 
     /// A `patch`'s `entry`: an object of [`PATCH_ENTRY`]'s keys (v5).
+    /// A `patch`'s `refuted`: an object of [`REFUTED`]'s keys (v9), its
+    /// `confidence` 1 to 10.
+    fn refuted(&self, key: &str) -> Result<Refuted, String> {
+        let inner = Fields(self.object(key, REFUTED)?);
+        let within = |why: String| format!("`{key}`: {why}");
+        let confidence = inner.count("confidence").map_err(within)?;
+        if !(1..=10).contains(&confidence) {
+            return Err(format!(
+                "`{key}`: `confidence` is {confidence}, not an integer from 1 to 10"
+            ));
+        }
+        Ok(Refuted {
+            confidence,
+            because: inner.string("because").map_err(within)?,
+            pointer: inner.string("pointer").map_err(within)?,
+        })
+    }
+
     fn entry(&self, key: &str) -> Result<PatchEntry, String> {
         let inner = Fields(self.object(key, PATCH_ENTRY)?);
         let within = |why: String| format!("`{key}`: {why}");
@@ -7432,6 +11267,31 @@ impl Fields<'_> {
             id: inner.string("id").map_err(within)?,
             text: inner.string("text").map_err(within)?,
             category: inner.optional_string("category").map_err(within)?,
+            authority: match inner.optional_string("authority").map_err(within)? {
+                Some(said) if !AUTHORITIES.contains(&said.as_str()) => {
+                    return Err(within(format!(
+                        "`authority` is `{said}`, not one of {AUTHORITIES:?}"
+                    )));
+                }
+                said => said,
+            },
+            kept_from: match inner.optional_string("kept_from").map_err(within)? {
+                Some(said) if !KEPT_FROM.contains(&said.as_str()) => {
+                    return Err(within(format!(
+                        "`kept_from` is `{said}`, not one of {KEPT_FROM:?}"
+                    )));
+                }
+                said => said,
+            },
+            confirms: inner.optional_string("confirms").map_err(within)?,
+            pinned: match inner.optional_flag("pinned").map_err(within)? {
+                Some(false) => {
+                    return Err(within(
+                        "`pinned` is `false`: an entry that is no pin carries none".to_owned(),
+                    ));
+                }
+                pinned => pinned,
+            },
         })
     }
 
@@ -7619,6 +11479,125 @@ impl Fields<'_> {
         })
     }
 
+    /// A `session.start`'s `run` (v17, #910): its script, repeat and count,
+    /// and a pair's arm and digest, both or neither.
+    /// A `session.start`'s `carried_from` (v24, #948).
+    fn carried_from(&self, key: &str) -> Result<CarriedFrom, String> {
+        let inner = Fields(self.object(key, CARRIED_FROM)?);
+        let within = |why: String| format!("`{key}`: {why}");
+        Ok(CarriedFrom {
+            log_sha256: inner.digest("log_sha256").map_err(within)?,
+            meditation_seq: inner.count("meditation_seq").map_err(within)?,
+            trunk_sha256: inner.digest("trunk_sha256").map_err(within)?,
+            object_sha256: match inner.0.get("object_sha256") {
+                None => None,
+                Some(_) => Some(inner.digest("object_sha256").map_err(within)?),
+            },
+            variant_sha256: match inner.0.get("variant_sha256") {
+                None => None,
+                Some(_) => Some(inner.digest("variant_sha256").map_err(within)?),
+            },
+            rerooted: match (
+                inner.0.get("rerooted"),
+                inner.0.get("rerooted_trunk_sha256"),
+                inner.0.get("rerooted_object_sha256"),
+            ) {
+                (None, None, None) => None,
+                (Some(_), Some(_), object) => Some(Box::new(Rerooted {
+                    replaced: inner.count("rerooted").map_err(within)?,
+                    trunk_sha256: inner.digest("rerooted_trunk_sha256").map_err(within)?,
+                    object_sha256: match object {
+                        None => None,
+                        Some(_) => Some(inner.digest("rerooted_object_sha256").map_err(within)?),
+                    },
+                })),
+                _ => {
+                    return Err(within(
+                        "`rerooted` and `rerooted_trunk_sha256` name one rerooting: both or neither, and `rerooted_object_sha256` only with them"
+                            .to_owned(),
+                    ));
+                }
+            },
+            worktree: match (inner.0.get("worktree_sha256"), inner.0.get("worktree_from")) {
+                (None, None) => None,
+                (Some(_), Some(_)) => {
+                    let from = match inner.string("worktree_from").map_err(within)?.as_str() {
+                        "meditation" => WorktreeFrom::Meditation,
+                        "given" => WorktreeFrom::Given,
+                        other => {
+                            return Err(within(format!(
+                                "`worktree_from` is `{other}`: it is `meditation` or `given`"
+                            )));
+                        }
+                    };
+                    Some((inner.digest("worktree_sha256").map_err(within)?, from))
+                }
+                _ => {
+                    return Err(within(
+                        "`worktree_sha256` and `worktree_from` name one worktree: both or neither"
+                            .to_owned(),
+                    ));
+                }
+            },
+        })
+    }
+
+    fn run(&self, key: &str) -> Result<Run, String> {
+        let inner = Fields(self.object(key, RUN)?);
+        let within = |why: String| format!("`{key}`: {why}");
+        let repeat = inner.count("repeat").map_err(within)?;
+        let of = inner.count("of").map_err(within)?;
+        if repeat == 0 || repeat > of {
+            return Err(format!(
+                "`{key}`: repeat {repeat} of {of}, and a repeat counts from 1 to its `of`"
+            ));
+        }
+        let arm = inner.optional_string("arm").map_err(within)?;
+        if let Some(arm) = &arm
+            && !is_an_arm(arm)
+        {
+            return Err(format!(
+                "`{key}`: `arm` is `{arm}`, and an arm's name is lowercase letters, digits, `-` and `_`"
+            ));
+        }
+        let digest = |field: &str| match inner.0.get(field) {
+            None => Ok(None),
+            Some(_) => inner.digest(field).map(Some).map_err(within),
+        };
+        let batch = match (digest("arms")?, digest("pair")?) {
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "`{key}`: `arms` and `pair` name one batch's digest: one or the other"
+                ));
+            }
+            (arms, pair) => arms.or(pair),
+        };
+        let paired = match (arm, batch) {
+            (Some(arm), Some(batch)) => Some((arm, batch)),
+            (None, None) => None,
+            _ => {
+                return Err(format!(
+                    "`{key}`: `arm` and its batch's digest name one arm of one batch: both or neither"
+                ));
+            }
+        };
+        let batch = inner.optional_string("batch").map_err(within)?;
+        if let Some(batch) = &batch
+            && !is_a_batch_id(batch)
+        {
+            return Err(format!(
+                "`{key}`: `batch` is `{batch}`, and a batch's id is 16 lowercase hex digits"
+            ));
+        }
+        Ok(Run {
+            script_sha256: inner.digest("script_sha256").map_err(within)?,
+            repeat,
+            of,
+            paired,
+            batch,
+        })
+    }
+
     /// A `session.start`'s `serving`: its dialect, and its concurrency when
     /// declared.
     fn serving(&self, key: &str) -> Result<Serving, String> {
@@ -7680,6 +11659,37 @@ mod tests {
         .expect("the fixture")
     }
 
+    /// #1200: what the server refused is told from what it was too busy for,
+    /// wanted a key for or never saw, where serve inferred an overflow too.
+    #[test]
+    fn what_was_refused_by_the_server_is_told_from_what_failed() {
+        for (reason, status, inferred, refused) in [
+            (FailReason::Refusal, Some(200), None, true),
+            (FailReason::ContextOverflow, Some(200), None, true),
+            (FailReason::ContextOverflow, Some(200), Some(false), true),
+            (FailReason::ContextOverflow, Some(400), Some(true), true),
+            (FailReason::ContextOverflow, Some(503), Some(true), false),
+            (FailReason::ContextOverflow, None, Some(true), false),
+            (FailReason::Server, Some(403), None, true),
+            (FailReason::Server, Some(429), None, false),
+            (FailReason::Transport, None, None, false),
+        ] {
+            let failed = Event::RequestFailed {
+                request: 3,
+                reason,
+                message: String::new(),
+                status,
+                partial: None,
+                overflow: inferred.map(|inferred| Overflow {
+                    prompt_tokens: 24_000,
+                    window: 32_768,
+                    inferred,
+                }),
+            };
+            assert_eq!(not_taken(&failed), refused, "{failed:?}");
+        }
+    }
+
     /// #583: a log declaring v7 or earlier spells the boundary `seam`, and
     /// one spelling it `meditation` -- v8's word -- is refused, naming both.
     #[test]
@@ -7725,51 +11735,6 @@ mod tests {
         assert!(
             refused.why.contains("`seam`") || refused.why.contains("`after_seam`"),
             "{refused}"
-        );
-    }
-
-    /// #737: a v7 log's levers name the boundary as v7 did -- `seam_audit`,
-    /// `seam_trigger`, `seam_warm`, `+seam:` in the tool-output disposition --
-    /// and read under v8's names, project back in v7's, and a v8 log naming a
-    /// lever the old way is refused.
-    #[test]
-    fn a_logs_levers_are_read_in_its_versions_spelling() {
-        let v7 = include_str!("../../../runs/2026-10-10-levers-run-a-agent-driven/session.log");
-        let lines = super::parse(v7).expect("the run's log reads");
-        let Event::SessionStart {
-            levers: Some(levers),
-            ..
-        } = &lines[0].event
-        else {
-            panic!("a start with levers");
-        };
-        assert_eq!(
-            levers.get("meditation_audit").map(String::as_str),
-            Some("on")
-        );
-        assert!(levers.contains_key("meditation_trigger"));
-        assert!(levers.contains_key("meditation_warm"));
-        assert!(
-            levers.keys().all(|lever| !lever.contains("seam")),
-            "{levers:?}"
-        );
-        assert!(
-            levers["tool_output_disposition"].ends_with("+meditation:reference"),
-            "{levers:?}"
-        );
-        let mut projected = String::new();
-        json::render(&super::project(v7).expect("it projects"), &mut projected);
-        assert!(
-            projected.contains(r#""seam_audit":"on""#),
-            "projected in v7's spelling"
-        );
-        assert!(projected.contains("+seam:reference"));
-        assert!(!projected.contains("meditation_audit"));
-        let start = v7.lines().next().expect("a start line");
-        let v8_old = start.replacen(r#""version":7"#, r#""version":8"#, 1);
-        assert!(
-            super::line(&v8_old).is_err(),
-            "v8 names no lever `seam_audit`"
         );
     }
 
@@ -7864,11 +11829,131 @@ mod tests {
         assert!(refused.why.contains("v8"), "{refused}");
     }
 
-    /// #583: this module writes v8.
+    /// The v36 fixture with its one `fork.settled` replaced by `settled`,
+    /// declaring `version` (#1094).
+    fn fork_settled_at(version: i64, settled: &str) -> String {
+        const V36: &str =
+            include_str!("../../formats/log/fixtures/valid/a-v36-operator-note-and-guarded.jsonl");
+        const SETTLED: &str = r#"{"fork":17,"kind":"fork.settled","outcome":"value","passed_over":[{"tag":"DECISION:","text":"one table","why":"guarded"}],"seq":21,"t":18}"#;
+        assert!(V36.contains(SETTLED), "the fixture's fork.settled moved");
+        V36.replace(r#""version":36"#, &format!(r#""version":{version}"#))
+            .replace(SETTLED, settled)
+    }
+
+    /// The one `fork.settled` of `lines`, as the writer writes it.
+    fn settled_as_written(lines: &[Line]) -> String {
+        lines
+            .iter()
+            .find(|line| matches!(line.event, Event::ForkSettled { .. }))
+            .map(super::render)
+            .expect("a fork.settled")
+    }
+
+    /// #1094: a v43 `fork.settled` names the tool of each call that ran
+    /// nothing, in call order, and is written back as read.
     #[test]
-    fn this_module_writes_v8_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 8);
-        assert_eq!(super::READS, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    fn a_v43_fork_settled_names_the_tools_of_its_calls_that_ran_nothing() {
+        const SETTLED: &str = r#"{"fork":17,"kind":"fork.settled","not_run_tools":["bash","read_file"],"outcome":"value","seq":21,"t":18}"#;
+        let lines = super::parse(&fork_settled_at(43, SETTLED)).expect("a v43 log");
+        assert_eq!(settled_as_written(&lines), SETTLED);
+    }
+
+    /// v51: a meditation's collapsed steps are from 1 to one less than the
+    /// steps it kept. None is the key's absence, and the turn's last step
+    /// rides whole.
+    #[test]
+    fn a_meditations_collapsed_steps_are_from_1_to_one_less_than_those_it_kept() {
+        const LOG: &str = include_str!(
+            "../../formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl"
+        );
+        const NAMED: &str =
+            r#""turn_steps_collapsed":1,"turn_steps_compacted":1,"turn_steps_kept":2"#;
+        assert_eq!(LOG.matches(NAMED).count(), 1);
+        let read = |named: &str| super::parse(&LOG.replace(NAMED, named)).map(|_| ());
+        assert_eq!(read(NAMED), Ok(()));
+        assert_eq!(
+            read(r#""turn_steps_compacted":1,"turn_steps_kept":2"#),
+            Ok(())
+        );
+        for refused in [
+            r#""turn_steps_collapsed":0,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":2,"turn_steps_compacted":1,"turn_steps_kept":2"#,
+            r#""turn_steps_collapsed":1"#,
+        ] {
+            let why = read(refused).expect_err(refused).why;
+            assert!(why.starts_with("`turn_steps_collapsed` is "), "{why}");
+        }
+    }
+
+    /// #1094: a v43 `fork.settled` whose every call ran writes the list
+    /// empty: the key is required from v43, so `[]` and "unknown" differ.
+    #[test]
+    fn a_v43_fork_settled_whose_calls_all_ran_writes_an_empty_list() {
+        const SETTLED: &str = r#"{"fork":17,"kind":"fork.settled","not_run_tools":[],"outcome":"value","seq":21,"t":18}"#;
+        let lines = super::parse(&fork_settled_at(43, SETTLED)).expect("a v43 log");
+        assert_eq!(settled_as_written(&lines), SETTLED);
+    }
+
+    /// #1094: v43 replaced the count with the list, so a v43 line carrying
+    /// `not_run` is refused.
+    #[test]
+    fn a_v43_fork_settled_carrying_not_run_is_refused() {
+        let refused = super::parse(&fork_settled_at(
+            43,
+            r#"{"fork":17,"kind":"fork.settled","not_run":1,"not_run_tools":["bash"],"outcome":"value","seq":21,"t":18}"#,
+        ))
+        .expect_err("v42's count in a v43 log");
+        assert!(
+            refused
+                .why
+                .contains("`not_run`, which v43 replaced with `not_run_tools`"),
+            "{refused}"
+        );
+    }
+
+    /// #1094: `not_run_tools` is required from v43; a v43 line without it
+    /// is refused.
+    #[test]
+    fn a_v43_fork_settled_without_not_run_tools_is_refused() {
+        let refused = super::parse(&fork_settled_at(
+            43,
+            r#"{"fork":17,"kind":"fork.settled","outcome":"value","seq":21,"t":18}"#,
+        ))
+        .expect_err("a v43 fork.settled with no list");
+        assert!(
+            refused.why.contains("`not_run_tools`, required from v43"),
+            "{refused}"
+        );
+    }
+
+    /// #1094: a v42 `fork.settled` counting its calls that ran nothing still
+    /// reads, the count as written and no list beside it.
+    #[test]
+    fn a_v42_fork_settled_counting_its_calls_that_ran_nothing_still_reads() {
+        const SETTLED: &str =
+            r#"{"fork":17,"kind":"fork.settled","not_run":2,"outcome":"value","seq":21,"t":18}"#;
+        let lines = super::parse(&fork_settled_at(42, SETTLED)).expect("a v42 log");
+        assert_eq!(settled_as_written(&lines), SETTLED);
+    }
+
+    /// #583, #878, #904, #555, #931, #936, #910, #942, #926, #932, #948, #971, #1016, #1021,
+    /// #1022, #1031, #1030, #1037, #1038, #1050, #1094, the withdrawn chip,
+    /// N3's asks, the queued fork (N4), the move at the boundary (N2), and
+    /// the queued fork's own line (audit 7), the operator fork's imperative
+    /// (audit 9), the session's stop (#1151), the operator's pins, what they
+    /// say while a turn runs, and a change of model (#1182): this module
+    /// writes v54.
+    #[test]
+    fn this_module_writes_v54_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 54);
+        assert_eq!(
+            super::READS,
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54
+            ]
+        );
     }
 
     fn start() -> Line {
@@ -7877,6 +11962,28 @@ mod tests {
             t: 0,
             event: Event::SessionStart {
                 bash_timeout_ms: None,
+                shown_roots: Some(BTreeMap::from([(
+                    "/scenario/worktree".to_owned(),
+                    "/tmp/a-run/wt".to_owned(),
+                )])),
+                scenario_fixed: Some(vec!["job_ids".to_owned(), "pids".to_owned()]),
+                api_unchecked: Some(vec!["efforts".to_owned()]),
+                sampler_pins: Some("none".to_owned()),
+                max_api_requests: Some(40),
+                api_retries: Some(2),
+                api_retry_after_max_seconds: Some(60),
+                rehearsing_as: Some("a-hosted-rung".to_owned()),
+                head_nonce: Some("0123456789abcdef".to_owned()),
+                phase_tool_description_sha256: Some("e".repeat(64)),
+                answer_tool_sha256: None,
+                answer_tools_sha256: Some(vec!["f".repeat(64), "e".repeat(64)]),
+                run: Some(Run {
+                    script_sha256: "a".repeat(64),
+                    repeat: 2,
+                    of: 4,
+                    paired: Some(("golden".to_owned(), "b".repeat(64))),
+                    batch: Some("fedcba9876543210".to_owned()),
+                }),
                 version: VERSION,
                 opened: 1_790_000_000_000,
                 model: "a-model".to_owned(),
@@ -7912,8 +12019,11 @@ mod tests {
                     digest: Some("0123456789abcdef".to_owned()),
                 }),
                 notes_in_the_ask: Some(true),
+                compaction_persists: Some(true),
                 build_commit: Some("a".repeat(40)),
                 build_dirty: Some(false),
+                carried_from: None,
+                carried_source: None,
             },
         }
     }
@@ -7928,6 +12038,9 @@ mod tests {
                 text: "say hi".to_owned(),
                 scoping: None,
                 files: None,
+                task: Some("t1".to_owned()),
+                resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -7940,6 +12053,7 @@ mod tests {
                 fork: None,
                 max_tokens: None,
                 beside: None,
+                sized_tokens: Some(812),
             },
             Event::Delta {
                 request: 3,
@@ -7973,6 +12087,9 @@ mod tests {
                 text: "again".to_owned(),
                 scoping: None,
                 files: None,
+                task: None,
+                resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -7985,6 +12102,7 @@ mod tests {
                 fork: None,
                 max_tokens: None,
                 beside: None,
+                sized_tokens: None,
             },
             Event::RequestFailed {
                 request: 13,
@@ -8016,6 +12134,9 @@ mod tests {
                 text: "once more".to_owned(),
                 scoping: None,
                 files: None,
+                task: None,
+                resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -8028,6 +12149,7 @@ mod tests {
                 fork: None,
                 max_tokens: None,
                 beside: None,
+                sized_tokens: None,
             },
             Event::Progress {
                 request: 20,
@@ -8079,6 +12201,9 @@ mod tests {
                 text: "a very long one".to_owned(),
                 scoping: None,
                 files: None,
+                task: None,
+                resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -8091,6 +12216,7 @@ mod tests {
                 fork: None,
                 max_tokens: None,
                 beside: None,
+                sized_tokens: None,
             },
             Event::RequestFailed {
                 request: 29,
@@ -8163,6 +12289,9 @@ mod tests {
                     media_type: "image/png".to_owned(),
                     bytes: 48_213,
                 }]),
+                task: None,
+                resumed: None,
+                steer: None,
             },
             Event::Settlement {
                 from: State::Awaiting,
@@ -8175,6 +12304,7 @@ mod tests {
                 fork: None,
                 max_tokens: None,
                 beside: None,
+                sized_tokens: None,
             },
             Event::Response {
                 reasoning_signature: None,
@@ -8204,11 +12334,6 @@ mod tests {
                 question: "what did the operator decide".to_owned(),
                 view: Some("last:2".to_owned()),
                 trigger: Some("turn_end".to_owned()),
-                role: Some("developer".to_owned()),
-                seat: Some(ForkSeat {
-                    substrate: "cpu-seat".to_owned(),
-                    model: "small".to_owned(),
-                }),
                 ask: Some("judgment".to_owned()),
                 hazard: None,
                 cut: None,
@@ -8216,6 +12341,12 @@ mod tests {
                 view_overridden: None,
                 prefix_shared: Some(true),
                 reserved: Some(212),
+                chunk: None,
+                // A refutation fork's offered notes (v9, #878).
+                offered: Some(vec!["e1".to_owned(), "e2".to_owned()]),
+                queued_at: None,
+                imperative: None,
+                model: None,
             },
             Event::Request {
                 turn: 5,
@@ -8224,6 +12355,7 @@ mod tests {
                 fork: Some(fork),
                 max_tokens: Some(4000),
                 beside: None,
+                sized_tokens: None,
             },
             Event::Response {
                 reasoning_signature: None,
@@ -8245,15 +12377,35 @@ mod tests {
                 reason: Some(SKIPPED_BACKLOG.to_owned()),
                 cut: Some(request),
             },
+            Event::ForkShadowed {
+                of_turn: 5,
+                at: request,
+                why: Warrant::Trouble,
+                trigger: format!("trouble:{request}"),
+                ask: "gotchas".to_owned(),
+                question: Some("What went wrong?".to_owned()),
+            },
             Event::ForkSettled {
                 trailer: None,
                 fork,
                 outcome: ForkOutcome::Value,
-                prompt_tokens: Some(281),
-                wall_ms: Some(480),
                 refused: None,
                 pool: None,
-                not_run: Some(1),
+                not_run: None,
+                not_run_tools: Some(vec!["bash".to_owned()]),
+                passed_over: vec![
+                    PassedOver {
+                        why: "untagged".to_owned(),
+                        tag: None,
+                        text: "DECISION (confirmed): two tables".to_owned(),
+                    },
+                    // v36 (#1037): a field the operator-entry guard refused.
+                    PassedOver {
+                        why: PASSED_OVER_GUARDED.to_owned(),
+                        tag: Some("DECISION:".to_owned()),
+                        text: "one table".to_owned(),
+                    },
+                ],
             },
             Event::Patch {
                 fork: Some(fork),
@@ -8263,10 +12415,15 @@ mod tests {
                     id: "d1".to_owned(),
                     text: "a tracker".to_owned(),
                     category: None,
+                    authority: None,
+                    kept_from: None,
+                    confirms: None,
+                    pinned: None,
                 },
                 supersedes: None,
                 tangent: Some("t/1".to_owned()),
                 reason: None,
+                refuted: None,
             },
             // The trunk's own (#609): named by its lane, not a fork.
             Event::Patch {
@@ -8277,10 +12434,20 @@ mod tests {
                     id: "d2".to_owned(),
                     text: "a tracker for one team".to_owned(),
                     category: Some("scope".to_owned()),
+                    authority: Some("observed".to_owned()),
+                    kept_from: None,
+                    confirms: None,
+                    pinned: None,
                 },
                 supersedes: Some("d1".to_owned()),
                 tangent: None,
                 reason: Some("the scope narrowed to one team".to_owned()),
+                // What showed the claim it voids wrong (v9, #878).
+                refuted: Some(Refuted {
+                    confidence: 6,
+                    because: "the operator said the tracker is the team's".to_owned(),
+                    pointer: "log seq 1".to_owned(),
+                }),
             },
             Event::TangentOpen {
                 id: "t/1".to_owned(),
@@ -8396,6 +12563,19 @@ mod tests {
                 phase: "plan".to_owned(),
                 phase_document: None,
             },
+            Event::TrunkClamped {
+                turn: 5,
+                window_cap: 23_781,
+                cap: 6_144,
+                forks: vec!["f/12".to_owned()],
+            },
+            Event::TrunkWaited {
+                turn: 5,
+                forks: vec!["f/12".to_owned()],
+                wait_ms: 41_200,
+                window_cap: 13_480,
+                cap: 13_480,
+            },
             Event::PhaseStarted {
                 phase: "build".to_owned(),
                 phase_document: Some(PhaseDocument {
@@ -8422,6 +12602,365 @@ mod tests {
                 text: "The session is now in the build phase.".to_owned(),
             },
         ]);
+        // A request in flight, retried twice (v13, #555): with a
+        // `retry-after`, and without.
+        let warm = events.len() as u64;
+        events.push(Event::Request {
+            turn: 5,
+            lane: Lane::Warm,
+            head_sha256: None,
+            fork: None,
+            max_tokens: Some(1),
+            beside: None,
+            sized_tokens: None,
+        });
+        events.push(Event::RequestRetried {
+            request: warm,
+            status: 529,
+            retry_after: Some(7),
+            attempt: 1,
+            wait_ms: 7_000,
+        });
+        events.push(Event::RequestRetried {
+            request: warm,
+            status: 429,
+            retry_after: None,
+            attempt: 2,
+            wait_ms: 4_000,
+        });
+        events.push(Event::MeditationSkipped {
+            at_turn: 5,
+            reason: MeditationReason::Operator,
+            to: Some("build".to_owned()),
+        });
+        events.push(Event::Grade {
+            turn: 5,
+            task: "t1".to_owned(),
+            attempt: 2,
+            attempts: 3,
+            right: false,
+            timed_out: Some(true),
+            check_sha256: "c".repeat(64),
+        });
+        // v34 (#1031): the shadow's suggestion, rejected; a second shadow at
+        // the latest answered trunk request, accepted as the operator's fork.
+        let shadow = events
+            .iter()
+            .position(|event| matches!(event, Event::ForkShadowed { .. }))
+            .expect("a shadow") as u64;
+        events.push(Event::Suggestion {
+            shadow,
+            outcome: SuggestionOutcome::Rejected,
+            fork: None,
+        });
+        let answered = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Response { to_request, .. } => Some(*to_request),
+                _ => None,
+            })
+            .filter(|request| {
+                matches!(
+                    usize::try_from(*request)
+                        .ok()
+                        .and_then(|request| events.get(request)),
+                    Some(Event::Request {
+                        lane: Lane::Trunk,
+                        ..
+                    })
+                )
+            })
+            .max()
+            .expect("an answered trunk request");
+        let accepted = events.len() as u64;
+        events.extend([
+            Event::ForkShadowed {
+                of_turn: 5,
+                at: answered,
+                why: Warrant::Read,
+                trigger: "call:document-read:call-9".to_owned(),
+                ask: "finding".to_owned(),
+                question: Some("What did the read find?".to_owned()),
+            },
+            Event::Fork {
+                after_meditation: None,
+                lane: Lane::Interview,
+                of_turn: 5,
+                at: answered,
+                why: Warrant::Operator,
+                question: "what did the read find".to_owned(),
+                view: None,
+                trigger: Some("operator".to_owned()),
+                ask: Some("finding".to_owned()),
+                hazard: None,
+                cut: None,
+                timing: None,
+                view_overridden: None,
+                prefix_shared: None,
+                reserved: None,
+                chunk: None,
+                offered: None,
+                queued_at: None,
+                imperative: None,
+                model: None,
+            },
+            Event::ForkSettled {
+                trailer: None,
+                fork: accepted + 1,
+                outcome: ForkOutcome::Decline,
+                refused: None,
+                pool: None,
+                not_run: None,
+                not_run_tools: Some(Vec::new()),
+                passed_over: Vec::new(),
+            },
+            Event::Suggestion {
+                shadow: accepted,
+                outcome: SuggestionOutcome::Accepted,
+                fork: Some(accepted + 1),
+            },
+        ]);
+        // v35 (#1030): a call that ran, kept from as the operator's entry,
+        // and wrapped with that span.
+        let ran = events.len() as u64;
+        let call = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ToolCall { .. } => Some(event.clone()),
+                _ => None,
+            })
+            .expect("a call");
+        let Event::ToolCall {
+            request,
+            turn,
+            name,
+            arguments,
+            argv,
+            cwd,
+            confined,
+            isolation,
+            network,
+            approval,
+            ..
+        } = call
+        else {
+            unreachable!("a call");
+        };
+        events.extend([
+            Event::ToolCall {
+                request,
+                turn,
+                id: "call-w".to_owned(),
+                name,
+                arguments,
+                outcome: ToolOutcome::Ran,
+                argv: argv
+                    .or_else(|| Some(vec!["bash".to_owned(), "-c".to_owned(), "ls".to_owned()])),
+                cwd: cwd.or_else(|| Some("~/git/x".to_owned())),
+                confined: confined
+                    .or_else(|| Some(vec!["bash".to_owned(), "-c".to_owned(), "ls".to_owned()])),
+                isolation,
+                network,
+                exit: Some(0),
+                reason: None,
+                policy: None,
+                stdout: Some(Output {
+                    text: "port 5182 is free\nand more\n".to_owned(),
+                    bytes: 27,
+                }),
+                stderr: Some(Output {
+                    text: String::new(),
+                    bytes: 0,
+                }),
+                approval,
+                files: None,
+                shown: Some("port 5182 is free\nand more\n".to_owned()),
+                recovered_from: None,
+                background: None,
+                timeout_ms: None,
+            },
+            Event::Patch {
+                fork: None,
+                lane: Some(crate::object::OPERATOR.to_owned()),
+                op: PatchOp::Add,
+                entry: PatchEntry {
+                    id: "operator-w".to_owned(),
+                    text: "port 5182 is free".to_owned(),
+                    category: None,
+                    authority: Some(OPERATOR_AUTHORITY.to_owned()),
+                    kept_from: None,
+                    confirms: None,
+                    pinned: None,
+                },
+                supersedes: None,
+                tangent: None,
+                reason: None,
+                refuted: None,
+            },
+            // v36 (#1037): the operator's reason for the wrap, before it.
+            Event::OperatorNote {
+                command: Command::Wrap,
+                note: "the full listing is noise".to_owned(),
+            },
+            Event::WrapAccepted {
+                call: ran,
+                from: ran,
+                entry: Some("operator-w".to_owned()),
+            },
+            Event::Wrapped {
+                turn,
+                call: ran,
+                from: ran,
+                entry: Some("operator-w".to_owned()),
+                text: "port 5182 is free".to_owned(),
+                bytes_before: 27,
+                bytes_after: 17,
+                prefix_before: "a".repeat(64),
+                prefix_after: "b".repeat(64),
+                tail_tokens: 9,
+            },
+        ]);
+        // v40 (#1050): another call that ran, wrapped with no span: nothing
+        // kept, Qwen Code's cleared stub in its place.
+        let cleared = events.len() as u64;
+        let mut again = events[usize::try_from(ran).expect("an index")].clone();
+        if let Event::ToolCall { id, .. } = &mut again {
+            "call-c".clone_into(id);
+        }
+        events.extend([
+            again,
+            Event::WrapAccepted {
+                call: cleared,
+                from: cleared,
+                entry: None,
+            },
+            Event::Wrapped {
+                turn,
+                call: cleared,
+                from: cleared,
+                entry: None,
+                text: crate::dogma::compaction::QWEN_CODE_CLEARED.to_owned(),
+                bytes_before: 27,
+                bytes_after: 33,
+                prefix_before: "c".repeat(64),
+                prefix_after: "d".repeat(64),
+                tail_tokens: 9,
+            },
+        ]);
+        // v48 (audit 7): the operator's fork, queued while a turn ran.
+        events.push(Event::ForkQueued {
+            question: "why 5182?".to_owned(),
+        });
+        // v52: the operator's pin.
+        events.push(Event::Patch {
+            fork: None,
+            lane: Some(crate::object::OPERATOR.to_owned()),
+            op: PatchOp::Add,
+            entry: PatchEntry {
+                id: "user-pin-7".to_owned(),
+                text: "The port is 5182.\nNever 5173.".to_owned(),
+                category: None,
+                authority: Some(OPERATOR_AUTHORITY.to_owned()),
+                kept_from: None,
+                confirms: None,
+                pinned: Some(true),
+            },
+            supersedes: None,
+            tangent: None,
+            reason: None,
+            refuted: None,
+        });
+        // v54 (#1182): another model, and a fork that the one before it
+        // answers.
+        let settled = usize::try_from(accepted).expect("an index") + 1;
+        let [mut fork, mut settled] = [settled, settled + 1].map(|at| events[at].clone());
+        if let (Event::Fork { model, .. }, Event::ForkSettled { fork: of, .. }) =
+            (&mut fork, &mut settled)
+        {
+            *model = Some("a-model".to_owned());
+            *of = events.len() as u64 + 1;
+        }
+        events.extend([
+            Event::ModelChanged {
+                from: "a-model".to_owned(),
+                to: "another-model".to_owned(),
+                window: 32_768,
+                window_by: "reported".to_owned(),
+            },
+            fork,
+            settled,
+        ]);
+        // v53: what the operator said while turn 6 ran, the second message
+        // taken back: the first is turn 7's ask, and the third joins it.
+        let asked = events.len() as u64;
+        let ask = |turn, text: &str, steer| Event::Ask {
+            turn,
+            text: text.to_owned(),
+            scoping: None,
+            files: None,
+            task: None,
+            resumed: None,
+            steer,
+        };
+        let steer = |text: &str, files| Event::Steer {
+            turn: 6,
+            text: text.to_owned(),
+            files,
+        };
+        let sketch = RecordedFile {
+            path: "files/sketch.png".to_owned(),
+            sha256: "e".repeat(64),
+            media_type: "image/png".to_owned(),
+            bytes: 48_213,
+        };
+        events.extend([
+            ask(6, "start it", None),
+            Event::Settlement {
+                from: State::Awaiting,
+                to: State::Turn,
+            },
+            Event::Request {
+                turn: 6,
+                lane: Lane::Trunk,
+                head_sha256: None,
+                fork: None,
+                max_tokens: None,
+                beside: None,
+                sized_tokens: None,
+            },
+            steer("use pnpm", None),
+            steer("never mind", None),
+            steer("as drawn here", Some(vec![sketch])),
+            Event::SteerReturned { steer: asked + 4 },
+            Event::Response {
+                reasoning_signature: None,
+                redacted: None,
+                to_request: asked + 2,
+                text: "started".to_owned(),
+                finish_reason: None,
+                reasoning: None,
+                timings: None,
+                usage: None,
+                capped: None,
+            },
+            Event::TurnSettled {
+                turn: 6,
+                reason: SettleReason::Final,
+            },
+            Event::Settlement {
+                from: State::Turn,
+                to: State::Awaiting,
+            },
+            ask(7, "use pnpm", Some(asked + 3)),
+            Event::Settlement {
+                from: State::Awaiting,
+                to: State::Turn,
+            },
+            Event::Steered {
+                turn: 7,
+                steer: asked + 5,
+            },
+        ]);
         events
             .into_iter()
             .enumerate()
@@ -8443,13 +12982,16 @@ mod tests {
                 Holds::Timings
                 | Holds::Usage
                 | Holds::Serving
+                | Holds::Run
+                | Holds::CarriedFrom
                 | Holds::TemplateKwargs
                 | Holds::Unsent
                 | Holds::PhaseMove
                 | Holds::PhaseDocument
                 | Holds::ToolCallPiece
                 | Holds::Approval
-                | Holds::Entry,
+                | Holds::Entry
+                | Holds::Refuted,
                 Value::Object(object),
             ) => {
                 let declared = object_fields(holds).expect("an object holder");
@@ -8487,6 +13029,7 @@ mod tests {
                 | Holds::DeliveredLines
                 | Holds::RecalledItems
                 | Holds::OperatorChanges
+                | Holds::PassedOverRegions
                 | Holds::PhaseMoves
                 | Holds::InstructionFiles,
                 Value::Array(entries),
@@ -8701,6 +13244,8 @@ mod tests {
             ("timings", TIMINGS),
             ("usage", USAGE),
             ("serving", SERVING),
+            ("run", RUN),
+            ("carried_from", CARRIED_FROM),
             ("template_kwargs", TEMPLATE_KWARGS),
             ("unsent", UNSENT),
             ("phase", PHASE_MOVE),
@@ -8716,10 +13261,18 @@ mod tests {
             ("served", SERVED_FIELD),
         ] {
             for inner in inner_fields {
+                let read_only = READ_ONLY
+                    .iter()
+                    .any(|(holder, key, _)| *holder == outer && *key == inner.key);
                 assert!(
-                    nested_written.contains(&(outer, inner.key)),
-                    "`{outer}.{}` is declared and no line writes it",
-                    inner.key
+                    nested_written.contains(&(outer, inner.key)) != read_only,
+                    "`{outer}.{}` is {}",
+                    inner.key,
+                    if read_only {
+                        "read-only and a line writes it"
+                    } else {
+                        "declared and no line writes it"
+                    }
                 );
                 assert_eq!(
                     nested_omitted.contains(&(outer, inner.key)),
@@ -8739,6 +13292,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A line nested far past the depth limit is refused by its depth, with
+    /// or without a line break after it and whether or not it is closed. It
+    /// reaches neither recursive reader, where it would run out of stack.
+    #[test]
+    fn a_line_nested_past_the_depth_limit_is_refused_by_its_depth() {
+        let open = format!("{{\"a\":{}", "[".repeat(100_000));
+        let closed = format!("{open}{}}}", "]".repeat(100_000));
+        for text in [open.clone(), format!("{open}\n"), format!("{closed}\n")] {
+            let refused = read(&text).expect_err("too deep");
+            assert_eq!(refused.line, 1);
+            assert!(refused.why.contains("100001 deep"), "{}", refused.why);
+        }
+        let mut cut = open.into_bytes();
+        cut.push(0xC3);
+        assert!(decode(&cut).is_err());
     }
 
     /// A LOG CUT INSIDE A CHARACTER (#230): the bytes of a torn write that
@@ -8870,10 +13440,15 @@ mod tests {
                     if kind == Kind::PhaseRuled && *absent == "by" {
                         continue;
                     }
+                    // A start row's `sampler_pins` is `none` (v11, #555): the
+                    // reader's value rule.
+                    if kind == Kind::SessionStart && *absent == "sampler_pins" {
+                        continue;
+                    }
                     // A stream's text comes with its byte count: added alone,
                     // it is that pairing's refusal, not an exclusivity -- met
-                    // by a call that ran no command (#612's `prune_output`,
-                    // the standard tools), which writes `shown` and no stream.
+                    // by a call that ran no command (the standard tools),
+                    // which writes `shown` and no stream.
                     if kind == Kind::ToolCall && ["stdout", "stderr"].contains(absent) {
                         continue;
                     }
@@ -8951,7 +13526,8 @@ mod tests {
                                 || why.contains("carries `policy` under no profile")
                                 || why.contains("carries no `policy`")))
                         || (tags == Tags::ToolRefusal && why.contains("a `bash` call refused"))
-                        || (tags == Tags::PatchOp && why.contains("`supersedes`"))
+                        || (tags == Tags::PatchOp
+                            && (why.contains("`supersedes`") || why.contains("a `pinned` entry")))
                         || (tags == Tags::ForkOutcome
                             && why.contains("exactly when it settled `refused`"))
                         || (tags == Tags::MeditationReason
@@ -9153,22 +13729,48 @@ mod tests {
             levers,
             fork_asks,
             notes_in_the_ask,
+            compaction_persists,
             build_commit,
             build_dirty,
+            shown_roots,
+            scenario_fixed,
+            api_unchecked,
+            sampler_pins,
+            max_api_requests,
+            api_retries,
+            api_retry_after_max_seconds,
+            run,
+            rehearsing_as,
+            head_nonce,
+            phase_tool_description_sha256,
+            answer_tools_sha256,
             ..
         } = &mut lines[0].event
         else {
             panic!("the first line opens the session");
         };
         *version = 0;
+        *run = None;
+        *rehearsing_as = None;
+        *head_nonce = None;
+        *phase_tool_description_sha256 = None;
+        *answer_tools_sha256 = None;
         // A v7 key on the first line would be the one named; the check is of
         // what arrived in v1, further down.
         *tool_output = None;
         *levers = None;
         *fork_asks = None;
         *notes_in_the_ask = None;
+        *compaction_persists = None;
         *build_commit = None;
         *build_dirty = None;
+        *shown_roots = None;
+        *scenario_fixed = None;
+        *api_unchecked = None;
+        *sampler_pins = None;
+        *max_api_requests = None;
+        *api_retries = None;
+        *api_retry_after_max_seconds = None;
         // Written as a v0 log spells it (#583).
         let document: String = lines
             .iter()
@@ -9732,20 +14334,20 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused pruned phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped phase.noted"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
-            "server timeout transport crashed context_overflow refusal"
+            "server timeout transport crashed context_overflow refusal api_cap"
         );
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),
-            "final cancelled max_steps timeout failed capped"
+            "final cancelled max_steps timeout failed capped api_cap summary_failed stopped"
         );
         assert_eq!(
             tags(ToolOutcome::ALL.iter().map(|it| it.tag()).collect()),
@@ -9765,11 +14367,11 @@ mod tests {
         );
         assert_eq!(
             tags(Lane::ALL.iter().map(|it| it.tag()).collect()),
-            "trunk interview audit"
+            "trunk interview audit warm summary"
         );
         assert_eq!(
             tags(Warrant::ALL.iter().map(|it| it.tag()).collect()),
-            "read scoping meditation evidence trouble open"
+            "read scoping meditation evidence trouble open refutation operator"
         );
         assert_eq!(
             tags(ForkOutcome::ALL.iter().map(|it| it.tag()).collect()),
@@ -9781,7 +14383,7 @@ mod tests {
         );
         assert_eq!(
             tags(MeditationReason::ALL.iter().map(|it| it.tag()).collect()),
-            "operator phase budget cadence window prune"
+            "operator phase budget cadence window"
         );
     }
 

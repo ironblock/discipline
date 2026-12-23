@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import type { FileSource } from '../drive/files.ts';
 import { ReplayTransport } from '../drive/recorded.ts';
 import type { Recording } from '../drive/recorded.ts';
 import { useSession } from '../session/useSession.ts';
 import { PHASES } from '../ui/phases.ts';
+import { Pinned } from '../ui/Pinned.tsx';
 import { SessionView } from '../ui/SessionView.tsx';
 import type { Surface } from '../ui/surface.tsx';
 import { EXAMPLE_LABEL, EXAMPLES, NOT_PUBLISHED, PUBLISHED } from './published.ts';
@@ -12,7 +13,6 @@ import './replay.css';
 
 /** What the page does not show yet, and whose it is to add (#32, rulings 5-7). */
 const GAPS = [
-  'Sessions driven through diet are committed under runs/ in the repository, each saying who drove it; this page does not show them yet.',
   'Reading a diet log in the browser waits on diet’s own reader (#78), so these are migrated recordings, not logs.',
 ];
 
@@ -49,32 +49,6 @@ function ExampleLabel() {
     <p className="ex-replay__label" role="note">
       {EXAMPLE_LABEL}
     </p>
-  );
-}
-
-/**
- * The label pinned over a replay: the page keeps its height clear above the session's own pinned chrome
- * (`--ex-pinned-top`, session.css), so the label covers none of it, at any width the sentence wraps to.
- */
-function PinnedExampleLabel() {
-  const label = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = label.current;
-    const page = el?.parentElement;
-    if (!el || !page) return;
-    const keep = () => page.style.setProperty('--ex-pinned-top', `${el.getBoundingClientRect().height}px`);
-    keep();
-    const watch = new ResizeObserver(keep);
-    watch.observe(el);
-    return () => {
-      watch.disconnect();
-      page.style.removeProperty('--ex-pinned-top');
-    };
-  }, []);
-  return (
-    <div ref={label} className="ex-replay__pinned">
-      <ExampleLabel />
-    </div>
   );
 }
 
@@ -153,7 +127,11 @@ export function Replay({
   const [surface, setSurface] = useState<Surface>({ curtain: true, gaps: false });
   return (
     <Frame>
-      {example ? <PinnedExampleLabel /> : null}
+      {example ? (
+        <Pinned className="ex-replay__pinned">
+          <ExampleLabel />
+        </Pinned>
+      ) : null}
       <section className="ex-replay__source" aria-label="where this recording came from">
         <h1>{recording.title}</h1>
         <details>

@@ -38,17 +38,18 @@ use diet::client::Client;
 use diet::client::shape::{
     Concurrency, Dialect, Limits, Message, RequestShape, Role, SamplerCard, Serving,
 };
-use diet::client::stream::{Bearer, HttpStream};
+use diet::client::stream::{Bearer, Headers, HttpStream};
 use diet::client::stub::Stub;
-use diet::client::transport::{Endpoint, Http};
+use diet::client::transport::{Endpoint, EndpointError, Http, printable};
 use diet::drive::attach::Attaching;
+use diet::drive::own_server;
 use diet::drive::regimen::{SUBSTRATE_KEYS, regime_of};
 use diet::drive::serve::{Config, Credential, Server};
 use diet::drive::session::{self, Interview, Session};
 use diet::drive::tool_loop::{self, Tools};
 use diet::drive::{Gym, Halt, canned, run};
-use diet::formats::record::Regime;
 use diet::formats::record::json::{self, Value};
+use diet::formats::record::{Reasoning, Regime};
 use diet::formats::regimen;
 use diet::isolation::{self, Policy as IsolationPolicy};
 use diet::meditation::policy::Policy as MeditationPolicy;
@@ -83,22 +84,131 @@ const MCP: &str = "mcp";
 /// The first-run check (#717).
 const CHECK: &str = "check";
 
+/// The subcommand that lists the models a server has.
+const MODELS: &str = "models";
+
 /// The scenario runner's subcommand (#760).
 const SCENARIO: &str = "scenario";
+
+/// The subcommand that lists the levers a regimen may bind.
+const LEVERS: &str = "levers";
+
+/// The registry serve reads its substrate's entries from (#926): the
+/// built-in one, or, under `--rehearse-as`, the built-in one with the canned
+/// hosted substrate's table declaring the rung's. Set once, at start.
+static REHEARSAL_REGISTRY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// [`REHEARSAL_REGISTRY`] when set, else the built-in registry.
+fn registry() -> &'static str {
+    REHEARSAL_REGISTRY
+        .get()
+        .map_or(diet::drive::registry::REGISTRY, String::as_str)
+}
+
+/// The paired runner's subcommand (#912).
+const PAIR: &str = "pair";
+
+/// The k-arm runner's subcommand (#932).
+const ARMS: &str = "arms";
+
+/// The subcommand that writes a batch's table (#914).
+const TABLE: &str = "table";
+
+/// The subcommand that projects a log's record offline (#879), its session
+/// ended or interrupted (#230).
+const RECORD: &str = "record";
+
+/// The subcommand that derives an operator script from a run's log (#908).
+const SCRIPT: &str = "script";
+
+/// The subcommand that lists the sessions whose logs a folder keeps.
+const SESSIONS: &str = "sessions";
 
 /// The port `diet-drive replay` listens on unless told another.
 const REPLAY_PORT: u16 = 7902;
 
+/// serve's usage for the carry's flags (#948).
+fn carry_usage(out: &mut String) {
+    out.push_str("--carry LOG: start from the refilled trunk and working memory LOG's last\n");
+    out.push_str("meditation kept, each checked against its digest; the start line names\n");
+    out.push_str("where it came from (#948).\n");
+    out.push_str("--carried-worktree SHA256: with --carry, the worktree snapshot the runner\n");
+    out.push_str("restored for a log that kept none (written before v26), named `given`.\n");
+    out.push_str("--carry-trunk FILE: with --carry, a delivery variant of the carried trunk\n");
+    out.push_str("(messages as the recording keeps a trunk), sent in its place; the start\n");
+    out.push_str("line names its sha256 beside the trunk it varies (#948).\n");
+    out.push_str("--carry-at SEQ: with --carry, the meditation at SEQ in place of the last,\n");
+    out.push_str("from any log, a live drive's or a scenario's (#1151). Its worktree snapshot\n");
+    out.push_str("is restored into --worktree, which must be empty; and when the refill cut a\n");
+    out.push_str("turn, that turn resumes at start: the first request is the kept trunk, then\n");
+    out.push_str("the ask, its notes and every step the refill kept, rebuilt from LOG. The\n");
+    out.push_str("head of the request LOG sent after the refill checks all of it but its last\n");
+    out.push_str("message; LOG's next trunk request before another refill checks that one.\n");
+    out.push_str("The ask names where it resumed from (`resumed_meditation_seq`,\n");
+    out.push_str("`resumed_turn_steps_kept`, `resumed_steps_sha256`, log v50). A carry naming\n");
+    out.push_str("another working directory than this session's is refused unless\n");
+    out.push_str("--carried-root reroots it, its `~` spelling too; one replacing nothing is. A\n");
+    out.push_str("carried session sends this build's tools and wording, so its baseline is\n");
+    out.push_str("a carry with no lever moved, never the recorded continuation.\n");
+    out.push_str("--stop-after N: the session stops after its Nth trunk call, or at its\n");
+    out.push_str("next refill that changes the request it produces (trunk and steps alike),\n");
+    out.push_str("whichever comes first: the next trunk request is never sent, the turn\n");
+    out.push_str("settles `stopped` (log v50), and the session ends; a turn that settles, a\n");
+    out.push_str("refill made while awaiting, or a fork that settles with the stop come ends\n");
+    out.push_str("it too (#1151).\n");
+    out.push_str("--carried-root FROM=TO: with --carry, the carried text's worktree root\n");
+    out.push_str("FROM, and its `~` spelling under this machine's home, replaced with TO as\n");
+    out.push_str("this session shows it (a scenario's placeholder). A drive recorded under\n");
+    out.push_str("another home names `~/...` this machine does not: give that spelling as\n");
+    out.push_str("its own root, `--carried-root '~/...=TO'`.\n");
+    out.push_str("FROM replaced with this session's TO, each whole occurrence; repeatable,\n");
+    out.push_str("applied in order; the start line names how many and what was sent (v28).\n");
+    out.push_str("--phase-tool-description FILE: the phase tool's description in place of\n");
+    out.push_str("the pinned template, where the regimen declares phases; the start line\n");
+    out.push_str("names its sha256 (#948).\n");
+    out.push_str("--answer-tool FILE, each: a tool the model answers through (#971), one\n");
+    out.push_str("JSON object {name, description, parameters, result}, declared after the\n");
+    out.push_str("others in the order given, by a name no other tool has; a call holding\n");
+    out.push_str("the schema's required keys, each of its type, is shown `result`; the\n");
+    out.push_str("start line names each file's sha256, in order (v30).\n");
+}
+
+/// serve's usage for a model server nobody registered, and what reaches one.
+fn own_server_usage(out: &mut String) {
+    out.push_str("The first form drives any OpenAI-compatible model server. With a --worktree\n");
+    out.push_str("and no --regimen, serve runs under the regimen built into this binary\n");
+    out.push_str("(diet/drive/own-server.toml), and with no --head too, under its system\n");
+    out.push_str("prompt. The model's commands run in --worktree, under the sandbox.\n");
+    out.push_str("Nothing about the server is declared: the first line says so.\n");
+    out.push_str("--context-window is how many tokens the model holds at once; the context\n");
+    out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
+    out.push_str("number above the one the server reports is lowered to that. With neither,\n");
+    out.push_str("the server's GET /v1/models says, up to 131072, and failing that 128000 is\n");
+    out.push_str("assumed, and the first line says which. So name a larger one to take it.\n");
+    out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
+    out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
+    out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
+}
+
 fn serve_usage() -> String {
     let mut out = String::from(
-        "usage: diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
-         \x20                       [--listen IP] [--port N] [--auth-file FILE] [--regimen FILE]\n\
+        "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
+         \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
+         \x20                       [--header-file FILE] [--context-window N] [any flag below]\n\
+         \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
+         \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
+         \x20                       [--regimen FILE]\n\
          \x20                       [--log FILE] [--record FILE]\n\
          \x20                       [--allow-origin URL]... [--max-output-tokens N]\n\
-         \x20                       [--worktree DIR]\n\
-         \x20                       [--seat-endpoint URL --seat-model NAME [--seat-key-file FILE]]\n\
+         \x20                       [--context-window N] [--header-file FILE]\n\
+         \x20                       [--worktree DIR] [--sandbox-unix-socket PATH]...\n\
+         \x20                       [--sandbox-secret PATH]... [--carry LOG [--carry-at SEQ] [--carried-worktree SHA256]\n\
+         \x20                       [--carry-trunk FILE] [--carried-root FROM=TO]...] [--stop-after N] [--phase-tool-description FILE]\n\
+         \x20                       [--answer-tool FILE]...\n\
+         \x20                       [--run JSON] [--rehearse-as RUNG]\n\
          \x20      diet-drive serve --profile NAME [--config FILE] [any flag above]\n\n",
     );
+    own_server_usage(&mut out);
     out.push_str("--profile takes the flags from a profile in the per-user config\n");
     out.push_str("($XDG_CONFIG_HOME/discipline/drive.toml, or --config); a flag given\n");
     out.push_str("here beats the profile's (#717).\n\n");
@@ -112,12 +222,22 @@ fn serve_usage() -> String {
     out.push_str("at /?drive driving the session with no proxy; unnamed, a ui directory\n");
     out.push_str("beside this binary is served when there is one. The first line names it\n");
     out.push_str("as `page`.\n");
+    out.push_str("--shown-root REAL=SHOWN (a canned substrate's only, as `scenario` passes\n");
+    out.push_str("it) shows the model SHOWN wherever REAL would appear, fixes background job\n");
+    out.push_str("ids and the pid it is shown, and declares both on session.start.\n");
+    out.push_str("--rehearse-as RUNG (a rehearsal's only, on `canned-scenario-hosted`, as a\n");
+    out.push_str("dry run passes it) runs under RUNG's declarations -- window, output cap,\n");
+    out.push_str("efforts, sampler, vision, thinking -- its claim the canned one, and\n");
+    out.push_str("names RUNG as `rehearsing_as` on session.start and the record (#926).\n");
+    out.push_str("--run JSON names which repeat of which script the session is, as\n");
+    out.push_str("`scenario --repeat` passes it: {script_sha256, repeat, of}, and a batch's\n");
+    out.push_str("arm and arms; session.start and the record's start carry it (#910, #932).\n");
     out.push_str("--key-file names a file holding the endpoint's key, sent as a bearer\n");
     out.push_str("credential; it is never taken as an argument.\n");
     out.push_str("--auth-file names a file holding user:password; every request must then\n");
     out.push_str("present it as Basic auth. --listen off loopback refuses to start without\n");
     out.push_str("it, and a wildcard (0.0.0.0, ::) is refused: name one interface.\n");
-    out.push_str("--record FILE (needs --regimen) writes the session's record there once it\n");
+    out.push_str("--record FILE (needs a regimen) writes the session's record there once it\n");
     out.push_str("ends, projected from its log, beside FILE.unspellable.json naming what\n");
     out.push_str("the record could not spell, and FILE.product.txt, the working memory at\n");
     out.push_str("the end, whose sha256 is the summary's product_sha256; all three digests\n");
@@ -138,14 +258,15 @@ fn serve_usage() -> String {
     out.push_str("A substrate whose entry declares engine_check = \"declared\" (an engine that\n");
     out.push_str("reports no build, TabbyAPI's) is not asked: its engine is the declared one,\n");
     out.push_str("and the client speaks the dialect its entry names (llama.cpp by default).\n");
-    out.push_str("--endpoint given as a base URL (no path, or /v1) is completed to its\n");
-    out.push_str("/v1/chat/completions; any other path is used as written.\n");
+    out.push_str("--endpoint given as a base URL (no path, or one that ends in /v1, such as\n");
+    out.push_str("https://HOST/api/v1) is completed with /chat/completions; any other path is\n");
+    out.push_str("used as written.\n");
     out.push_str("--help prints this to stdout and exits 0; a usage error exits 2.\n");
     out.push_str("--worktree DIR, absolute, is where the model's commands run; a regimen\n");
     out.push_str("that runs commands (it declares `allowed_commands`, the pre-seeded set) needs\n");
     out.push_str("it. Each command runs under the regimen's confinement, opened at start;\n");
     out.push_str("`isolation = \"vm\"` is refused, and `isolation = \"none\"` needs\n");
-    out.push_str("`max_steps`, and --auth-file is required: every route then asks for\n");
+    out.push_str("`max_steps`; --auth-file or --auth-stdin is required: every route asks for\n");
     out.push_str("it, and the file joins the session's secrets: under a sandbox no command\n");
     out.push_str("reads it, so none answers its own prompt. Under `isolation = \"none\"` a\n");
     out.push_str("command can read it, and nothing stops that (#436). A command no approval\n");
@@ -156,11 +277,17 @@ fn serve_usage() -> String {
     out.push_str("\"decline\"}: 204, or 409 {\"refused\": \"nothing-waiting\"|\"stale\"|...}.\n");
     out.push_str("After the session the receipt is written beside the record (or the log),\n");
     out.push_str("as FILE.receipt.json.\n");
-    out.push_str("A regimen declaring `extraction_seat = \"offboard:<registry id>\"` runs its\n");
-    out.push_str("interview forks on a second server: --seat-endpoint and --seat-model are\n");
-    out.push_str("then required (--seat-key-file as --key-file), the seat's engine is checked\n");
-    out.push_str("against that entry as the trunk's is, and its endpoint may not be the\n");
-    out.push_str("trunk's. A fork there sees the last turn unless `fork_view` says otherwise.\n");
+    out.push_str("--sandbox-unix-socket PATH, absolute, each: a Unix socket of the run's\n");
+    out.push_str("own (a browser daemon's) the model's commands may connect to, beside the\n");
+    out.push_str("regimen's `sandbox_unix_sockets`; the receipt names it (#942).\n");
+    out.push_str("--sandbox-secret PATH, absolute, each: a path of the run's own denied to\n");
+    out.push_str("every command, beside the regimen's secrets; the receipt counts and digests\n");
+    out.push_str("them, never naming one (#942).\n");
+    out.push_str("DIET_SANDBOX_SECRETS, when set, is the operator's deny list (colon-separated\n");
+    out.push_str("absolute paths, or `none`): denied as --sandbox-secret is to a session that\n");
+    out.push_str("runs commands, its count on the start line's `sandbox_secrets` lever; one\n");
+    out.push_str("that does not parse refuses the start (#1014).\n");
+    carry_usage(&mut out);
     out
 }
 
@@ -168,9 +295,20 @@ fn serve_usage() -> String {
 struct ServeArgs {
     endpoint: String,
     model: String,
-    head: String,
+    /// The system message's file; `None` for the built-in one, which only
+    /// the built-in regimen runs with.
+    head: Option<String>,
     key_file: Option<String>,
+    /// `--header-file`: header lines for every request to the endpoint, as
+    /// secret as the key.
+    header_file: Option<String>,
     auth_file: Option<String>,
+    /// The credential read from standard input at start (#1047), in place
+    /// of `auth_file`: no file holds it.
+    auth_stdin: bool,
+    /// The regimen's file, or [`own_server::BUILT_IN`] with a worktree and
+    /// no `--regimen`: each reader of it reads through
+    /// [`own_server::read_regimen`].
     regimen_file: Option<String>,
     log_file: Option<String>,
     record_file: Option<String>,
@@ -179,19 +317,92 @@ struct ServeArgs {
     allowed_origins: Vec<String>,
     /// `--max-output-tokens`, when given: it beats the regimen's (#569).
     max_output_tokens: Option<u32>,
+    /// `--context-window`, when given: it beats the regimen's.
+    context_window: Option<u64>,
     worktree: Option<String>,
-    /// `--seat-endpoint`, `--seat-model` and `--seat-key-file` (#570).
-    seat: SeatArgs,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
+    /// `--shown-root REAL=SHOWN`, each: what a scenario on a canned
+    /// substrate shows its model in place of where it ran.
+    shown_roots: Vec<String>,
+    /// `--run`: which repeat of which script the session is (#910), as JSON.
+    run: Option<String>,
+    /// `--sandbox-unix-socket PATH`, each: a socket of the run's own its
+    /// commands may connect to, beside the regimen's (#942).
+    sandbox_unix_sockets: Vec<String>,
+    /// `--sandbox-secret PATH`, each: a path of the run's own denied to every
+    /// command, beside the regimen's secrets (#942).
+    sandbox_secrets: Vec<String>,
+    /// `--carry LOG`: the session starts from that log's last meditation's
+    /// kept trunk and working object (#948).
+    carry: Option<String>,
+    /// `--carry-at SEQ`: the meditation at SEQ in place of the last (#1151).
+    carry_at: Option<u64>,
+    /// `--stop-after N`: the session's stop (#1151).
+    stop_after: Option<u64>,
+    /// `--carried-worktree SHA256`: the worktree snapshot the runner restored
+    /// for a carried session whose log kept none (v26, #948), named `given`.
+    carried_worktree: Option<String>,
+    /// `--carry-trunk FILE`: a delivery variant of the carried trunk, sent in
+    /// its place and named by its sha256 (v27, #948).
+    carry_trunk: Option<String>,
+    /// `--phase-tool-description FILE`: the phase tool's description in place
+    /// of the pinned template, named by its sha256 (v27, #948).
+    phase_tool_description: Option<String>,
+    /// `--answer-tool FILE`, each: a tool a scenario's tasks are answered
+    /// through, in order, each named by its file's sha256 (v30, #971).
+    answer_tools: Vec<String>,
+    /// `--carried-root FROM=TO`, each: the carried text rerooted from the
+    /// first session's worktree into this one's (v28, #948).
+    carried_roots: Vec<(String, String)>,
+    /// `--rehearse-as`: the rung a rehearsal runs under the declarations of
+    /// (#926).
+    rehearse_as: Option<String>,
 }
 
-/// Where an offboard extraction seat is reached, as `serve`'s flags say.
-#[derive(Default)]
-struct SeatArgs {
-    endpoint: Option<String>,
-    model: Option<String>,
-    key_file: Option<String>,
+/// Whether `regime`'s substrate has canned weights: every answer written in
+/// advance.
+fn canned_substrate(regime: Option<&diet::formats::record::Regime>) -> bool {
+    regime
+        .and_then(|regime| regime.substrates.first())
+        .and_then(|substrate| diet::drive::registry::identity(registry(), &substrate.id).ok())
+        .is_some_and(|identity| {
+            matches!(
+                identity.weights,
+                diet::formats::record::Weights::Canned { .. }
+            )
+        })
+}
+
+/// Whether `regime` runs on the operator's own server, which the registry
+/// describes nothing of.
+fn on_own_server(regime: &Regime) -> bool {
+    diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+        .is_ok_and(|identity| identity.server_kind.as_deref() == Some("own"))
+}
+
+/// `--shown-root`'s roots, refused unless the substrate is canned: a path
+/// rewritten in what a real model is shown would make its record lie about
+/// what it saw.
+fn shown_roots_for(
+    given: &[String],
+    regime: Option<&diet::formats::record::Regime>,
+) -> Result<diet::drive::shown::ShownRoots, String> {
+    let mut roots = diet::drive::shown::ShownRoots::none();
+    if given.is_empty() {
+        return Ok(roots);
+    }
+    if !canned_substrate(regime) {
+        return Err(
+            "--shown-root is a scenario's, and only a canned substrate takes it: a real model \
+             is shown where it really ran"
+                .to_owned(),
+        );
+    }
+    for root in given {
+        roots.add(root)?;
+    }
+    Ok(roots)
 }
 
 /// Whether `args` asks for the usage: `--help` or `-h` where a flag goes.
@@ -207,12 +418,31 @@ fn asks_for_help(args: &[String]) -> bool {
         .any(|flag| flag == "--help" || flag == "-h")
 }
 
+/// The registry a rehearsal for `rung` reads (#926): the canned hosted
+/// substrate's table declaring what `rung`'s declares of its requests.
+///
+/// # Errors
+///
+/// When `rung` is no `api` entry, or declares nothing a rehearsal takes.
+fn rehearsal_registry(rung: &str) -> Result<String, String> {
+    use diet::drive::registry::{REGISTRY, identity, rehearsing_as};
+    let entry = identity(REGISTRY, rung)?;
+    if entry.server_kind.as_deref() != Some("api") {
+        return Err(format!(
+            "a rehearsal is for a hosted API's rung, and `{rung}`'s entry is not `server_kind = \"api\"`"
+        ));
+    }
+    rehearsing_as(REGISTRY, diet::drive::scenario::REHEARSED_ON, rung)
+}
+
 /// `serve`'s flags, or nothing when they are not a usage it takes.
+#[allow(clippy::too_many_lines)]
 fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut endpoint = None;
     let mut model = None;
     let mut head = None;
     let mut key_file = None;
+    let mut header_file = None;
     let mut auth_file = None;
     let mut regimen_file = None;
     let mut log_file = None;
@@ -221,11 +451,30 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut port: u16 = 0;
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
+    let mut context_window = None;
     let mut worktree = None;
-    let mut seat = SeatArgs::default();
     let mut ui = None;
+    let mut shown_roots = Vec::new();
+    let mut run = None;
+    let mut rehearse_as = None;
+    let mut sandbox_unix_sockets = Vec::new();
+    let mut sandbox_secrets = Vec::new();
+    let mut carry = None;
+    let mut carry_at = None;
+    let mut stop_after = None;
+    let mut carried_worktree = None;
+    let mut carry_trunk = None;
+    let mut phase_tool_description = None;
+    let mut answer_tools = Vec::new();
+    let mut carried_roots = Vec::new();
+    let mut auth_stdin = false;
     let mut given = args.iter();
     while let Some(flag) = given.next() {
+        // The one flag with no value (#1047).
+        if flag == "--auth-stdin" {
+            auth_stdin = true;
+            continue;
+        }
         let value = given.next()?;
         let parsed = if flag == "--endpoint" {
             endpoint = Some(value.clone());
@@ -239,14 +488,8 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         } else if flag == "--key-file" {
             key_file = Some(value.clone());
             true
-        } else if flag == "--seat-endpoint" {
-            seat.endpoint = Some(value.clone());
-            true
-        } else if flag == "--seat-model" {
-            seat.model = Some(value.clone());
-            true
-        } else if flag == "--seat-key-file" {
-            seat.key_file = Some(value.clone());
+        } else if flag == "--header-file" {
+            header_file = Some(value.clone());
             true
         } else if flag == "--auth-file" {
             auth_file = Some(value.clone());
@@ -265,6 +508,61 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         } else if flag == "--ui" {
             ui = Some(value.clone());
             true
+        } else if flag == "--shown-root" {
+            shown_roots.push(value.clone());
+            true
+        } else if flag == "--run" {
+            run = Some(value.clone());
+            true
+        } else if flag == "--rehearse-as" {
+            rehearse_as = Some(value.clone());
+            true
+        } else if flag == "--sandbox-unix-socket" {
+            sandbox_unix_sockets.push(value.clone());
+            true
+        } else if flag == "--sandbox-secret" {
+            sandbox_secrets.push(value.clone());
+            std::path::Path::new(value).is_absolute()
+        } else if flag == "--carry" {
+            carry = Some(value.clone());
+            true
+        } else if flag == "--carry-at" {
+            value.parse().map(|seq| carry_at = Some(seq)).is_ok()
+        } else if flag == "--stop-after" {
+            value
+                .parse()
+                .ok()
+                .filter(|calls| *calls > 0)
+                .map(|calls| stop_after = Some(calls))
+                .is_some()
+        } else if flag == "--carry-trunk" {
+            carry_trunk = Some(value.clone());
+            true
+        } else if flag == "--carried-root" {
+            match value.split_once('=') {
+                // FROM may be a `~/...` spelling, as a drive recorded under
+                // another home names its root (#1151's third review).
+                Some((from, to))
+                    if (std::path::Path::new(from).is_absolute() || from.starts_with("~/"))
+                        && std::path::Path::new(to).is_absolute() =>
+                {
+                    carried_roots.push((from.to_owned(), to.to_owned()));
+                    true
+                }
+                _ => false,
+            }
+        } else if flag == "--phase-tool-description" {
+            phase_tool_description = Some(value.clone());
+            true
+        } else if flag == "--answer-tool" {
+            answer_tools.push(value.clone());
+            true
+        } else if flag == "--carried-worktree" {
+            carried_worktree = Some(value.clone());
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         } else if flag == "--allow-origin" {
             let origin = is_an_origin(value);
             if origin {
@@ -278,6 +576,13 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
                 .parse()
                 .map(|given| max_output_tokens = Some(given))
                 .is_ok()
+        } else if flag == "--context-window" {
+            value
+                .parse()
+                .ok()
+                .filter(|tokens| *tokens > 0)
+                .map(|tokens| context_window = Some(tokens))
+                .is_some()
         } else if flag == "--worktree" {
             // Absolute, as the gym's is resolved before anything runs: a
             // relative one would be resolved again inside a sandbox.
@@ -290,23 +595,86 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
             return None;
         }
     }
+    // Commands to run and no regimen to run them under: the built-in one,
+    // whose head is built in too. Any other start names its own head.
+    let built_in = regimen_file.is_none() && worktree.is_some();
+    if head.is_none() && !built_in {
+        return None;
+    }
     Some(ServeArgs {
         endpoint: endpoint?,
         model: model?,
-        head: head?,
+        head,
         key_file,
+        header_file,
         auth_file,
-        regimen_file,
+        auth_stdin,
+        regimen_file: if built_in {
+            Some(own_server::BUILT_IN.to_owned())
+        } else {
+            regimen_file
+        },
         log_file,
         record_file,
         listen,
         port,
         allowed_origins,
         max_output_tokens,
+        context_window,
         worktree,
-        seat,
         ui,
+        shown_roots,
+        run,
+        rehearse_as,
+        sandbox_unix_sockets,
+        sandbox_secrets,
+        carry,
+        carry_at,
+        stop_after,
+        carried_worktree,
+        carry_trunk,
+        phase_tool_description,
+        answer_tools,
+        carried_roots,
     })
+}
+
+/// A carry at a seq (#1151) with its meditation's worktree restored into
+/// `worktree`, from the recording beside `log`, each file checked against
+/// its digest. Only the meditation's own snapshot is restored here: one
+/// given beside a log written before v26 the runner restored. With no
+/// worktree to restore into, the carry names none.
+///
+/// # Errors
+///
+/// When `worktree` is not an empty directory, or the snapshot does not
+/// restore.
+fn restored_worktree(
+    mut carry: session::Carry,
+    log: &std::path::Path,
+    worktree: Option<&str>,
+) -> Result<session::Carry, String> {
+    let Some((sha256, diet::formats::log::WorktreeFrom::Meditation)) = carry.from.worktree.clone()
+    else {
+        return Ok(carry);
+    };
+    let Some(worktree) = worktree.map(std::path::Path::new) else {
+        carry.from.worktree = None;
+        return Ok(carry);
+    };
+    let empty = std::fs::read_dir(worktree)
+        .map_err(|why| format!("{}: {why}", worktree.display()))?
+        .next()
+        .is_none();
+    if !empty {
+        return Err(format!(
+            "the carried worktree is restored into an empty --worktree, and {} holds files",
+            worktree.display()
+        ));
+    }
+    let recording = log.parent().unwrap_or_else(|| std::path::Path::new("."));
+    diet::drive::carry::restore(&sha256, recording, worktree)?;
+    Ok(carry)
 }
 
 /// `diet-drive serve`: one interactive session, over HTTP + SSE, on loopback
@@ -323,7 +691,9 @@ fn serve(args: &[String]) -> ExitCode {
         model,
         head,
         key_file,
+        header_file,
         auth_file,
+        auth_stdin,
         regimen_file,
         log_file,
         record_file,
@@ -331,14 +701,176 @@ fn serve(args: &[String]) -> ExitCode {
         port,
         allowed_origins,
         max_output_tokens,
+        context_window,
         worktree,
-        seat,
         ui,
+        shown_roots,
+        run,
+        rehearse_as,
+        sandbox_unix_sockets,
+        sandbox_secrets,
+        carry,
+        carry_at,
+        stop_after,
+        carried_worktree,
+        carry_trunk,
+        phase_tool_description,
+        answer_tools,
+        carried_roots,
     }) = serve_args(args)
     else {
         eprint!("{}", serve_usage());
         return ExitCode::from(EXIT_USAGE);
     };
+    // The operator's deny list (#1014), read as the scenario runner reads
+    // it (`probe::deny_of`): a list that cannot be read or parsed refuses
+    // before anything starts, never half applied.
+    let operator_secrets = match operator_deny(std::env::var(diet::drive::probe::SECRETS)) {
+        Ok(deny) => deny,
+        Err(why) => return fail(EXIT_USAGE, &why),
+    };
+    // The carry (#948), read and checked before anything starts: the run's
+    // own secrets are the roots a carried file is named sealed under.
+    let carry_log = carry.clone();
+    let carry = match (carry.as_deref(), carry_at) {
+        (Some(path), at) => {
+            match diet::drive::carry::read_at(std::path::Path::new(path), &sandbox_secrets, at) {
+                Ok(carry) => Some(carry),
+                Err(why) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
+            }
+        }
+        (None, Some(_)) => {
+            return fail(
+                EXIT_USAGE,
+                "--carry-at names a carry's meditation, and there is no --carry",
+            );
+        }
+        (None, None) => None,
+    };
+    // A given worktree (v26, #948) names what the runner restored for a log
+    // that kept none; it never replaces the one a v26 meditation kept.
+    let carry = match (carry, carried_worktree) {
+        (carry, None) => carry,
+        (None, Some(_)) => {
+            return fail(
+                EXIT_USAGE,
+                "--carried-worktree names a carry's worktree, and there is no --carry",
+            );
+        }
+        (Some(carry), Some(_)) if carry.from.worktree.is_some() => {
+            return fail(
+                EXIT_INPUT,
+                "--carried-worktree: the carried log keeps its own worktree",
+            );
+        }
+        (Some(mut carry), Some(sha256)) => {
+            carry.from.worktree = Some((sha256, diet::formats::log::WorktreeFrom::Given));
+            Some(carry)
+        }
+    };
+    // A carry at a seq restores its meditation's worktree itself (#1151),
+    // into an empty --worktree; with none to restore into, it names none.
+    let carry = match (carry, carry_log.as_deref(), carry_at) {
+        (Some(carry), Some(log), Some(_)) => {
+            match restored_worktree(carry, std::path::Path::new(log), worktree.as_deref()) {
+                Ok(carry) => Some(carry),
+                Err(why) => return fail(EXIT_INPUT, &format!("--carry-at: {why}")),
+            }
+        }
+        (carry, _, _) => carry,
+    };
+    // The variant's bytes, kept beside this session's log once it opens
+    // (#1151's re-review): what a reader of the log rebuilds its trunk from.
+    let mut variant_bytes = None;
+    // A delivery variant (v27, #948): the carried notes sent another way, a
+    // trunk in place of the kept one, named beside the trunk it varies.
+    let carry = match (carry, carry_trunk.as_deref()) {
+        (carry, None) => carry,
+        (None, Some(_)) => {
+            return fail(
+                EXIT_USAGE,
+                "--carry-trunk varies a carry's trunk, and there is no --carry",
+            );
+        }
+        (Some(mut carry), Some(path)) => {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(why) => return fail(EXIT_INPUT, &format!("--carry-trunk {path}: {why}")),
+            };
+            let trunk = match std::str::from_utf8(&bytes)
+                .map_err(|_| "not UTF-8".to_owned())
+                .and_then(diet::client::shape::messages_of_json)
+            {
+                Ok(trunk) => trunk,
+                Err(why) => return fail(EXIT_INPUT, &format!("--carry-trunk {path}: {why}")),
+            };
+            carry.trunk = trunk;
+            carry.from.variant_sha256 = Some(diet::digest::sha256_hex(&bytes));
+            variant_bytes = Some(bytes);
+            Some(carry)
+        }
+    };
+    // The carried text rerooted into this session's worktree (v28, #948):
+    // the native summary and the working memory name the worktree it runs in.
+    let carry = match (carry, carried_roots.is_empty()) {
+        (carry, true) => carry,
+        (None, false) => {
+            return fail(
+                EXIT_USAGE,
+                "--carried-root reroots a carry's text, and there is no --carry",
+            );
+        }
+        (Some(mut carry), false) => {
+            // Into the worktree as this session shows it (#1151's re-review):
+            // a scenario's placeholder, else its path.
+            let mut shown = diet::drive::shown::ShownRoots::none();
+            for root in &shown_roots {
+                let _ = shown.add(root);
+            }
+            let roots: Vec<(String, String)> = carried_roots
+                .iter()
+                .map(|(from, to)| (from.clone(), shown.text(to)))
+                .collect();
+            diet::drive::carry::reroot(&mut carry, &roots);
+            Some(carry)
+        }
+    };
+    let phase_tool_description = match phase_tool_description
+        .as_deref()
+        .map(std::fs::read_to_string)
+        .transpose()
+    {
+        Ok(text) => text.map(|text| {
+            let sha256 = diet::digest::sha256_hex(text.as_bytes());
+            (text.trim_end().to_owned(), sha256)
+        }),
+        Err(why) => return fail(EXIT_INPUT, &format!("--phase-tool-description: {why}")),
+    };
+    // The tools a scenario's tasks are answered through (v30, #971).
+    let answer_tools = match answer_tools
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path).map_err(|why| why.to_string())?;
+            let tool = diet::drive::answer::AnswerTool::read(&text)?;
+            Ok::<_, String>((tool, diet::digest::sha256_hex(text.as_bytes())))
+        })
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(read) => read,
+        Err(why) => return fail(EXIT_INPUT, &format!("--answer-tool: {why}")),
+    };
+    let run = match run.as_deref().map(diet::formats::log::run_of).transpose() {
+        Ok(run) => run,
+        Err(why) => return fail(EXIT_USAGE, &format!("--run: {why}")),
+    };
+    if let Some(rung) = &rehearse_as {
+        match rehearsal_registry(rung) {
+            Ok(overlaid) => {
+                let _ = REHEARSAL_REGISTRY.set(overlaid);
+            }
+            Err(why) => return fail(EXIT_USAGE, &format!("--rehearse-as: {why}")),
+        }
+    }
     // The surface's bundle (#716): `--ui`, else a `ui` directory beside the
     // binary, as a release archive or a native shell ships it; else none.
     let ui = match page_bundle(ui.as_deref()) {
@@ -346,21 +878,59 @@ fn serve(args: &[String]) -> ExitCode {
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     let (endpoint, written) = match Endpoint::parse(&endpoint) {
-        Ok(endpoint) => (chat_endpoint(endpoint.clone()), endpoint),
-        Err(why) => return fail(EXIT_INPUT, &format!("{endpoint} is not an endpoint: {why}")),
+        Ok(endpoint) => (endpoint.clone().for_chat(), endpoint),
+        Err(why) => {
+            return fail(
+                EXIT_INPUT,
+                &format!("{} is not an endpoint: {why}", printable(&endpoint)),
+            );
+        }
     };
-    let system = match std::fs::read_to_string(&head) {
-        Ok(system) => system,
-        Err(why) => return fail(EXIT_INPUT, &format!("{head} cannot be read: {why}")),
+    let system = match head.as_deref().map(|head| {
+        std::fs::read_to_string(head).map_err(|why| format!("{head} cannot be read: {why}"))
+    }) {
+        None => own_server::HEAD.to_owned(),
+        Some(Ok(system)) => system,
+        Some(Err(why)) => return fail(EXIT_INPUT, &why),
+    };
+    // A per-run nonce first in the head (#932), drawn from the run a
+    // repeating runner names, else from this process and the clock, so no
+    // two sessions share a prefix a server could carry its cache across.
+    let nonced = match regimen_file
+        .as_deref()
+        .map(|path| {
+            own_server::read_regimen(path)
+                .map_err(|why| format!("{path} cannot be read: {why}"))
+                .and_then(|text| {
+                    diet::formats::regimen::parse(&text)
+                        .map_err(|why| format!("{path} is not a regimen: {why:?}"))
+                })
+                .and_then(|read| diet::drive::regimen::head_nonce(Some(&read)))
+        })
+        .transpose()
+    {
+        Ok(on) => on.unwrap_or(false),
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    let head_nonce = nonced.then(|| {
+        diet::drive::regimen::nonce_of(&run.as_ref().map_or_else(
+            || format!("{}-{:?}", std::process::id(), std::time::SystemTime::now()),
+            diet::formats::log::run_text,
+        ))
+    });
+    let system = match &head_nonce {
+        Some(nonce) => format!("{}{system}", diet::drive::regimen::nonce_line(nonce)),
+        None => system,
     };
     let (regime, mut read_at_start) = match regimen_file
         .as_deref()
-        .map(|path| registered_regime(path, max_output_tokens))
+        .map(|path| registered_regime(path, max_output_tokens, context_window))
         .transpose()
     {
         Ok(read) => read.unzip(),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
+    let regime = regime.map(|regime| own_server::naming(regime, registry(), &model));
     // The flag, else the regimen's, else the default (#569).
     let (max_output_tokens, _) = read_at_start.as_ref().map_or_else(
         || diet::drive::regimen::output_cap(max_output_tokens, None),
@@ -369,6 +939,28 @@ fn serve(args: &[String]) -> ExitCode {
     // The regimen's `[sampler]`, pinned on every request (#486): derived from
     // the regime's own `sampler_card`, so the record's claim and the wire's
     // pins are one value. Without a regimen, nothing is pinned, as before.
+    // `pins = "none"` (#555) is a hosted API's word alone: a server we run
+    // would sample at defaults nobody recorded.
+    // The operator's own server is one nobody records a setting of, which
+    // its start says.
+    let unregistered = regime.as_ref().is_some_and(on_own_server);
+    if let Some(regime) = regime.as_ref().filter(|regime| {
+        diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
+            && !unregistered
+            && !diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+                .is_ok_and(|identity| identity.server_kind.as_deref() == Some("api"))
+    }) {
+        let path = regimen_file.as_deref().unwrap_or_default();
+        return fail(
+            EXIT_USAGE,
+            &format!(
+                "{path}: `pins = \"none\"` sends no sampler setting, and `{}`'s entry is not \
+                 `server_kind = \"api\"`: on a server we run the engine's defaults would \
+                 sample, and they would go unrecorded, so its regimen pins each setting",
+                regime.substrates[0].id
+            ),
+        );
+    }
     let sampler = match regime
         .as_ref()
         .map(|regime| diet::drive::regimen::sampler_pins(&regime.substrates[0].sampler_card))
@@ -386,7 +978,7 @@ fn serve(args: &[String]) -> ExitCode {
     // commands run, since that is the worktree the model works in.
     let instructions = match (worktree.as_deref(), regimen_file.as_deref()) {
         (Some(tree), Some(path)) => {
-            let on = std::fs::read_to_string(path)
+            let on = own_server::read_regimen(path)
                 .ok()
                 .and_then(|text| regimen::parse(&text).ok())
                 .is_none_or(|read| diet::drive::instructions::enabled(&read));
@@ -403,7 +995,7 @@ fn serve(args: &[String]) -> ExitCode {
     // system prompt from the session's start and never changed after.
     let priming = regimen_file
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| own_server::read_regimen(path).ok())
         .and_then(|text| regimen::parse(&text).ok())
         .and_then(|read| session::priming(&read));
     let system = session::primed(&system, priming);
@@ -437,21 +1029,23 @@ fn serve(args: &[String]) -> ExitCode {
     // A hosted API's entry (#555): its requests carry no template kwargs --
     // a local template's -- and its thinking is the transport's.
     let hosted = regime.as_ref().and_then(|regime| {
-        diet::drive::registry::identity(diet::drive::registry::REGISTRY, &regime.substrates[0].id)
+        diet::drive::registry::identity(registry(), &regime.substrates[0].id)
             .ok()
             .filter(|identity| identity.server_kind.as_deref() == Some("api"))
     });
     if let Some(regime) = regime.as_ref().filter(|_| hosted.is_none()) {
-        let identity = diet::drive::registry::identity(
-            diet::drive::registry::REGISTRY,
-            &regime.substrates[0].id,
-        )
-        .ok();
+        let identity = diet::drive::registry::identity(registry(), &regime.substrates[0].id).ok();
         match diet::drive::regimen::template_kwargs_declared(
             &regime.substrates[0],
             identity.as_ref(),
         ) {
-            Ok(wire) => {
+            Ok(mut wire) => {
+                // "off" is the record's word for a thinking state that was
+                // not requested. The operator's own server is told nothing
+                // of it, so its own default applies.
+                if unregistered && regime.substrates[0].reasoning == Reasoning::Off {
+                    wire.kwargs.remove("enable_thinking");
+                }
                 shape.template_kwargs = wire.kwargs;
                 unsent_budget = wire.unsent_budget;
                 effort_default = wire.reasoning_effort_default;
@@ -467,7 +1061,7 @@ fn serve(args: &[String]) -> ExitCode {
     }
     // What the capture gap forks under (#374), when the regimen warrants
     // forks: its rules, and a working object under its regime.
-    let interview = match serving_interview(regimen_file.as_deref(), regime.as_ref()) {
+    let mut interview = match serving_interview(regimen_file.as_deref(), regime.as_ref()) {
         Ok(interview) => interview,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
@@ -476,28 +1070,31 @@ fn serve(args: &[String]) -> ExitCode {
     // (#298 point 8).
     let tools = match serving_tools(
         regimen_file.as_deref(),
-        worktree.as_deref(),
-        (key_file.as_deref(), auth_file.as_deref()),
+        (
+            worktree.as_deref(),
+            (&sandbox_unix_sockets, &sandbox_secrets, &operator_secrets),
+        ),
+        (
+            [key_file.as_deref(), header_file.as_deref()],
+            auth_file.as_deref(),
+            auth_stdin,
+        ),
     ) {
         Ok(tools) => tools,
         Err((code, why)) => return fail(code, &why),
     };
-    // A prune has nothing to prune in a session that runs no tools (#612).
-    if tools.is_none() && interview.as_ref().is_some_and(|i| i.prune.is_some()) {
-        return fail(
-            EXIT_INPUT,
-            "`model_pruning = \"on\"` needs a session that runs commands: it prunes tool \
-             results, and this one makes no tool calls (give it `--worktree` and \
-             `allowed_commands`)",
-        );
-    }
+    let runs_commands = tools.is_some();
     // What an ask's named PNGs are checked against and copied to (#372):
     // the policy the commands run under, or the regimen's when it runs
     // none, and the recording's directory.
     let attaching = match attaching(
         regimen_file.as_deref(),
         tools.as_ref(),
-        (key_file.as_deref(), auth_file.as_deref()),
+        [
+            key_file.as_deref(),
+            header_file.as_deref(),
+            auth_file.as_deref(),
+        ],
         log_file.as_deref().or(record_file.as_deref()),
     ) {
         Ok(attaching) => attaching,
@@ -533,7 +1130,28 @@ fn serve(args: &[String]) -> ExitCode {
             );
         }
     }
-    let credential = match auth_file.as_deref().map(credential_from).transpose() {
+    // What a scenario shows its model in place of where it ran: only on a
+    // canned substrate, whose every reply was written in advance, so no
+    // real run ever has a path rewritten.
+    let shown = match shown_roots_for(&shown_roots, regime.as_ref()) {
+        Ok(shown) => shown,
+        Err(why) => return fail(EXIT_USAGE, &why),
+    };
+    if let Some(tools) = tools.as_mut() {
+        tools.shown_roots = shown.clone();
+    }
+    let credential = match (auth_file.as_deref(), auth_stdin) {
+        (Some(_), true) => {
+            return fail(
+                EXIT_USAGE,
+                "--auth-file and --auth-stdin each name the credential: give one",
+            );
+        }
+        (Some(path), false) => credential_from(path).map(Some),
+        (None, true) => credential_from_stdin().map(Some),
+        (None, false) => Ok(None),
+    };
+    let credential = match credential {
         Ok(credential) => credential,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
@@ -551,17 +1169,40 @@ fn serve(args: &[String]) -> ExitCode {
     };
     let trunk_endpoint = endpoint.clone();
     let mut transport = HttpStream::new(endpoint);
-    if let Some(key_file) = key_file.as_deref() {
-        match key_file_in_declared_path(regimen_file.as_deref(), key_file)
-            .map_or_else(|| bearer_from(key_file), Err)
-        {
-            Ok(bearer) => transport = transport.with_bearer(bearer),
+    // How a 429 or 529 is tried again (#555), as the start row names it.
+    let mut retries = None;
+    if unregistered {
+        let declared = regimen_file.as_deref().map(own_server::retries).transpose();
+        let reached = to_own_server(transport).and_then(|own| Ok((own, declared?.flatten())));
+        transport = match reached {
+            Ok((own, None)) => own,
+            Ok((own, Some(policy))) => {
+                retries = Some(policy);
+                own.with_retries(policy)
+            }
             Err(why) => return fail(EXIT_INPUT, &why),
+        };
+    }
+    for (flag, file) in [
+        ("--key-file", key_file.as_deref()),
+        ("--header-file", header_file.as_deref()),
+    ] {
+        if let Some(why) =
+            file.and_then(|file| secret_in_declared_path(regimen_file.as_deref(), (flag, file)))
+        {
+            return fail(EXIT_INPUT, &why);
         }
     }
+    transport = match credentialed(transport, (key_file.as_deref(), header_file.as_deref())) {
+        Ok(transport) => transport,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
     // A hosted API (#555): its key, from the file or the harnesses' own
     // variable, and its wire, checked against its entry before anything
-    // binds.
+    // binds; what the entry leaves unchecked is named in the start row.
+    // `Some` on a hosted API, its unchecked keys `None` when there are none.
+    let mut api_unchecked = None;
+    let mut max_api_requests = None;
     if let Some((identity, regime)) = hosted.as_ref().zip(regime.as_ref()) {
         let key = if key_file.is_some() {
             diet::drive::hosted::Key::Given
@@ -577,8 +1218,9 @@ fn serve(args: &[String]) -> ExitCode {
                 }),
             )
         };
-        // The cache-lifetime lever (#556), from the regimen as written.
-        let ttl = regimen_file
+        // The cache-lifetime lever (#556) and the request limits (#555),
+        // from the regimen as written.
+        let read = regimen_file
             .as_deref()
             .map(|path| {
                 std::fs::read_to_string(path)
@@ -586,11 +1228,18 @@ fn serve(args: &[String]) -> ExitCode {
                     .and_then(|text| {
                         regimen::parse(&text).map_err(|why| format!("{path}: {why:?}"))
                     })
-                    .and_then(|read| diet::drive::hosted::cache_ttl(&read))
+                    .and_then(|read| {
+                        Ok((
+                            diet::drive::hosted::cache_ttl(&read)?,
+                            diet::drive::hosted::request_limits(&read)
+                                .map_err(|why| format!("{path}: {why}"))?,
+                        ))
+                    })
             })
             .transpose();
-        let ttl = match ttl {
-            Ok(ttl) => ttl.unwrap_or_default(),
+        let (ttl, limits) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return fail(EXIT_INPUT, "a hosted API is served under a regimen file"),
             Err(why) => return fail(EXIT_INPUT, &why),
         };
         match diet::drive::hosted::transport(
@@ -599,7 +1248,24 @@ fn serve(args: &[String]) -> ExitCode {
             (key, ttl),
             &shape,
         ) {
-            Ok(hosted) => transport = hosted,
+            Ok((hosted, unchecked)) => {
+                let policy = diet::client::stream::RetryPolicy {
+                    retries: limits.api_retries,
+                    max_wait_seconds: limits.api_retry_after_max_seconds,
+                };
+                // Every lane's requests, and every retry, are one count.
+                transport = hosted
+                    .with_budget(std::sync::Arc::new(
+                        diet::client::stream::RequestBudget::new(limits.max_api_requests),
+                    ))
+                    .with_retries(policy);
+                max_api_requests = Some(limits.max_api_requests);
+                retries = Some(policy);
+                api_unchecked = Some(
+                    (!unchecked.is_empty())
+                        .then(|| unchecked.iter().map(|key| (*key).to_owned()).collect()),
+                );
+            }
             Err(why) => return fail(EXIT_INPUT, &why),
         }
     }
@@ -624,20 +1290,6 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(dialect) => dialect.unwrap_or_else(Dialect::llama_cpp),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    // The offboard seat, checked as the trunk's server is (#570), before
-    // anything binds.
-    // With it, the chat template it reports: where a fork's ask is rendered.
-    let (seat, seat_template) = match offboard_seat(
-        regime.as_ref(),
-        seat,
-        &trunk_endpoint,
-        (&dialect, &shape),
-        regimen_file.as_deref(),
-    ) {
-        Ok(Some((seat, template))) => (Some(seat), template),
-        Ok(None) => (None, None),
-        Err(why) => return fail(EXIT_INPUT, &why),
-    };
     // What the announcement prints and the log's `session.start` claims,
     // built once from the same values (#292): the substrate, the registry's
     // digest, and the engine the check passed.
@@ -653,45 +1305,37 @@ fn serve(args: &[String]) -> ExitCode {
         Err(why) => return fail(EXIT_INPUT, &why),
     };
     // Each request's output cap is clamped to the room its prompt leaves in
-    // this window (#588); the record's lever says whether it was.
-    let window = confirmed.as_ref().and_then(|confirmed| confirmed.window);
-    // The interview's role (#599): a role but `user` runs only where the
-    // served template renders it, refused before anything binds -- the
-    // offboard seat's template when forks go there, else the trunk's.
-    if let Some(role) = interview
+    // this window (#588); the record's lever says whether it was. A window
+    // the regimen declares is in force below the served one (#1008), and
+    // everything the window sizes -- the automatic meditation's line, the
+    // native reserve, a fork's room, the output fit -- is sized from it.
+    let declared = read_at_start
         .as_ref()
-        .map(|interview| interview.role)
-        .filter(|role| *role != diet::client::shape::Role::User)
-    {
-        let (template, whose) = if seat.is_some() {
-            (seat_template.as_deref(), "the extraction seat")
-        } else {
-            (
-                confirmed
-                    .as_ref()
-                    .and_then(|confirmed| confirmed.template.as_deref()),
-                "the server",
-            )
-        };
-        let refused = template.map_or_else(
-            || {
-                Err(format!(
-                    "{whose} reports no chat template, so a `{}` interview ask cannot be confirmed to render",
-                    role.tag()
-                ))
-            },
-            |template| diet::drive::template_roles::renders(template, role.tag()),
-        );
-        if let Err(why) = refused {
-            let why = if seat.is_some() {
-                format!("the extraction seat: {why}")
-            } else {
-                why
-            };
-            return fail(
-                EXIT_INPUT,
-                &format!("`interview_role = \"{}\"`: {why}", role.tag()),
-            );
+        .and_then(|read| read.context_window.as_ref());
+    let declared_window = declared
+        .map(|(tokens, by, _)| (*tokens, *by))
+        .or_else(|| context_window.map(|tokens| (tokens, "flag")));
+    let served = confirmed.as_ref().and_then(|confirmed| confirmed.window);
+    let (window, in_force_word) = if unregistered && declared_window.is_none() {
+        // The operator's own server, and no word of theirs for the window.
+        let offers = served.map(|(tokens, _)| tokens);
+        (
+            Some(own_server::undeclared(offers)),
+            own_server::undeclared_lever(offers),
+        )
+    } else {
+        diet::drive::served::in_force(declared_window, served)
+    };
+    // The derived meditations read their window when the regimen was read;
+    // a declared one is read again against the window in force.
+    if let (Some((_, _, text)), Some(interview)) = (declared, interview.as_mut()) {
+        let read = regimen::parse(text).map_err(|why| format!("{why:?}"));
+        match read.and_then(|read| {
+            diet::meditation::policy::Served::from_regimen(&read, window.map(|(tokens, _)| tokens))
+                .map_err(|why| why.to_string())
+        }) {
+            Ok(meditations) => interview.meditations = meditations,
+            Err(why) => return fail(EXIT_INPUT, &why),
         }
     }
     shape.limits.context_window = window.map(|(tokens, _)| tokens);
@@ -704,6 +1348,21 @@ fn serve(args: &[String]) -> ExitCode {
                 }
                 None => word.push_str(":unclamped"),
             });
+        if let Some(word) = in_force_word {
+            levers.insert(diet::drive::served::CONTEXT_WINDOW.to_owned(), word);
+        }
+        // How many of the operator's paths its commands are denied (#1014),
+        // never the paths: `unset`, `waived`, or the count.
+        if runs_commands {
+            levers.insert(
+                SANDBOX_SECRETS_LEVER.to_owned(),
+                match &operator_secrets {
+                    diet::drive::probe::Deny::Unset => "unset".to_owned(),
+                    diet::drive::probe::Deny::Waived => "waived".to_owned(),
+                    diet::drive::probe::Deny::Paths(paths) => paths.len().to_string(),
+                },
+            );
+        }
     }
     let registry_sha256 = diet::drive::registry::registry_sha256();
     let claim = substrate.zip(engine.as_ref()).map(|(id, passed)| {
@@ -722,18 +1381,45 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(listener) => listener,
         Err(refused) => return refused,
     };
+    // A rehearsal's declarations are a rung's, its claim the canned hosted
+    // substrate's (#926): on any other, a rung's declarations would ride a
+    // claim they are not checked against.
+    if rehearse_as.is_some() && substrate != Some(diet::drive::scenario::REHEARSED_ON) {
+        return fail(
+            EXIT_USAGE,
+            &format!(
+                "--rehearse-as is a rehearsal's: its regimen's substrate is `{}`, not `{}`",
+                substrate.unwrap_or("none"),
+                diet::drive::scenario::REHEARSED_ON
+            ),
+        );
+    }
     // A substrate whose served configuration takes no images (#815): an
-    // ask carrying one is refused rather than dropped by the engine.
+    // ask carrying one is refused rather than dropped by the engine. Nobody
+    // declared whether the operator's own server does, so it is asked: one
+    // that refuses an image is sent words in its place.
     let blind = substrate
+        .filter(|_| !unregistered)
         .filter(|id| {
-            diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)
+            diet::drive::registry::identity(registry(), id)
                 .is_ok_and(|identity| !diet::drive::served::takes_images(&identity))
         })
         .map(str::to_owned);
+    // The models of a server that nobody registered are asked for with what
+    // the session's own requests carry (#1182).
+    let own = unregistered.then(|| own_server::Own::new(transport.clone(), declared_window));
     let session = served_session(
-        (transport, seat),
+        transport,
         (shape, dialect, blind),
-        tools,
+        (
+            tools,
+            run,
+            rehearse_as,
+            head_nonce,
+            carry,
+            phase_tool_description,
+            answer_tools,
+        ),
         (
             claim,
             interview,
@@ -745,9 +1431,38 @@ fn serve(args: &[String]) -> ExitCode {
                 read_at_start.as_ref().map(|read| read.levers.clone()),
                 // #757: the build serving it, as the build script read it.
                 diet::build::build(),
+                (api_unchecked.is_some() || unregistered).then(|| {
+                    diet::drive::session::HostedStart {
+                        unchecked: api_unchecked.flatten(),
+                        max_api_requests,
+                        retries,
+                        estimate_pad: window
+                            .filter(|_| unregistered)
+                            .map(|(tokens, _)| own_server::estimate_pad(tokens)),
+                        window_by: window.map(|(_, by)| by),
+                        pins_nothing: regime.as_ref().is_some_and(|regime| {
+                            diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
+                        }),
+                    }
+                }),
             ),
         ),
     );
+    let session = match session {
+        Ok(session) => session,
+        Err(why) => return fail(EXIT_INPUT, &format!("--carry: {why}")),
+    };
+    // The session's stop (#1151), before any request.
+    if let Some(calls) = stop_after {
+        session.stop_after(calls);
+    }
+    // Every session keeps its refills' carries beside its log (#948).
+    if let Some(dir) = &attaching.recording {
+        session.keep_recording_in(dir.clone());
+        if let Some(bytes) = &variant_bytes {
+            let _ = diet::drive::attach::kept_whole(dir, bytes, "application/json");
+        }
+    }
     let opened = session.opened();
     let watching = std::sync::Arc::clone(&session);
     // Where the projection reads an attached file back from (#372): the
@@ -759,6 +1474,8 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         credential,
         ui,
+        own_server: own,
+        slash: diet::drive::slash::persons(),
         ..Config::default()
     };
     let running = match started(
@@ -775,6 +1492,10 @@ fn serve(args: &[String]) -> ExitCode {
         },
         Err(code) => return code,
     };
+    // The turn a carried refill cut (#1151), resumed once its log is being
+    // written and before the first line announces the session, so a driver
+    // that waits for it to settle never sees it idle first.
+    let _ = watching.resume();
     println!(
         "{}",
         announcement(
@@ -786,7 +1507,7 @@ fn serve(args: &[String]) -> ExitCode {
                 .zip(confirmed.as_ref().map(|confirmed| confirmed.warmed)),
             log_path.as_deref().zip(running.log_held),
             record_file.as_deref().zip(running.record_held),
-            unsent_budget,
+            (unsent_budget, window.filter(|_| unregistered)),
         )
     );
     ended(&watching, running)
@@ -939,34 +1660,55 @@ fn outputs(
     Ok((log, record))
 }
 
+/// What a served session is told at its start besides its shape: its tools,
+/// its run, the rung it rehearses as, its head's nonce, its carry (#948),
+/// its phase tool's description and its answer tools (#971).
+type ServedStart = (
+    Option<Tools>,
+    Option<diet::formats::log::Run>,
+    Option<String>,
+    Option<String>,
+    Option<session::Carry>,
+    Option<(String, String)>,
+    Vec<(diet::drive::answer::AnswerTool, String)>,
+);
+
 /// `serve`'s session, declaring what serves it in the log's `session.start`
 /// (#292): its transport speaks llama-server's dialect, and nobody declared
 /// how many streams the server serves.
 fn served_session(
-    (transport, seat): (HttpStream, Option<session::Offboard<HttpStream>>),
+    transport: HttpStream,
     (mut shape, dialect, blind): (RequestShape, Dialect, Option<String>),
-    tools: Option<Tools>,
+    (tools, run, rehearse_as, head_nonce, carry, phase_tool_description, answer_tools): ServedStart,
     declared: session::Declared,
-) -> std::sync::Arc<Session<HttpStream>> {
+) -> Result<std::sync::Arc<Session<HttpStream>>, String> {
     let forks = transport.for_forks();
     // A session that runs commands declares its surface's tools (#557):
-    // `bash` alone, or `bash` and the standard set; then `prune_output`
-    // when the regimen offers it (#612).
+    // `bash` alone, or `bash` and the standard set.
     if let Some(tools) = tools.as_ref() {
         shape.tools = tools
             .surface
             .tools_timed(tools.background, tools.timeout_ms);
-        if declared
-            .1
-            .as_ref()
-            .is_some_and(|interview| interview.prune.is_some())
-        {
-            shape.tools.push(diet::drive::prune::definition());
-        }
     }
     // Self-capture's tools after them (#609), from the first request and
     // never changed; with self-capture off the tools are as they were.
     session::declare_self_capture(&mut shape, declared.1.as_ref());
+    // A supplied description for the phase tool (v27, #948), only where the
+    // regimen's phases declare it.
+    if let Some((text, _)) = &phase_tool_description {
+        let tool = shape
+            .tools
+            .iter_mut()
+            .find(|tool| tool.name == session::PHASE_TOOL)
+            .ok_or("--phase-tool-description: the regimen declares no phases, so no phase tool")?;
+        tool.description = Some(text.clone());
+    }
+    // The answer tools (v30, #971) after every other, in order, never over
+    // one -- another answer tool among them.
+    for (tool, _) in &answer_tools {
+        diet::drive::answer::declare(&mut shape, tool)
+            .map_err(|why| format!("--answer-tool: {why}"))?;
+    }
     let session = Session::open_declaring(
         transport,
         shape,
@@ -986,114 +1728,40 @@ fn served_session(
         Some(substrate) => session.without_vision(&substrate),
         None => session,
     };
-    std::sync::Arc::new(match seat {
-        Some(seat) => session.seated(seat),
+    let session = match run {
+        Some(run) => session.in_run(run),
         None => session,
-    })
-}
-
-/// An offboard seat, and the chat template its server reports.
-type Seated = (session::Offboard<HttpStream>, Option<String>);
-
-/// The offboard extraction seat the regime declares (#570), reached by
-/// `serve`'s seat flags: its server, checked against the registry's entry
-/// as the trunk's is -- its engine, then [`confirmations`]' model, settings
-/// and warming, asked as a fork asks it -- and the model a fork names,
-/// beside the chat template the seat reports, which a fork's ask renders
-/// through (#599). `None` for a warm seat.
-///
-/// # Errors
-///
-/// An offboard seat without its endpoint or model; seat flags for a warm
-/// one; a seat at the trunk's own endpoint, which is the warm seat under
-/// another name; a seat whose dialect is not the trunk's, since one session
-/// reads its servers one way; an unreadable key; a failed engine check.
-fn offboard_seat(
-    regime: Option<&Regime>,
-    given: SeatArgs,
-    trunk: &Endpoint,
-    (dialect, shape): (&Dialect, &RequestShape),
-    regimen: Option<&str>,
-) -> Result<Option<Seated>, String> {
-    let seat = regime.and_then(|regime| regime.substrates.get(1));
-    let Some(seat) = seat else {
-        return match (&given.endpoint, &given.model, &given.key_file) {
-            (None, None, None) => Ok(None),
-            _ => Err(
-                "--seat-endpoint, --seat-model and --seat-key-file reach an offboard seat, and \
-                 the regimen declares none: `extraction_seat = \"offboard:<registry id>\"`"
-                    .to_owned(),
-            ),
-        };
     };
-    let id = seat.id.as_str();
-    let (Some(endpoint), Some(model)) = (given.endpoint, given.model) else {
-        return Err(format!(
-            "the regimen seats its forks offboard on `{id}`: --seat-endpoint and --seat-model \
-             say where and as what"
-        ));
+    let session = match rehearse_as {
+        Some(rung) => session.rehearsing_as(&rung),
+        None => session,
     };
-    let seat_speaks = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)
-        .ok()
-        .and_then(|identity| identity.dialect);
-    let endpoint = match Endpoint::parse(&endpoint) {
-        Ok(endpoint) => completed(endpoint, seat_speaks.as_deref()),
-        Err(why) => return Err(format!("{endpoint} is not an endpoint: {why}")),
+    let session = match head_nonce {
+        Some(nonce) => session.with_head_nonce(&nonce),
+        None => session,
     };
-    tls_only_for_an_api(&endpoint, Some(id))?;
-    if endpoint == *trunk {
-        return Err(format!(
-            "--seat-endpoint is the trunk's own endpoint: a seat on the executor's server is \
-             `warm`, not `offboard:{id}`"
-        ));
-    }
-    let entry = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)?;
-    if entry.server_kind.as_deref() == Some("api") {
-        return Err(format!(
-            "`{id}` is a hosted API, and an offboard seat on one is not built: a seat speaks the \
-             trunk's local wire"
-        ));
-    }
-    let seat_dialect = served_dialect(id)?;
-    if seat_dialect.name != dialect.name {
-        return Err(format!(
-            "`{id}` speaks `{}` and the trunk's server `{}`: one session reads its servers \
-             one way",
-            seat_dialect.name, dialect.name
-        ));
-    }
-    let mut transport = HttpStream::new(endpoint);
-    if let Some(key_file) = given.key_file {
-        let bearer = key_file_in_declared_path(regimen, &key_file)
-            .map_or_else(|| bearer_from(&key_file), Err)?;
-        transport = transport.with_bearer(bearer);
-    }
-    let passed = diet::drive::engine::check_served(&transport, id)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    let mut asked = shape.clone();
-    asked.model.clone_from(&model);
-    let Confirmed {
-        window, template, ..
-    } = confirmations(&transport, id, &passed, &asked)
-        .map_err(|why| format!("the extraction seat: {why}"))?;
-    Ok(Some((
-        session::Offboard {
-            transport,
-            substrate: id.to_owned(),
-            model,
-            // The window the seat reports, else the one its entry declares.
-            context_window: window.map(|(tokens, _)| tokens).or_else(|| {
-                diet::drive::registry::serving_context(diet::drive::registry::REGISTRY, id)
-            }),
-        },
-        template,
-    )))
+    let session = match &phase_tool_description {
+        Some((_, sha256)) => session.with_phase_tool_description(sha256),
+        None => session,
+    };
+    let session = answer_tools
+        .into_iter()
+        .fold(session, |session, (tool, sha256)| {
+            session.with_answer_tool(tool, &sha256)
+        });
+    let session = match carry {
+        Some(carry) => session.with_carry(carry)?,
+        None => session,
+    };
+    Ok(std::sync::Arc::new(session))
 }
 
 /// An `https` endpoint is a hosted API's (#555): served for a substrate the
 /// registry declares `server_kind = "api"`, and refused for any other, or
 /// for none. A server we run is reached in the clear on a network we own;
-/// one we reach over TLS is one we do not, and its entry has to say so.
+/// one we reach over TLS is one we do not, and its entry has to say so. The
+/// operator's own server is reached either way, since its entry says that
+/// nothing about it is known.
 ///
 /// # Errors
 ///
@@ -1104,9 +1772,9 @@ fn tls_only_for_an_api(endpoint: &Endpoint, substrate: Option<&str>) -> Result<(
     }
     let api = substrate
         .map(|id| {
-            let identity = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)?;
+            let identity = diet::drive::registry::identity(registry(), id)?;
             diet::drive::served::ServerKind::of(id, &identity)
-                .map(|kind| kind == diet::drive::served::ServerKind::Api)
+                .map(|kind| kind != diet::drive::served::ServerKind::Local)
         })
         .transpose()?;
     match (substrate, api) {
@@ -1131,13 +1799,14 @@ fn tls_only_for_an_api(endpoint: &Endpoint, substrate: Option<&str>) -> Result<(
 /// When the entry cannot be read, or names a dialect this client does not
 /// speak.
 fn served_dialect(id: &str) -> Result<Dialect, String> {
-    let identity = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)?;
+    let identity = diet::drive::registry::identity(registry(), id)?;
     match identity.dialect.as_deref() {
         None => Ok(Dialect::llama_cpp()),
         Some(name) => Dialect::named(name).ok_or_else(|| {
             format!(
                 "the registry names `{name}` as `{id}`'s dialect, which this client does not \
-                 speak: `llama.cpp`, `tabbyapi` or `anthropic-messages`"
+                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `openai-compatible` or \
+                 `anthropic-messages`"
             )
         }),
     }
@@ -1189,9 +1858,10 @@ fn capture_route(
 /// `regimen` lists under `interview_warrant`, a working object under
 /// `regime`, and the cadence and budget its derived meditations fire on, the
 /// budget taken of the substrate's registered `serving_context`. `None` when
-/// it lists no rule, or there is no regimen: then no fork and no derived
-/// meditation ever fires, and a regimen that declares a meditation trigger anyway is
-/// refused.
+/// it lists no rule and nothing else of it keeps working memory -- a
+/// meditation's interview among what does -- or there is no regimen: then no
+/// fork and no derived meditation ever fires, and a regimen that declares a
+/// meditation trigger anyway is refused.
 #[allow(clippy::too_many_lines)]
 fn serving_interview(
     regimen: Option<&str>,
@@ -1201,49 +1871,67 @@ fn serving_interview(
         return Ok(None);
     };
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let read = regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let rules = session::interview_warrant(&read).map_err(|why| format!("{path}: {why}"))?;
     // #784: the mechanical lane fills working memory too, forks or none.
     let mechanical = session::mechanical_capture(&read);
-    let window = diet::drive::registry::serving_context(
-        diet::drive::registry::REGISTRY,
-        &regime.substrates[0].id,
-    );
+    let window = diet::drive::registry::serving_context(registry(), &regime.substrates[0].id);
     let meditations = diet::meditation::policy::Served::from_regimen(&read, window)
         .map_err(|why| format!("{path}: {why}"))?;
     let delivery = session::fork_delivery(&read).map_err(|why| format!("{path}: {why}"))?;
     // #782: when a step's forks run, and how many at once beside the trunk.
-    let (timing, fork_slots) = session::timing_and_slots(
-        &read,
-        (diet::drive::registry::REGISTRY, &regime.substrates[0].id),
-    )
-    .map_err(|why| format!("{path}: {why}"))?;
+    let (timing, fork_slots) =
+        session::timing_and_slots(&read, (registry(), &regime.substrates[0].id))
+            .map_err(|why| format!("{path}: {why}"))?;
     // #797: whether the trunk's server shares a cut fork's prefix pages.
     let prefix_pages = session::PrefixPages::of(
-        diet::drive::registry::served_prefix_shared(
-            diet::drive::registry::REGISTRY,
-            &regime.substrates[0].id,
-        )
-        .map_err(|why| format!("{path}: {why}"))?,
+        diet::drive::registry::served_prefix_shared(registry(), &regime.substrates[0].id)
+            .map_err(|why| format!("{path}: {why}"))?,
     );
-    // #822: the forks cut during the turn that may wait for a slot.
-    let fork_backlog = session::fork_backlog(&read).map_err(|why| format!("{path}: {why}"))?;
+    // The chunk the trunk's server allocates its pool in, each job counted
+    // in whole chunks and two more.
+    let pool_chunk = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+        .ok()
+        .and_then(|identity| identity.served.get("chunk_size")?.parse::<u64>().ok())
+        .filter(|chunk| *chunk > 0)
+        .unwrap_or(session::POOL_CHUNK_DEFAULT);
+    // The requests it batches at once, which an audit's chunks overlap no
+    // further than.
+    let served_batch = served_batch(&regime.substrates[0].id);
     // #783: the warrants that look at what a step produced.
-    let step = session::step_warrants(&read, &rules).map_err(|why| format!("{path}: {why}"))?;
+    let step = session::step_warrants(&rules);
+    // #1021: the warrants evaluated and never fired, and theirs among the
+    // step's.
+    let shadow = session::interview_shadow(&read).map_err(|why| format!("{path}: {why}"))?;
+    let shadow_step = session::step_warrants(&shadow);
+    // #1031: whether each is offered to the operator as a suggestion.
+    let shadow_offer =
+        session::interview_shadow_offer(&read).map_err(|why| format!("{path}: {why}"))?;
     // #788: whether the operator may move the phase alone.
     let operator_unilateral =
         session::operator_unilateral(&read).map_err(|why| format!("{path}: {why}"))?;
     // The phase graph, by the scripted drive's own reader (#563).
     let phases =
         diet::meditation::policy::phase_graph(&read).map_err(|why| format!("{path}: {why}"))?;
-    if rules.is_empty() && !mechanical && !phases.is_empty() {
+    // A native summary (#936) is written from the trunk, not working memory:
+    // its meditations need nothing to fill it.
+    let native = meditations.carry == diet::formats::log::MeditationCarry::NativeSummary;
+    // A meditation's interview fills working memory itself, at each
+    // meditation: its meditations need nothing else to.
+    let interviewed = meditations.interview;
+    if rules.is_empty() && !mechanical && !native && !interviewed && !phases.is_empty() {
         return Err(format!(
             "{path} declares phases and no `interview_warrant`: nothing fills working \
              memory, so no meditation could ever move between them"
         ));
     }
-    if rules.is_empty() && !mechanical && meditations.declares_a_trigger() {
+    if rules.is_empty()
+        && !mechanical
+        && !native
+        && !interviewed
+        && meditations.declares_a_trigger()
+    {
         return Err(format!(
             "{path} declares a meditation trigger and no `interview_warrant`: nothing fills \
              working memory, so no meditation could ever fire"
@@ -1255,17 +1943,6 @@ fn serving_interview(
     // to, in a set written for them, and where self-capture declares them.
     let capture = session::capture_modality(&read).map_err(|why| format!("{path}: {why}"))?;
     let asks = session::fork_asks(&read);
-    if rules.is_empty()
-        && self_capture.is_none()
-        && !mechanical
-        && diet::drive::prune::of(&read).is_some()
-    {
-        return Err(format!(
-            "{path} declares `model_pruning = \"on\"` and neither an `interview_warrant` nor \
-             self-capture: nothing fills working memory, so no meditation could ever replace a \
-             pruned result"
-        ));
-    }
     // #150's gate: a tools-route audit marks nothing (its pinned words
     // carry no markers), so under `refuse` every meditation with a change would
     // hold.
@@ -1285,17 +1962,32 @@ fn serving_interview(
         asks,
         capture,
     )?;
-    Ok(
-        (!rules.is_empty() || self_capture.is_some() || mechanical).then(|| Interview {
+    // The refutation interview (#878): off unless declared, refused at start
+    // when malformed.
+    let refutation =
+        session::refutation_interview(&read).map_err(|why| format!("{path}: {why}"))?;
+    let object = diet::object::WorkingObject::open(regime.clone());
+    Ok((!rules.is_empty()
+        // #1021: a shadow is scored against the operator's forks and keeps,
+        // which need a working object.
+        || !shadow.is_empty()
+        || self_capture.is_some()
+        || mechanical
+        || refutation.is_some()
+        || native
+        || interviewed
+        // #932: a session that never meditates keeps its policy, so a
+        // declared meditation is skipped rather than refused.
+        || meditations.meditating == diet::meditation::policy::Meditating::Never)
+        .then(|| Interview {
             rules,
-            object: diet::object::WorkingObject::open(regime.clone()),
+            object,
             meditations,
             delivery,
             phases,
             // #566: how archived items are recalled; off unless declared.
             recall: diet::drive::archive::Recall::of(&read),
-            // Undeclared is left to the seat (#570): the whole trunk warm,
-            // the last turn offboard.
+            // Undeclared is the whole trunk.
             view: read
                 .get(session::FORK_VIEW)
                 .is_some()
@@ -1307,25 +1999,49 @@ fn serving_interview(
             capture,
             // #564: when a fork fires, and on what; one per gap unless declared.
             cadence: session::interview_cadence(&read),
-            threshold_bytes: session::interview_threshold_bytes(&read),
             // #611: off unless declared.
             skip_self_recorded: session::interview_skip_self_recorded(&read),
             mechanical_capture: mechanical,
-            role: session::interview_role(&read),
-            // #612: whether the model may prune its tool results; off unless
-            // declared.
-            prune: diet::drive::prune::of(&read),
-            // #406: a fork's tail; 8,192 or the output cap if less, unless
-            // declared (#826).
-            fork_tail: session::fork_tail(&read),
+            // #406: a fork's tail is 8,192, or the output cap if less (#826).
+            fork_tail: None,
             timing,
             fork_slots,
-            fork_backlog,
+            // #822: the forks cut during the turn that may wait for a slot.
+            fork_backlog: session::FORK_BACKLOG_DEFAULT,
             prefix_pages,
+            pool_chunk,
+            served_batch,
             step,
+            shadow,
+            shadow_step,
+            shadow_offer,
             operator_unilateral,
-        }),
-    )
+            refutation,
+        }))
+}
+
+/// What a run adds to its regimen's confinement: `--sandbox-unix-socket`,
+/// `--sandbox-secret` and the operator's deny list (#942, #1014).
+type RunConfinement<'a> = (&'a [String], &'a [String], &'a diet::drive::probe::Deny);
+
+/// The start line's lever counting the operator's denied paths (#1014).
+const SANDBOX_SECRETS_LEVER: &str = "sandbox_secrets";
+
+/// The operator's deny list as the environment gives it (#1014): `Err`
+/// naming why when it is not UTF-8 or does not parse (`probe::deny_of`).
+fn operator_deny(
+    value: Result<String, std::env::VarError>,
+) -> Result<diet::drive::probe::Deny, String> {
+    let secrets = diet::drive::probe::SECRETS;
+    let value = match value {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!("{secrets} cannot be read: it is not UTF-8"));
+        }
+    };
+    diet::drive::probe::deny_of(value.as_deref())
+        .map_err(|why| format!("{why}; serve does not start with the deny list half applied"))
 }
 
 /// What `serve` runs the model's calls under, when the regimen at
@@ -1340,8 +2056,8 @@ fn serving_interview(
 #[allow(clippy::too_many_lines)]
 fn serving_tools(
     regimen: Option<&str>,
-    worktree: Option<&str>,
-    (key_file, auth_file): (Option<&str>, Option<&str>),
+    (worktree, (sockets, secrets, operator)): (Option<&str>, RunConfinement<'_>),
+    ([key_file, header_file], auth_file, auth_stdin): ([Option<&str>; 2], Option<&str>, bool),
 ) -> Result<Option<Tools>, (u8, String)> {
     let no_commands = |path: &str| {
         Err((
@@ -1352,13 +2068,26 @@ fn serving_tools(
             ),
         ))
     };
+    let none_given = sockets.is_empty() && secrets.is_empty();
+    // A socket is for commands to connect to (#942): none run, none is used.
+    let no_sockets = |path: &str| {
+        Err((
+            EXIT_USAGE,
+            format!(
+                "--sandbox-unix-socket and --sandbox-secret are for the model's commands, and \
+                 {path} runs none (it declares no `{}`)",
+                tool_loop::ALLOWED_COMMANDS
+            ),
+        ))
+    };
     let Some(path) = regimen else {
-        return match worktree {
-            Some(_) => no_commands("no --regimen"),
-            None => Ok(None),
+        return match (worktree, none_given) {
+            (Some(_), _) => no_commands("no --regimen"),
+            (None, false) => no_sockets("no --regimen"),
+            (None, true) => Ok(None),
         };
     };
-    let text = std::fs::read_to_string(path)
+    let text = own_server::read_regimen(path)
         .map_err(|why| (EXIT_INPUT, format!("{path} cannot be read: {why}")))?;
     let read = regimen::parse(&text)
         .map_err(|why| (EXIT_INPUT, format!("{path} is not a regimen: {why:?}")))?;
@@ -1376,9 +2105,10 @@ fn serving_tools(
     let Some(declared) =
         tool_loop::declared(&read).map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?
     else {
-        return match worktree {
-            Some(_) => no_commands(path),
-            None => Ok(None),
+        return match (worktree, none_given) {
+            (Some(_), _) => no_commands(path),
+            (None, false) => no_sockets(path),
+            (None, true) => Ok(None),
         };
     };
     let Some(worktree) = worktree.map(std::path::PathBuf::from) else {
@@ -1416,41 +2146,91 @@ fn serving_tools(
     // does, and could answer its own prompts: so the session demands a
     // credential on every route, and the credential is a secret no command
     // reads (#298 review round 1, finding 1).
-    let Some(auth_file) = auth_file else {
-        return Err((
-            EXIT_USAGE,
-            format!(
-                "{path} runs commands, and serve needs --auth-file FILE for them: a command \
-                 can reach this server, and without a credential it could answer its own \
-                 prompts"
-            ),
-        ));
-    };
-    isolation::declared::add_credential(&mut policy, std::path::Path::new(auth_file)).map_err(
-        |path| {
-            (
-                EXIT_INPUT,
+    // One read from standard input is a credential no file holds, so none
+    // joins the secrets (#1047).
+    let auth_file = match (auth_file, auth_stdin) {
+        (Some(file), _) => Some(file),
+        (None, true) => None,
+        (None, false) => {
+            return Err((
+                EXIT_USAGE,
                 format!(
-                    "--auth-file {auth_file} lies in `{}`, which the regimen declares readable \
-                     or writable: a command could read the credential and answer its own prompts",
-                    path.display()
+                    "{path} runs commands, and serve needs --auth-file FILE or --auth-stdin \
+                     for them: a command can reach this server, and without a credential it \
+                     could answer its own prompts"
                 ),
-            )
-        },
-    )?;
-    if let Some(key_file) = key_file {
-        isolation::declared::add_credential(&mut policy, std::path::Path::new(key_file)).map_err(
+            ));
+        }
+    };
+    if let Some(auth_file) = auth_file {
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(auth_file)).map_err(
             |path| {
                 (
                     EXIT_INPUT,
                     format!(
-                        "--key-file {key_file} lies in `{}`, which the regimen declares readable \
-                         or writable: a command could read the key",
+                        "--auth-file {auth_file} lies in `{}`, which the regimen declares \
+                         readable or writable: a command could read the credential and answer \
+                         its own prompts",
                         path.display()
                     ),
                 )
             },
         )?;
+    }
+    for (flag, file) in [("--key-file", key_file), ("--header-file", header_file)] {
+        let Some(file) = file else { continue };
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(file))
+            .map_err(|path| (EXIT_INPUT, declared_open((flag, file), &path)))?;
+    }
+    // The run's own sockets (#942), beside the regimen's: a per-run fact,
+    // as the worktree is, so the regimen's bytes stay the arm's.
+    for socket in sockets {
+        let socket = isolation::policy::unix_socket(socket.clone())
+            .map_err(|why| (EXIT_USAGE, format!("--sandbox-unix-socket: {why}")))?;
+        if !policy.unix_sockets.contains(&socket) {
+            policy.unix_sockets.push(socket);
+        }
+    }
+    for secret in secrets {
+        isolation::policy::add_run_secret(&mut policy, secret.clone())
+            .map_err(|why| (EXIT_USAGE, format!("--sandbox-secret: {why}")))?;
+    }
+    // The operator's deny list (#1014), beside them: a session that runs
+    // commands is denied it whether or not a runner passed it on.
+    if let diet::drive::probe::Deny::Paths(paths) = operator {
+        for path in paths {
+            isolation::policy::add_run_secret(&mut policy, path.clone()).map_err(|why| {
+                (
+                    EXIT_USAGE,
+                    format!("{}: {why}", diet::drive::probe::SECRETS),
+                )
+            })?;
+        }
+    }
+    // Every command would be refused in a worktree that holds a secret
+    // (`check_worktree`), so the session does not start in one.
+    if policy.isolation == isolation::Isolation::Sandbox
+        && let Some(secret) = isolation::declared::secret_under_tree(&policy, &worktree)
+    {
+        return Err((
+            EXIT_INPUT,
+            format!(
+                "{} holds a secret and lies in the project folder {}. No command runs \
+                 in a folder that holds one, so move it out, for example to \
+                 ~/.config/discipline, and start again",
+                secret.display(),
+                worktree.display()
+            ),
+        ));
+    }
+    // A TMPDIR of the session's own, writable: the drive's is not.
+    if policy.isolation == isolation::Isolation::Sandbox {
+        policy.session_tmpdir().map_err(|why| {
+            (
+                EXIT_HALT,
+                format!("the session's own TMPDIR could not be made: {why}"),
+            )
+        })?;
     }
     let confinement = isolation::open(&policy).map_err(|why| (EXIT_HALT, why.to_string()))?;
     let state = tool_loop::state_home().ok_or_else(|| {
@@ -1468,8 +2248,13 @@ fn serving_tools(
         .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     allowed.extend(stored);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    // The call hooks the regimen turns on, over this worktree.
+    let call_hooks = diet::drive::call_hook::hooks(&read, &worktree)
+        .map_err(|why| (EXIT_INPUT, format!("{path}: {why}")))?;
     Ok(Some(Tools {
         confinement,
+        // What the writable directories hold as the session opens (#830).
+        baseline: tool_loop::reference_baseline(&policy),
         policy,
         cwd: tool_loop::cwd_label(&worktree, home.as_deref()),
         worktree,
@@ -1492,6 +2277,9 @@ fn serving_tools(
         background: declared.background,
         // #613: the regimen's default timeout, 120000 ms unless it says.
         timeout_ms: declared.timeout_ms,
+        // Set once the substrate is known to be canned (`--shown-root`).
+        shown_roots: diet::drive::shown::ShownRoots::none(),
+        call_hooks,
     }))
 }
 
@@ -1500,13 +2288,13 @@ fn serving_tools(
 /// under, when the regimen runs commands -- the confinement then reads each
 /// file, so the kernel judges the open; otherwise the regimen's own policy,
 /// read directly (no command runs to swap a path), with the
-/// drive's key and auth files among its secrets, and no worktree; with no
+/// drive's key, header and auth files among its secrets, and no worktree; with no
 /// regimen, no read scope, so nothing attaches. The copies go beside
 /// `recorded_at`, the log (or, with none, the record).
 fn attaching(
     regimen: Option<&str>,
     tools: Option<&Tools>,
-    credentials: (Option<&str>, Option<&str>),
+    credentials: [Option<&str>; 3],
     recorded_at: Option<&str>,
 ) -> Result<Attaching, String> {
     let recording = recorded_at.map(|path| {
@@ -1533,12 +2321,11 @@ fn attaching(
         });
     };
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let read = regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let mut policy = IsolationPolicy::from_regimen(&read)
         .map_err(|why| format!("{path}: its isolation policy: {why}"))?;
-    let (key_file, auth_file) = credentials;
-    for file in [key_file, auth_file].into_iter().flatten() {
+    for file in credentials.into_iter().flatten() {
         let file = std::path::Path::new(file);
         // A regimen that runs no commands may declare the file's directory
         // readable; it is still never attached.
@@ -1723,6 +2510,10 @@ struct ReadAtStart {
     output_cap: (u32, &'static str),
     /// How long a streamed call may go silent (#569); `None` for unbounded.
     stream_idle: Option<std::time::Duration>,
+    /// The context window declared (#1008), whether by the `flag` or the
+    /// `regimen`, and the regimen's text, from which the derived meditations
+    /// are read again against the window in force.
+    context_window: Option<(u64, &'static str, String)>,
 }
 
 /// Project the ended session, check the record reads back, and write it and
@@ -1735,15 +2526,20 @@ fn written_record(
 ) -> Result<(String, bool), String> {
     use diet::drive::projection;
     use diet::formats::record;
-    let engine =
-        diet::drive::registry::identity(diet::drive::registry::REGISTRY, &regime.substrates[0].id)
-            .ok()
-            .and_then(|identity| projection::cited(&identity));
+    let engine = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+        .ok()
+        .and_then(|identity| projection::cited(&identity));
     let lines: Vec<_> = session
         .events_from(0)
         .iter()
         .map(diet::drive::session::line_of)
         .collect();
+    // Its operator may have changed the model since the start (#1182).
+    let regime = &own_server::naming(
+        regime.clone(),
+        registry(),
+        &own_server::models_asked(&lines),
+    );
     let mut projected = projection::project_in(&lines, regime, engine, recording)?;
     // The levers come from the log's `session.start` (#573), so the record
     // and the log say the same.
@@ -1785,6 +2581,29 @@ fn written_record(
     // kept beside the record and the line says so (#645).
     let (kept, sidecar_path, sidecar) = projection::kept(&mut projected, path, &mut file)?;
     let refused = matches!(kept, projection::Kept::Refused { .. });
+    let mut report = kept_report(path, kept, (sidecar_path, &sidecar), &projected);
+    report.extend([
+        ("product".to_owned(), Value::String(product_path)),
+        (
+            "product_sha256".to_owned(),
+            Value::String(diet::digest::sha256_hex(product.as_bytes())),
+        ),
+    ]);
+    let mut out = String::new();
+    json::render(&Value::Object(report), &mut out);
+    Ok((out, refused))
+}
+
+/// What `serve` reports of a record once [`projection::kept`] has kept it:
+/// where it went and its digest -- or, refused, where its rows went and why
+/// -- and its sidecar, with the sidecar's own fields.
+fn kept_report(
+    path: &str,
+    kept: diet::drive::projection::Kept,
+    (sidecar_path, sidecar): (String, &str),
+    projected: &diet::drive::projection::Projection,
+) -> BTreeMap<String, Value> {
+    use diet::drive::projection;
     let mut report = match kept {
         projection::Kept::Record(text) => BTreeMap::from([
             ("record".to_owned(), Value::String(path.to_owned())),
@@ -1813,18 +2632,11 @@ fn written_record(
             "sidecar_sha256".to_owned(),
             Value::String(diet::digest::sha256_hex(sidecar.as_bytes())),
         ),
-        ("product".to_owned(), Value::String(product_path)),
-        (
-            "product_sha256".to_owned(),
-            Value::String(diet::digest::sha256_hex(product.as_bytes())),
-        ),
     ]);
-    if let Value::Object(fields) = projection::sidecar_value(&projected) {
+    if let Value::Object(fields) = projection::sidecar_value(projected) {
         report.extend(fields);
     }
-    let mut out = String::new();
-    json::render(&Value::Object(report), &mut out);
-    Ok((out, refused))
+    report
 }
 
 /// A serve call's total: none, by the vote (#569). A day, not unbounded, only
@@ -1849,6 +2661,7 @@ fn trunk(
 ) -> RequestShape {
     RequestShape {
         model,
+        cache_prefix: None,
         messages: vec![Message::new(Role::System, system)],
         sampler,
         limits: Limits {
@@ -1865,28 +2678,12 @@ fn trunk(
     }
 }
 
-/// The chat endpoint a base URL names: an endpoint given with no path, or
-/// with only `/v1`, is the server's `/v1/chat/completions` -- the path every
-/// engine `serve` speaks to answers on. A server's bare base URL was a 404
-/// on the first request (#496's live turn). Any other path is the
-/// operator's, kept as written.
-fn chat_endpoint(mut endpoint: Endpoint) -> Endpoint {
-    if matches!(endpoint.path.as_str(), "/" | "/v1" | "/v1/") {
-        CHAT_COMPLETIONS.clone_into(&mut endpoint.path);
-    }
-    endpoint
-}
-
-/// The path [`chat_endpoint`] completes a base URL to.
-const CHAT_COMPLETIONS: &str = "/v1/chat/completions";
-
 /// The path a hosted Messages API's base URL is completed to (#731).
 const MESSAGES: &str = "/v1/messages";
 
 /// `endpoint` completed for the server's `dialect` (#731): a base URL (no
 /// path, or `/v1`) on an `anthropic-messages` entry to [`MESSAGES`], any
-/// other to [`CHAT_COMPLETIONS`] as [`chat_endpoint`] does; a written path
-/// as it is.
+/// other as [`Endpoint::for_chat`] does; a written path as it is.
 fn completed(mut endpoint: Endpoint, dialect: Option<&str>) -> Endpoint {
     if dialect == Some("anthropic-messages")
         && matches!(endpoint.path.as_str(), "/" | "/v1" | "/v1/")
@@ -1894,7 +2691,7 @@ fn completed(mut endpoint: Endpoint, dialect: Option<&str>) -> Endpoint {
         MESSAGES.clone_into(&mut endpoint.path);
         return endpoint;
     }
-    chat_endpoint(endpoint)
+    endpoint.for_chat()
 }
 
 /// The address `serve` may listen on: `listen`, refused when it is a
@@ -1944,7 +2741,8 @@ enum Warmed {
     ByServe,
     /// The engine, as its entry declares (`served_warmup = "true"`).
     ByEngine,
-    /// Nothing: a canned server, or an API, which nothing warms.
+    /// Nothing: a canned server, or an API or the operator's own, which
+    /// nothing warms.
     NotApplicable,
 }
 
@@ -1966,9 +2764,6 @@ struct Confirmed {
     warmed: Warmed,
     /// Its context window, and where that was read (#588).
     window: Option<(u64, &'static str)>,
-    /// The chat template it reports rendering with (#599), when it reports
-    /// one.
-    template: Option<String>,
 }
 
 /// What the start confirms of substrate `id`'s server beyond its engine
@@ -1987,26 +2782,36 @@ fn confirmations(
     shape: &RequestShape,
 ) -> Result<Confirmed, String> {
     use diet::drive::served::{self, Engine, ServerKind};
-    let identity = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)?;
+    let identity = diet::drive::registry::identity(registry(), id)?;
     if matches!(
         identity.weights,
         diet::formats::record::Weights::Canned { .. }
     ) {
         // A canned substrate's window is the one its registry entry
         // declares, as an API substrate's is (#798): none, mostly.
-        let window = diet::drive::registry::serving_context(diet::drive::registry::REGISTRY, id)
+        let window = diet::drive::registry::serving_context(registry(), id)
             .map(|tokens| (tokens, "declared"));
         return Ok(Confirmed {
             fields: Vec::new(),
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
+        });
+    }
+    // The operator's own server is asked for its models, and nothing else:
+    // the list names the window, and a server that is not there refuses the
+    // start rather than the first ask.
+    let kind = ServerKind::of(id, &identity)?;
+    if kind == ServerKind::Own {
+        return Ok(Confirmed {
+            fields: Vec::new(),
+            warmed: Warmed::NotApplicable,
+            window: own_server::reported_window(transport, &shape.model)?
+                .map(|tokens| (tokens, "reported")),
         });
     }
     // The window each request's output cap is clamped to (#588).
-    let serving_context =
-        diet::drive::registry::serving_context(diet::drive::registry::REGISTRY, id);
-    if ServerKind::of(id, &identity)? == ServerKind::Api {
+    let serving_context = diet::drive::registry::serving_context(registry(), id);
+    if kind == ServerKind::Api {
         let mut fields = served::corroborated(id, &identity, None)?;
         fields.extend(served::draft_corroborated(id, &identity, None)?);
         let window = served::window(&identity, None, serving_context);
@@ -2014,7 +2819,6 @@ fn confirmations(
             fields,
             warmed: Warmed::NotApplicable,
             window,
-            template: None,
         });
     }
     let engine = Engine::of(&identity);
@@ -2045,9 +2849,6 @@ fn confirmations(
             Warmed::ByServe
         },
         window,
-        template: report
-            .as_ref()
-            .and_then(|report| served::template_of(engine, report)),
     })
 }
 
@@ -2058,7 +2859,7 @@ fn announcement(
     engine: Option<(&diet::drive::engine::Passed, Warmed)>,
     log: Option<(&str, bool)>,
     record: Option<(&str, bool)>,
-    unsent_budget: Option<u64>,
+    (unsent_budget, assumed_of): (Option<u64>, Option<(u64, &'static str)>),
 ) -> String {
     let mut fields = BTreeMap::from([
         ("listening".to_owned(), Value::String(listening.to_owned())),
@@ -2098,6 +2899,26 @@ fn announcement(
         // Who warmed the server before this line (#509).
         fields.insert("warmed".to_owned(), Value::String(warmed.tag().to_owned()));
     }
+    // The operator's own server: that nothing about it is declared, and the
+    // window the session runs in, with who said so -- the operator (`flag` or
+    // `regimen`), the server (`reported`), this program where the server offers
+    // more (`default`), or nobody (`assumed`).
+    if let Some((tokens, from)) = assumed_of {
+        fields.extend([
+            (
+                "server_facts".to_owned(),
+                Value::String("undeclared".to_owned()),
+            ),
+            (
+                "context_window".to_owned(),
+                Value::Integer(i64::try_from(tokens).unwrap_or(i64::MAX)),
+            ),
+            (
+                "context_window_from".to_owned(),
+                Value::String(from.to_owned()),
+            ),
+        ]);
+    }
     // A budget the regime declares and no request carries (R1): said, so
     // the operator knows the cap is not in force.
     if let Some(budget) = unsent_budget {
@@ -2126,28 +2947,40 @@ fn announcement(
 /// The regime the regimen at `path` declares, its substrate resolved from the
 /// registry this program was built with (#157 Q2), and what the record's
 /// `start` says of it: the sha256 of the bytes it was read from, the output
-/// cap (`flag`, `--max-output-tokens`, beating the regimen's), and the
-/// levers it sets.
+/// cap (`flag`, `--max-output-tokens`, beating the regimen's), the context
+/// window declared (`window`, `--context-window`, beating the regimen's),
+/// and the levers it sets.
 fn registered_regime(
     path: &str,
     flag: Option<u32>,
+    window: Option<u64>,
 ) -> Result<(diet::formats::record::Regime, ReadAtStart), String> {
     let text =
-        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+        own_server::read_regimen(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
     let regimen =
         regimen::parse(&text).map_err(|why| format!("{path} is not a regimen: {why:?}"))?;
     let stream_idle = diet::drive::regimen::stream_idle(Some(&regimen))
         .map_err(|why| format!("{path}: {why}"))?;
-    diet::drive::regimen::regime_registered(&regimen, diet::drive::registry::REGISTRY)
+    let context_window = diet::drive::served::declared_window(&regimen)
+        .map_err(|why| format!("{path}: {why}"))?
+        .map(|tokens| (tokens, "regimen"));
+    let context_window = window
+        .map(|tokens| (tokens, "flag"))
+        .or(context_window)
+        .map(|(tokens, by)| (tokens, by, text.clone()));
+    diet::drive::regimen::regime_registered(&regimen, registry())
         .map(|regime| {
             let output_cap = diet::drive::regimen::output_cap(flag, Some(&regimen));
+            let levers =
+                diet::drive::regimen::start_levers(&regimen, output_cap, &regime.substrates[0].id);
             (
                 regime,
                 ReadAtStart {
                     regimen_sha256: diet::digest::sha256_hex(text.as_bytes()),
-                    levers: diet::drive::regimen::serve_levers(&regimen, output_cap),
+                    levers,
                     output_cap,
                     stream_idle,
+                    context_window,
                 },
             )
         })
@@ -2216,19 +3049,83 @@ fn bearer_from(path: &str) -> Result<Bearer, String> {
         .ok_or_else(|| format!("{path} holds no usable key: empty, or holding a control character"))
 }
 
+/// `transport` as the operator's own server is reached: with only what it
+/// takes, on the system's authorities too, and through the proxy that the
+/// environment names for an `https` address.
+fn to_own_server(transport: HttpStream) -> Result<HttpStream, String> {
+    let proxy =
+        diet::client::proxy::Proxy::of(transport.endpoint(), |name| std::env::var(name).ok())?;
+    Ok(transport.compatible().with_proxy(proxy))
+}
+
+/// The headers every request to the endpoint carries, from a FILE, as
+/// secret as the key: a refusal names the file and the line, never what the
+/// line holds.
+fn headers_from(path: &str) -> Result<Headers, String> {
+    let written =
+        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    Headers::read(&written).map_err(|why| format!("{path}: {why}"))
+}
+
+/// `transport` with the operator's key and headers, each from its file when
+/// one is named.
+fn credentialed(
+    mut transport: HttpStream,
+    (key_file, header_file): (Option<&str>, Option<&str>),
+) -> Result<HttpStream, String> {
+    if let Some(key_file) = key_file {
+        transport = transport.with_bearer(bearer_from(key_file)?);
+    }
+    if let Some(header_file) = header_file {
+        let headers = headers_from(header_file)?;
+        if key_file.is_some() && headers.authorize() {
+            return Err(format!(
+                "{header_file} holds an `Authorization` header, and a key was given too \
+                 (--key-file, or Settings… in the app), which is sent as one: give the endpoint \
+                 one of the two"
+            ));
+        }
+        transport = transport.with_headers(headers);
+    }
+    Ok(transport)
+}
+
 /// The drive server's own credential, from a FILE, as `--key-file` reads the
 /// endpoint's: `user:password` on one line, one trailing line break the
 /// file's. A line with no `:`, or with a control character, is refused.
 fn credential_from(path: &str) -> Result<Credential, String> {
     let written =
         std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    credential_of(&written).ok_or_else(|| {
+        format!("{path} holds no usable credential: user:password, with no control character")
+    })
+}
+
+/// The credential on standard input's first line (#1047), read once at
+/// start by [`credential_from`]'s rule; what follows it is never read, and
+/// no command serve runs inherits the stream.
+fn credential_from_stdin() -> Result<Credential, String> {
+    use std::io::BufRead as _;
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|why| format!("--auth-stdin: standard input cannot be read: {why}"))?;
+    credential_of(&line).ok_or_else(|| {
+        "--auth-stdin read no usable credential: user:password on one line, with no control \
+         character"
+            .to_owned()
+    })
+}
+
+/// A credential's text as an auth file or `--auth-stdin` holds it: one
+/// trailing line break is the file's, the rest is `user:password`.
+fn credential_of(written: &str) -> Option<Credential> {
     let pair = written
         .strip_suffix("\r\n")
         .or_else(|| written.strip_suffix('\n'))
-        .unwrap_or(&written);
-    Credential::basic(pair).ok_or_else(|| {
-        format!("{path} holds no usable credential: user:password, with no control character")
-    })
+        .unwrap_or(written);
+    Credential::basic(pair)
 }
 
 /// An origin as a browser sends it: a scheme, `://`, a host and port, and
@@ -2240,50 +3137,80 @@ fn is_an_origin(value: &str) -> bool {
         .is_some_and(|(_, authority)| !authority.is_empty() && !authority.contains('/'))
 }
 
-/// Why `key_file` may not be read: it lies in a path the regimen declares
-/// readable or writable, which a command can read (#299, ruling 5983673467,
-/// H(1)).
+/// Why the file that `flag` names may not be read: it lies in a path the
+/// regimen declares readable or writable, which a command can read (#299,
+/// ruling 5983673467, H(1)).
 ///
-/// The key file joins the session's secret set (#299 review of 0706745, O),
-/// and a regimen whose isolation does not read is refused rather than
-/// skipped.
-fn key_file_in_declared_path(regimen: Option<&str>, key_file: &str) -> Option<String> {
+/// It joins the session's secret set (#299 review of 0706745, O), and a
+/// regimen whose isolation does not read is refused rather than skipped.
+fn secret_in_declared_path(regimen: Option<&str>, (flag, file): (&str, &str)) -> Option<String> {
     let regimen = regimen?;
     let Some(mut policy) = isolation_policy_of(regimen) else {
         return Some(format!(
-            "{regimen}'s isolation lines do not read as a policy, so where --key-file may \
+            "{regimen}'s isolation lines do not read as a policy, so where {flag} may \
              lie cannot be checked; refusing to start"
         ));
     };
     let path =
-        isolation::declared::add_credential(&mut policy, std::path::Path::new(key_file)).err()?;
-    Some(format!(
-        "--key-file {key_file} lies in `{}`, which the regimen declares readable or writable: \
-         a command could read the key",
-        path.display()
-    ))
+        isolation::declared::add_credential(&mut policy, std::path::Path::new(file)).err()?;
+    Some(declared_open((flag, file), &path))
+}
+
+/// The refusal of a secret's file that lies in a path the regimen declares.
+fn declared_open((flag, file): (&str, &str), declared: &std::path::Path) -> String {
+    format!(
+        "{flag} {file} lies in `{}`, which the regimen declares readable or writable: a command \
+         could read the key",
+        declared.display()
+    )
 }
 
 /// Re-execute this program under only the regimen's environment
-/// (`PATH`, `HOME`, `LANG`, `TERM`, `TMPDIR` and its `env_passthrough`),
-/// marked so it does not do it twice. Returns only if the exec failed.
+/// (`PATH`, `HOME`, `LANG`, `TERM`, `TMPDIR` and its `env_passthrough`) and
+/// the operator's deny list (#1014), marked so it does not do it twice. Returns only if the exec failed.
 fn scrubbed(args: &[String]) -> ExitCode {
     use std::os::unix::process::CommandExt as _;
     let args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    let after = |flag: &str| {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1))
+    };
     let regimen = if args
         .first()
         .is_some_and(|first| first == SERVE || first == CHECK)
     {
-        args.iter()
-            .position(|arg| arg == "--regimen")
-            .and_then(|at| args.get(at + 1))
+        // As `serve_args` picks it: the built-in one for a worktree alone.
+        after("--regimen")
+            .map(|path| path.to_string_lossy())
+            .or_else(|| after("--worktree").map(|_| own_server::BUILT_IN.into()))
     } else {
-        args.first()
+        args.first().map(|path| path.to_string_lossy())
     };
-    let names = regimen
-        .and_then(|path| isolation_policy_of(&path.to_string_lossy()))
+    let mut names = regimen
+        .and_then(|path| isolation_policy_of(&path))
         .unwrap_or_else(IsolationPolicy::merged_usr)
         .environment;
+    // The operator's deny list (#1014) crosses to the drive, which applies
+    // it; a command is given only its policy's variables, never this one.
+    // So does how a server of the operator's own is reached: where the
+    // system's certificate authorities are, and the proxy, refused where it
+    // holds a password (`client::proxy`). And so does where the operator keeps
+    // their configuration, and OpenCode's (`drive::slash`).
+    for name in [
+        diet::drive::probe::SECRETS,
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "XDG_CONFIG_HOME",
+        diet::drive::slash::FOLDER,
+    ]
+    .into_iter()
+    .chain(diet::client::proxy::VARIABLES)
+    {
+        if !names.iter().any(|named| named == name) {
+            names.push(name.to_owned());
+        }
+    }
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(why) => {
@@ -2293,7 +3220,19 @@ fn scrubbed(args: &[String]) -> ExitCode {
             );
         }
     };
-    let why = isolation::scrubbed_drive(&exe, &args, &names, std::env::vars_os()).exec();
+    // Whatever proxy a name is for, a command may be given it, and none is
+    // given a password.
+    let vars = std::env::vars_os().map(|(name, value)| {
+        let proxy = name
+            .to_ascii_lowercase()
+            .to_string_lossy()
+            .ends_with("_proxy");
+        match value.to_str().filter(|_| proxy) {
+            Some(address) => (name, diet::client::proxy::redacted(address).into()),
+            None => (name, value),
+        }
+    });
+    let why = isolation::scrubbed_drive(&exe, &args, &names, vars).exec();
     fail(
         EXIT_HALT,
         &format!("could not re-execute with a scrubbed environment: {why}"),
@@ -2302,7 +3241,7 @@ fn scrubbed(args: &[String]) -> ExitCode {
 
 /// The isolation policy the regimen at `path` declares, if it reads as one.
 fn isolation_policy_of(path: &str) -> Option<IsolationPolicy> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = own_server::read_regimen(path).ok()?;
     IsolationPolicy::from_regimen(&regimen::parse(&text).ok()?).ok()
 }
 
@@ -2314,16 +3253,49 @@ fn usage() -> String {
     out.push_str("       (one interactive session over HTTP; `diet-drive serve --help`)\n");
     out.push_str("       diet-drive serve --profile NAME [--config FILE] [serve's flags]\n");
     out.push_str("       (a profile from the per-user config; `diet-drive serve --help`)\n");
+    out.push_str("       diet-drive serve --endpoint URL --model NAME --worktree DIR ...\n");
+    out.push_str("       (the same on any model server, with nothing else to write)\n");
+    out.push_str("       diet-drive models --endpoint URL [--key-file FILE]\n");
+    out.push_str("       (the models a server lists; `diet-drive models --help`)\n");
+    out.push_str("       diet-drive sessions FOLDER...\n");
+    out.push_str("       (the sessions whose logs a folder keeps; `diet-drive sessions --help`)\n");
     out.push_str("       diet-drive check --profile NAME [--config FILE]\n");
     out.push_str("       (the first-run check; `diet-drive check --help`)\n");
     out.push_str("       diet-drive mcp [--url http://HOST:PORT] [--auth-file FILE]\n");
     out.push_str("       (MCP over stdio, driving a running serve; `diet-drive mcp --help`)\n");
     out.push_str("       diet-drive scenario FILE --out DIR [--endpoint URL --model NAME\n");
     out.push_str(
-        "           [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble]\n",
+        "           [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble] [--dry-run]\n",
     );
     out.push_str("       (a scenario, #760: on the canned scenario substrate, or re-fired on\n");
     out.push_str("       an endpoint; diet/scenarios/README.md)\n");
+    out.push_str(
+        "       diet-drive pair FILE --a R1 --b R2 --repeat N --out DIR [--endpoint URL\n",
+    );
+    out.push_str("           --model NAME [--key-file FILE]] [--no-assemble] [--stop-file PATH]\n");
+    out.push_str("           [--void-cap K] [--contrast L1,L2,...] [--dry-run]\n");
+    out.push_str("       (a scenario under two regimens one lever apart, N times each, ABBA;\n");
+    out.push_str("       #912, diet/scenarios/README.md)\n");
+    out.push_str(
+        "       diet-drive arms FILE --arms ARMS.toml --repeat N --out DIR [--endpoint URL\n",
+    );
+    out.push_str("           --model NAME [--key-file FILE]] [--no-assemble] [--stop-file PATH]\n");
+    out.push_str(
+        "           [--void-cap K] [--dry-run] [--from-carry LOG [--carry-at SEQ] [--stop-after N]\n",
+    );
+    out.push_str("           [--carry-worktree DIR]\n");
+    out.push_str(
+        "           [--carry-trunk FILE] [--only-task TASK]] [--phase-tool-description FILE]\n",
+    );
+    out.push_str("       (a scenario under k regimens, each one lever from the baseline, N\n");
+    out.push_str("       times each, in a Williams order; #932, diet/scenarios/README.md)\n");
+    out.push_str("       diet-drive levers [--in REGIMEN.toml ...]\n");
+    out.push_str("       (every lever a regimen may bind; with --in, which of those regimens\n");
+    out.push_str("       bind each one)\n");
+    out.push_str("       diet-drive table DIR [--seed S]\n");
+    out.push_str("       (a batch's receipts per arm and each arm's deltas against the\n");
+    out.push_str("       baseline, as DIR/table.md\n");
+    out.push_str("       and DIR/table.json; #914, diet/scenarios/README.md)\n");
     out.push_str("       diet-drive replay [--answers] [--port N]\n");
     out.push_str("       (substrate `canned-replay-tools` on loopback: captured llama.cpp\n");
     out.push_str("       replies, a `bash` call and then its answer, for a regimen rehearsed\n");
@@ -2351,18 +3323,22 @@ fn usage() -> String {
 }
 
 /// `diet-drive scenario FILE --out DIR [--endpoint URL --model NAME
-/// [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble]`
+/// [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble] [--dry-run]`
 /// (#760): a scenario run on the canned substrate, or re-fired on a named
 /// endpoint under the scenario's live regimen; one JSON line on stdout says
 /// how it went, and it exits 0 when every step went as written, every
 /// expectation was met and every request had its reply, else 1.
+#[allow(clippy::too_many_lines)]
 fn scenario(args: &[String]) -> ExitCode {
-    use diet::drive::scenario::{RunOptions, run};
+    use diet::drive::scenario::{Repeats, RunOptions, VOID_CAP, repeat, run};
     let usage = || {
         fail(
             EXIT_USAGE,
             "usage: diet-drive scenario FILE --out DIR [--endpoint URL --model NAME \
-             [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble]",
+             [--key-file FILE]] [--regimen FILE] [--worktree DIR] [--no-assemble] [--dry-run] \
+             [--repeat N [--stop-file PATH] [--void-cap K]] [--from-carry LOG [--carry-at SEQ] \
+             [--stop-after N] [--carried-root DIR] [--carry-worktree DIR] \
+             [--carry-trunk FILE] [--only-task TASK]] [--phase-tool-description FILE]",
         )
     };
     let Some((file, rest)) = args.split_first() else {
@@ -2374,10 +3350,15 @@ fn scenario(args: &[String]) -> ExitCode {
         ..RunOptions::default()
     };
     let mut out = None;
+    let (mut count, mut stop_file, mut void_cap) = (None, None, None);
     let mut flags = rest.iter();
     while let Some(flag) = flags.next() {
         if flag == "--no-assemble" {
             options.assemble = false;
+            continue;
+        }
+        if flag == "--dry-run" {
+            options.dry_run = true;
             continue;
         }
         let Some(value) = flags.next() else {
@@ -2390,6 +3371,20 @@ fn scenario(args: &[String]) -> ExitCode {
             "--key-file" => options.key_file = Some(value.clone()),
             "--regimen" => options.regimen = Some(value.into()),
             "--worktree" => options.worktree = Some(value.into()),
+            flag if CARRY_FLAGS.contains(&flag) => {
+                if !carry_flag(&mut options, flag, value) {
+                    return usage();
+                }
+            }
+            "--repeat" => match value.parse::<u64>() {
+                Ok(n) if n > 0 => count = Some(n),
+                _ => return usage(),
+            },
+            "--stop-file" => stop_file = Some(value.into()),
+            "--void-cap" => match value.parse::<u64>() {
+                Ok(k) => void_cap = Some(k),
+                Err(_) => return usage(),
+            },
             _ => return usage(),
         }
     }
@@ -2397,6 +3392,21 @@ fn scenario(args: &[String]) -> ExitCode {
         return usage();
     };
     options.out = out;
+    if count.is_none() && (stop_file.is_some() || void_cap.is_some()) {
+        return fail(EXIT_USAGE, "--stop-file and --void-cap are --repeat's");
+    }
+    if count.is_some() && options.worktree.is_some() {
+        return fail(
+            EXIT_USAGE,
+            "--repeat gives each repeat a fresh worktree: it takes no --worktree",
+        );
+    }
+    if options.dry_run && options.endpoint.is_some() {
+        return fail(
+            EXIT_USAGE,
+            "--dry-run rehearses on the canned hosted substrate: it takes no --endpoint",
+        );
+    }
     if options.endpoint.is_some() != options.model.is_some() {
         return fail(EXIT_USAGE, "--endpoint and --model go together");
     }
@@ -2404,13 +3414,288 @@ fn scenario(args: &[String]) -> ExitCode {
         Ok(drive) => drive,
         Err(why) => return fail(EXIT_HALT, &format!("this binary cannot be found: {why}")),
     };
-    let (said, passed) = run(&drive, &options);
+    let (said, passed) = match count {
+        Some(count) => repeat(
+            &drive,
+            &options,
+            &Repeats {
+                count,
+                stop_file,
+                void_cap: void_cap.unwrap_or(VOID_CAP),
+            },
+            &mut |line| {
+                println!("{line}");
+            },
+        ),
+        None => run(&drive, &options),
+    };
     println!("{said}");
     if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_INPUT)
     }
+}
+
+/// What `pair` and `arms` were told: the run's options, the batch's
+/// repeats, and the flags only one of them takes, by name.
+type BatchFlags = (
+    diet::drive::scenario::RunOptions,
+    diet::drive::scenario::Repeats,
+    BTreeMap<String, String>,
+);
+
+/// The carry's flags `scenario` and `arms` take (#948, #1151).
+const CARRY_FLAGS: [&str; 8] = [
+    "--from-carry",
+    "--carry-at",
+    "--stop-after",
+    "--carried-root",
+    "--carry-worktree",
+    "--carry-trunk",
+    "--phase-tool-description",
+    "--only-task",
+];
+
+/// One of [`CARRY_FLAGS`] on `options`: `--from-carry LOG`, a run from a
+/// recorded refill, carried from that log's last meditation and taking up
+/// the script after it; `--carry-at SEQ`, carried from the meditation at
+/// SEQ instead, of any log, the script run from its first step (#1151);
+/// `--stop-after N`, the carried session's stop; `--carried-root DIR`, the
+/// recorded drive's worktree root, rerooted into the run's own as a fresh
+/// session's is (#948, #1151's review); `--carry-worktree DIR`, its
+/// worktree for a log written before v26; `--carry-trunk FILE`, a delivery
+/// variant of its trunk; `--phase-tool-description FILE`, the phase tool's
+/// description; `--only-task TASK`, a first-move probe of one task from the
+/// refill. Whether the value reads.
+fn carry_flag(options: &mut diet::drive::scenario::RunOptions, flag: &str, value: &str) -> bool {
+    match flag {
+        "--from-carry" => {
+            options.carry = Some(value.into());
+            options.carried = true;
+        }
+        "--carry-at" => match value.parse() {
+            Ok(seq) => options.carry_at = Some(seq),
+            Err(_) => return false,
+        },
+        "--stop-after" => match value.parse() {
+            Ok(calls) if calls > 0 => options.stop_after = Some(calls),
+            _ => return false,
+        },
+        "--carried-root" => {
+            let given = std::path::PathBuf::from(value);
+            if !given.is_absolute() {
+                return false;
+            }
+            let resolved = std::fs::canonicalize(&given).unwrap_or_else(|_| given.clone());
+            options.carried_root = Some((given, resolved));
+        }
+        "--carry-worktree" => options.carry_worktree = Some(value.into()),
+        "--carry-trunk" => options.carry_trunk = Some(value.into()),
+        "--only-task" => options.only_task = Some(value.to_owned()),
+        _ => options.phase_tool_description = Some(value.into()),
+    }
+    true
+}
+
+/// `pair`'s and `arms`' flags (#912, #932): FILE, then `--repeat N --out DIR`,
+/// the endpoint's, `--no-assemble`, `--stop-file`, `--void-cap`, and any of
+/// `own` kept by name for the caller. `None` when they do not read.
+fn batch_flags(args: &[String], own: &[&str]) -> Option<BatchFlags> {
+    use diet::drive::scenario::{Repeats, RunOptions, VOID_CAP};
+    let (file, rest) = args.split_first()?;
+    let mut options = RunOptions {
+        file: file.into(),
+        assemble: true,
+        ..RunOptions::default()
+    };
+    let (mut out, mut count, mut stop_file, mut void_cap) = (None, None, None, VOID_CAP);
+    let mut kept = BTreeMap::new();
+    let mut flags = rest.iter();
+    while let Some(flag) = flags.next() {
+        if flag == "--no-assemble" {
+            options.assemble = false;
+            continue;
+        }
+        // Each run rehearsed on the canned substrate its rung speaks (#942).
+        if flag == "--dry-run" {
+            options.dry_run = true;
+            continue;
+        }
+        let value = flags.next()?;
+        match flag.as_str() {
+            "--out" => out = Some(value.into()),
+            "--endpoint" => options.endpoint = Some(value.clone()),
+            "--model" => options.model = Some(value.clone()),
+            "--key-file" => options.key_file = Some(value.clone()),
+            "--repeat" => count = Some(value.parse::<u64>().ok().filter(|n| *n > 0)?),
+            "--stop-file" => stop_file = Some(value.into()),
+            "--void-cap" => void_cap = value.parse::<u64>().ok()?,
+            flag if CARRY_FLAGS.contains(&flag) => {
+                if !carry_flag(&mut options, flag, value) {
+                    return None;
+                }
+            }
+            flag if own.contains(&flag) => {
+                kept.insert(flag.to_owned(), value.clone());
+            }
+            _ => return None,
+        }
+    }
+    options.out = out?;
+    let repeats = Repeats {
+        count: count?,
+        stop_file,
+        void_cap,
+    };
+    Some((options, repeats, kept))
+}
+
+/// A batch's line printed, and its exit: 0 when it ran to its end.
+fn batch_ran(
+    options: &diet::drive::scenario::RunOptions,
+    run: impl FnOnce(&std::path::Path) -> (serde_json::Value, bool),
+) -> ExitCode {
+    if options.endpoint.is_some() != options.model.is_some() {
+        return fail(EXIT_USAGE, "--endpoint and --model go together");
+    }
+    if options.dry_run && options.endpoint.is_some() {
+        return fail(
+            EXIT_USAGE,
+            "--dry-run rehearses on a canned substrate: it takes no --endpoint",
+        );
+    }
+    let drive = match std::env::current_exe() {
+        Ok(drive) => drive,
+        Err(why) => return fail(EXIT_HALT, &format!("this binary cannot be found: {why}")),
+    };
+    let (said, passed) = run(&drive);
+    println!("{said}");
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_INPUT)
+    }
+}
+
+/// `diet-drive pair FILE --a R1 --b R2 --repeat N --out DIR`: the scenario
+/// under two regimens one lever apart, N times each, interleaved ABBA ABBA
+/// (#912). One line per run, then the batch's.
+fn pair(args: &[String]) -> ExitCode {
+    let usage = || {
+        fail(
+            EXIT_USAGE,
+            "usage: diet-drive pair FILE --a R1 --b R2 --repeat N --out DIR [--endpoint URL \
+             --model NAME [--key-file FILE]] [--no-assemble] [--stop-file PATH] [--void-cap K] \
+             [--contrast L1,L2,...] [--dry-run]",
+        )
+    };
+    let Some((options, repeats, kept)) = batch_flags(args, &["--a", "--b", "--contrast"]) else {
+        return usage();
+    };
+    let (Some(a), Some(b)) = (kept.get("--a"), kept.get("--b")) else {
+        return usage();
+    };
+    let contrast: Option<Vec<String>> = kept
+        .get("--contrast")
+        .map(|value| value.split(',').map(str::to_owned).collect());
+    if contrast
+        .as_ref()
+        .is_some_and(|members| members.iter().any(String::is_empty))
+    {
+        return usage();
+    }
+    let (a, b) = (std::path::PathBuf::from(a), std::path::PathBuf::from(b));
+    batch_ran(&options, |drive| {
+        diet::drive::pair::pair(
+            drive,
+            &options,
+            (&a, &b, contrast.as_deref()),
+            &repeats,
+            &mut |line| {
+                println!("{line}");
+            },
+        )
+    })
+}
+
+/// `diet-drive arms FILE --arms ARMS.toml --repeat N --out DIR`: the
+/// scenario under each of a manifest's regimens, N times each, in a
+/// Williams order (#932). One line per run, then the batch's.
+fn arms(args: &[String]) -> ExitCode {
+    let usage = || {
+        fail(
+            EXIT_USAGE,
+            "usage: diet-drive arms FILE --arms ARMS.toml --repeat N --out DIR [--endpoint URL \
+             --model NAME [--key-file FILE]] [--no-assemble] [--stop-file PATH] [--void-cap K] [--dry-run] \
+             [--from-carry LOG [--carry-at SEQ] [--stop-after N] [--carried-root DIR] [--carry-worktree DIR] \
+             [--carry-trunk FILE] [--only-task TASK]] \
+             [--phase-tool-description FILE]",
+        )
+    };
+    let Some((options, repeats, kept)) = batch_flags(args, &["--arms"]) else {
+        return usage();
+    };
+    let Some(manifest) = kept.get("--arms") else {
+        return usage();
+    };
+    let (arms, baseline, purpose) =
+        match diet::drive::pair::manifest(std::path::Path::new(manifest)) {
+            Ok(read) => read,
+            Err(why) => return fail(EXIT_INPUT, &why),
+        };
+    batch_ran(&options, |drive| {
+        diet::drive::pair::arms(
+            drive,
+            &options,
+            (&arms, &baseline, purpose.as_deref()),
+            &repeats,
+            &mut |line| {
+                println!("{line}");
+            },
+        )
+    })
+}
+
+/// `diet-drive table DIR [--seed S]`: a batch's table (#914, #932), written
+/// beside its runs as `table.md` and `table.json`. One line on stdout names
+/// them and the seed.
+fn table(args: &[String]) -> ExitCode {
+    use diet::drive::table::{SEED, table};
+    let (dir, seed) = match args {
+        [dir] => (dir, SEED),
+        [dir, flag, seed] if flag == "--seed" => match seed.parse() {
+            Ok(seed) => (dir, seed),
+            Err(_) => return fail(EXIT_USAGE, &format!("`{seed}` is not a seed")),
+        },
+        _ => return fail(EXIT_USAGE, "usage: diet-drive table DIR [--seed S]"),
+    };
+    let dir = std::path::Path::new(dir);
+    let (json, markdown) = match table(dir, seed) {
+        Ok(written) => written,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    let (json_path, markdown_path) = (dir.join("table.json"), dir.join("table.md"));
+    let mut pretty = serde_json::to_string_pretty(&json).unwrap_or_default();
+    pretty.push('\n');
+    for (path, text) in [(&json_path, pretty), (&markdown_path, markdown)] {
+        if let Err(why) = std::fs::write(path, text) {
+            return fail(
+                EXIT_OUTPUT,
+                &format!("{} cannot be written: {why}", path.display()),
+            );
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "table": markdown_path.display().to_string(),
+            "json": json_path.display().to_string(),
+            "seed": seed,
+            "arms": json["arms"],
+        })
+    );
+    ExitCode::SUCCESS
 }
 
 /// `diet-drive replay [--answers] [--port N]`: the stream-replay
@@ -2466,6 +3751,511 @@ fn replay(args: &[String]) -> ExitCode {
     loop {
         std::thread::park();
     }
+}
+
+fn record_usage() -> String {
+    String::from(
+        "usage: diet-drive record --log FILE --regimen FILE --out FILE [--recording DIR]\n\
+         Project a session's record from its log, offline (#879): the\n\
+         record serve writes after `ended`, at --out, with its sidecar\n\
+         (FILE.unspellable.json) and, when the regimen runs commands, its receipt\n\
+         (FILE.receipt.json). --regimen is the one the session ran under; the\n\
+         registry is this build's, and a log whose `registry_sha256` differs is\n\
+         refused. --recording is where the session's attached files were kept,\n\
+         the log's directory unless given. What only the running session held is\n\
+         not written: the line on stdout, the sidecar and the receipt name it\n\
+         under `unfilled`, each with why: the
+         summary's product digest (the working memory at the end), and the\n\
+         receipt's `allow` and `reference_modified` (and `tmpdir` under a\n\
+         sandbox). Exit 0 when written, 1 when an input is unusable, 2 on a\n\
+         usage error, 3 when the record could not be written. A log that\n\
+         stopped before its `ended` (a crash, or a signal sent straight to\n\
+         serve; #230) is projected through its last complete line, and the\n\
+         record's last row is an `end` naming it `interrupted` and what the\n\
+         session was doing (`during`); the line on stdout says `end` too.\n",
+    )
+}
+
+/// `diet-drive record` (#879): a log's record, sidecar and receipt,
+/// projected offline as `serve` would have written them after `ended`, but
+/// for what only the running session held, which is named. A log that
+/// stopped before its `ended` (#230) ends its record with an `end` row
+/// marking it interrupted.
+fn record_from_log(args: &[String]) -> ExitCode {
+    use diet::drive::projection;
+    let Some((log_path, regimen_path, out_path, recording)) = record_flags(args) else {
+        eprint!("{}", record_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let lines = match read_log(&log_path) {
+        Ok(lines) => lines,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    let (regime, read) = match registered_regime(&regimen_path, None, None) {
+        Ok(two) => two,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    let regime = own_server::naming(regime, registry(), &own_server::models_asked(&lines));
+    let recording = recording.map_or_else(
+        || {
+            std::path::Path::new(&log_path)
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map_or_else(
+                    || std::path::PathBuf::from("."),
+                    std::path::Path::to_path_buf,
+                )
+        },
+        std::path::PathBuf::from,
+    );
+    let engine = diet::drive::registry::identity(registry(), &regime.substrates[0].id)
+        .ok()
+        .and_then(|identity| projection::cited(&identity));
+    let mut projected = match projection::project_in(&lines, &regime, engine, Some(&recording)) {
+        Ok(projected) => projected,
+        Err(why) => return fail(EXIT_INPUT, &format!("{log_path}: {why}")),
+    };
+    if let Some(diet::formats::record::Event::Start { regimen_sha256, .. }) =
+        projected.events.first_mut()
+    {
+        *regimen_sha256 = Some(read.regimen_sha256.clone());
+    }
+    let interrupted = end_interrupted(&lines, &mut projected);
+    // No summary row: what it digests is not in the log.
+    projected.unfilled.insert(
+        "summary.product_sha256".to_owned(),
+        "the product is the working memory at the session's end, dumped with each entry's \
+         provenance; a fork's patch lines do not carry each patch's index in its answer, so \
+         the dump cannot be rebuilt, and a digest that is nearly right would be fabricated"
+            .to_owned(),
+    );
+    let receipt = match offline_receipt(&regimen_path, &lines) {
+        Ok(receipt) => receipt,
+        Err(why) => return fail(EXIT_INPUT, &why),
+    };
+    if let Some((_, missing)) = &receipt {
+        projected.unfilled.extend(
+            missing
+                .iter()
+                .map(|(key, why)| (format!("receipt.{key}"), (*why).to_owned())),
+        );
+    }
+    let mut file = match std::fs::File::create(&out_path) {
+        Ok(file) => file,
+        Err(why) => return fail(EXIT_OUTPUT, &format!("{out_path}: {why}")),
+    };
+    let (kept, sidecar_path, sidecar) = match projection::kept(&mut projected, &out_path, &mut file)
+    {
+        Ok(three) => three,
+        Err(why) => return fail(EXIT_OUTPUT, &why),
+    };
+    let refused = matches!(kept, projection::Kept::Refused { .. });
+    // The sidecar's fields, `unfilled` with them, are the report's too.
+    let mut report = kept_report(&out_path, kept, (sidecar_path, &sidecar), &projected);
+    if let Some((mut receipt, _)) = receipt {
+        if let (Value::Object(fields), Value::Object(sidecar_fields)) =
+            (&mut receipt, projection::sidecar_value(&projected))
+            && let Some(gaps) = sidecar_fields.get("unfilled")
+        {
+            fields.insert("unfilled".to_owned(), gaps.clone());
+        }
+        match written_receipt(&receipt, &format!("{out_path}.receipt.json")) {
+            Ok(written) => {
+                if let Ok(mut objects) = json::objects(&written)
+                    && let Some(fields) = objects.pop()
+                {
+                    report.extend(fields);
+                }
+            }
+            Err(why) => return fail(EXIT_OUTPUT, &why),
+        }
+    }
+    if let Some(state) = interrupted {
+        report.insert("end".to_owned(), Value::String(state.tag().to_owned()));
+    }
+    let mut out = String::new();
+    json::render(&Value::Object(report), &mut out);
+    println!("{out}");
+    if refused {
+        return ExitCode::from(EXIT_OUTPUT);
+    }
+    ExitCode::SUCCESS
+}
+
+/// A log that stopped before its `ended` (#230): a crash, or a signal sent
+/// straight to serve. Its record is what the log held, its last row the
+/// `end` that says so, with what the session was doing; the state, or
+/// `None` for a log that ended.
+fn end_interrupted(
+    lines: &[diet::formats::log::Line],
+    projected: &mut diet::drive::projection::Projection,
+) -> Option<diet::formats::record::EndState> {
+    use diet::formats::record::{EndState, Event};
+    let during = interrupted_during(lines)?;
+    projected.events.push(Event::End {
+        state: EndState::Interrupted,
+        during,
+    });
+    Some(EndState::Interrupted)
+}
+
+/// What the session was doing when its log stopped, when that was before its
+/// `ended` (#230): the state its last settlement moved it to, `awaiting`
+/// before any. `None` for a log whose last settlement is `ended`.
+fn interrupted_during(lines: &[diet::formats::log::Line]) -> Option<diet::formats::log::State> {
+    use diet::formats::log;
+    let last = lines
+        .iter()
+        .rev()
+        .find_map(|line| match line.event {
+            log::Event::Settlement { to, .. } => Some(to),
+            _ => None,
+        })
+        .unwrap_or(log::State::Awaiting);
+    (last != log::State::Ended).then_some(last)
+}
+
+/// `record`'s flags: the log, the regimen, the record's path, and the
+/// recording's directory when given; `None` on a usage error.
+fn script_usage() -> String {
+    String::from(
+        "usage: diet-drive script --log FILE --regimen FILE --out DIR [--name NAME]\n\
+         \x20                        [--canned SCENARIO] [--recording DIR]\n\
+         Derive an operator script from a run's log (#908): a scenario holding\n\
+         every move the operator made -- asks and their files, scoping marks,\n\
+         meditations, flags, edits, phase moves and rulings, tangents, the end --\n\
+         at DIR/NAME.jsonl (NAME `script` unless given), with the head beside it\n\
+         (head.md), the regimen (regimen.toml: --regimen, the one the run ran\n\
+         under) and each attached file (files/). `diet-drive scenario` plays it;\n\
+         the script fixes the inputs, not what comes back. --canned takes\n\
+         another scenario's `reply` lines and its worktree `seed`\n\
+         (copied under seed/), for a replay on the canned substrate.\n\
+         --recording is where the run's attached files were kept, the log's\n\
+         directory unless given. A move the format cannot express is refused,\n\
+         naming its line. Exit 0 when written, 1 when an input is unusable or a\n\
+         move is refused, 2 on a usage error, 3 when an output cannot be written.\n",
+    )
+}
+
+/// `diet-drive record` (#879) and `diet-drive script` (#908), which read a
+/// log and write beside it, and `diet-drive sessions`, which reads the logs
+/// of a folder; `None` for any other subcommand.
+fn offline(args: &[String]) -> Option<ExitCode> {
+    match args.first().map(String::as_str) {
+        Some(RECORD) if asks_for_help(&args[1..]) => {
+            print!("{}", record_usage());
+            Some(ExitCode::SUCCESS)
+        }
+        Some(RECORD) => Some(record_from_log(&args[1..])),
+        Some(SCRIPT) => Some(operator_script(&args[1..])),
+        Some(SESSIONS) => Some(sessions(&args[1..])),
+        _ => None,
+    }
+}
+
+fn sessions_usage() -> String {
+    String::from(
+        "usage: diet-drive sessions FOLDER...\n\
+         The sessions whose logs are in each FOLDER, and in each folder directly in it,\n\
+         newest first: one JSON line for each file that ends in `.log` and begins with a\n\
+         session. Each line has every key, null where the log does not say:\n\
+         \x20 log       the path of the log\n\
+         \x20 opened    when the session began, in milliseconds since the Unix epoch\n\
+         \x20 from      the `opened` of the session that it goes on from\n\
+         \x20 worktree  the folder that its commands ran in\n\
+         \x20 model     the model it asked for\n\
+         \x20 ask       the first words of its first message, on one line\n\
+         \x20 turns     how many turns it has had\n\
+         \x20 resumes   whether another session can go on from it\n\
+         \x20 why_not   why none can, as a sentence\n\
+         Only the two ends of a log are read, so a long one takes no more time than a\n\
+         short one. When a FOLDER cannot be read it exits 1 and prints\n\
+         {\"ok\": false, \"error\": WHY}.\n",
+    )
+}
+
+/// `diet-drive sessions`: one line for each session that the folders named
+/// keep a log of, whose shape the desktop shell reads.
+fn sessions(args: &[String]) -> ExitCode {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{}", sessions_usage());
+        return ExitCode::SUCCESS;
+    }
+    if args.is_empty() || args.iter().any(|arg| arg.starts_with('-')) {
+        eprint!("{}", sessions_usage());
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let folders: Vec<std::path::PathBuf> = args.iter().map(std::path::PathBuf::from).collect();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match diet::drive::sessions::kept_in(&folders, home.as_deref()) {
+        Ok(kept) => {
+            for session in kept {
+                println!("{}", session.line());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(EXIT_INPUT, &why),
+    }
+}
+
+/// `diet-drive script`'s flags, each once: `None` on one it does not take
+/// or one with no value.
+fn script_flags(args: &[String]) -> Option<std::collections::BTreeMap<&'static str, String>> {
+    const FLAGS: [&str; 6] = [
+        "--log",
+        "--regimen",
+        "--out",
+        "--name",
+        "--canned",
+        "--recording",
+    ];
+    let mut flags = std::collections::BTreeMap::new();
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        let key = FLAGS.into_iter().find(|key| key == flag)?;
+        flags.insert(key, rest.next()?.clone());
+    }
+    Some(flags)
+}
+
+/// `diet-drive script` (#908): a run's log read back into an operator
+/// script ([`diet::drive::operator_script`]), written beside its head, its
+/// regimen and its files. It starts no serve and reads no profile.
+fn operator_script(args: &[String]) -> ExitCode {
+    use diet::drive::operator_script as script;
+    if asks_for_help(args) {
+        print!("{}", script_usage());
+        return ExitCode::SUCCESS;
+    }
+    let flags = script_flags(args).unwrap_or_default();
+    let (Some(log_path), Some(regimen_path), Some(out)) = (
+        flags.get("--log"),
+        flags.get("--regimen"),
+        flags.get("--out"),
+    ) else {
+        eprint!("{}", script_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let read = |path: &str| {
+        std::fs::read_to_string(path).map_err(|why| format!("{path} cannot be read: {why}"))
+    };
+    let (log, regimen_text) = match (read(log_path), read(regimen_path)) {
+        (Ok(log), Ok(regimen)) => (log, regimen),
+        (Err(why), _) | (_, Err(why)) => return fail(EXIT_INPUT, &why),
+    };
+    let regimen = match diet::formats::regimen::parse(&regimen_text) {
+        Ok(regimen) => regimen,
+        Err(why) => return fail(EXIT_INPUT, &format!("{regimen_path}: {why:?}")),
+    };
+    let derived = match script::derive(&log, diet::drive::session::priming(&regimen)) {
+        Ok(derived) => derived,
+        Err(why) => return fail(EXIT_INPUT, &format!("{log_path}: {why}")),
+    };
+    let canned = match flags.get("--canned") {
+        None => script::Canned::default(),
+        Some(path) => match read(path)
+            .and_then(|text| script::canned_of(&text).map_err(|why| format!("{path}: {why}")))
+        {
+            Ok(canned) => canned,
+            Err(why) => return fail(EXIT_INPUT, &why),
+        },
+    };
+    let canned_dir = flags
+        .get("--canned")
+        .and_then(|path| std::path::Path::new(path).parent())
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        );
+    let recording = flags.get("--recording").map_or_else(
+        || {
+            std::path::Path::new(log_path).parent().map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+        },
+        std::path::PathBuf::from,
+    );
+    let name = flags.get("--name").map_or("script", String::as_str);
+    let dir = std::path::Path::new(out);
+    let written = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir.join("files"))?;
+        std::fs::write(dir.join("head.md"), &derived.head)?;
+        std::fs::write(dir.join("regimen.toml"), &regimen_text)?;
+        for (place, recorded) in &derived.files {
+            std::fs::copy(
+                recording.join(recorded),
+                dir.join("files").join(script::file_name(place)),
+            )?;
+        }
+        for (place, source) in &canned.seed {
+            let to = dir.join("seed").join(place);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(canned_dir.join(source), to)?;
+        }
+        std::fs::write(
+            dir.join(format!("{name}.jsonl")),
+            script::scenario_text(name, &derived, &canned),
+        )
+    })();
+    if let Err(why) = written {
+        return fail(EXIT_OUTPUT, &format!("{out}: {why}"));
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "script": dir.join(format!("{name}.jsonl")),
+            "steps": derived.steps.len(),
+            "fixed_asks": derived.fixed_asks,
+            "files": derived.files.len(),
+            "instruction_files": derived.instruction_files,
+        })
+    );
+    ExitCode::SUCCESS
+}
+
+fn record_flags(args: &[String]) -> Option<(String, String, String, Option<String>)> {
+    let (mut log, mut regimen, mut out, mut recording) = (None, None, None, None);
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        let slot = match flag.as_str() {
+            "--log" => &mut log,
+            "--regimen" => &mut regimen,
+            "--out" => &mut out,
+            "--recording" => &mut recording,
+            _ => return None,
+        };
+        *slot = Some(rest.next()?.clone());
+    }
+    Some((log?, regimen?, out?, recording))
+}
+
+/// The log at `path`, read through its last complete line (a torn final
+/// line set aside), ended or not (#230: [`interrupted_during`] says which),
+/// under this build's registry: a log written under another would be
+/// projected against entries it never ran under.
+fn read_log(path: &str) -> Result<Vec<diet::formats::log::Line>, String> {
+    use diet::formats::log;
+    let bytes = std::fs::read(path).map_err(|why| format!("{path} cannot be read: {why}"))?;
+    let lines = log::decode(&bytes)
+        .map_err(|why| why.to_string())
+        .and_then(|text| log::parse(text).map_err(|why| format!("{why:?}")))
+        .map_err(|why| format!("{path} is not a log: {why}"))?;
+    let registry = diet::drive::registry::registry_sha256();
+    if let Some(log::Event::SessionStart {
+        claim:
+            Some(log::SubstrateClaim {
+                registry_sha256: logged,
+                ..
+            }),
+        ..
+    }) = lines.first().map(|line| &line.event)
+        && *logged != registry
+    {
+        return Err(format!(
+            "{path} was written under registry {logged}, and this build's is {registry}: \
+             project it with the build that ran it"
+        ));
+    }
+    Ok(lines)
+}
+
+/// The receipt's keys left out, each with why.
+type Unfilled = Vec<(&'static str, &'static str)>;
+
+/// The receipt `serve` writes for a regimen that runs commands, from the
+/// regimen and the log `lines` -- and the keys only the running session
+/// held, left out: `allow` (the pre-seeds' digests read the worktree at
+/// start, and the workspace store's entries are not logged),
+/// `reference_modified` (its baseline was taken at start), and, under a
+/// sandbox, `tmpdir` (made at start). `None` for a regimen that runs none.
+fn offline_receipt(
+    regimen_path: &str,
+    lines: &[diet::formats::log::Line],
+) -> Result<Option<(Value, Unfilled)>, String> {
+    use diet::formats::log;
+    let text = std::fs::read_to_string(regimen_path)
+        .map_err(|why| format!("{regimen_path} cannot be read: {why}"))?;
+    let read =
+        regimen::parse(&text).map_err(|why| format!("{regimen_path} is not a regimen: {why:?}"))?;
+    let Some(declared) =
+        tool_loop::declared(&read).map_err(|why| format!("{regimen_path}: {why}"))?
+    else {
+        return Ok(None);
+    };
+    let policy = IsolationPolicy::from_regimen(&read)
+        .map_err(|why| format!("{regimen_path}: its isolation policy: {why}"))?;
+    // Each decision once: a call an earlier grant covered carries that
+    // grant's scope and `decided_at` again.
+    let mut decided = std::collections::BTreeSet::new();
+    let mut counts = tool_loop::Counts {
+        once: 0,
+        session: 0,
+        workspace: 0,
+        preseeded: 0,
+        declined: 0,
+    };
+    for line in lines {
+        let log::Event::ToolCall {
+            approval, reason, ..
+        } = &line.event
+        else {
+            continue;
+        };
+        if *reason == Some(log::ToolRefusal::Declined) {
+            counts.declined += 1;
+        }
+        let Some(log::Approval {
+            scope,
+            decided_at: Some(at),
+            ..
+        }) = approval
+        else {
+            continue;
+        };
+        if !decided.insert((scope.tag(), *at)) {
+            continue;
+        }
+        match scope {
+            log::ApprovalScope::Once => counts.once += 1,
+            log::ApprovalScope::Session => counts.session += 1,
+            log::ApprovalScope::Workspace => counts.workspace += 1,
+            log::ApprovalScope::Preseeded | log::ApprovalScope::Off => {}
+        }
+    }
+    let mut receipt = tool_loop::receipt(
+        &[],
+        counts,
+        declared.approval_policy.as_deref(),
+        &policy,
+        &BTreeMap::new(),
+    );
+    let mut missing = vec![
+        (
+            "allow",
+            "the pre-seeds' digests read the worktree at the session's start, and the \
+             workspace store's entries the session opened with are not logged",
+        ),
+        (
+            "reference_modified",
+            "it compares the writable directories with a baseline taken at the session's \
+             start, which the log does not hold",
+        ),
+    ];
+    if policy.isolation == isolation::Isolation::Sandbox {
+        missing.push((
+            "tmpdir",
+            "the session's own TMPDIR was made at its start and is not logged",
+        ));
+    }
+    if let Value::Object(fields) = &mut receipt {
+        for (key, _) in &missing {
+            fields.remove(*key);
+        }
+    }
+    Ok(Some((receipt, missing)))
 }
 
 fn mcp_usage() -> String {
@@ -2545,10 +4335,88 @@ fn mcp(args: &[String]) -> ExitCode {
     }
 }
 
+fn models_usage() -> String {
+    String::from(
+        "usage: diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]\n\
+         The models that the OpenAI-compatible server at URL lists, as one JSON line:\n\
+         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 262144,\n\
+         \"session\": 131072}]}, `context` its context window in tokens, or null where\n\
+         the server gives none, and `session` the one that a session takes when no\n\
+         --context-window names another. URL is the server's base URL\n\
+         (http://localhost:8000/v1). --key-file names a file\n\
+         holding its key, and --header-file one of `Name: value` lines to send, as for\n\
+         `diet-drive serve`. When there is no list it exits 1 and prints\n\
+         {\"ok\": false, \"error\": WHY, \"kind\": KIND}, KIND being unreachable,\n\
+         refused (the key) or not-a-model-server.\n",
+    )
+}
+
+/// `diet-drive models`: what the server at `--endpoint` lists, as one JSON
+/// line whose shape the desktop shell reads.
+fn models(args: &[String]) -> ExitCode {
+    if asks_for_help(args) {
+        print!("{}", models_usage());
+        return ExitCode::SUCCESS;
+    }
+    let mut endpoint = None;
+    let mut key_file = None;
+    let mut header_file = None;
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match (flag.as_str(), rest.next()) {
+            ("--endpoint", Some(value)) => endpoint = Some(value.clone()),
+            ("--key-file", Some(value)) => key_file = Some(value.clone()),
+            ("--header-file", Some(value)) => header_file = Some(value.clone()),
+            _ => {
+                eprint!("{}", models_usage());
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    }
+    let Some(endpoint) = endpoint else {
+        eprint!("{}", models_usage());
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let (line, code) = own_server::listing(models_at(
+        &endpoint,
+        (key_file.as_deref(), header_file.as_deref()),
+    ));
+    println!("{line}");
+    ExitCode::from(code)
+}
+
+/// The models at `endpoint`, asked with the key and the headers in `files`.
+fn models_at(
+    endpoint: &str,
+    files: (Option<&str>, Option<&str>),
+) -> Result<Vec<own_server::Model>, (own_server::NoList, String)> {
+    let endpoint = Endpoint::parse(endpoint).map_err(|why| {
+        (
+            own_server::NoList::Unreachable,
+            if why == EndpointError::Credentials {
+                format!("The address cannot be used: {why}.")
+            } else {
+                format!(
+                    "{} is not an address that a server can have ({why}), so give one such as \
+                     http://localhost:8000/v1.",
+                    printable(endpoint)
+                )
+            },
+        )
+    })?;
+    // A proxy, a key or a header that cannot be used: nothing was sent, so no
+    // server refused it.
+    let transport = to_own_server(HttpStream::new(endpoint))
+        .and_then(|transport| credentialed(transport, files))
+        .map_err(|why| (own_server::NoList::Unreachable, format!("{why}.")))?;
+    own_server::models(&transport)
+}
+
 fn check_usage() -> String {
     String::from(
         "usage: diet-drive check --profile NAME [--config FILE]\n\
          \x20      diet-drive check --endpoint URL --model NAME --head FILE [serve's flags]\n\
+         \x20      diet-drive check --endpoint URL --model NAME --worktree DIR [serve's flags]\n\
          The first-run check (#717), on one screen: whether the endpoint answers,\n\
          whether it lists the model, whether the regimen's engine check passes,\n\
          and whether the sandbox is available on this host. Exit 0 when none\n\
@@ -2563,6 +4431,7 @@ fn check(args: &[String]) -> ExitCode {
         endpoint,
         model,
         key_file,
+        header_file,
         regimen_file,
         max_output_tokens,
         ..
@@ -2583,35 +4452,52 @@ fn check(args: &[String]) -> ExitCode {
         };
         println!("{what:<9}{word:<9}{why}");
     };
+    let at = printable(&endpoint);
     let transport = match Endpoint::parse(&endpoint) {
         Ok(parsed) => {
-            let transport = HttpStream::new(chat_endpoint(parsed));
-            match key_file.as_deref().map(bearer_from).transpose() {
-                Ok(Some(bearer)) => Ok(transport.with_bearer(bearer)),
-                Ok(None) => Ok(transport),
-                Err(why) => Err(why),
+            let transport = HttpStream::new(parsed.for_chat());
+            // As serve reaches it: over TLS, on the system's authorities too.
+            let own = regimen_file.as_deref().is_some_and(|path| {
+                registered_regime(path, None, None).is_ok_and(|(regime, _)| on_own_server(&regime))
+            });
+            if own {
+                to_own_server(transport)
+            } else {
+                Ok(transport)
             }
+            .and_then(|transport| {
+                credentialed(transport, (key_file.as_deref(), header_file.as_deref()))
+            })
         }
-        Err(why) => Err(format!("{endpoint} is not an endpoint: {why}")),
+        Err(why) => Err(format!("{at} is not an endpoint: {why}")),
     };
-    // The endpoint, and the models it lists, by `GET /v1/models`.
+    // The endpoint, and the models it lists beside its chat requests.
+    let list = transport.as_ref().map_or_else(
+        |_| String::new(),
+        |transport| transport.endpoint().models_path(),
+    );
+    let asked = printable(&list);
     let listed = transport
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|transport| {
             transport
                 .get(
-                    "/v1/models",
+                    &list,
                     std::time::Instant::now() + std::time::Duration::from_secs(10),
                 )
-                .map_err(|why| format!("{endpoint} did not answer GET /v1/models: {why:?}"))
+                .map_err(|why| format!("{at} did not answer GET {asked}: {why}"))
         });
     said(
         "endpoint",
-        listed
-            .as_ref()
-            .map(|reply| format!("{endpoint} answered GET /v1/models {}", reply.status))
-            .map_err(Clone::clone),
+        match (&listed, &transport) {
+            // It answered, and will answer no request sent with this key.
+            (Ok(reply), Ok(transport)) if matches!(reply.status, 401 | 403) => Err(
+                diet::client::compatible::refused_key(reply.status, transport.is_keyed()),
+            ),
+            (Ok(reply), _) => Ok(format!("{at} answered GET {asked} {}", reply.status)),
+            (Err(why), _) => Err(why.clone()),
+        },
     );
     said("model", model_listed(&listed, &model));
     // The regimen's engine check, as serve runs it before it binds.
@@ -2619,12 +4505,14 @@ fn check(args: &[String]) -> ExitCode {
         "engine",
         match regimen_file.as_deref() {
             None => Ok("skipped: no regimen names a substrate to check".to_owned()),
-            Some(path) => registered_regime(path, max_output_tokens).and_then(|(regime, _)| {
-                let id = regime.substrates[0].id.clone();
-                let transport = transport.as_ref().map_err(Clone::clone)?;
-                diet::drive::engine::check_served(transport, &id)
-                    .map(|passed| format!("`{id}`: {}", passed.identity.tag()))
-            }),
+            Some(path) => {
+                registered_regime(path, max_output_tokens, None).and_then(|(regime, _)| {
+                    let id = regime.substrates[0].id.clone();
+                    let transport = transport.as_ref().map_err(Clone::clone)?;
+                    diet::drive::engine::check_served(transport, &id)
+                        .map(|passed| format!("`{id}`: {}", passed.identity.tag()))
+                })
+            }
         },
     );
     said("sandbox", sandbox_available(regimen_file.as_deref()));
@@ -2644,7 +4532,7 @@ fn model_listed(
     match listed {
         Err(_) => Err("nothing to list it: the endpoint did not answer".to_owned()),
         Ok(reply) if reply.status != 200 => Err(format!(
-            "GET /v1/models answered {}, listing nothing",
+            "the model list answered {}, listing nothing",
             reply.status
         )),
         Ok(reply) => {
@@ -2708,6 +4596,40 @@ fn with_profile_flags(args: &mut Vec<String>) -> Result<(), ExitCode> {
     }
 }
 
+/// `diet-drive levers`: every lever a regimen may bind, from the doc comment
+/// beside each key (`diet::levers`). With `--in FILE...`, which of those
+/// regimens bind each lever, which levers none of them binds, and which of
+/// their keys no module declares. Exits 1 when a key is declared by no
+/// module.
+fn levers(args: &[String]) -> ExitCode {
+    let Some((flag, files)) = args.split_first() else {
+        print!("{}", diet::levers::listing());
+        return ExitCode::SUCCESS;
+    };
+    if flag != "--in" || files.is_empty() {
+        eprintln!("usage: diet-drive levers [--in REGIMEN.toml ...]");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let mut read = Vec::new();
+    for file in files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        };
+        match diet::formats::regimen::parse(&text) {
+            Ok(regimen) => read.push((file.as_str(), regimen)),
+            Err(why) => return fail(EXIT_INPUT, &format!("{file}: {why}")),
+        }
+    }
+    let sorted = diet::levers::bound(read.iter().map(|(name, regimen)| (*name, regimen)));
+    print!("{}", sorted.report());
+    if sorted.undeclared.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_INPUT)
+    }
+}
+
 /// `serve`, `replay` or `check`, run, when `args` names one.
 fn subcommand(args: &[String]) -> Option<ExitCode> {
     if args.first().map(String::as_str) == Some(SERVE) {
@@ -2730,6 +4652,12 @@ fn subcommand(args: &[String]) -> Option<ExitCode> {
     None
 }
 
+/// The requests substrate `id`'s server batches at once: its registry
+/// entry's `served_max_batch_size`, when declared.
+fn served_batch(id: &str) -> Option<usize> {
+    diet::drive::regimen::served_batch(id)
+}
+
 fn main() -> ExitCode {
     // FIRST, before any thread: a sandboxed command can read this process's
     // environment and argv (`KERN_PROCARGS2`), so the drive re-executes
@@ -2749,8 +4677,19 @@ fn main() -> ExitCode {
     }
     // Nor does the scenario runner: the serve it starts re-executes itself,
     // and the assembler it hands to runs with the environment it was given.
-    if args.first().map(String::as_str) == Some(SCENARIO) {
-        return scenario(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some(SCENARIO) => return scenario(&args[1..]),
+        Some(LEVERS) => return levers(&args[1..]),
+        Some(MODELS) => return models(&args[1..]),
+        Some(PAIR) => return pair(&args[1..]),
+        Some(ARMS) => return arms(&args[1..]),
+        Some(TABLE) => return table(&args[1..]),
+        _ => {}
+    }
+    // Nor do the offline readers of a log: the record's projection and the
+    // operator script.
+    if let Some(code) = offline(&args) {
+        return code;
     }
     if let Err(refused) = with_profile_flags(&mut args) {
         return refused;
@@ -2861,7 +4800,9 @@ fn declared(
         .map_err(|why| (EXIT_INPUT, format!("{path} could not be read: {why}")))?;
     let regimen = regimen::parse(&text)
         .map_err(|why| (EXIT_INPUT, format!("{path} is not a regimen: {why:?}")))?;
-    let regime = regime_of(&regimen, endpoint_given).map_err(|why| (EXIT_INPUT, why))?;
+    let regime = regime_of(&regimen, endpoint_given)
+        .and_then(diet::drive::regimen::dogma_in_force)
+        .map_err(|why| (EXIT_INPUT, why))?;
     // `regime_of` refused above already if an endpoint was given, so a regime
     // that reaches here is always about to run against this program's own
     // canned server. That server renders no chat template -- no effort level
@@ -2910,8 +4851,12 @@ fn answering(given: Option<&String>) -> Result<(Option<Stub>, Endpoint), (u8, St
         let url = stub.url();
         (Some(stub), url)
     };
-    let endpoint = Endpoint::parse(&url)
-        .map_err(|why| (EXIT_INPUT, format!("`{url}` is not an endpoint: {why:?}")))?;
+    let endpoint = Endpoint::parse(&url).map_err(|why| {
+        (
+            EXIT_INPUT,
+            format!("`{}` is not an endpoint: {why:?}", printable(&url)),
+        )
+    })?;
     Ok((served, endpoint))
 }
 
@@ -3075,6 +5020,7 @@ fn shape(regime: &Regime) -> RequestShape {
         // which answers whatever it is asked. `regime_of` names the wire model
         // in its refusal for the day a real endpoint is drivable again.
         model: regime.substrates[0].id.clone(),
+        cache_prefix: None,
         messages: vec![Message::new(Role::User, "replaced per call")],
         // Nothing pinned. A drive that pinned a sampler setting the regimen
         // declares would be pinning it twice -- once in the regime it records

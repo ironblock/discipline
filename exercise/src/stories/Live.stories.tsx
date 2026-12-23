@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import capped from '../../../diet/drive/fixtures/a-capped-turn.jsonl?raw';
@@ -12,9 +13,9 @@ import recalledNote from '../../../diet/formats/log/fixtures/valid/a-v7-recall-a
 import refillMessage from '../../../diet/formats/log/fixtures/valid/a-v7-seam-whose-refill-is-a-message.jsonl?raw';
 import leversDeclared from '../../../diet/formats/log/fixtures/valid/a-v7-session-declaring-its-levers.jsonl?raw';
 import selfCapturePatch from '../../../diet/formats/log/fixtures/valid/a-v7-self-capture-patch-named-by-its-lane.jsonl?raw';
+import keptFromAsk from '../../../diet/formats/log/fixtures/valid/a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl?raw';
 import overflowInferred from '../../../diet/formats/log/fixtures/valid/a-v7-overflow-told-from-the-prompts-size.jsonl?raw';
 import windowMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-window-seam-under-the-turn-it-makes-fit.jsonl?raw';
-import pruneMeditation from '../../../diet/formats/log/fixtures/valid/a-v7-prune-applied-at-the-turns-seam.jsonl?raw';
 import poolRefused from '../../../diet/formats/log/fixtures/valid/a-v7-fork-refused-for-the-pool-and-one-that-may-displace-the-trunk-cache.jsonl?raw';
 import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import triggeredForks from '../../../diet/formats/log/fixtures/valid/a-v7-gap-with-two-triggered-forks.jsonl?raw';
@@ -27,17 +28,30 @@ import answeredTurn from '../../../diet/formats/log/fixtures/valid/an-answered-t
 import meditationReconciles from '../../../diet/formats/log/fixtures/valid/a-v8-meditation-right-after-a-meditation-audits-its-refill.jsonl?raw';
 import toolCallRan from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-that-ran.jsonl?raw';
 import forks from '../../../diet/formats/log/fixtures/valid/a-v5-scoping-fork-that-patched-and-a-read-fork-that-declined.jsonl?raw';
-import { App } from '../App.tsx';
+import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-keep-fork-and-shadow.jsonl?raw';
+import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
+import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
+import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
+import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
+import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
+import { App, PHASES } from '../App.tsx';
+import { fold } from '../session/fold.ts';
+import { SessionView } from '../ui/SessionView.tsx';
+import { Composer } from '../ui/Composer.tsx';
+import type { SessionState } from '../session/fold.ts';
 import { respelled } from '../drive/spelling.ts';
+import { tokens } from '../ui/format.ts';
 import { outcomeOf } from '../ui/sets.ts';
 import { png } from '../drive/png.ts';
+import { contrast } from './contrast.ts';
 import type { EventSourceLike, Web } from '../drive/http.ts';
 import rehearsal from '../drive/served/rehearsal-turns-1-4.log?raw';
 import { TANGENT_OPEN } from '../drive/served/tangent.ts';
 import { SELF_CAPTURE } from '../drive/served/self-capture.ts';
 import { PHASE_PROPOSED, PHASE_PROPOSED_WITH_MEMORY, PHASE_RULED_CONTINUE } from '../drive/served/phase-proposal.ts';
 import type { LogLine } from '../drive/log.ts';
-import { MODEL_PROPOSED, OPERATOR_ASKED, PHASE_IDLE, PHASE_OPENED } from '../drive/served/phase-keys.ts';
+import { MODEL_PROPOSED, OPERATOR_ASKED, PHASE_IDLE, PHASE_OPENED } from '../drive/phase-keys.ts';
 import { NO_COMMANDS } from '../drive/served/no-commands.ts';
 import { STOPPED_IN_PREFILL, STOPPED_IN_PREFILL_AFTER } from '../drive/served/stopped-in-prefill.ts';
 
@@ -77,13 +91,22 @@ export const Driven: Story = {
   play: async ({ canvasElement }) => {
     await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
     const blocks = () => canvasElement.querySelectorAll('.ex-trunk .ex-block').length;
+    const answers = () => canvasElement.querySelectorAll('.ex-trunk [data-tone="assistant"]').length;
     const before = blocks();
+    const answered = answers();
     await userEvent.type(canvasElement.querySelector('textarea') as HTMLTextAreaElement, 'Where is the output format decided?{Enter}');
-    await waitFor(async () => expect(says(canvasElement)).not.toBe('your turn'));
-    // Under the browser project's 15 s test timeout, so a turn that never settles fails here, saying so.
-    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 10_000 });
+    // Ordered by events, not caught in passing: a new answer exists only once the ask's turn ran, so it stands in for
+    // seeing the turn start -- a transient state a loaded browser can stall past. The turn is over when that answer is
+    // drawn and the turn is handed back. Under the browser project's 15 s test timeout, so a turn that never runs or
+    // never settles fails here, saying so.
+    await waitFor(
+      async () => {
+        await expect(answers()).toBeGreaterThan(answered);
+        await expect(says(canvasElement)).toBe('your turn');
+      },
+      { timeout: 10_000 },
+    );
     await expect(blocks()).toBeGreaterThan(before + 1);
-    await expect(canvasElement.querySelector('.ex-trunk [data-tone="assistant"]')).not.toBeNull();
   },
 };
 
@@ -128,6 +151,44 @@ function posting(log: string): Web {
     },
   };
 }
+
+/** `posting`, every command refused with REFUSED, as serve refuses one (409). */
+function refusing(log: string, refused: string): Web {
+  return {
+    ...serving(log),
+    fetch: async (url, init) => {
+      if (/(^|\/)commands$/.test(String(url)) && typeof init?.body === 'string') posted.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ refused }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+}
+
+/** `posting`, every command held unanswered: what a second press sends while the first is still out. */
+function holding(log: string): Web {
+  return {
+    ...serving(log),
+    fetch: async (url, init) => {
+      if (/(^|\/)commands$/.test(String(url)) && typeof init?.body === 'string') posted.push(JSON.parse(init.body));
+      return new Promise<Response>(() => {});
+    },
+  };
+}
+
+/** A log, its last line -- the session's end -- cut: the session awaits the operator. */
+const open = (log: string) => log.trimEnd().split('\n').slice(0, -1).join('\n');
+/** A log, as it stands, then an ask taken: a turn runs. */
+const asked = (log: string) => {
+  const lines = log.trimEnd().split('\n');
+  const seq = lines.length;
+  return [...lines, JSON.stringify({ seq, t: 99, kind: 'ask', turn: 9, text: 'and then?' }), JSON.stringify({ seq: seq + 1, t: 99, kind: 'settlement', from: 'awaiting', to: 'turn' })].join('\n');
+};
+
+/** A log that awaits the operator, then an ask taken: a turn runs. */
+const inTurn = (log: string) => {
+  const lines = open(log).split('\n');
+  const seq = lines.length;
+  return [...lines, JSON.stringify({ seq, t: 99, kind: 'ask', turn: 9, text: 'and then?' }), JSON.stringify({ seq: seq + 1, t: 99, kind: 'settlement', from: 'awaiting', to: 'turn' })].join('\n');
+};
 
 /** The rehearsal's log up to the line with SEQ (#177): a session as `serve` wrote it, from its start. */
 const rehearsalTo = (seq?: number) => {
@@ -318,6 +379,20 @@ export const ServedForks: Story = {
   },
 };
 
+/** `?drive`, log v5 (#453): the ask the operator marked `scoping: true` carries the scope-answer mark; the next, unmarked, does not. */
+export const ServedScopeAnswerMark: Story = {
+  name: '?drive: the scope answer is marked on its ask, and only there (v5)',
+  args: { drive: true, web: serving(forks) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-trunk [data-tone="user"]')).toHaveLength(2));
+    const asks = [...canvasElement.querySelectorAll<HTMLElement>('.ex-trunk [data-tone="user"]')];
+    await expect(asks.map((ask) => [ask.textContent?.includes('what are we building'), ask.querySelector('.ex-scope-answer')?.textContent ?? null])).toEqual([
+      [true, 'scope answer'],
+      [false, null],
+    ]);
+  },
+};
+
 /**
  * The operator's screenshot (#372), attached in the composer: picked, shown as a chip, sent ahead of the ask by
  * the transport's upload, named on the ask by digest -- and drawn on the operator's message, read back by that digest.
@@ -431,12 +506,13 @@ export const ServedEndTangent: Story = {
  * exactly the moves the graph allows from there, and its refill sends the phase picked.
  */
 export const ServedPhaseGraph: Story = {
-  name: '?drive: refill offers the moves the logged phase graph allows, and sends the one picked',
+  name: '?drive: refill offers staying and the moves the logged phase graph allows, and sends the one picked',
   args: { drive: true, web: posting(phaseMoved) },
   play: async ({ canvasElement }) => {
     await waitFor(async () => expect(canvasElement.querySelector('.ex-composer__phase')?.textContent).toBe('phase build'));
     const select = canvasElement.querySelector<HTMLSelectElement>('select[aria-label="move to"]');
-    await expect([...(select?.options ?? [])].map((o) => o.value)).toEqual(['review']);
+    await expect([...(select?.options ?? [])].map((o) => o.value)).toEqual(['', 'review']);
+    await userEvent.selectOptions(select!, 'review');
     posted.length = 0;
     await userEvent.click([...canvasElement.querySelectorAll('button')].find((b) => b.textContent === 'refill')!);
     await waitFor(async () => expect(posted.map((p) => (p as { kind: string }).kind)).toEqual(['declare-meditation']));
@@ -552,28 +628,6 @@ export const ServedNoLeverTable: Story = {
   },
 };
 
-/** diet's v5 forks with the first moved offboard (#615) -- WRITTEN HERE: no diet fixture has an offboard fork yet. */
-const offboardForks = (() => {
-  const lines = forks.trimEnd().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
-  const first = lines.find((l) => l['kind'] === 'fork')!;
-  return lines
-    .map((l) => (l === first ? { ...l, substrate: 'mac-pro-llamacpp-qwen3-4b', model: 'qwen3-4b' } : l['kind'] === 'fork.settled' && l['fork'] === first['seq'] ? { ...l, prompt_tokens: 1820, wall_ms: 4300 } : l))
-    .map((l) => JSON.stringify(l))
-    .join('\n');
-})();
-
-/** `?drive` (#570): an offboard fork names its seat on its branch, with its prefill and wall time; a warm one does not. */
-export const ServedOffboardFork: Story = {
-  name: '?drive: an offboard fork names its seat, prefill and wall time',
-  args: { drive: true, web: serving(offboardForks) },
-  play: async ({ canvasElement }) => {
-    await waitFor(async () => expect(canvasElement.querySelectorAll('.ex-lane .ex-branch')).toHaveLength(2));
-    const [offboard, warm] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-lane .ex-branch')];
-    await expect(offboard?.querySelector('.ex-branch__seat')?.textContent).toBe('mac-pro-llamacpp-qwen3-4b · 1.8k tok · 4.3 s');
-    await expect(warm?.querySelector('.ex-branch__seat')).toBeNull();
-  },
-};
-
 /** `?drive`, log v7 (#627): a self-captured entry in the working-memory panel, marked with the lane that wrote it. */
 export const ServedSelfCapturedEntry: Story = {
   name: '?drive: a self-captured entry in working memory, marked self-capture',
@@ -584,8 +638,28 @@ export const ServedSelfCapturedEntry: Story = {
       await expect(found).not.toBeNull();
       return found!;
     });
-    await expect(entry.querySelector('.ex-memory__lane')?.textContent).toBe('self-capture');
+    await expect(entry.querySelector('.ex-memory__source')?.textContent).toBe('self-capture');
     await expect(entry.querySelector('.ex-memory__text')?.textContent).toContain('The parser drops blank lines');
+  },
+};
+
+/**
+ * `?drive`, log v39: an entry the operator kept says so once. "kept by you" is its authority, so the source word
+ * `operator` would only say it again; another lane's entry keeps its source word.
+ */
+export const ServedOperatorEntrySaysItsYoursOnce: Story = {
+  name: '?drive: an entry you kept says "kept by you" once, with no source word beside it',
+  args: { drive: true, web: serving(keptFromAsk) },
+  play: async ({ canvasElement }) => {
+    const yours = await waitFor(async () => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-memory__entry[data-lane="operator"]');
+      await expect(found).not.toBeNull();
+      return found!;
+    });
+    await expect(yours.querySelector('.ex-memory__authority')?.textContent).toBe('kept by you');
+    await expect(yours.querySelector('.ex-memory__source')).toBeNull();
+    const theirs = canvasElement.querySelector<HTMLElement>('.ex-memory__entry[data-lane="self-capture"]');
+    await expect(theirs?.querySelector('.ex-memory__source')?.textContent).toBe('self-capture');
   },
 };
 
@@ -619,20 +693,6 @@ export const ServedWindowMeditation: Story = {
       n.classList.contains('ex-meditation') ? 'meditation' : (n as HTMLElement).dataset['tone'],
     );
     await expect(order.slice(-3)).toEqual(['user', 'meditation', 'assistant']);
-  },
-};
-
-/** `?drive`, log v7 (#630): the model prunes a call's output, and the meditation replaces it with its pointer. */
-export const ServedPrunedOutput: Story = {
-  name: '?drive: a pruned output, replaced by its pointer at the meditation',
-  args: { drive: true, web: serving(pruneMeditation) },
-  play: async ({ canvasElement }) => {
-    const mark = await waitFor(async () => {
-      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk .ex-pruned');
-      await expect(found).not.toBeNull();
-      return found!;
-    });
-    await expect(mark.textContent).toBe('pruned by the model (14 B) · replaced by its pointer at the meditation');
   },
 };
 
@@ -777,17 +837,19 @@ export const ServedPhaseDocument: Story = {
 
 const lines = (log: readonly LogLine[]) => log.map((l) => JSON.stringify(l)).join('\n');
 
-/** `?drive` (#788): the model's proposal from `phase.proposed`, ruled with the evidence it was logged with. */
+/** `?drive` (#788): the model's proposal from the kitchen sink's `phase.proposed`, ruled with the evidence it was logged with. */
 export const ServedPhaseEvidence: Story = {
   name: '?drive: the model’s proposal is ruled with its evidence',
   args: { drive: true, web: posting(lines(MODEL_PROPOSED)) },
   play: async ({ canvasElement }) => {
-    const ruling = await within(canvasElement).findByRole('region', { name: 'the model proposes plan → build' });
-    await expect(within(ruling).getByRole('definition', { name: 'phase length' })).toHaveTextContent('6 steps · 12.4k tokens');
-    await expect(within(ruling).getByRole('definition', { name: 'since the last meditation' })).toHaveTextContent('12.4k tokens');
+    const ruling = await within(canvasElement).findByRole('region', { name: 'the model proposes orient → plan' });
+    // The evidence as logged (#875): read from the proposal's line, not pinned.
+    const proposed = MODEL_PROPOSED.findLast((line) => line.kind === 'phase.proposed') as { phase_steps: number; phase_tokens: number; tokens_since_meditation: number };
+    await expect(within(ruling).getByRole('definition', { name: 'phase length' })).toHaveTextContent(`${proposed.phase_steps} steps · ${tokens(proposed.phase_tokens)} tokens`);
+    await expect(within(ruling).getByRole('definition', { name: 'since the last meditation' })).toHaveTextContent(`${tokens(proposed.tokens_since_meditation)} tokens`);
     posted.length = 0;
-    await userEvent.click(within(ruling).getByRole('button', { name: 'Stay in plan' }));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'p1', choice: 'stay' }]));
+    await userEvent.click(within(ruling).getByRole('button', { name: 'Stay in orient' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'call-p1', choice: 'stay' }]));
   },
 };
 
@@ -797,13 +859,13 @@ export const ServedOperatorKey: Story = {
   args: { drive: true, web: posting(lines(PHASE_IDLE)) },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
-    await page.findByRole('region', { name: 'move from plan' });
+    await page.findByRole('region', { name: 'move from build' });
     posted.length = 0;
-    await userEvent.click(page.getByRole('button', { name: 'Propose build to the model' }));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'propose-phase', to: 'build' }]));
+    await userEvent.click(page.getByRole('button', { name: 'Propose test to the model' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'propose-phase', to: 'test' }]));
     posted.length = 0;
-    await userEvent.click(page.getByRole('button', { name: 'Keep, move to test' }));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'move-phase', to: 'test', meditate: false }]));
+    await userEvent.click(page.getByRole('button', { name: 'Keep, move to plan' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'move-phase', to: 'plan', meditate: false }]));
   },
 };
 
@@ -812,14 +874,14 @@ export const ServedProposeOnly: Story = {
   name: '?drive: with operator_unilateral off, the operator only proposes',
   args: {
     drive: true,
-    web: posting(lines(PHASE_IDLE.map((line) => (line.kind === 'session.start' ? { ...line, levers: { operator_unilateral: 'off' } } : line)))),
+    web: posting(lines(PHASE_IDLE.map((line) => (line.kind === 'session.start' ? { ...line, levers: { ...line.levers, operator_unilateral: 'off' } } : line)))),
   },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
-    await page.findByRole('region', { name: 'move from plan' });
-    await expect(page.getByRole('button', { name: 'Propose build to the model' })).toBeEnabled();
-    await expect(page.queryByRole('button', { name: 'Keep, move to build' })).toBeNull();
-    await expect(page.queryByRole('button', { name: 'Meditate and move to build' })).toBeNull();
+    await page.findByRole('region', { name: 'move from build' });
+    await expect(page.getByRole('button', { name: 'Propose test to the model' })).toBeEnabled();
+    await expect(page.queryByRole('button', { name: 'Keep, move to test' })).toBeNull();
+    await expect(page.queryByRole('button', { name: 'Meditate and move to test' })).toBeNull();
   },
 };
 
@@ -828,7 +890,7 @@ export const ServedOperatorAsked: Story = {
   name: '?drive: the operator’s proposal waits on the model',
   args: { drive: true, web: serving(lines(OPERATOR_ASKED)) },
   play: async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByRole('status', { name: 'asked the model' })).toHaveTextContent('asked the model: plan → build, keeping the trunk');
+    await expect(await within(canvasElement).findByRole('status', { name: 'asked the model' })).toHaveTextContent('asked the model: build → test, keeping the trunk');
   },
 };
 
@@ -1021,8 +1083,8 @@ export const ServedOperableByName: Story = {
     const id = entry.id.replace('memory/', '');
     // One query, one control, however long the list.
     await userEvent.click(page.getByRole('button', { name: `Edit ${id}` }));
-    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLInputElement;
-    await expect(field.tagName).toBe('INPUT');
+    const field = page.getByRole('textbox', { name: `Edit ${id}` }) as HTMLTextAreaElement;
+    await expect(field.tagName).toBe('TEXTAREA');
     await expect(document.activeElement).toBe(field);
     await expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
     await userEvent.keyboard('a tracker for two teams');
@@ -1034,6 +1096,704 @@ export const ServedOperableByName: Story = {
     posted.length = 0;
     await userEvent.keyboard('{Enter}');
     await waitFor(async () => expect(posted).toEqual([{ kind: 'flag-entry', id, note: 'check with the team' }]));
+  },
+};
+
+/** A block's corner action, as a person reaches it by keyboard: focused, which shows the corner (a synthetic hover sets no
+ * :hover), then clicked. */
+async function cornerClick(button: HTMLElement) {
+  button.focus();
+  await userEvent.click(button);
+}
+
+/** `?drive` (#1021): the operator forks at a step -- a pinned ask, its text shown, or their own words -- and the picker
+ * closes on the post. */
+export const ServedForkAtAStep: Story = {
+  name: '?drive: fork at a step with a pinned ask or your own words',
+  // Open: serve takes a fork only while the session awaits (the app audit, finding 10).
+  args: { drive: true, web: posting(open(gestures)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    // The whole log folded first, then each dialog awaited open, and each post given time: a loaded runner is slow.
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    const slow = { timeout: 5_000 };
+    await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
+    const pinned = await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    // What it sends is shown beside its name.
+    await expect(pinned.textContent).toContain('Pause.');
+    posted.length = 0;
+    // A card opens to its whole ask, and sends from its own button (the app audit's page walk, F4).
+    await userEvent.click(pinned);
+    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, ask: 'GOTCHAS' }]), slow);
+    await waitFor(async () => expect(page.queryByRole('button', { name: 'Fork at step 7 asking GOTCHAS' })).toBeNull(), slow);
+    await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
+    await userEvent.type(await page.findByRole('textbox', { name: 'Your own question at step 7' }, slow), 'Why two tables?');
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'fork', at: 9, text: 'Why two tables?' }]), slow);
+  },
+};
+
+/** `?drive` (#1021): the operator keeps an exact span of a tool result from its logged text, tagged, and the view closes;
+ * no shadow warrant's would-be fork is shown during the drive, so the operator's own forks stay an independent label. */
+export const ServedKeepFromTheRawText: Story = {
+  name: '?drive: keep an exact span from the logged text; no shadow is shown while driving',
+  args: { drive: true, web: posting(gestures) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    // The whole log folded first, as above.
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'));
+    const slow = { timeout: 5_000 };
+    await cornerClick(await page.findByRole('button', { name: 'Keep from call call-1' }));
+    // The log holds a shadow at this step; the live drive shows none, as a mark or as a suggestion: its start line
+    // names no `chips` (#1031).
+    await expect(page.queryByText('would fork · read → finding')).toBeNull();
+    await expect(page.queryByText('this automatic fork would have fired, using this question:')).toBeNull();
+    const raw = await page.findByLabelText('What call call-1 logged', undefined, slow);
+    await expect(raw.textContent).toBe('a note\n');
+    // Select "a note" in the raw view, as a person would.
+    const text = raw.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 'a note'.length);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await userEvent.type(page.getByRole('textbox', { name: 'Tag for the keep from call call-1' }), 'notes');
+    // Typing moved the selection into the tag field: select the span again, then keep it.
+    selection.removeAllRanges();
+    selection.addRange(range);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Keep the selection from call call-1' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'keep', from: 6, span: 'a note', tag: 'notes' }]), slow);
+    await waitFor(async () => expect(page.queryByLabelText('What call call-1 logged')).toBeNull(), slow);
+  },
+};
+
+/** The v52 fixture's session as it stood awaiting: a pin of two lines, told to the model, then edited. */
+const pinned = pins
+  .trimEnd()
+  .split('\n')
+  .filter((line) => (JSON.parse(line) as { seq: number }).seq <= 19)
+  .join('\n');
+
+/** `?drive`: the operator pins a fact in their own words, from the keyboard -- Shift+Enter is a new line, Enter pins it,
+ * and an empty field pins nothing. What they pinned before shows as theirs, edited or not, and the turn it was told
+ * with shows what the model was told. */
+export const ServedPinAFact: Story = {
+  name: '?drive: pin a fact in your own words, over two lines, from the keyboard',
+  args: { drive: true, web: posting(pinned) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    posted.length = 0;
+    await userEvent.click(field);
+    await expect(page.getByRole('button', { name: 'pin' })).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    await expect(posted).toEqual([]);
+    await userEvent.keyboard('Use pnpm.{Shift>}{Enter}{/Shift}Never npm.');
+    await expect(field).toHaveValue('Use pnpm.\nNever npm.');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]), slow);
+    await waitFor(async () => expect(field).toHaveValue(''), slow);
+    // The pin as it stands, and the words it replaced, struck: both the operator's.
+    const entry = canvasElement.querySelector<HTMLElement>('[id="memory/user-pin-10"]')!;
+    await expect(entry.querySelector('.ex-memory__authority')?.textContent).toBe('pinned by you');
+    await expect(entry.querySelector('.ex-memory__source')).toBeNull();
+    await expect(page.getByRole('button', { name: 'Edit user-pin-10' })).toBeTruthy();
+    await expect(page.getByRole('button', { name: 'Retire user-pin-10' })).toBeTruthy();
+    await expect(canvasElement.querySelector('[id="memory/user-pin-1"]')?.getAttribute('data-state')).toBe('superseded');
+    // Both of the second ask's notices, in the order the model was sent them.
+    const notes = [...canvasElement.querySelectorAll('.ex-harness-note[data-note="notice"]')].map((note) => note.textContent);
+    await expect(notes).toHaveLength(2);
+    await expect(notes[1]).toMatch(/The user no longer pins this: The port is 5182\..*The user pinned a fact: The port is 5183\./s);
+  },
+};
+
+/** `?drive`: what the drive refuses to pin is said beside the field, and the words stay there. */
+export const ServedPinRefused: Story = {
+  name: '?drive: a refused pin says why, and keeps the words',
+  args: { drive: true, web: refusing(pinned, 'restates') },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), slow);
+    const field = page.getByRole('textbox', { name: 'Pin a fact' });
+    await userEvent.type(field, 'The port is 5183.');
+    await userEvent.click(page.getByRole('button', { name: 'pin' }));
+    await waitFor(async () => expect(page.getByRole('alert').textContent).toBe('not taken: working memory already holds that text'), slow);
+    await expect(field).toHaveValue('The port is 5183.');
+  },
+};
+
+/** `?drive`: a session that keeps no working memory has nowhere to pin a fact, so no field is offered; nor is one once the
+ * session has ended. */
+export const ServedNoPinWithoutWorkingMemory: Story = {
+  name: '?drive: no pin field where the session keeps no working memory',
+  args: { drive: true, web: serving(answeredTurn) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'), { timeout: 5_000 });
+    await expect(canvasElement.querySelector('.ex-memory')).not.toBeNull();
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
+  },
+};
+export const ServedNoPinOnceEnded: Story = {
+  name: '?drive: no pin field once the session has ended',
+  args: { drive: true, web: serving(pins) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'), { timeout: 5_000 });
+    await expect(within(canvasElement).queryByRole('textbox', { name: 'Pin a fact' })).toBeNull();
+  },
+};
+
+/** The v53 fixture's session up to the line at SEQ. */
+const steeredTo = (seq: number) => steered.trimEnd().split('\n').slice(0, seq + 1).join('\n');
+
+/** `?drive`: a turn runs, and the box stays open. Enter sends what is typed to the model, stopping nothing; the state
+ * line and the button say what it does; and the box is free for the next words. Esc twice still cancels. */
+export const ServedSaySomethingWhileItWorks: Story = {
+  name: '?drive: say something while the model works',
+  args: { drive: true, web: posting(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), slow);
+    const box = page.getByRole('textbox', { name: 'your ask' });
+    await expect(page.getByRole('button', { name: 'send after this step' })).toBeDisabled();
+    posted.length = 0;
+    await userEvent.click(box);
+    await userEvent.keyboard('Use pnpm.{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'steer', text: 'Use pnpm.' }]), slow);
+    await waitFor(async () => expect(box).toHaveValue(''), slow);
+    posted.length = 0;
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(says(canvasElement)).toBe('cancel the turn? esc again'), slow);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 1 }]), slow);
+  },
+};
+
+/** `?drive`: what was said stands under the running step, marked as waiting, until a request carries it, and can be
+ * taken back until then. */
+export const ServedMessageWaits: Story = {
+  name: '?drive: a message waits under the running step, and can be taken back',
+  args: { drive: true, web: posting(steeredTo(6)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const waits = await waitFor(async () => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-trunk__node[data-kind="waiting"]');
+      await expect(found).not.toBeNull();
+      return found!;
+    });
+    await expect(waits.textContent).toContain('Use pnpm.');
+    await expect(waits.textContent).toContain('waiting · sent after this step');
+    // The last block of the trunk, under the call it waits on.
+    await expect([...canvasElement.querySelectorAll('.ex-trunk__node')].at(-1)).toBe(waits);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Take back message 6' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'take-back', steer: 6 }]));
+  },
+};
+
+/** `?drive`: a message held since the last turn began this one, so no command of this page's ended the gap between them,
+ * and a cancel carries none: the drive would refuse the cancel with it. */
+export const ServedCancelOfATurnAMessageBegan: Story = {
+  name: '?drive: a turn that a held message began can be cancelled',
+  args: { drive: true, web: posting(steeredTo(23)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'), { timeout: 5_000 });
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'cancel' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'cancel', turn: 2 }]));
+  },
+};
+
+/** `?drive`: read by the model, a message stands at its place in the turn, after the call it waited on, with the pin the
+ * model was told of beside it; and nothing waits. */
+export const ServedMessageAtItsPlace: Story = {
+  name: '?drive: a message the model has read stands at its place in the turn',
+  args: { drive: true, web: serving(steeredTo(13)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('[id="6"]')).not.toBeNull(), { timeout: 5_000 });
+    const kinds = [...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'));
+    await expect(kinds).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
+    const said = canvasElement.querySelector<HTMLElement>('[id="6"]')!;
+    await expect(said.textContent).toContain('sent while it worked');
+    await expect(said.querySelector('.ex-harness-note[data-note="notice"]')?.textContent).toContain('The user pinned a fact: The port is 5182.');
+  },
+};
+
+/** The fixture's session up to its first change of model, behind a server that lists two. The change that the page asks
+ * for is logged, as serve logs it, and the lines after it come when the story lets them. */
+function changing(): { readonly web: Web; readonly rest: () => void } {
+  const lines = changedModel.trimEnd().split('\n');
+  const at = lines.findIndex((line) => line.includes('"kind":"model.changed"'));
+  const { EventSource: Served } = serving(lines.slice(0, at).join('\n'));
+  const sources: EventSourceLike[] = [];
+  const more = (from: number, to: number) => {
+    for (const data of lines.slice(from, to)) sources.at(-1)?.onmessage?.(new MessageEvent('message', { data }));
+  };
+  const web: Web = {
+    EventSource: class extends Served {
+      constructor(url: string) {
+        super(url);
+        sources.push(this);
+      }
+    },
+    fetch: async (url, init) => {
+      if (/(^|\/)models$/.test(url)) return new Response('{"ok": true, "models": [{"id": "my-model", "context": 65536}, {"id": "small-model", "context": 16384}]}');
+      if (typeof init?.body === 'string') {
+        posted.push(JSON.parse(init.body));
+        more(at, at + 1);
+      }
+      return new Response('{}', { status: 200 });
+    },
+  };
+  return { web, rest: () => more(at + 1, lines.length) };
+}
+const CHANGING = changing();
+
+/** `?drive` (#1182): another of the server's models, taken from the header. The name changes when the log says so. The
+ * page says once what the change costs, until a message has gone to the new model, and marks where the change was made. */
+export const ServedChangeOfModel: Story = {
+  name: '?drive: another of the server’s models, for the next message',
+  args: { drive: true, web: CHANGING.web },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    posted.length = 0;
+    await userEvent.click(await page.findByRole('button', { name: 'my-model: change the model' }, slow));
+    const field = await page.findByRole('combobox', { name: 'Find a model' });
+    // Over the minimap, which stands where the list opens.
+    const { left, top, height } = field.getBoundingClientRect();
+    await expect(document.elementFromPoint(left + 4, top + height / 2)).toBe(field);
+    await userEvent.type(field, 'small{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'change-model', model: 'small-model' }]), slow);
+    await expect(await page.findByRole('button', { name: 'small-model: change the model' }, slow)).toBeTruthy();
+    const change = canvasElement.querySelector<HTMLElement>('.ex-model-change')!;
+    await expect(change.textContent).toContain('the model is small-model from here on · it can take 16,384 tokens');
+    const cost = 'The next message is read from the start by small-model, because the server has nothing of the conversation ready for it.';
+    await expect(change.textContent).toContain(cost);
+    CHANGING.rest();
+    // The next message has gone, so the cost is no longer said. The page is at the model that the log changed to last.
+    await waitFor(async () => expect(canvasElement.textContent).not.toContain(cost), slow);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-header__model')?.textContent).toBe('my-model'), slow);
+    // The bound of `--context-window` is this session's, and the server gives the window that is read again.
+    const marks = [...canvasElement.querySelectorAll('.ex-model-change .ex-turnend')].map((mark) => mark.textContent);
+    await expect(marks.slice(1)).toEqual([
+      'the model is my-model from here on · this session sends it 65,536 tokens at most',
+      'the model is still my-model · it can take 32,768 tokens',
+    ]);
+    // The question before the rebuild went to the model that had read the conversation, and says so.
+    await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
+  },
+};
+
+/** Some files of a project and the folders that hold them, as `serve` answers them. */
+const PROJECT = ['docs/', 'src/', 'README.md', 'src/main.rs', 'docs/guide.md', 'src/drive/', 'docs/a plan.md', 'src/drive/mod.rs', 'src/drive/serve.rs', 'src/drive/session.rs', 'tests/drive_serves_a_page.rs'];
+
+/** `posting`, in a session whose project holds PROJECT: `/paths` answers those that hold the letters typed, and MORE. */
+function inProject(log: string, more: { readonly missing?: 'cut' } = {}): Web {
+  const web = posting(log);
+  return {
+    ...web,
+    fetch: async (url, init) => {
+      const typed = /(?:^|\/)paths\?like=(.*)$/.exec(url)?.[1];
+      return typed === undefined ? web.fetch(url, init) : Response.json({ paths: PROJECT.filter((path) => path.includes(decodeURIComponent(typed))), ...more });
+    },
+  };
+}
+
+/** What the list at the box offers now. */
+const offered = (root: HTMLElement) => [...root.querySelectorAll('[role="option"]')].map((option) => option.textContent);
+/** Type WORDS into the box of a session that has drawn. */
+const typeInBox = async (root: HTMLElement, words: string) => {
+  await waitFor(async () => expect(says(root)).toMatch(/^(your turn|working · )/), { timeout: 5_000 });
+  const box = within(root).getByRole('textbox', { name: 'your ask' });
+  await userEvent.click(box);
+  await userEvent.keyboard(words);
+  return box;
+};
+
+/** The list at the box, and whether all of it is on the page and none of it on the box. */
+const listInView = (root: HTMLElement) => {
+  const list = root.querySelector('.ex-choices')!.getBoundingClientRect();
+  const box = root.querySelector('.ex-composer')!.getBoundingClientRect();
+  return { above: list.bottom <= box.top, below: list.top >= box.bottom, whole: list.top >= 0 && list.bottom <= window.innerHeight };
+};
+
+/** `?drive`: `@` opens the project's files, the first of them marked for Enter. A session begins with the box at the top of
+ * the page, so the list opens below it. */
+export const ServedFileList: Story = {
+  name: '?drive: @ lists the files of the project',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: false, below: true, whole: true });
+    const list = within(canvasElement).getByRole('listbox', { name: 'files of the project' });
+    await expect(list.querySelector('[aria-selected="true"]')?.textContent).toBe('docs/');
+    for (const text of list.querySelectorAll('[role="option"], .ex-choices__folder')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(says(canvasElement)).toBe('enter takes the path · esc closes the list');
+  },
+};
+
+/** `?drive`: in a session that fills the page the box is at its bottom, and the list opens above it. */
+export const ServedFileListAboveTheBox: Story = {
+  name: '?drive: the list of files opens above a box at the bottom of the page',
+  args: { drive: true, web: inProject(rehearsalTo()) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(PROJECT));
+    await expect(listInView(canvasElement)).toEqual({ above: true, below: false, whole: true });
+  },
+};
+
+/** `?drive`: what is typed after the `@` narrows the list. */
+export const ServedFileListNarrowed: Story = {
+  name: '?drive: the letters after @ narrow the list',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/drive/serve.rs', 'tests/drive_serves_a_page.rs']));
+  },
+};
+
+/** `?drive`: a project that was too large to read whole. */
+export const ServedFileListCut: Story = {
+  name: '?drive: the list says when files are missing from it',
+  args: { drive: true, web: inProject(steeredTo(0), { missing: 'cut' }) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Read @serve');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(2));
+    const beside = canvasElement.querySelector('.ex-choices__beside')!;
+    await expect(beside.textContent).toBe('the project was too large to read whole, so files are missing here');
+    await expect(contrast(beside)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a word that no file is like. */
+export const ServedFileListNoMatch: Story = {
+  name: '?drive: the list says when no file is like the word',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, 'Ask @nobody');
+    await waitFor(async () => expect(within(canvasElement).getByText('no file or folder is like that')).toBeInTheDocument());
+    await expect(offered(canvasElement)).toEqual([]);
+  },
+};
+
+/** `?drive`: by the keyboard alone, a file's path goes into the message, without the `@`, and the message is sent. */
+export const ServedFileTaken: Story = {
+  name: '?drive: a file taken by the keyboard stands in the message as its path',
+  args: { drive: true, web: inProject(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Read @drive');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(5));
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Read src/drive/serve.rs '));
+    await expect(offered(canvasElement)).toEqual([]);
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Read src/drive/serve.rs' })]));
+  },
+};
+
+/** `?drive`: while a turn runs the list opens too, and the Esc that closes it does not begin a cancel of the turn. */
+export const ServedFileListClosedInATurn: Story = {
+  name: '?drive: Esc closes the list during a turn, and cancels nothing',
+  args: { drive: true, web: inProject(steeredTo(5)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, 'Then read @main');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual(['src/main.rs']));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(async () => expect(offered(canvasElement)).toEqual([]));
+    await expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels');
+    await expect(box).toHaveValue('Then read @main');
+  },
+};
+
+/** `posting`, for a person with commands of their own, one file of which did not read. */
+function withCommands(log: string): Web {
+  const web = posting(log);
+  const held = {
+    commands: [
+      { name: 'commit', description: 'Commit what is staged', text: 'Commit what is staged. Say in one line what is now true.', from: 'person' },
+      { name: 'team/review', description: 'Review a file for the team', text: 'Review $1.\n\nLook for: $2', from: 'project' },
+    ],
+    left_out: [{ file: '.opencode/commands/long.md', reason: 'it is longer than 64 KB' }],
+  };
+  return { ...web, fetch: async (url, init) => (/(?:^|\/)slash-commands$/.test(url) ? Response.json(held) : web.fetch(url, init)) };
+}
+
+/** `?drive`: `/` in an empty box lists a person's own commands and the project's, what each is for, and what did not read. */
+export const ServedCommandList: Story = {
+  name: '?drive: / lists the commands, and the file that did not read',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    await typeInBox(canvasElement, '/');
+    await waitFor(async () =>
+      expect(offered(canvasElement)).toEqual([
+        '/commit Commit what is staged',
+        '/team/review from the project · Review a file for the team',
+        '/refill rebuilds the context from working memory, as the refill button does',
+      ]),
+    );
+    const list = canvasElement.querySelector('.ex-choices')!;
+    await expect(list.querySelector('.ex-choices__beside')?.textContent).toBe('.opencode/commands/long.md is left out: it is longer than 64 KB');
+    for (const text of list.querySelectorAll('[role="option"], span, p')) await expect(contrast(text)).toBeGreaterThanOrEqual(4.5);
+    await expect(listInView(canvasElement).whole).toBe(true);
+  },
+};
+
+/** `?drive`: a command's text stands in the box with the words typed after its name in it, and goes as any message. */
+export const ServedCommandTaken: Story = {
+  name: '?drive: a command puts its text in the box, and the person sends it',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/team/review src/main.rs missing tests');
+    await waitFor(async () => expect(says(canvasElement)).toBe('enter puts the text of /team/review in the box'));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(box).toHaveValue('Review src/main.rs.\n\nLook for: missing tests'));
+    await expect(posted).toEqual([]);
+    // Not before it could be read.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toEqual([expect.objectContaining({ kind: 'ask', text: 'Review src/main.rs.\n\nLook for: missing tests' })]));
+  },
+};
+
+/** `?drive`: `/refill` posts what the refill button posts. */
+export const ServedRefillCommand: Story = {
+  name: '?drive: /refill does what the refill button does',
+  args: { drive: true, web: withCommands(steeredTo(0)) },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/refill');
+    await waitFor(async () => expect(offered(canvasElement)).toHaveLength(1));
+    posted.length = 0;
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(posted).toHaveLength(1));
+    await expect(box).toHaveValue('');
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'refill' }));
+    await waitFor(async () => expect(posted).toHaveLength(2));
+    const [typed, pressed] = posted as Record<string, unknown>[];
+    await expect({ ...typed, idle_gap: undefined }).toEqual({ ...pressed, idle_gap: undefined });
+    await expect(typed).toMatchObject({ kind: 'declare-meditation' });
+  },
+};
+
+/** A recording has no project to list, and takes no command. */
+export const ReplayListsNothing: Story = {
+  name: 'a replay: @ and / list nothing',
+  args: { recording: 'first-drive', speed: 100_000 },
+  play: async ({ canvasElement }) => {
+    const box = await typeInBox(canvasElement, '/');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await userEvent.keyboard(' @main');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(canvasElement.querySelector('.ex-choices')).toBeNull();
+    await expect(box).toHaveValue('/ @main');
+  },
+};
+
+/** The v34 fixture's session as it stood awaiting, before any shadow was answered, its start line saying `chips`. */
+const offering = suggestions
+  .trimEnd()
+  .split('\n')
+  .map((line) => JSON.parse(line) as { seq: number; kind: string; levers?: Record<string, string> })
+  .filter((line) => line.seq <= 15)
+  .map((line) => JSON.stringify(line.kind === 'session.start' ? { ...line, levers: { interview_shadow_offer: 'chips' } } : line))
+  .join('\n');
+
+/** `?drive` (#1031): under `chips`, each shadow is a suggestion on the step it names -- the question its fork would ask --
+ * which the operator accepts, firing it as their fork, or rejects; each answer is posted. */
+export const ServedShadowSuggestions: Story = {
+  name: '?drive: a shadow offered as a suggestion, accepted or rejected',
+  args: { drive: true, web: posting(offering) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    // Each of the three shadows is offered, with the question it would ask.
+    await waitFor(async () => expect(page.getAllByText('this automatic fork would have fired, using this question:')).toHaveLength(3), slow);
+    await expect(page.getByText('What did the read find?')).toBeTruthy();
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Accept: What did the read find?' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'suggestion', shadow: 12, answer: 'accept' }]), slow);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Reject: What went wrong?' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'suggestion', shadow: 14, answer: 'reject' }]), slow);
+  },
+};
+
+/** The v41 fixture's session before either refused change was answered (#1050). */
+const correcting = corrections
+  .trimEnd()
+  .split('\n')
+  .filter((line) => (JSON.parse(line) as { seq: number }).seq <= 15)
+  .join('\n');
+
+/** `?drive` (#1050): the fork's refused change to the operator's entry is a chip beside the turn it was cut at -- what
+ * it would have written -- which the operator accepts or rejects; the entry in working memory says a correction waits,
+ * linking to it, and offers the operator's retire of their own entry. Each answer is posted. */
+export const ServedCorrectionChips: Story = {
+  name: '?drive: a refused change to your entry, offered as a chip',
+  args: { drive: true, web: posting(correcting) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(page.getByText('The model would replace your entry with:')).toBeTruthy(), slow);
+    await expect(page.getByText('a tracker for the team')).toBeTruthy();
+    // The trunk capture's retire, too: with no reason, the change alone.
+    await expect(page.getByText('The model would retire your entry')).toBeTruthy();
+    await expect(canvasElement.ownerDocument.getElementById('correction-14')).not.toBeNull();
+    const entry = canvasElement.querySelector<HTMLElement>('[id="memory/d2"]');
+    // Both waiting corrections, counted, each linked to its chip (the app audit's page walk, F9).
+    const marker = entry?.querySelector<HTMLElement>('.ex-memory__waiting');
+    await expect(marker?.textContent).toMatch(/^2 corrections waiting/);
+    await expect([...(marker?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href'))).toEqual(['#correction-14', '#correction-15']);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Accept: The model would replace your entry with: d2' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'correction', refused: 15, answer: 'accept' }]), slow);
+    posted.length = 0;
+    // Retire asks first, and a second press after the question could be read retires (F11).
+    await userEvent.click(page.getByRole('button', { name: 'Retire d2' }));
+    await expect(posted).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await userEvent.click(page.getByRole('button', { name: 'Retire d2' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'retire-entry', id: 'd2' }]), slow);
+  },
+};
+
+/** A replay (#1050): each refused change shows on its turn as what it came to, and no chip is offered. */
+export const ReplayShowsTheCorrections: Story = {
+  name: 'replay: a refused change to your entry, and what it came to',
+  render: () => (
+    <SessionView
+      session={fold(corrections.trimEnd().split('\n').map((line) => respelled(JSON.parse(line) as LogLine)))}
+      surface={{ curtain: true, gaps: false }}
+      composer={{ phases: PHASES }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText('The model would replace your entry with: a tracker for the team · accepted')).toBeTruthy();
+    await expect(page.getByText('The model would retire your entry · unanswered')).toBeTruthy();
+    // Both answered, the entry waits on nothing.
+    await expect(canvasElement.querySelector('.ex-memory__waiting')).toBeNull();
+    await expect(page.queryByRole('button', { name: /^Accept: The model would/ })).toBeNull();
+  },
+};
+
+/** A replay of a drive (#1021): where a shadow warrant would have forked shows quietly on its step, to review against
+ * where the operator forked; and no gesture is offered, the session being over. */
+export const ReplayShowsTheShadows: Story = {
+  name: 'replay: where a shadow would have forked, and no gesture offered',
+  render: () => (
+    <SessionView
+      session={fold(gestures.trimEnd().split('\n').map((line) => respelled(JSON.parse(line) as LogLine)))}
+      surface={{ curtain: true, gaps: false }}
+      composer={{ phases: PHASES }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText('would fork · read → finding')).toBeTruthy();
+    await expect(page.queryByRole('button', { name: /^(Fork at|Keep from) / })).toBeNull();
+  },
+};
+
+/** Select TEXT's first `length` characters inside `raw`, as a person would. */
+function select(raw: HTMLElement, length: number) {
+  const range = document.createRange();
+  range.setStart(raw.firstChild!, 0);
+  range.setEnd(raw.firstChild!, length);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** `?drive` (#1030): the operator wraps a tool result with a span of it as shown, and the view closes. */
+export const ServedWrapFromTheRawText: Story = {
+  name: '?drive: wrap a tool result with a span of it',
+  args: { drive: true, web: posting(gestures) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'));
+    const slow = { timeout: 5_000 };
+    await cornerClick(await page.findByRole('button', { name: 'Wrap from call call-1' }));
+    const raw = await page.findByLabelText('What call call-1 logged, to wrap', undefined, slow);
+    await expect(raw.textContent).toBe('a note\n');
+    select(raw, 'a note'.length);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: 'Wrap with the selection from call call-1' }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'wrap', call: 6, from: 6, span: 'a note' }]), slow);
+    await waitFor(async () => expect(page.queryByLabelText('What call call-1 logged, to wrap')).toBeNull(), slow);
+  },
+};
+
+/** `?drive` (#1030): the operator's fork was cut at a tool result; a span of its answer wraps that result. */
+export const ServedWrapFromAForkAnswer: Story = {
+  name: '?drive: wrap a tool result with a span of your fork’s answer at it',
+  args: { drive: true, web: posting(gestures) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('the session has ended'));
+    const slow = { timeout: 5_000 };
+    // The fork's branch, folded shut, opened first.
+    // The operator's own fork opens unfolded (the app audit's page walk, F10): open it only if it is folded.
+    const toggle = await page.findByRole('button', { name: /^[▸▾]? *operator$/ }, slow);
+    if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+    await cornerClick(await page.findByRole('button', { name: /^Wrap from fork / }, slow));
+    const raw = await page.findByLabelText(/^What fork .* logged, to wrap$/, undefined, slow);
+    await expect(raw.textContent).toBe('It holds a note.\n\nAlso: ports.');
+    select(raw, 'It holds a note.'.length);
+    posted.length = 0;
+    await userEvent.click(page.getByRole('button', { name: /^Wrap with the selection from fork / }));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'wrap', call: 6, from: 19, span: 'It holds a note.' }]), slow);
+  },
+};
+
+/** A replay of a drive the operator wrapped a result in (#1030): the result says it was wrapped, and how much was
+ * prefilled again; no gesture is offered. */
+export const ReplayShowsTheWrap: Story = {
+  name: 'replay: a wrapped tool result, and what it cost',
+  render: () => (
+    <SessionView
+      session={fold(wrapped.trimEnd().split('\n').map((line) => respelled(JSON.parse(line) as LogLine)))}
+      surface={{ curtain: true, gaps: false }}
+      composer={{ phases: PHASES }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText(/^wrapped by you .* from turn 2's request · about 11 tokens prefilled again$/)).toBeTruthy();
+    await expect(page.queryByRole('button', { name: /^Wrap from / })).toBeNull();
+  },
+};
+
+/** A replay of a drive that offered its shadows (#1031): each mark says how the operator answered it. */
+export const ReplayShowsTheAnswers: Story = {
+  name: 'replay: each shadow offered, and how it was answered',
+  render: () => (
+    <SessionView
+      session={fold(suggestions.trimEnd().split('\n').map((line) => respelled(JSON.parse(line) as LogLine)))}
+      surface={{ curtain: true, gaps: false }}
+      composer={{ phases: PHASES }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText('would fork · read → finding · accepted')).toBeTruthy();
+    await expect(page.getByText('would fork · trouble → gotchas · unanswered')).toBeTruthy();
+    await expect(page.queryByRole('button', { name: /^(Accept|Reject): / })).toBeNull();
   },
 };
 
@@ -1064,7 +1824,7 @@ export const ServedEditAndFlag: Story = {
     });
     const id = entry.id.replace('memory/', '');
     await userEvent.click(entry.querySelector<HTMLButtonElement>('button[data-action="edit"]')!);
-    const field = entry.querySelector<HTMLInputElement>('input[aria-label^="Edit"]')!;
+    const field = entry.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Edit"]')!;
     await userEvent.clear(field);
     await userEvent.type(field, 'a tracker for two teams');
     posted.length = 0;
@@ -1075,5 +1835,281 @@ export const ServedEditAndFlag: Story = {
     posted.length = 0;
     await userEvent.click(entry.querySelector<HTMLButtonElement>('button[data-action="send-flag"]')!);
     await waitFor(async () => expect(posted).toEqual([{ kind: 'flag-entry', id, note: 'check with the team' }]));
+  },
+};
+
+// ---------------------------------------------------------------- the app audit (findings 1, 9, 10)
+
+/** Audit finding 1: refill stays in the phase unless the operator picks a move -- "stay" is offered first, and sent as no phase. */
+export const AuditRefillStaysByDefault: Story = {
+  name: 'audit 1: refill offers "stay" first, and sends no phase unless a move is picked',
+  args: { drive: true, web: posting(phaseMoved) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-composer__phase')?.textContent).toBe('phase build'));
+    const select = canvasElement.querySelector<HTMLSelectElement>('select[aria-label="move to"]')!;
+    await expect([...select.options].map((o) => o.textContent)).toEqual(['stay in build', 'review']);
+    await expect(select.value).toBe('');
+    posted.length = 0;
+    await userEvent.click([...canvasElement.querySelectorAll('button')].find((b) => b.textContent === 'refill')!);
+    await waitFor(async () => expect(posted.map((p) => (p as { kind: string }).kind)).toEqual(['declare-meditation']));
+    await expect('phase' in (posted[0] as object)).toBe(false);
+  },
+};
+
+/** Audit finding 9: a second Enter while the first ask is still out sends nothing. */
+export const AuditOneAskPerEnter: Story = {
+  name: 'audit 9: one ask per Enter, while the first is out',
+  args: { drive: true, web: holding(answeredTurn) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    posted.length = 0;
+    await userEvent.type(canvasElement.querySelector('textarea[aria-label="your ask"]')!, 'go{Enter}{Enter}');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await expect(posted.filter((p) => (p as { kind: string }).kind === 'ask')).toHaveLength(1);
+  },
+};
+
+/** The composer under a session state the story moves, each command refused with `in-flight`. */
+function RefusedHarness() {
+  const [state, setState] = useState<SessionState>('awaiting');
+  return (
+    <div>
+      <Composer state={state} phase="spec" phases={PHASES} dispatch={async () => ({ ok: false, refused: 'in-flight' })} />
+      <button type="button" data-probe="busy" onClick={() => setState('turn')}>
+        busy
+      </button>
+    </div>
+  );
+}
+
+/** Audit finding 9: a refusal stands until the session's state moves, and then the state line says the new state. */
+export const AuditRefusalClearsOnState: Story = {
+  name: "audit 9: a refusal clears when the session's state changes",
+  render: () => <RefusedHarness />,
+  play: async ({ canvasElement }) => {
+    await userEvent.type(canvasElement.querySelector('textarea[aria-label="your ask"]')!, 'go{Enter}');
+    await waitFor(async () => expect(says(canvasElement)).toBe('not taken: something is still running'));
+    (canvasElement.querySelector('[data-probe="busy"]') as HTMLButtonElement).click();
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · esc cancels'));
+  },
+};
+
+/** Audit finding 9: the fork dialog's refusal is the last attempt's; reopened, it starts clean. */
+export const AuditForkRefusalResetsOnOpen: Story = {
+  name: "audit 9: a reopened fork dialog shows no earlier refusal",
+  args: { drive: true, web: refusing(open(gestures), 'not-a-pinned-ask') },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    await cornerClick(await page.findByRole('button', { name: 'Fork at step 7' }));
+    await userEvent.click(await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow));
+    await userEvent.click(await page.findByRole('button', { name: 'Ask GOTCHAS at step 7' }, slow));
+    await page.findByRole('alert', undefined, slow);
+    await userEvent.click(page.getByRole('button', { name: 'cancel' }));
+    await cornerClick(page.getByRole('button', { name: 'Fork at step 7' }));
+    await page.findByRole('button', { name: 'Fork at step 7 asking GOTCHAS' }, slow);
+    await expect(page.queryByRole('alert')).toBeNull();
+  },
+};
+
+/**
+ * Audit finding 10, as N4 changed it: while a turn runs, serve queues a fork for the turn's next step rather than refuse
+ * it, so fork is offered, saying it fires at the next step, and its dialog names that place rather than this block.
+ */
+export const AuditForkQueuesDuringATurn: Story = {
+  name: "audit 10: fork during a turn is queued for the turn's next step",
+  args: { drive: true, web: posting(inTurn(gestures)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
+    const fork = await page.findByRole('button', { name: 'Fork at step 7' });
+    await expect(fork).toBeEnabled();
+    await expect(fork.getAttribute('title')).toMatch(/^fork at the turn's next step/);
+    await cornerClick(fork);
+    await expect((await page.findByRole('heading', { name: "fork at the turn's next step" })).textContent).toBe("fork at the turn's next step");
+  },
+};
+
+/** Audit 7 (2026-11-11): a page mounted mid-turn -- reloaded, or a second window -- reads the queued fork off its log line. */
+const queuedInTurn = (log: string) => {
+  const lines = inTurn(log).split('\n');
+  return [...lines, JSON.stringify({ seq: lines.length, t: 99, kind: 'fork.queued', question: 'why that file?' })].join('\n');
+};
+export const AuditQueuedForkSurvivesAReload: Story = {
+  name: 'audit 7: a page mounted mid-turn shows the fork already queued',
+  args: { drive: true, web: posting(queuedInTurn(gestures)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-session__queued')?.textContent).toBe('fork queued for the next step: why that file?'));
+    const fork = await page.findByRole('button', { name: 'Fork at step 7' });
+    await expect(fork).toBeDisabled();
+    await expect(fork.getAttribute('title')).toBe('a fork is queued for the next step: why that file?');
+  },
+};
+
+/** Audit finding 10: a suggestion's Accept fires a fork, so it waits for the session to await too; Reject does not. */
+export const AuditAcceptWaitsForAwaiting: Story = {
+  name: 'audit 10: a suggestion’s Accept is disabled while a turn runs',
+  // The chips as offered, awaiting (`offering`), then an ask taken: a turn runs.
+  args: { drive: true, web: posting(asked(offering)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('working · enter sends after this step · esc cancels'));
+    const accepts = await page.findAllByRole('button', { name: /^Accept: / });
+    for (const accept of accepts) await expect(accept).toBeDisabled();
+    for (const reject of page.getAllByRole('button', { name: /^Reject: / })) await expect(reject).toBeEnabled();
+  },
+};
+
+/** Audit finding 10: a meditation took the earlier blocks off the trunk, so they offer no fork and no wrap; keep stays. */
+export const AuditNoForkBeforeTheMeditation: Story = {
+  name: 'audit 10: no fork or wrap on blocks a meditation took off the trunk',
+  args: { drive: true, web: posting(phaseMoved) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-composer__phase')?.textContent).toBe('phase build'));
+    const session = fold(phaseMoved.trimEnd().split('\n').map((l) => respelled(JSON.parse(l) as LogLine)));
+    const before = session.eras.slice(0, -1).flatMap((era) => era.nodes);
+    const labelled = before.filter((n) => (n.kind === 'assistant' || n.kind === 'tool') && n.logged);
+    await expect(labelled.length).toBeGreaterThan(0);
+    for (const node of labelled) {
+      const label = node.kind === 'tool' ? `call ${node.call?.id ?? node.id}` : `step ${node.id}`;
+      await expect(page.queryByRole('button', { name: `Fork at ${label}` })).toBeNull();
+      await expect(page.queryByRole('button', { name: `Wrap from ${label}` })).toBeNull();
+    }
+  },
+};
+
+/** The gestures log while the operator's own fork runs: its request out, its answer streaming. */
+const operatorForkRunning = gestures.trimEnd().split('\n').slice(0, 19).join('\n');
+
+/** Audit finding 13: while the operator's own fork runs, the composer and the header say so -- not "interview". */
+export const AuditOperatorForkIsNoInterview: Story = {
+  name: 'audit 13: the operator’s own fork running is said as such, in the composer and the header',
+  args: { drive: true, web: posting(operatorForkRunning) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your fork is running · enter sends when it settles'));
+    await expect(canvasElement.querySelector('.ex-header__state')?.textContent).toBe('your fork');
+  },
+};
+
+// ---------------------------------------------------------------- the app audit (findings 2, 3)
+
+/** The gestures log, open, with its lines rewritten by seq: what a reasoning model's lines carry. */
+const reworded = (changes: Readonly<Record<number, Readonly<Record<string, unknown>>>>) =>
+  gestures
+    .trimEnd()
+    .split('\n')
+    .slice(0, -1)
+    .map((l) => {
+      const line = JSON.parse(l) as { seq: number };
+      return JSON.stringify({ ...line, ...(changes[line.seq] ?? {}) });
+    })
+    .join('\n');
+
+/** The operator's fork answered with reasoning beside its text. */
+const forkReasoned = reworded({ 19: { reasoning: 'The file lists ports first.' } });
+/** The trunk's step 7 answered in reasoning alone. */
+const stepReasonedOnly = reworded({ 8: { text: '', reasoning: 'Read it.' }, 9: { text: '', reasoning: 'Read it.' } });
+
+/** Audit finding 3: a fork's reasoning is drawn in its branch, and its keep offers the reasoning as a text to keep from. */
+export const AuditForkReasoningKept: Story = {
+  name: 'audit 3: a fork’s reasoning is drawn, and can be kept from',
+  args: { drive: true, web: posting(forkReasoned) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    // The operator's own fork opens unfolded (the app audit's page walk, F10): open it only if it is folded.
+    const toggle = await page.findByRole('button', { name: /^[▸▾]? *operator$/ }, slow);
+    if (toggle.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-branch')?.textContent).toContain('The file lists ports first.'), slow);
+    await cornerClick(await page.findByRole('button', { name: /^Keep from fork / }, slow));
+    const reasoned = await page.findByLabelText(/^What fork .* reasoned$/, undefined, slow);
+    await expect(reasoned.textContent).toBe('The file lists ports first.');
+  },
+};
+
+/** Audit finding 3: a step that answered in reasoning alone still offers keep. */
+export const AuditReasoningOnlyStepKeeps: Story = {
+  name: 'audit 3: a reasoning-only step offers keep',
+  args: { drive: true, web: posting(stepReasonedOnly) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    await expect(await page.findByRole('button', { name: 'Keep from step 7' }, { timeout: 5_000 })).toBeInTheDocument();
+  },
+};
+
+// ---------------------------------------------------------------- the app audit's page walk (F8, F9, F10, F17)
+
+/** F9: a correction says which entry it would change and what the entry says now; the entry's marker counts them all. */
+export const AuditCorrectionNamesItsEntry: Story = {
+  name: 'audit F9: a correction names its entry and current text, and the marker counts every one',
+  args: { drive: true, web: posting(correcting) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    const chip = (await page.findAllByRole('button', { name: /^Accept: / }, slow))[0]!.closest('li')!;
+    await expect(chip.textContent).toContain('#d2');
+    await expect(chip.textContent).toContain('a tracker for one team');
+    const entry = canvasElement.querySelector('[id="memory/d2"]')!;
+    await expect(entry.querySelector('.ex-memory__waiting')?.textContent).toMatch(/^2 corrections waiting/);
+    await expect(entry.querySelectorAll('.ex-memory__waiting a')).toHaveLength(2);
+  },
+};
+
+/** F10: the operator's own fork opens with its question and answer showing: it is what they forked to read. */
+export const AuditOwnForkOpens: Story = {
+  name: 'audit F10: your own fork’s answer shows unfolded',
+  args: { drive: true, web: posting(open(gestures)) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    const branch = canvasElement.querySelector('.ex-branch')!;
+    await expect(branch.querySelector('.ex-branch__why')?.getAttribute('aria-expanded')).toBe('true');
+    await expect(branch.textContent).toContain('What is in it?');
+    await expect(branch.textContent).toContain('It holds a note.');
+  },
+};
+
+/** The wrap fixture as it stood before the wrap: the operator's fork answered, cut at the result. */
+const beforeTheWrap = wrapped
+  .trimEnd()
+  .split('\n')
+  .filter((line) => (JSON.parse(line) as { seq: number }).seq <= 21)
+  .join('\n');
+
+/** F17: the wrap dialog names the result it replaces and says it wraps once, from the next request. */
+export const AuditWrapNamesItsResult: Story = {
+  name: 'audit F17: the wrap dialog names its result and says a result wraps once',
+  args: { drive: true, web: posting(beforeTheWrap) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    const slow = { timeout: 5_000 };
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    // Opened when it is folded: whether it opens of itself is F10's, not this story's.
+    const toggle = canvasElement.querySelector<HTMLButtonElement>('.ex-branch__why[aria-expanded="false"]');
+    if (toggle) await userEvent.click(toggle);
+    await cornerClick(await page.findByRole('button', { name: /^Wrap from fork / }, slow));
+    const title = (await page.findByRole('heading', { name: /^wrap / }, slow)).textContent ?? '';
+    await expect(title).toContain('call-1');
+    await expect(title).toContain('cat notes.md');
+    await expect(title).toContain('once');
+  },
+};
+
+/** F17: once wrapped, the result shows the span the model now sees there, and the fork's answer offers no second wrap. */
+export const AuditWrappedShowsItsSpan: Story = {
+  name: 'audit F17: a wrapped result shows its span, and is offered no second wrap',
+  args: { drive: true, web: posting(open(wrapped)) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await waitFor(async () => expect(says(canvasElement)).toBe('your turn'));
+    const tool = canvasElement.querySelector('.ex-trunk [data-tone="tool"]')!;
+    await expect(tool.querySelector('.ex-tool__wrapped-span')?.textContent).toBe('It holds a note.');
+    await expect(page.queryByRole('button', { name: /^Wrap from fork / })).toBeNull();
   },
 };

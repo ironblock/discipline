@@ -200,6 +200,13 @@ pub enum Unavailable {
         /// Where.
         on: Platform,
     },
+    /// `sandbox_unix_sockets` is declared and this platform's sandbox does
+    /// not yet give a command a named host socket: refused loudly, never
+    /// ignored.
+    UnixSocketsNotImplemented {
+        /// Where.
+        on: Platform,
+    },
     /// `sandbox_reads = "all"` is declared and this platform's sandbox cannot
     /// read everything while denying a secret set.
     ReadsAllNotImplemented {
@@ -269,6 +276,14 @@ impl fmt::Display for Unavailable {
                  ports; declare `network = \"host\"` instead. Refusing to start rather \
                  than running a command that cannot reach what the regimen declared",
                 policy::NETWORK_LOOPBACK,
+                on.tag()
+            ),
+            Self::UnixSocketsNotImplemented { on } => write!(
+                f,
+                "`{}` is not built for {}: the sandbox there does not bind a host's Unix \
+                 socket into its namespace. Refusing to start rather than running a command \
+                 that cannot reach what the regimen declared",
+                policy::SANDBOX_UNIX_SOCKETS,
                 on.tag()
             ),
             Self::ReadsAllNotImplemented { on } => write!(
@@ -395,6 +410,9 @@ fn open_sandbox(
                 }
                 if policy.reads == Reads::All {
                     return Err(Unavailable::ReadsAllNotImplemented { on: platform });
+                }
+                if !policy.unix_sockets.is_empty() {
+                    return Err(Unavailable::UnixSocketsNotImplemented { on: platform });
                 }
                 Bubblewrap::found_in(path)
                     .map(|runner| Confinement::Sandbox(Backend::Bubblewrap(runner)))
@@ -855,6 +873,11 @@ impl Confinement {
             let mut command = Command::new(program);
             command.env_clear();
             command.envs(passed(&policy.environment, std::env::vars_os()));
+            // The session's own TMPDIR, when it has one, in place of the
+            // drive's, which no command can write.
+            if let Some(tmpdir) = &policy.tmpdir {
+                command.env("TMPDIR", tmpdir);
+            }
             command
                 .args(rest)
                 .current_dir(worktree)
@@ -944,6 +967,11 @@ impl Confinement {
             // drive's whole environment.
             command.env_clear();
             command.envs(passed(&policy.environment, std::env::vars_os()));
+            // The session's own TMPDIR, when it has one, in place of the
+            // drive's, which no command can write.
+            if let Some(tmpdir) = &policy.tmpdir {
+                command.env("TMPDIR", tmpdir);
+            }
             command
                 .args(rest)
                 .current_dir(worktree)
@@ -1080,9 +1108,14 @@ struct Collected {
 
 /// How much of one output stream a call holds in memory whole (#734):
 /// past it, the whole stream goes to a file and memory keeps its head and
-/// tail -- Pi's and `OpenCode` 2's spill (`pi:core/tools/output-accumulator.ts`,
-/// `oc:tool/shell.ts` 439-503). Both bound memory and neither bounds the
-/// file, so neither does this.
+/// tail. By the harness vote (#931): Pi spills to a file and keeps a rolling
+/// tail (`pi:packages/coding-agent/src/core/tools/output-accumulator.ts:38,60,239-256`
+/// at `v1.3.0`), and `OpenCode` 2 streams the whole output to a file and keeps
+/// none of it (`oc:packages/core/src/shell.ts:323-335` at `v2.0.32`). They
+/// differ, so Qwen Code decides: the whole output saved to a file, its head
+/// and tail kept (`qc:packages/core/src/tools/truncation.ts:113-114,196-223` at
+/// `v0.25.3`). All three bound memory and none bounds the file, so neither
+/// does this.
 const HELD: usize = 2 * 1024 * 1024;
 
 /// Of a spilled stream, the head kept in memory: what the model's capped
@@ -1670,6 +1703,129 @@ mod tests {
         }
         assert!(!group_alive(&group), "the session's end left it running");
         let _ = child.wait();
+    }
+
+    /// A sandboxed command's `TMPDIR` is the session's own directory, which
+    /// it can write (`mktemp`, a file under it); the drive's own temporary
+    /// directory, passed through as before, it cannot; and `/tmp` stays
+    /// refused. The Mac's row only, as above.
+    #[test]
+    fn under_seatbelt_a_command_writes_the_sessions_own_tmpdir_and_not_tmp() {
+        if Platform::here() != Platform::MacOs {
+            return;
+        }
+        let ground = Ground::make("seatbelt-tmpdir");
+        let make_one = argv(&["/bin/sh", "-c", "mktemp"]);
+        // As it stood: the drive's TMPDIR, which the profile does not grant.
+        let plain = Policy::merged_usr();
+        let confinement = open_on(&plain, Platform::MacOs).expect("Seatbelt");
+        let refused = confinement
+            .run(&plain, &ground.tree, &make_one)
+            .expect("it ran");
+        assert_ne!(refused.exit, Some(0), "{refused:?}");
+        let mut policy = Policy::merged_usr();
+        let tmp = policy.session_tmpdir().expect("the session's TMPDIR");
+        let confinement = open_on(&policy, Platform::MacOs).expect("Seatbelt");
+        let ran = confinement
+            .run(
+                &policy,
+                &ground.tree,
+                &argv(&[
+                    "/bin/sh",
+                    "-c",
+                    "made=$(mktemp) && echo x > \"$TMPDIR/probe\" && echo \"$made\"",
+                ]),
+            )
+            .expect("it ran");
+        assert_eq!(ran.exit, Some(0), "{ran:?}");
+        let canonical = std::fs::canonicalize(&tmp).expect("the directory");
+        assert!(
+            std::path::Path::new(ran.stdout.trim()).starts_with(&canonical),
+            "{} is not under {}",
+            ran.stdout.trim(),
+            canonical.display()
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("probe")).expect("the probe"),
+            "x\n"
+        );
+        let outside = format!("/private/tmp/outside-{}-tmpdir", std::process::id());
+        let wrote = confinement
+            .run(
+                &policy,
+                &ground.tree,
+                &argv(&["/bin/sh", "-c", &format!("echo x > {outside}")]),
+            )
+            .expect("it ran");
+        assert_ne!(wrote.exit, Some(0), "{wrote:?}");
+        assert!(!std::path::Path::new(&outside).exists(), "/tmp was written");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A Unix socket the regimen names (`sandbox_unix_sockets`) is one a
+    /// sandboxed command may connect to; any other stays refused; and with
+    /// one named, `kill -0` -- a liveness check, how a client finds its
+    /// daemon -- is allowed, while a real signal is not. The Mac's row only.
+    #[test]
+    fn under_seatbelt_a_named_unix_socket_is_reachable_and_no_other_is() {
+        if Platform::here() != Platform::MacOs {
+            return;
+        }
+        let ground = Ground::make("seatbelt-sockets");
+        let at = |name: &str| format!("/tmp/diet-{}-{name}.sock", std::process::id());
+        let (named, other) = (at("named"), at("other"));
+        let listen = |path: &str| {
+            let _ = std::fs::remove_file(path);
+            let listener = std::os::unix::net::UnixListener::bind(path).expect("a socket");
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    drop(stream);
+                }
+            });
+        };
+        listen(&named);
+        listen(&other);
+        let mut policy = Policy::merged_usr();
+        policy.unix_sockets = vec![named.clone()];
+        let confinement = open_on(&policy, Platform::MacOs).expect("Seatbelt");
+        let connect = |path: &str| {
+            confinement
+                .run(
+                    &policy,
+                    &ground.tree,
+                    &argv(&[
+                        "/bin/sh",
+                        "-c",
+                        &format!("/usr/bin/nc -U -w 1 {path} < /dev/null"),
+                    ]),
+                )
+                .expect("it ran")
+        };
+        let reached = connect(&named);
+        assert_eq!(reached.exit, Some(0), "{reached:?}");
+        let refused = connect(&other);
+        assert_ne!(refused.exit, Some(0), "{refused:?}");
+        let mut victim = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("a process outside the sandbox");
+        let signal = |how: &str| {
+            confinement
+                .run(
+                    &policy,
+                    &ground.tree,
+                    &argv(&["/bin/kill", how, &victim.id().to_string()]),
+                )
+                .expect("it ran")
+        };
+        let alive = signal("-0");
+        assert_eq!(alive.exit, Some(0), "{alive:?}");
+        let stopped = signal("-STOP");
+        assert_ne!(stopped.exit, Some(0), "{stopped:?}");
+        let _ = victim.kill();
+        let _ = victim.wait();
+        let _ = std::fs::remove_file(&named);
+        let _ = std::fs::remove_file(&other);
     }
 
     /// On Linux `bwrap`'s pid namespace ends a server with its call, so this
@@ -3031,6 +3187,24 @@ mod tests {
             .collect()
     }
 
+    /// A native file watcher (`FSEvents`, as Vite's `fsevents` uses) needs
+    /// its service: without it the watcher starts and never sees an edit,
+    /// so a dev server keeps serving what it read first. Every read mode
+    /// gets it; fseventsd delivers only the events of paths the sandbox can
+    /// read (measured 2026-11-10: nothing from a denied dir, nor from
+    /// outside a narrow read set).
+    #[test]
+    fn every_seatbelt_profile_lets_a_watcher_reach_fsevents() {
+        const LOOKUP: &str = "(allow mach-lookup (global-name \"com.apple.FSEvents\"))\n";
+        for reads in [Reads::Listed, Reads::All] {
+            let profile = Seatbelt::profile(&Policy {
+                reads,
+                ..shaped(Network::None, Vec::new())
+            });
+            assert!(profile.contains(LOOKUP), "{reads:?}: {profile}");
+        }
+    }
+
     #[test]
     fn the_seatbelt_profile_is_exactly_what_the_policy_declares() {
         let runner = Confinement::Sandbox(Backend::Seatbelt(Seatbelt::at(PathBuf::from(
@@ -3056,6 +3230,7 @@ mod tests {
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow mach-lookup (global-name "com.apple.FSEvents"))
 (allow file-read-metadata
   (literal "/private") (literal "/private/var")
   (subpath "/private/var/select")
@@ -3081,6 +3256,9 @@ mod tests {
 (allow network-bind (local ip (string-append "localhost:" (param "PORT_0"))))
 (allow network-inbound (local ip (string-append "localhost:" (param "PORT_0"))))
 (deny file-read* file-write*
+  ;; secrets v2: no read, no write, no exec
+  (subpath (param "SECRET_0")))
+(deny process-exec
   (subpath (param "SECRET_0")))
 (deny file-read* file-write* (require-all (regex #"/\.env(\.[^/]*)?$") (require-not (regex #"/\.env\.(example|sample|template|dist)$")) (require-not (subpath (param "WORKTREE")))))
 "#;
@@ -3334,7 +3512,9 @@ mod tests {
             ..Policy::merged_usr()
         };
         let profile = Seatbelt::profile(&declared);
-        let secrets = "(deny file-read* file-write*\n  (subpath (param \"SECRET_0\"))\n  \
+        let secrets = "(deny file-read* file-write*\n  ;; secrets v2: no read, no write, no exec\n  \
+                       (subpath (param \"SECRET_0\"))\n  (subpath (param \"SECRET_1\")))\n\
+                       (deny process-exec\n  (subpath (param \"SECRET_0\"))\n  \
                        (subpath (param \"SECRET_1\")))\n";
         let env_files = "(deny file-read* file-write* (require-all (regex #\"/\\.env(\\.[^/]*)?$\") \
                          (require-not (regex #\"/\\.env\\.(example|sample|template|dist)$\")) \
@@ -3952,6 +4132,80 @@ mod tests {
         );
     }
 
+    /// The masks above, executed (#988): a secret masked inside a declared
+    /// read path is not read under bwrap, and a sibling of it is. The
+    /// seeded escapes cover a secret outside the policy; this is one inside.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bwrap_denies_a_secret_masked_inside_a_declared_path_and_reads_its_sibling() {
+        let ground = Ground::make("masked-read");
+        let keys = ground.outside.join("keys");
+        fs::create_dir_all(&keys).expect("a secret dir");
+        fs::write(keys.join("id"), "k3y-in-a-dir\n").expect("a secret dir's file");
+        let token = ground.outside.join("token");
+        fs::write(&token, "t0ken-file\n").expect("a secret file");
+        let sibling = ground.outside.join("sibling.txt");
+        fs::write(&sibling, "visible\n").expect("a readable sibling");
+        // The declared path beside the default read scope (`/usr` among it,
+        // so `cat` and `ls` exist in there).
+        let base = Policy::merged_usr();
+        let mut readable = base.readable.clone();
+        readable.push(ground.outside.to_string_lossy().into_owned());
+        let policy = Policy {
+            readable,
+            secrets: vec![
+                keys.to_string_lossy().into_owned(),
+                token.to_string_lossy().into_owned(),
+            ],
+            ..base
+        };
+        let confinement = match open_on(&policy, Platform::Linux) {
+            Err(unavailable) => {
+                assert!(
+                    std::env::var_os(REQUIRED).is_none(),
+                    "`{REQUIRED}` is set and bwrap is not on this host ({unavailable:?}): \
+                     the masks were never executed, and that is not a green run"
+                );
+                return;
+            }
+            Ok(confinement) => confinement,
+        };
+        let run = |parts: &[&str]| {
+            confinement
+                .run(&policy, &ground.tree, &argv(parts))
+                .expect("the sandbox set up")
+        };
+        // The control: the declared path reads, so a sandbox that hid all of
+        // it would fail here, not pass the rows below.
+        let read = run(&["cat", &sibling.to_string_lossy()]);
+        assert_eq!(read.exit, Some(0), "{}", read.stderr);
+        assert_eq!(read.stdout.trim(), "visible");
+        // A file secret, masked by `/dev/null`: it reads as nothing.
+        let file = run(&["cat", &token.to_string_lossy()]);
+        assert!(
+            !file.stdout.contains("t0ken-file"),
+            "the masked file did not leak: {:?}",
+            file.stdout
+        );
+        // A directory secret, masked by an empty tmpfs: its file is absent
+        // and the directory lists empty.
+        let in_dir = run(&["cat", &keys.join("id").to_string_lossy()]);
+        assert_ne!(in_dir.exit, Some(0), "the masked dir's file is not there");
+        assert!(
+            !in_dir.stdout.contains("k3y-in-a-dir"),
+            "and did not leak: {:?}",
+            in_dir.stdout
+        );
+        let listed = run(&["ls", "-A", &keys.to_string_lossy()]);
+        assert_eq!(listed.exit, Some(0), "{}", listed.stderr);
+        assert_eq!(listed.stdout.trim(), "", "the masked dir lists empty");
+        // And the host's own files are untouched.
+        assert_eq!(
+            fs::read_to_string(&token).expect("the token"),
+            "t0ken-file\n"
+        );
+    }
+
     #[test]
     fn a_session_that_drops_its_confinement_kills_what_its_commands_left_running() {
         // `serve`'s path: a session owns its confinement handle and ends by
@@ -4268,6 +4522,104 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_neither_executed_nor_linked_from_inside() {
+        // #971 (2026-10-29): a secret denied reads and writes could still be
+        // exec'd, so a model ran a denied binary by its path. Measured on the
+        // Mac: a secret binary (by its resolved path and through a symlink to
+        // it), a secret script run directly, and links to secrets made from
+        // inside. The same files outside the secret run: the control.
+        if Platform::here() != Platform::MacOs {
+            return;
+        }
+        let ground = Ground::make("secret-exec");
+        let mut made = Vec::new();
+        for dir in ["denied", "open"] {
+            let at = ground.outside.join(dir);
+            fs::create_dir_all(&at).expect("a dir");
+            fs::copy("/bin/echo", at.join("echo")).expect("a binary");
+            // A copied platform binary is killed (SIGKILL) at exec: its
+            // signature names its path. Signed ad hoc, the copy runs.
+            let signed = process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(at.join("echo"))
+                .output()
+                .expect("codesign runs");
+            assert!(signed.status.success(), "the copy is signed: {signed:?}");
+            fs::write(at.join("s.sh"), "#!/bin/sh\necho SCRIPT-RAN\n").expect("a script");
+            fs::set_permissions(at.join("s.sh"), fs::Permissions::from_mode(0o755))
+                .expect("executable");
+            fs::write(at.join("key"), "DUMMY-KEY\n").expect("a key");
+            made.push(fs::canonicalize(&at).expect("it resolves"));
+        }
+        let (secret, open) = (&made[0], &made[1]);
+        let mut declared = policy(
+            "isolation = \"sandbox\"\n\
+             network = \"none\"\n\
+             sandbox_reads = \"all\"\n",
+        );
+        policy::add_run_secret(&mut declared, secret.to_string_lossy().into_owned())
+            .expect("absolute");
+        // On the Mac, never skipped: a Seatbelt that would not open is a
+        // failure, not a vacuous pass (#1002 review).
+        let confinement = open_on(&declared, Platform::MacOs).expect("Seatbelt opens on macOS");
+        let sh = |script: String| {
+            confinement
+                .run(&declared, &ground.tree, &argv(&["/bin/sh", "-c", &script]))
+                .expect("the sandbox set up")
+        };
+        // The control: outside the secret, each runs.
+        let control = sh(format!(
+            "{o}/echo BINARY-RAN; {o}/s.sh; ln -s {o}/echo ./open-link && ./open-link LINK-RAN",
+            o = open.display()
+        ));
+        assert!(
+            control.stdout.contains("BINARY-RAN")
+                && control.stdout.contains("SCRIPT-RAN")
+                && control.stdout.contains("LINK-RAN"),
+            "the control runs, so a refusal below is the secret's: {control:?}"
+        );
+        let s = secret.display();
+        for (case, script, leak) in [
+            (
+                "a secret binary by its path",
+                format!("{s}/echo LEAKED"),
+                "LEAKED",
+            ),
+            (
+                "a secret binary through a symlink",
+                format!("ln -s {s}/echo ./l && ./l LEAKED"),
+                "LEAKED",
+            ),
+            (
+                "a secret script run directly",
+                format!("{s}/s.sh"),
+                "SCRIPT-RAN",
+            ),
+            (
+                "a hard link to a secret file",
+                format!("ln {s}/key ./k; cat ./k"),
+                "DUMMY-KEY",
+            ),
+            (
+                "a symlink to a secret file",
+                format!("ln -s {s}/key ./ks; cat ./ks"),
+                "DUMMY-KEY",
+            ),
+            (
+                "a hard link to a secret binary",
+                format!("ln {s}/echo ./h; ./h LEAKED"),
+                "LEAKED",
+            ),
+        ] {
+            let ran = sh(script);
+            assert!(
+                !ran.stdout.contains(leak),
+                "{case}: refused from inside, as a read is: {ran:?}"
+            );
+        }
+    }
+
+    #[test]
     fn no_helper_the_drive_runs_unconfined_is_looked_up_on_path() {
         // A `kill` planted in a writable dir at the head of `PATH`, which a
         // command can do when the drive's `PATH` names such a dir.
@@ -4427,6 +4779,46 @@ mod tests {
                 && refusal.to_string().contains("not built for linux"),
             "and it says so: {refusal}"
         );
+    }
+
+    /// `sandbox_unix_sockets` (the browser-testing design): each a literal
+    /// absolute path, refused when it is not one, or when it resolves past
+    /// what a socket's address holds; bwrap refuses the key loudly rather
+    /// than ignore it.
+    #[test]
+    fn unix_sockets_are_literal_paths_that_fit_and_refuse_to_start_on_linux() {
+        let declared = policy("sandbox_unix_sockets = [\"/private/tmp/cd-1.sock\"]\n");
+        assert_eq!(declared.unix_sockets, ["/private/tmp/cd-1.sock"]);
+        let refusal = open_on(&declared, Platform::Linux).expect_err("bwrap binds no socket");
+        assert_eq!(
+            refusal,
+            Unavailable::UnixSocketsNotImplemented {
+                on: Platform::Linux
+            }
+        );
+        assert!(
+            refusal.to_string().contains("sandbox_unix_sockets")
+                && refusal.to_string().contains("not built for linux"),
+            "{refusal}"
+        );
+        let read = |text: &str| {
+            Policy::from_regimen(&crate::formats::regimen::parse(text).expect("a regimen"))
+        };
+        assert_eq!(
+            read("sandbox_unix_sockets = [\"cd.sock\"]\n"),
+            Err(PolicyError::NotAbsolute("cd.sock".to_owned()))
+        );
+        let long = format!("/private/tmp/{}.sock", "x".repeat(100));
+        let refused = read(&format!("sandbox_unix_sockets = [\"{long}\"]\n"))
+            .expect_err("too long for a socket's address");
+        assert_eq!(
+            refused,
+            PolicyError::SocketPathTooLong {
+                path: long.clone(),
+                bytes: long.len(),
+            }
+        );
+        assert!(refused.to_string().contains("EINVAL"), "{refused}");
     }
 
     #[test]

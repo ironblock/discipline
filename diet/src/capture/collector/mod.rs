@@ -17,19 +17,12 @@
 //! before any policy is tuned.
 //!
 //! * [`literal`] -- tier 0: an entry's anchors recurring in new text.
-//! * [`sense`] -- tier 1: an entry and new prose near each other in a
-//!   register, under a policy that has passed a calibration gate.
-//! * [`reconcile`] -- what a fork's verdict does to the entry it nominated.
 //!
-//! Small models classify; they never trigger or generate. Nothing in this
-//! module writes an entry: a nomination goes to a fork whose answer is a
-//! [`crate::formats::verdict`], and the reconciler applies a link.
+//! The embedding tier and the verdict reconciler are removed
+//! (`docs/removed.md`). Nothing in this module writes an entry.
 
 pub mod literal;
-pub mod reconcile;
-pub mod sense;
 
-use crate::formats::record::json::Decimal;
 use crate::object::EntryId;
 
 use literal::{Anchor, Hit, Source};
@@ -39,8 +32,7 @@ use literal::{Anchor, Hit, Source};
 /// The reason travels with the nomination because the tiers are not
 /// interchangeable and the confirm fork is not the place to find out which
 /// one fired. A literal nomination is a fact -- this anchor recurred at this
-/// offset -- and a sense nomination is a measurement, which is a different
-/// thing to weigh and a different thing to calibrate.
+/// offset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nomination {
     /// The entry nominated.
@@ -61,14 +53,6 @@ pub enum Evidence {
         /// The first occurrence.
         hit: Hit,
     },
-    /// Tier 1: the entry and the new text scored near each other.
-    Sense {
-        /// Which register was measured.
-        register: sense::Register,
-        /// What it scored, as a decimal, because a score that reaches a
-        /// record is a number the record can read back.
-        score: Decimal,
-    },
 }
 
 impl Nomination {
@@ -81,7 +65,6 @@ impl Nomination {
     pub fn tier(&self) -> &'static str {
         match self.evidence {
             Evidence::Literal { .. } => "literal",
-            Evidence::Sense { .. } => "sense",
         }
     }
 }
@@ -91,9 +74,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::literal::{Anchor, AnchorKind, Hit, Source};
-    use super::sense::Register;
     use super::{Evidence, Nomination};
-    use crate::formats::record::json::Decimal;
     use crate::object::EntryId;
 
     /// Every spelling this module puts in a record, named rather than
@@ -155,17 +136,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_register_vocabulary_is_the_words_a_record_carries() {
-        check_vocabulary(
-            "register",
-            Register::ALL,
-            Register::tag,
-            Register::from_tag,
-            &["reversal", "intent"],
-        );
-    }
-
     /// The tier is the other spelling, and it is not a vocabulary with a
     /// table behind it -- it is read off the evidence, so it is checked
     /// against evidence of each kind.
@@ -173,7 +143,7 @@ mod tests {
     fn a_nomination_names_the_tier_that_made_it() {
         let entry = EntryId::new("e1").expect("an id");
         let by_anchor = Nomination {
-            entry: entry.clone(),
+            entry,
             evidence: Evidence::Literal {
                 anchor: Anchor {
                     text: "check_record".to_owned(),
@@ -183,16 +153,9 @@ mod tests {
                 hit: Hit { offset: 0 },
             },
         };
-        let by_score = Nomination {
-            entry,
-            evidence: Evidence::Sense {
-                register: Register::Intent,
-                score: Decimal::new("0.913").expect("a decimal"),
-            },
-        };
         assert_eq!(
-            (by_anchor.tier(), by_score.tier()),
-            ("literal", "sense"),
+            by_anchor.tier(),
+            "literal",
             "a nomination named the wrong tier"
         );
     }

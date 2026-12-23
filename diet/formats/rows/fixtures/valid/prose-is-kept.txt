@@ -1,0 +1,10 @@
+Here is what stands only in my thinking.
+
+found = the build needs node 20
+see = node --version
+then = pin it in the readme
+
+That is all that is new.
+The kept lines still hold.
+
+see = a command that belongs to no row

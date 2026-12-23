@@ -137,14 +137,44 @@ impl Error for WireError {}
 /// drift guard: it asserts `body(shape).starts_with(&head(shape))`.
 #[must_use]
 pub fn body(shape: &RequestShape) -> String {
-    let mut out = head(shape);
+    body_as(shape, CANONICAL, Some("max_tokens"))
+}
+
+/// How each message is written, where servers differ.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    /// The field an earlier answer's thinking goes back in; none leaves it
+    /// out.
+    thinking: Option<&'a str>,
+    /// Whether that field goes with every earlier answer, empty where it had
+    /// no thinking.
+    owed: bool,
+    /// Whether the texts of a message go as one string, and as parts only
+    /// beside an image: some servers of this surface take no parts.
+    joined: bool,
+    /// Whether an image goes as one, or as the words in its place.
+    images: bool,
+}
+
+/// How every request's head is written.
+const CANONICAL: Written<'static> = Written {
+    thinking: Some("reasoning_content"),
+    owed: false,
+    joined: false,
+    images: true,
+};
+
+/// [`body`], its messages as `written` and its output cap in `cap`, left out
+/// where there is none.
+fn body_as(shape: &RequestShape, written: Written<'_>, cap: Option<&str>) -> String {
+    let mut out = head_as(shape, written);
     // The MUTABLE TAIL: the one message the head deliberately leaves out.
     // `head` ends mid-array, so this closes it.
     if let Some(last) = shape.messages.last() {
         if shape.messages.len() > 1 {
             out.push(',');
         }
-        message(last, &mut out);
+        message(last, written, &mut out);
     }
     out.push(']');
 
@@ -158,8 +188,12 @@ pub fn body(shape: &RequestShape) -> String {
         }
     }
 
-    out.push_str(",\"max_tokens\":");
-    out.push_str(&shape.limits.max_output_tokens.to_string());
+    if let Some(cap) = cap {
+        out.push(',');
+        string(cap, &mut out);
+        out.push(':');
+        out.push_str(&shape.limits.max_output_tokens.to_string());
+    }
 
     if let Some(grammar) = &shape.grammar {
         out.push_str(",\"grammar\":");
@@ -203,6 +237,38 @@ pub fn streaming_body(shape: &RequestShape) -> String {
     )
 }
 
+/// [`streaming_body`] for a server nobody registered: the fields it `takes`
+/// and no other ([`super::compatible`]), so no `return_progress`, which is
+/// llama.cpp's own.
+///
+/// [`head`] stays the canonical one, and is what the log hashes: these bytes
+/// differ from it only where this server is sent an earlier answer's
+/// thinking in another field or in none, a message's texts as one string, or
+/// words in an image's place.
+///
+/// # Panics
+///
+/// Never, as [`streaming_body`].
+#[must_use]
+pub fn compatible_body(shape: &RequestShape, takes: super::compatible::Takes) -> String {
+    let written = Written {
+        thinking: takes.thinking_field(),
+        owed: takes.thinking_with_each(),
+        joined: true,
+        images: takes.images,
+    };
+    let whole = body_as(shape, written, takes.cap_field());
+    let open = whole
+        .strip_suffix('}')
+        .expect("`body` closes its object as the last thing it writes");
+    let usage = if takes.usage {
+        ",\"stream_options\":{\"include_usage\":true}"
+    } else {
+        ""
+    };
+    format!("{open},\"stream\":true{usage}}}")
+}
+
 /// The FROZEN HEAD of `shape`: everything a server can reuse from its cache.
 ///
 /// The opening of [`body`], byte for byte, ending mid-array just before the
@@ -227,6 +293,11 @@ pub fn streaming_body(shape: &RequestShape) -> String {
 /// mutation; a server prefills the same bytes either way.
 #[must_use]
 pub fn head(shape: &RequestShape) -> String {
+    head_as(shape, CANONICAL)
+}
+
+/// [`head`], its messages as `written`.
+fn head_as(shape: &RequestShape, written: Written<'_>) -> String {
     let mut out = String::from("{\"model\":");
     string(&shape.model, &mut out);
 
@@ -275,7 +346,7 @@ pub fn head(shape: &RequestShape) -> String {
         if index > 0 {
             out.push(',');
         }
-        message(message_of_the_head, &mut out);
+        message(message_of_the_head, written, &mut out);
     }
     out
 }
@@ -289,7 +360,7 @@ pub fn head(shape: &RequestShape) -> String {
 /// (`turn2-openai.request.json`), which T12 holds byte for byte. A message
 /// with images sends `content` as an array of parts, images first; one with
 /// none sends the plain string it always did, so no head moves.
-fn message(message: &super::shape::Message, out: &mut String) {
+fn message(message: &super::shape::Message, written: Written<'_>, out: &mut String) {
     out.push_str("{\"role\":");
     string(message.role.tag(), out);
     if let Some(id) = &message.tool_call_id {
@@ -301,6 +372,18 @@ fn message(message: &super::shape::Message, out: &mut String) {
         out.push_str("null");
     } else if message.images.is_empty() && message.notes.is_empty() {
         string(&message.content, out);
+    } else if written.joined && (message.images.is_empty() || !written.images) {
+        // The same texts in the same order, the words in an image's place
+        // among them.
+        let texts: Vec<&str> = message
+            .notes
+            .iter()
+            .map(String::as_str)
+            .chain(message.images.iter().map(|_| super::compatible::UNSEEN))
+            .chain([message.content.as_str()])
+            .filter(|text| !text.is_empty())
+            .collect();
+        string(&texts.join("\n\n"), out);
     } else {
         // The harness's notes first, each a `text` part (#609, Qwen Code's
         // order); then the operator's attachments (#372), each image as an
@@ -322,8 +405,14 @@ fn message(message: &super::shape::Message, out: &mut String) {
         string(&message.content, out);
         out.push_str("}]");
     }
-    if let Some(reasoning) = &message.reasoning {
-        out.push_str(",\"reasoning_content\":");
+    let reasoning = message
+        .reasoning
+        .as_deref()
+        .or_else(|| (written.owed && message.role == super::shape::Role::Assistant).then_some(""));
+    if let Some((field, reasoning)) = written.thinking.zip(reasoning) {
+        out.push(',');
+        string(field, out);
+        out.push(':');
         string(reasoning, out);
     }
     if !message.tool_calls.is_empty() {
@@ -523,6 +612,7 @@ mod tests {
     fn shape(sampler: SamplerCard) -> RequestShape {
         RequestShape {
             model: "a-model".to_owned(),
+            cache_prefix: None,
             messages: vec![Message::new(Role::User, "hello")],
             sampler,
             limits: Limits {
@@ -680,6 +770,23 @@ mod tests {
             read(&undeclared, reply).expect("a reply").reasoning,
             None,
             "nobody looked, which is not the same as nothing being there"
+        );
+
+        // vLLM names the field `reasoning` (a live reply, 2026-12-10,
+        // shortened): its dialect finds it, and llama.cpp's does not.
+        let vllm = concat!(
+            "{\"choices\":[{\"message\":{\"content\":\"391\",",
+            "\"reasoning\":\"Compute 17*23\"},\"finish_reason\":\"stop\"}],",
+            "\"usage\":{\"prompt_tokens\":29,\"completion_tokens\":48}}"
+        );
+        let read_out = read(&Dialect::vllm(), vllm).expect("a reply");
+        assert_eq!(read_out.reasoning.as_deref(), Some("Compute 17*23"));
+        assert_eq!(read_out.timings, None);
+        assert_eq!(
+            read(&Dialect::llama_cpp(), vllm)
+                .expect("a reply")
+                .reasoning,
+            None
         );
     }
 

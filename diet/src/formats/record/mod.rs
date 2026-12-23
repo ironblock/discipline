@@ -44,11 +44,34 @@ use crate::formats::log;
 use crate::formats::spelling;
 
 /// The version this module writes, as a record's `start` names it (#583):
-/// the first that names one, spelling the boundary `meditation`.
-pub const VERSION: i64 = 2;
+/// 2 was the first that names one, spelling the boundary `meditation`; 3
+/// (#910) adds the start's `run`; 4 (#926) its `rehearsing_as`; 5 (#932)
+/// a k-arm batch's `run`: its `arm` a name, its digest `arms`; 6 (#948)
+/// the start's `carried_from`, a session carried from another's meditation;
+/// 7 (#932) the batch's id; 8 (#230) the `end` row, a session whose log
+/// stopped before its `ended`.
+pub const VERSION: i64 = 8;
 
-/// Every version this module reads: 1, a start naming none, and 2.
-pub const READS: &[i64] = &[1, 2];
+/// Every version this module reads: 1, a start naming none, then 2 to 8.
+pub const READS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+
+/// The version a start's `run` arrived in (#910).
+const RUN_ARRIVED_IN: i64 = 3;
+
+/// The version a start's `rehearsing_as` arrived in (#926).
+const REHEARSING_AS_ARRIVED_IN: i64 = 4;
+
+/// The version a start's `run` named its batch's digest `arms` in (#932).
+const ARMS_ARRIVED_IN: i64 = 5;
+
+/// The version a start's `carried_from` arrived in (#948).
+const CARRIED_FROM_ARRIVED_IN: i64 = 6;
+
+/// The version whose start's `run` names its batch's id (#932).
+const BATCH_ARRIVED_IN: i64 = 7;
+
+/// The version the `end` row arrived in (#230).
+const END_ARRIVED_IN: i64 = 8;
 
 #[derive(Parser)]
 #[grammar = "../formats/record/grammar.pest"]
@@ -134,8 +157,8 @@ vocabulary! {
 /// engine's re-pointed tag, at scale -- so the variants are not spellings of
 /// one thing. Gate 0 re-derives a result from committed artifacts and is
 /// indifferent to which this is; gate 1 re-fires it on a declared substrate
-/// and cannot, so [`Weights::is_reproducible`] is what `check-results.py`
-/// asks before letting a directory call itself `reproducible-by-config`.
+/// and cannot, so [`Weights::is_reproducible`] is what a reader asks before
+/// calling a result `reproducible-by-config`.
 ///
 /// THE THREE ARE REPRODUCED BY DIFFERENT MECHANISMS, which is why a kind is
 /// not decoration on a digest:
@@ -577,6 +600,10 @@ vocabulary! {
         Comparison => "comparison",
         /// The session's totals.
         Summary => "summary",
+        /// How the session ended, when its log stopped before its `ended`
+        /// (#230): the last row, and only in a record projected from such a
+        /// log.
+        End => "end",
         /// A row this library kept without having a kind for it.
         ///
         /// Written only by an adapter over a foreign harness's log (#28). A
@@ -588,6 +615,20 @@ vocabulary! {
         /// Refused in a record whose `start` declares `source = live`, where
         /// there is no foreign log for it to have come from.
         Unknown => "unknown",
+    }
+}
+
+vocabulary! {
+    /// How a session ended, as its record's `end` row says (#230).
+    ///
+    /// A session that ended with its log's `ended` has no `end` row: its
+    /// record is the whole session, as before. This word is for the other
+    /// case, and there is one so far.
+    EndState {
+        /// The log stopped before its `ended` -- a crash, or a signal sent
+        /// straight to `serve` -- so the record holds what the log held, up
+        /// to its last complete line, and nothing after.
+        Interrupted => "interrupted",
     }
 }
 
@@ -1150,18 +1191,6 @@ vocabulary! {
     }
 }
 
-/// A tool result the model pruned and a meditation replaced (#612): the call's
-/// row, its whole's sha256, and the bytes the trunk no longer carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrunedOutput {
-    /// The `tool_call` row of the call whose result it was.
-    pub tool_call: String,
-    /// The sha256 of the result's whole, as saved.
-    pub sha256: String,
-    /// The bytes of the result the trunk carried.
-    pub bytes: u64,
-}
-
 /// One row of a session record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -1196,6 +1225,18 @@ pub enum Event {
         /// The record's version (#583): [`VERSION`] for one this crate
         /// writes; absent, version 1, which spells the boundary `seam`.
         version: Option<i64>,
+        /// Which repeat of which script the session was (v3, #910), as its
+        /// log's `session.start` names it. Absent, it was no counted repeat.
+        run: Option<log::Run>,
+        /// The rung whose declarations a rehearsal on a canned substrate ran
+        /// under (v4, #926): the claim is the canned one, and this says what
+        /// it was refused and admitted under. Absent, its own substrate's.
+        rehearsing_as: Option<String>,
+        /// The meditation of another session this one was carried from (v6,
+        /// #948), as its log's `session.start` names it: the first log's
+        /// digest, the meditation's `seq`, and the trunk's and object's
+        /// digests. Absent, the session started from its head.
+        carried_from: Option<log::CarriedFrom>,
     },
     /// A turn happened.
     Turn {
@@ -1400,9 +1441,6 @@ pub enum Event {
         prompt_tokens: Option<u64>,
         /// The context window it would not have fit, beside `prompt_tokens`.
         window: Option<u64>,
-        /// The tool results the model pruned that this meditation replaced with
-        /// their reference lines (#612), in the order they were pruned.
-        pruned: Option<Vec<PrunedOutput>>,
         /// The operator's edits and flags this meditation carried (#150): each
         /// entry and `edit` or `flag`.
         operator_changes: Option<Vec<log::OperatorChange>>,
@@ -1502,14 +1540,24 @@ pub enum Event {
         /// record was, and the ruling that made the digest mandatory at the
         /// boundary did not exempt one of them. It lived inside
         /// [`Summary::Drive`] until 2026-09-11, which made every results
-        /// directory whose record was a recompute impossible to lint --
-        /// `check-results.py` requires `product_sha256` in every front-matter
-        /// and requires it to equal the summary's, and a recompute summary had
-        /// nowhere to put one. Duplicating the field across variants would
+        /// directory whose record was a recompute impossible to lint -- the
+        /// results linter required `product_sha256` in every front matter,
+        /// equal to the summary's, and a recompute summary had nowhere to put
+        /// one. Duplicating the field across variants would
         /// have been one name meaning a thing in two places; teaching the
         /// linter which kinds carry it would have been a second reader of this
         /// schema. Ruled (a) on #68.
         product_sha256: String,
+    },
+    /// How the session ended, when its log stopped before its `ended`
+    /// (#230). The last row.
+    End {
+        /// How it ended: `interrupted`.
+        state: EndState,
+        /// What the session was doing when its log stopped, in the log's
+        /// own words: the state its last settlement moved it to (`awaiting`
+        /// before any). Never `ended`, which would be no interruption.
+        during: log::State,
     },
     /// A row an adapter could not map, carried rather than counted.
     Unknown {
@@ -1610,6 +1658,7 @@ impl Event {
             Self::Claim { .. } => Kind::Claim,
             Self::Comparison { .. } => Kind::Comparison,
             Self::Summary { .. } => Kind::Summary,
+            Self::End { .. } => Kind::End,
             Self::Unknown { .. } => Kind::Unknown,
         }
     }
@@ -1632,6 +1681,7 @@ impl Event {
             Self::Start { .. }
             | Self::Turn { .. }
             | Self::Summary { .. }
+            | Self::End { .. }
             | Self::Unknown { .. } => None,
         }
     }
@@ -2009,8 +2059,10 @@ pub enum StructureError {
         /// What was found.
         found: u32,
     },
-    /// Two `summary` rows, or one that is not last.
+    /// Two `summary` rows, or one that is not last (an `end` row aside).
     SummaryNotLast,
+    /// Two `end` rows, or one that is not last (#230).
+    EndNotLast,
     /// A `live` record declaring a reasoning state nobody measured.
     ///
     /// `Reasoning::Undeclared` exists for a record ADAPTED from a log that
@@ -2380,6 +2432,7 @@ impl fmt::Display for StructureError {
                 write!(f, "turn {found} follows where turn {want} was expected")
             }
             Self::SummaryNotLast => write!(f, "`summary` is not the last row, or there are two"),
+            Self::EndNotLast => write!(f, "`end` is not the last row, or there are two"),
             Self::PrefixChange(why) => write!(f, "{why}"),
         }
     }
@@ -2494,7 +2547,17 @@ pub fn parse(input: &str) -> Result<Record, ParseError> {
         let mut members = json::object(&object)?;
         let version = *declared.get_or_insert_with(|| spelling::record_declared(&members));
         spelling::record_to_current(&mut members, version).map_err(SchemaError::Respelled)?;
-        events.push(event(members)?);
+        let read = event(members)?;
+        if version < END_ARRIVED_IN && matches!(read, Event::End { .. }) {
+            return Err(SchemaError::Inconsistent {
+                of: "end",
+                why: format!(
+                    "`end` arrived in version {END_ARRIVED_IN}: a version {version} record carries none"
+                ),
+            }
+            .into());
+        }
+        events.push(read);
     }
 
     validate(&events)?;
@@ -2521,7 +2584,7 @@ fn too_deep(input: &str) -> Option<usize> {
 /// Deliberately not from the parse tree: the parse is what has to be
 /// protected. Brackets inside strings do not count, so a record whose text
 /// happens to contain `{` is not rejected for it.
-fn nesting_depth(input: &str) -> usize {
+pub(crate) fn nesting_depth(input: &str) -> usize {
     let (mut depth, mut deepest) = (0_usize, 0_usize);
     let (mut in_string, mut escaped) = (false, false);
     for byte in input.bytes() {
@@ -2597,21 +2660,7 @@ fn event(mut members: BTreeMap<String, Value>) -> Result<Event, ParseError> {
     let of = kind.tag();
 
     let built = match kind {
-        Kind::Start => Event::Start {
-            regime: Box::new(regime(&mut take_object(&mut members, of, "regime")?, of)?),
-            source: source(&mut members, of)?,
-            regimen_sha256: take_optional_digest(&mut members, of, "regimen_sha256")?,
-            fork_delivery: take_optional_word(
-                &mut members,
-                of,
-                "fork_delivery",
-                log::ForkDelivery::from_tag,
-            )?,
-            tool_output: take_tool_output(&mut members, of)?,
-            levers: levers(&mut members),
-            phase: take_phase(&mut members, of)?,
-            version: take_version(&mut members, of)?,
-        },
+        Kind::Start => start(&mut members, of)?,
         Kind::Turn => Event::Turn {
             index: take_u32(&mut members, of, "index")?,
             prefill_tokens: take_count(&mut members, of, "prefill_tokens")?,
@@ -2655,7 +2704,6 @@ fn event(mut members: BTreeMap<String, Value>) -> Result<Event, ParseError> {
             carried_tokens: take_optional_count(&mut members, of, "carried_tokens")?,
             prompt_tokens: take_optional_count(&mut members, of, "prompt_tokens")?,
             window: take_optional_count(&mut members, of, "window")?,
-            pruned: take_optional_pruned(&mut members, of)?,
             operator_changes: take_optional_operator_changes(&mut members, of)?,
             unaddressed: take_optional_strings_list(&mut members, of, "unaddressed")?,
         },
@@ -2676,6 +2724,7 @@ fn event(mut members: BTreeMap<String, Value>) -> Result<Event, ParseError> {
             // reader that took it per-kind would have to be told twice.
             product_sha256: take_string(&mut members, of, "product_sha256")?,
         },
+        Kind::End => end(&mut members, of)?,
         Kind::Unknown => Event::Unknown {
             source_kind: take_string(&mut members, of, "source_kind")?,
             raw: take_string(&mut members, of, "raw")?,
@@ -3918,6 +3967,50 @@ fn take_optional_word<T>(
     }
 }
 
+/// A `start` row.
+fn start(members: &mut BTreeMap<String, Value>, of: &'static str) -> Result<Event, ParseError> {
+    Ok(Event::Start {
+        run: take_run(members, of)?,
+        rehearsing_as: take_rehearsing_as(members, of)?,
+        carried_from: take_carried_from(members, of)?,
+        regime: Box::new(regime(&mut take_object(members, of, "regime")?, of)?),
+        source: source(members, of)?,
+        regimen_sha256: take_optional_digest(members, of, "regimen_sha256")?,
+        fork_delivery: take_optional_word(
+            members,
+            of,
+            "fork_delivery",
+            log::ForkDelivery::from_tag,
+        )?,
+        tool_output: take_tool_output(members, of)?,
+        levers: levers(members),
+        phase: take_phase(members, of)?,
+        version: take_version(members, of)?,
+    })
+}
+
+/// An `end` row (#230): `state`, and `during`, which is never `ended`.
+fn end(members: &mut BTreeMap<String, Value>, of: &'static str) -> Result<Event, ParseError> {
+    let word = |field: &'static str, members: &mut BTreeMap<String, Value>| {
+        take_string(members, of, field)
+    };
+    let found = word("state", members)?;
+    let state = EndState::from_tag(&found).ok_or(SchemaError::BadValue {
+        of,
+        field: "state",
+        found,
+    })?;
+    let found = word("during", members)?;
+    let during = log::State::from_tag(&found)
+        .filter(|during| *during != log::State::Ended)
+        .ok_or(SchemaError::BadValue {
+            of,
+            field: "during",
+            found,
+        })?;
+    Ok(Event::End { state, during })
+}
+
 /// A `tool_call` row: its call, and how it ran when a projected log said.
 fn tool_call(members: &mut BTreeMap<String, Value>, of: &'static str) -> Result<Event, ParseError> {
     let id = take_string(members, of, "id")?;
@@ -4149,6 +4242,190 @@ fn take_payload(
 /// `take_digests` gives one function up: a string that is not a digest is a
 /// shape error, because nothing downstream can compare it.
 /// A row's phase (#787): `phase` and `phase_sha256`, both or neither.
+/// A start's `rehearsing_as` (v4, #926): a rung's id, refused in a record
+/// of version 3 or less, so it is taken before `version` is.
+fn take_rehearsing_as(
+    members: &mut BTreeMap<String, Value>,
+    of: &'static str,
+) -> Result<Option<String>, ParseError> {
+    let version = match members.get("version") {
+        Some(Value::Integer(version)) => *version,
+        _ => 1,
+    };
+    let rung = take_optional_string(members, of, "rehearsing_as")?;
+    if rung.is_some() && version < REHEARSING_AS_ARRIVED_IN {
+        return Err(SchemaError::Inconsistent {
+            of,
+            why: format!(
+                "`rehearsing_as` arrived in version {REHEARSING_AS_ARRIVED_IN}: a version \
+                 {version} record carries none"
+            ),
+        }
+        .into());
+    }
+    Ok(rung)
+}
+
+/// A start's `carried_from` (v6, #948): `log_sha256`, `meditation_seq`,
+/// `trunk_sha256` and, when working memory crossed, `object_sha256`. Refused
+/// in a record of version 5 or less, so it is taken before `version` is.
+fn take_carried_from(
+    members: &mut BTreeMap<String, Value>,
+    of: &'static str,
+) -> Result<Option<log::CarriedFrom>, ParseError> {
+    let version = match members.get("version") {
+        Some(Value::Integer(version)) => *version,
+        _ => 1,
+    };
+    let Some(carried) = members.remove("carried_from") else {
+        return Ok(None);
+    };
+    if version < CARRIED_FROM_ARRIVED_IN {
+        return Err(SchemaError::Inconsistent {
+            of,
+            why: format!(
+                "`carried_from` arrived in version {CARRIED_FROM_ARRIVED_IN}: a version \
+                 {version} record carries none"
+            ),
+        }
+        .into());
+    }
+    let Value::Object(mut inner) = carried else {
+        return Err(SchemaError::Inconsistent {
+            of,
+            why: "`carried_from` is not an object".to_owned(),
+        }
+        .into());
+    };
+    let log_sha256 = take_optional_digest(&mut inner, of, "log_sha256")?;
+    let trunk_sha256 = take_optional_digest(&mut inner, of, "trunk_sha256")?;
+    let object_sha256 = take_optional_digest(&mut inner, of, "object_sha256")?;
+    let meditation_seq = match inner.remove("meditation_seq") {
+        Some(Value::Integer(seq)) if seq >= 0 => Some(seq.unsigned_abs()),
+        _ => None,
+    };
+    let (Some(log_sha256), Some(trunk_sha256), Some(meditation_seq)) =
+        (log_sha256, trunk_sha256, meditation_seq)
+    else {
+        return Err(SchemaError::Inconsistent {
+            of,
+            why: "`carried_from` names its `log_sha256`, `meditation_seq` and `trunk_sha256`"
+                .to_owned(),
+        }
+        .into());
+    };
+    if let Some(key) = inner.keys().next() {
+        return Err(SchemaError::Inconsistent {
+            of,
+            why: format!("`carried_from` does not take `{key}`"),
+        }
+        .into());
+    }
+    Ok(Some(log::CarriedFrom {
+        log_sha256,
+        meditation_seq,
+        trunk_sha256,
+        object_sha256,
+        // The record does not name the worktree a session restored (v26
+        // logs do).
+        worktree: None,
+        variant_sha256: None,
+        rerooted: None,
+    }))
+}
+
+/// A start's `run` (v3, #910): `script_sha256`, `repeat` from 1 to `of`,
+/// and a pair's `arm` and `pair`, both or neither, as the log's
+/// `session.start` carries it. Refused in a record of version 2 or less,
+/// so it is taken before `version` is.
+fn take_run(
+    members: &mut BTreeMap<String, Value>,
+    of: &'static str,
+) -> Result<Option<log::Run>, ParseError> {
+    let version = match members.get("version") {
+        Some(Value::Integer(version)) => *version,
+        _ => 1,
+    };
+    let Some(mut inner) = take_optional_object(members, of, "run")? else {
+        return Ok(None);
+    };
+    let wrong = |why: String| -> ParseError { SchemaError::Inconsistent { of, why }.into() };
+    if version < RUN_ARRIVED_IN {
+        return Err(wrong(format!(
+            "`run` arrived in version {RUN_ARRIVED_IN}: a version {version} record carries none"
+        )));
+    }
+    let script_sha256 = take_optional_digest(&mut inner, of, "script_sha256")?.ok_or(
+        SchemaError::MissingField {
+            of,
+            field: "run.script_sha256",
+        },
+    )?;
+    let repeat = take_u64(&mut inner, of, "repeat")?.get();
+    let count = take_u64(&mut inner, of, "of")?.get();
+    if repeat == 0 || repeat > count {
+        return Err(wrong(format!(
+            "`run` is repeat {repeat} of {count}, and a repeat counts from 1 to its `of`"
+        )));
+    }
+    let arm = take_optional_string(&mut inner, of, "arm")?;
+    if let Some(arm) = &arm
+        && !log::is_an_arm(arm)
+    {
+        return Err(wrong(format!(
+            "`run`'s `arm` is `{arm}`, and an arm's name is lowercase letters, digits, `-` and `_`"
+        )));
+    }
+    let arms = take_optional_digest(&mut inner, of, "arms")?;
+    if arms.is_some() && version < ARMS_ARRIVED_IN {
+        return Err(wrong(format!(
+            "`run`'s `arms` arrived in version {ARMS_ARRIVED_IN}: a version {version} record names its pair's digest `pair`"
+        )));
+    }
+    let pair = take_optional_digest(&mut inner, of, "pair")?;
+    let batch = match (arms, pair) {
+        (Some(_), Some(_)) => {
+            return Err(wrong(
+                "`run`'s `arms` and `pair` name one batch's digest: one or the other".to_owned(),
+            ));
+        }
+        (arms, pair) => arms.or(pair),
+    };
+    let paired = match (arm, batch) {
+        (Some(arm), Some(batch)) => Some((arm, batch)),
+        (None, None) => None,
+        _ => {
+            return Err(wrong(
+                "`run`'s `arm` and its batch's digest name one arm of one batch: both or neither"
+                    .to_owned(),
+            ));
+        }
+    };
+    let batch = take_optional_string(&mut inner, of, "batch")?;
+    if let Some(batch) = &batch {
+        if version < BATCH_ARRIVED_IN {
+            return Err(wrong(format!(
+                "`run`'s `batch` arrived in version {BATCH_ARRIVED_IN}: a version {version} record carries none"
+            )));
+        }
+        if !log::is_a_batch_id(batch) {
+            return Err(wrong(format!(
+                "`run`'s `batch` is `{batch}`, and a batch's id is 16 lowercase hex digits"
+            )));
+        }
+    }
+    if let Some(field) = inner.keys().next() {
+        return Err(wrong(format!("`run` carries no `{field}`")));
+    }
+    Ok(Some(log::Run {
+        script_sha256,
+        repeat,
+        of: count,
+        paired,
+        batch,
+    }))
+}
+
 fn take_phase(
     members: &mut BTreeMap<String, Value>,
     of: &'static str,
@@ -4339,50 +4616,6 @@ fn take_optional_share(
         }
         Some(_) => Err(wrong()),
     }
-}
-
-/// A meditation row's `pruned` (#612): absent, or a non-empty list of objects
-/// holding exactly `tool_call`, `sha256` and `bytes`.
-fn take_optional_pruned(
-    members: &mut BTreeMap<String, Value>,
-    of: &'static str,
-) -> Result<Option<Vec<PrunedOutput>>, ParseError> {
-    let wrong = || {
-        ParseError::from(SchemaError::WrongType {
-            of,
-            field: "pruned".to_owned(),
-            want: "a non-empty list of {tool_call, sha256, bytes}",
-        })
-    };
-    let Some(value) = members.remove("pruned") else {
-        return Ok(None);
-    };
-    let Value::Array(items) = value else {
-        return Err(wrong());
-    };
-    if items.is_empty() {
-        return Err(wrong());
-    }
-    items
-        .into_iter()
-        .map(|item| {
-            let Value::Object(mut fields) = item else {
-                return Err(wrong());
-            };
-            let tool_call = take_string(&mut fields, of, "tool_call")?;
-            let sha256 = take_optional_digest(&mut fields, of, "sha256")?.ok_or_else(wrong)?;
-            let bytes = take_optional_count(&mut fields, of, "bytes")?.ok_or_else(wrong)?;
-            if !fields.is_empty() {
-                return Err(wrong());
-            }
-            Ok(PrunedOutput {
-                tool_call,
-                sha256,
-                bytes,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
 }
 
 /// An optional non-negative integer.
@@ -4759,7 +4992,9 @@ impl<'a> Seen<'a> {
             } => self.admit_summary(summary, product_sha256)?,
             // Neither links to anything nor is linked to: an unmapped row
             // is evidence, not a participant in the record's own structure.
-            Event::Start { .. } | Event::Unknown { .. } => {}
+            // How the session ended links to nothing: it is the record's
+            // last word about the log, not a row about a turn.
+            Event::Start { .. } | Event::End { .. } | Event::Unknown { .. } => {}
         }
         Ok(())
     }
@@ -4996,8 +5231,12 @@ fn validate(events: &[Event]) -> Result<(), ParseError> {
     let mut lanes: BTreeMap<&str, &str> = BTreeMap::new();
 
     for (position, event) in events.iter().enumerate() {
-        if summary_seen {
+        if summary_seen && !matches!(event, Event::End { .. }) {
             return Err(StructureError::SummaryNotLast.into());
+        }
+        // An `end` row is last: nothing, a summary included, follows it.
+        if position > 0 && matches!(events[position - 1], Event::End { .. }) {
+            return Err(StructureError::EndNotLast.into());
         }
         match event {
             Event::Start { .. } if position != 0 => {
@@ -5280,8 +5519,62 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             levers,
             phase,
             version,
+            run,
+            rehearsing_as,
+            carried_from,
         } => {
             put_phase(&mut members, phase.as_ref());
+            members.put_optional("rehearsing_as", rehearsing_as.clone().map(Value::String));
+            if let Some(carried) = carried_from {
+                let mut inner = BTreeMap::from([
+                    (
+                        "log_sha256".to_owned(),
+                        Value::String(carried.log_sha256.clone()),
+                    ),
+                    (
+                        "meditation_seq".to_owned(),
+                        Value::Integer(i64::try_from(carried.meditation_seq).unwrap_or(i64::MAX)),
+                    ),
+                    (
+                        "trunk_sha256".to_owned(),
+                        Value::String(carried.trunk_sha256.clone()),
+                    ),
+                ]);
+                if let Some(object) = &carried.object_sha256 {
+                    inner.insert("object_sha256".to_owned(), Value::String(object.clone()));
+                }
+                members.put("carried_from", Value::Object(inner));
+            }
+            if let Some(run) = run {
+                let mut inner = BTreeMap::from([
+                    (
+                        "script_sha256".to_owned(),
+                        Value::String(run.script_sha256.clone()),
+                    ),
+                    (
+                        "repeat".to_owned(),
+                        Value::Integer(i64::try_from(run.repeat).unwrap_or(i64::MAX)),
+                    ),
+                    (
+                        "of".to_owned(),
+                        Value::Integer(i64::try_from(run.of).unwrap_or(i64::MAX)),
+                    ),
+                ]);
+                if let Some((arm, arms)) = &run.paired {
+                    // A record before v5 names its pair's digest `pair`.
+                    let spelled = if version.unwrap_or(1) < ARMS_ARRIVED_IN {
+                        "pair"
+                    } else {
+                        "arms"
+                    };
+                    inner.insert("arm".to_owned(), Value::String(arm.clone()));
+                    inner.insert(spelled.to_owned(), Value::String(arms.clone()));
+                }
+                if let Some(batch) = &run.batch {
+                    inner.insert("batch".to_owned(), Value::String(batch.clone()));
+                }
+                members.put("run", Value::Object(inner));
+            }
             members.put("regime", regime_value(regime));
             members.put_optional("version", version.map(Value::Integer));
             if let Some(cap) = tool_output {
@@ -5425,7 +5718,6 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             carried_tokens,
             prompt_tokens,
             window,
-            pruned,
             operator_changes,
             unaddressed,
             ..
@@ -5439,31 +5731,6 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             members.put_optional("carried_tokens", count(carried_tokens));
             members.put_optional("prompt_tokens", count(prompt_tokens));
             members.put_optional("window", count(window));
-            members.put_optional(
-                "pruned",
-                pruned.as_ref().map(|pruned| {
-                    Value::Array(
-                        pruned
-                            .iter()
-                            .map(|output| {
-                                Value::Object(BTreeMap::from([
-                                    (
-                                        "tool_call".to_owned(),
-                                        Value::String(output.tool_call.clone()),
-                                    ),
-                                    ("sha256".to_owned(), Value::String(output.sha256.clone())),
-                                    (
-                                        "bytes".to_owned(),
-                                        Value::Integer(
-                                            i64::try_from(output.bytes).unwrap_or(i64::MAX),
-                                        ),
-                                    ),
-                                ]))
-                            })
-                            .collect(),
-                    )
-                }),
-            );
             members.put_optional(
                 "operator_changes",
                 operator_changes.as_ref().map(|changes| {
@@ -5601,6 +5868,10 @@ fn event_value(event: &Event) -> BTreeMap<String, Value> {
             summary,
             product_sha256,
         } => summary_value(summary, product_sha256, &mut members),
+        Event::End { state, during } => {
+            members.put_text("state", state.tag());
+            members.put_text("during", during.tag());
+        }
         Event::Unknown { source_kind, raw } => {
             members.put_text("source_kind", source_kind);
             members.put_text("raw", raw);
@@ -5976,7 +6247,7 @@ fn integer(count: Count) -> Value {
 pub fn project(source: &str) -> Result<Value, String> {
     parse(source)
         .map(|parsed| {
-            Value::Object(BTreeMap::from([
+            let mut projected = BTreeMap::from([
                 (
                     "regime".to_owned(),
                     Value::Object(BTreeMap::from([
@@ -6038,7 +6309,14 @@ pub fn project(source: &str) -> Result<Value, String> {
                 // parse `canonical` and become a second opinion about this format.
                 ("source".to_owned(), source_value(parsed.source())),
                 ("canonical".to_owned(), Value::String(render(&parsed))),
-            ]))
+            ]);
+            // How the session ended, when its log stopped before its `ended`
+            // (#230): said here, so a reader is told without walking the
+            // rows. Absent for a session that ended.
+            if let Some(Event::End { state, .. }) = parsed.events.last() {
+                projected.insert("end".to_owned(), Value::String(state.tag().to_owned()));
+            }
+            Value::Object(projected)
         })
         .map_err(|err| err.to_string())
 }
@@ -7296,33 +7574,9 @@ mod tests {
         );
     }
 
-    // The acceptance criterion from the issue, checked rather than asserted in
-    // prose: a report's front-matter `[regime]` table mirrors the schema's
-    // trio. Three things were wrong with the first version of this test, and
-    // an adversarial review found all three:
-    //
-    //   * it compared against `Regime::TAGS`, a hand-written const with no
-    //     link to the struct, so a field added to `Regime` did not surface;
-    //   * it scanned the whole file, so the table could be moved OUT of the
-    //     front matter and the test still passed;
-    //   * it left a third copy of the trio, in check-results.py, unjoined.
-    //
-    // The trio now comes from `regime_value`, which is the renderer -- a field
-    // added to `Regime` has to be rendered or the round-trip test fails, so
-    // the struct and the tags are joined by code rather than by hand. Both
-    // other copies are compared against it, and both scans are anchored.
-    fn front_matter_of(path: &std::path::Path) -> String {
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-        let body = text
-            .strip_prefix("+++\n")
-            .unwrap_or_else(|| panic!("{} does not open with front matter", path.display()));
-        let (front, _) = body
-            .split_once("\n+++")
-            .unwrap_or_else(|| panic!("{} has unclosed front matter", path.display()));
-        front.to_owned()
-    }
-
+    // The regime's tags come from `regime_value`, which is the renderer: a
+    // field added to `Regime` has to be rendered or the round-trip test
+    // fails, so the struct and the tags are joined by code and not by hand.
     #[test]
     fn the_regime_trio_is_what_the_renderer_writes() {
         let source = format!("{START}\n");
@@ -7339,57 +7593,6 @@ mod tests {
         assert_eq!(
             rendered, declared,
             "the renderer and the declared trio disagree"
-        );
-    }
-
-    #[test]
-    fn the_report_front_matter_mirrors_the_regime_trio() {
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../results/_template/README.md");
-        let front = front_matter_of(&template);
-        let Some((_, after)) = front.split_once("\n[regime]\n") else {
-            panic!(
-                "{} has no [regime] table IN ITS FRONT MATTER",
-                template.display()
-            )
-        };
-        let keys: std::collections::BTreeSet<&str> = after
-            .lines()
-            .take_while(|line| !line.starts_with('['))
-            .filter_map(|line| line.split_once('=').map(|(key, _)| key.trim()))
-            .collect();
-        assert!(!keys.is_empty(), "the [regime] table binds nothing");
-        let declared: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            keys, declared,
-            "the report's [regime] table and the schema's regime disagree"
-        );
-    }
-
-    // The third copy. `check-results.py` reads the same table with its own
-    // list, and a key added to one without the other is a divergence between
-    // two gates about one file.
-    #[test]
-    fn the_report_linter_requires_the_same_regime_trio() {
-        let script =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/check-results.py");
-        let text = std::fs::read_to_string(&script)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", script.display()));
-        let (_, after) = text
-            .split_once("REQUIRED_REGIME_KEYS")
-            .unwrap_or_else(|| panic!("{} declares no REQUIRED_REGIME_KEYS", script.display()));
-        let (list, _) = after
-            .split_once('}')
-            .unwrap_or_else(|| panic!("{}: unterminated REQUIRED_REGIME_KEYS", script.display()));
-        let declared: std::collections::BTreeSet<&str> = list
-            .split('"')
-            .filter(|piece| piece.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-            .filter(|piece| !piece.is_empty())
-            .collect();
-        let ours: std::collections::BTreeSet<&str> = Regime::TAGS.iter().copied().collect();
-        assert_eq!(
-            declared, ours,
-            "check-results.py and the schema disagree about the regime trio"
         );
     }
 

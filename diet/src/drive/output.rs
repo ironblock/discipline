@@ -8,10 +8,11 @@
 //!
 //! * **The limit** -- Pi and `OpenCode` 2 agree: 2000 lines or 50 KiB,
 //!   whichever comes first (`pi:packages/coding-agent/src/core/tools/truncate.ts`
-//!   11-12; `oc:packages/core/src/tool-output-store.ts` 13-14), and both cap
+//!   11-12; `oc:packages/core/src/tool-output.ts` 13-14), and both cap
 //!   every tool output, so the cap is on unless a regimen turns it off.
 //! * **What is kept** -- they differ (Pi the tail, `OpenCode` 2 head and
-//!   tail), so Qwen Code's: the head a fifth of the budget, the tail four
+//!   tail at `055d95bb`, `oc:packages/core/src/tool-output-store.ts` 76-103
+//!   there), so Qwen Code's: the head a fifth of the budget, the tail four
 //!   fifths, with its separator (`qc:packages/core/src/tools/truncation.ts`
 //!   113-116, 130-137).
 //! * **The notice** -- they differ, so Qwen Code's, before the output
@@ -65,6 +66,24 @@ pub enum Kept<'a> {
     Nowhere,
 }
 
+/// How the cap's notice opens.
+const NOTICE_OPENS: &str = "Tool output was too large and has been truncated.\n";
+
+/// How the cap's notice ends: the head follows it.
+const NOTICE_ENDS: &str = "Truncated part of the output:\n";
+
+/// `shown` from the head of the output [`capped`] cut on (#1149): the
+/// notice taken off a capped output, any other as it is.
+#[must_use]
+pub fn from_the_head(shown: &str) -> &str {
+    if !shown.starts_with(NOTICE_OPENS) {
+        return shown;
+    }
+    shown
+        .find(NOTICE_ENDS)
+        .map_or(shown, |at| &shown[at + NOTICE_ENDS.len()..])
+}
+
 /// The notice that goes before a capped output.
 fn notice(kept: Kept<'_>) -> String {
     let (saved, reading) = match kept {
@@ -94,10 +113,10 @@ fn notice(kept: Kept<'_>) -> String {
         ),
     };
     format!(
-        "Tool output was too large and has been truncated.\n{saved}\n{reading}\n\
+        "{NOTICE_OPENS}{saved}\n{reading}\n\
          The truncated output below shows the beginning and end of the content. The marker \
          '... [CONTENT TRUNCATED] ...' indicates where content was removed.\n\n\
-         Truncated part of the output:\n"
+         {NOTICE_ENDS}"
     )
 }
 

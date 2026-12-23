@@ -1,9 +1,10 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode } from '../session/fold.ts';
+import type { AssistantNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
-import { tokens, took } from './format.ts';
+import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
+import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures.tsx';
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { FileResults } from './Files.tsx';
@@ -71,6 +72,35 @@ const outOfContext = (why: OffTrunk) => ({
       : 'this turn ended without an answer: the drive keeps its ask and the steps it finished, and leaves this one out (#541)',
 });
 
+/**
+ * What the operator said while a turn ran, before the model has read it (log v53): under the step that runs, marked, with
+ * the way to take it back. Once a request carries it, it is the message at its place in the turn, or the next turn's ask.
+ */
+export function WaitingMessage({ node, inTurn, over = false, onTakeBack }: { readonly node: Folded<Waiting>; readonly inTurn: boolean; /** The session is over, and it was never sent. */ readonly over?: boolean; readonly onTakeBack?: () => void }) {
+  return (
+    <Block
+      tone="user"
+      label="user"
+      stats={[
+        { value: <span className="ex-waiting-said">{over ? 'never sent' : inTurn ? 'waiting · sent after this step' : 'waiting · starts the next turn'}</span>, title: over ? 'the session ended before the model read this' : 'the model has not read this yet' },
+        onTakeBack && {
+          value: (
+            <button type="button" className="ex-more" aria-label={`Take back message ${node.steer}`} onClick={onTakeBack}>
+              take back
+            </button>
+          ),
+          title: 'put it back in the box, unsent',
+        },
+      ]}
+      provenance={node}
+      id={`waiting/${node.steer}`}
+    >
+      <Prose text={node.text} kind="ask" />
+      {node.files ? <FileResults files={node.files} label="what the operator attached" /> : null}
+    </Block>
+  );
+}
+
 /** A person's ask. Its header says what it will cost to read: the new tokens it put in front of the model. */
 export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
   return (
@@ -88,11 +118,17 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
         : {})}
       stats={[
         node.scoping && { value: <span className="ex-scope-answer">scope answer</span>, title: 'the operator marked this the scope answer: its turn warrants the interview fork (#374)' },
+        node.steered && { value: 'sent while it worked', title: 'the model read this after what stands above it, in the same turn' },
         node.outOfContext && outOfContext(node.outOfContext),
       ]}
       provenance={node}
       id={node.id}
-      actions={<Copy text={node.text} />}
+      actions={
+        <>
+          <Copy text={node.text} />
+          <KeepAction logged={node.logged} label={node.steered ? `message ${node.id}` : `ask ${node.turn}`} />
+        </>
+      }
     >
       <Prose text={node.text} kind="ask" />
       {/* What the operator attached (#372): the screenshot, from its checked bytes, under the words. */}
@@ -185,9 +221,23 @@ export function AssistantMessage({ node, calls = [] }: { readonly node: Folded<A
       ]}
       provenance={node}
       id={node.id}
-      {...(!live && node.text !== '' ? { actions: <Copy text={node.text} /> } : {})}
+      {...(!live && (node.text !== '' || node.logged)
+        ? {
+            actions: (
+              <>
+                {node.text !== '' ? <Copy text={node.text} /> : null}
+                {/* The operator's gestures (#1021): fork at this step, or keep a span of what it said. */}
+                {node.logged ? <ForkAction at={node.logged} label={`step ${node.id}`} /> : null}
+                {node.logged && (node.logged.text !== '' || (node.logged.reasoning ?? '') !== '') ? <KeepAction logged={node.logged} label={`step ${node.id}`} /> : null}
+              </>
+            ),
+          }
+        : {})}
     >
-      {bare ? readLine : <AssistantBody node={node} live={live} long={long} showReasoning={showReasoning} thinking={thinking} setThinking={setThinking} streamingInto={streamingInto} />}
+      {bare ? readLine : <AssistantBody node={node} live={live} long={long} showReasoning={showReasoning} thinking={thinking} setThinking={setThinking} streamingInto={streamingInto} now={now} />}
+      <ShadowMarks shadowed={node.shadowed} />
+      {/* The model's refused changes to the operator's entries at this step (#1050), each a chip. */}
+      <CorrectionChips corrections={node.corrections} />
     </Block>
   );
 }
@@ -200,6 +250,7 @@ function AssistantBody({
   thinking,
   setThinking,
   streamingInto,
+  now,
 }: {
   readonly node: Folded<AssistantNode>;
   readonly live: boolean;
@@ -208,6 +259,7 @@ function AssistantBody({
   readonly thinking: boolean;
   readonly setThinking: (next: boolean) => void;
   readonly streamingInto: 'reasoning' | 'answer' | undefined;
+  readonly now: number;
 }) {
   return (
     <>
@@ -233,6 +285,12 @@ function AssistantBody({
           <span className="ex-caret" aria-hidden="true" />
         </p>
       ) : null}
+      {/* Once the wait is over the retry is on its way, and nothing waits. */}
+      {node.heldBack && now < node.heldBack.until ? (
+        <p className="ex-heldback">
+          {`The model server limits how fast it is asked (HTTP ${node.heldBack.status}). Retry ${node.heldBack.attempt} goes out in ${Math.ceil((node.heldBack.until - now) / 1000)} s.`}
+        </p>
+      ) : null}
       {node.text !== '' ? <Prose text={node.text} kind="answer" caret={streamingInto === 'answer'} /> : null}
       {node.failure ? (
         // What failed is the footer's to name; here, what the server said.
@@ -247,6 +305,37 @@ function AssistantBody({
         </p>
       ) : null}
     </>
+  );
+}
+
+/** What a change of model says of its window: what the server gives, this session's own bound or the default one, or that nobody gives one. */
+function holds({ window, windowBy }: Pick<ModelNode, 'window' | 'windowBy'>): string {
+  if (windowBy === 'reported') return `it can take ${count(window)} tokens`;
+  if (windowBy === 'kept') return `the server does not say how much it can take, so the session goes on with ${count(window)} tokens`;
+  if (windowBy === 'default') return `this session sends it ${count(window)} tokens at most, which is the default, and the server offers more`;
+  return `this session sends it ${count(window)} tokens at most`;
+}
+
+/**
+ * Where the operator changed the model (#1182), drawn across the trunk. Until a message has gone to it, what the change
+ * costs is said under it, once.
+ */
+export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
+  return (
+    <div className="ex-model-change" role="note" id={node.id} data-id={node.id} data-from={node.from.join(' ')} data-needs={node.needs.join(' ')}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        <span>
+          {node.again ? 'the model is still ' : 'the model is '}
+          <strong>{node.to}</strong>
+          {node.again ? '' : ' from here on'} · {holds(node)}
+        </span>
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      {node.unread ? (
+        <p className="ex-model-change__cost">The next message is read from the start by {node.to}, because the server has nothing of the conversation ready for it.</p>
+      ) : null}
+    </div>
   );
 }
 

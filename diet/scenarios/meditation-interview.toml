@@ -1,0 +1,31 @@
+# A meditation's interview (`meditation_interview`), on the canned scenario
+# substrate's 37615-token window: before the session rebuilds the context it
+# asks the model, in one fork on the conversation as it stands, for what so
+# far stands only in its thinking, and keeps the rows and the plan of the
+# answer. No other lever fills working memory here, so every entry a rebuilt
+# context shows is one of those.
+arm = "rehearsal"
+dogma_version = 0
+
+substrate = "canned-scenario-windowed"
+substrate_reasoning = "off"
+substrate_hardware = "b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513"
+
+isolation = "none"
+approval = "none"
+approval_policy = "approvals are off: every command runs without a gate decision or a prompt"
+
+meditation_interview = "on"
+# A fork's output cap is the session's where that is under 8,192, so the
+# window's line is 37,615 less 13,000 (the 33,000 native reserve less the
+# 20,000 of a native summary's output, which nothing here writes), the ask
+# and 512.
+max_output_tokens = 512
+
+[limits]
+max_steps = 6
+
+[sampler]
+temperature = 0.6
+top_p = 0.95
+seed = 7

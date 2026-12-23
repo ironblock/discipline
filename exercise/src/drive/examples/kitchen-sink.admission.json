@@ -1,18 +1,18 @@
 {
   "example": "exercise/src/drive/examples/kitchen-sink.json",
-  "example_sha256": "5a43f98cc0eec76a06349e18731bbea00149cef7e23bd88672b406a13f88e28f",
+  "example_sha256": "814cc1353cfd1e7fed912f1fe5e0443eaa7e5d8c2f3424612733d851211d6e77",
   "table": {
-    "id": "458141273d2f",
+    "id": "620d3f1ad0b5",
     "patterns": {
-      "path": "scripts/hygiene-admitted-458141273d2f-patterns.tsv",
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-patterns.tsv",
       "sha256": "938e6be7675e09e848d780415303face2dd31a8ef8564d3cacc39536fbe13179"
     },
     "exceptions": {
-      "path": "scripts/hygiene-admitted-458141273d2f-exceptions.tsv",
-      "sha256": "12d42a833904ae369e326b1e1151e0ebc17526ec49dcd9a2bf7095dbf3217c5b"
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-exceptions.tsv",
+      "sha256": "eb2b4db286f89fc8552151b74a9ff9122d196ee968ab326f5a17831a9c9f08fa"
     },
     "hashes": {
-      "path": "scripts/hygiene-admitted-458141273d2f-hashes.txt",
+      "path": "scripts/hygiene-admitted-620d3f1ad0b5-hashes.txt",
       "sha256": "3d0d8da5e532e11723bf71a5c218812fce29fd6322c126f11386683a5b58bdb3"
     }
   },
@@ -23,7 +23,7 @@
     },
     "exceptions": {
       "path": "scripts/hygiene-exceptions.tsv",
-      "sha256": "12d42a833904ae369e326b1e1151e0ebc17526ec49dcd9a2bf7095dbf3217c5b"
+      "sha256": "eb2b4db286f89fc8552151b74a9ff9122d196ee968ab326f5a17831a9c9f08fa"
     },
     "hashes": {
       "path": "scripts/hygiene-hashes.txt",
@@ -31,5 +31,22 @@
     }
   },
   "cites": "the snapshot (table): the rule this example was admitted under. At admission it was the live genesis table (taken_from), byte for byte; the live table may move on, and this example stays under its snapshot until it is admitted again.",
-  "authored": "Authored: this is an example of everything working the way we think it should, not a real session"
+  "authored": "Authored: this is an example of everything working the way we think it should, not a real session",
+  "files": [
+    {
+      "sha256": "6251e5743b6fd6a7d606130bdf7c15077ce85ebd3a0fdee284d15a46df199e38",
+      "path": "files/6251e5743b6fd6a7d606130bdf7c15077ce85ebd3a0fdee284d15a46df199e38",
+      "media_type": "text/plain",
+      "bytes": 8893,
+      "scrub": "unpublished"
+    },
+    {
+      "sha256": "7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11",
+      "path": "files/7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11",
+      "media_type": "image/png",
+      "bytes": 12,
+      "scrub": "declared-clean",
+      "declared": "Declared-clean: 7343d363d427f598455ae5f102d2f7e8c95efa14a6f454b8acc352c9458cac11 by Corey Vixie on 2026-10-15"
+    }
+  ]
 }

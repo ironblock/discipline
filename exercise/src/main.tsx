@@ -3,12 +3,18 @@ import { createRoot } from 'react-dom/client';
 
 import { App } from './App.tsx';
 import { driveBase } from './drive/base.ts';
+import { credentialedWeb, shellCredential } from './drive/credential.ts';
+import { nativeShell } from './drive/shell.ts';
+import { shellPage } from './drive/shellPage.ts';
+import type { ShellPage } from './drive/shellPage.ts';
 import { SESSIONS } from './drive/sessions.ts';
 import type { SessionName } from './drive/sessions.ts';
 import './theme/tokens.css';
 import './theme/themes/index.ts';
 import { PREFS } from './ui/prefs.ts';
 import { Preferred } from './ui/Prefs.tsx';
+import { ShellPages } from './ui/ShellPages.tsx';
+import { Titlebar, titlebarInset } from './ui/titlebar.ts';
 
 // `?speed=4` plays the session four times as fast; `?session=first-drive`
 // replays a recorded session instead of the canned one (`kitchen-sink`, an
@@ -28,10 +34,40 @@ const overrides = Object.fromEntries(Object.keys(PREFS).map((name) => [name, par
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
 
-createRoot(root).render(
-  <StrictMode>
-    <Preferred overrides={overrides}>
-      <App speed={speed} drive={drive} base={base} {...(recording ? { recording } : {})} />
-    </Preferred>
-  </StrictMode>,
-);
+/** One of the shell's own pages in place of the app: the setup, the start, why it has no drive (the app audit, finding 6), or the kept sessions. */
+function mountShellPage(page: ShellPage): void {
+  createRoot(root!).render(
+    <StrictMode>
+      {/* What moves on a session's page is what happens now, and in an old session nothing does. */}
+      <Preferred overrides={overrides} still={page.kind === 'old'}>
+        <Titlebar.Provider value={titlebarInset(window.location.search)}>
+          <ShellPages page={page} shell={nativeShell()} />
+        </Titlebar.Provider>
+      </Preferred>
+    </StrictMode>,
+  );
+}
+
+const shell = shellPage(window.location.search);
+if (shell) mountShellPage(shell);
+else await mount();
+
+/** The app, on its drive; or, when the shell will not hand over the credential, why. */
+async function mount(): Promise<void> {
+  // The native shell holds the drive's credential and hands it over here, never in a URL (#719, `drive/credential.ts`);
+  // in a browser there is none, and Vite's proxy presents it. A shell that will not hand it over is said so (the app audit).
+  const credential = drive ? await shellCredential() : {};
+  if ('why' in credential) return mountShellPage({ kind: 'failed', why: credential.why, again: false });
+  const web = credential.authorization ? credentialedWeb(credential.authorization) : undefined;
+
+  createRoot(root!).render(
+    <StrictMode>
+      <Preferred overrides={overrides}>
+        {/* The macOS shell's overlay title bar: the traffic lights' edge it measured (`?titlebar=`); none in a browser. */}
+        <Titlebar.Provider value={titlebarInset(window.location.search)}>
+          <App speed={speed} drive={drive} base={base} {...(web ? { web } : {})} {...(recording ? { recording } : {})} />
+        </Titlebar.Provider>
+      </Preferred>
+    </StrictMode>,
+  );
+}

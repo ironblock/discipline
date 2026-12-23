@@ -4,9 +4,16 @@
 // i64, and a JavaScript number is exact only to 2^53. A `timings`
 // millisecond may carry a fraction, written as the server wrote it.
 
-export const VERSION = 8;
-export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const VERSION = 54;
+export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54] as const;
 export const PRESENCE_WINDOW_MS = 2000;
+
+export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped"] as const;
+export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long"] as const;
+export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
+export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
+export type Authority = (typeof AUTHORITIES)[number];
+export type KeptFrom = (typeof KEPT_FROM)[number];
 
 export type Kind =
   | "session.start"
@@ -32,7 +39,14 @@ export type Kind =
   | "flag"
   | "meditation.held"
   | "patch.refused"
-  | "pruned"
+  | "wrapped"
+  | "wrap.accepted"
+  | "operator.note"
+  | "fork.queued"
+  | "steer"
+  | "steered"
+  | "steer.returned"
+  | "model.changed"
   | "phase.ruled"
   | "phase.proposed"
   | "phase.answered"
@@ -45,7 +59,15 @@ export type Kind =
   | "notice"
   | "timeout.near"
   | "fork.skipped"
+  | "fork.shadowed"
+  | "suggestion"
+  | "correction"
   | "phase.noted"
+  | "trunk.clamped"
+  | "trunk.waited"
+  | "request.retried"
+  | "grade"
+  | "meditation.skipped"
 ;
 
 export type State =
@@ -59,6 +81,8 @@ export type Lane =
   | "trunk"
   | "interview"
   | "audit"
+  | "warm"
+  | "summary"
 ;
 
 export type Command =
@@ -76,6 +100,17 @@ export type Command =
   | "start-phase"
   | "propose-phase"
   | "move-phase"
+  | "grade"
+  | "keep"
+  | "fork"
+  | "suggestion"
+  | "wrap"
+  | "correction"
+  | "retire-entry"
+  | "pin"
+  | "steer"
+  | "take-back"
+  | "change-model"
 ;
 
 export type Refusal =
@@ -105,6 +140,20 @@ export type Refusal =
   | "already-asked"
   | "proposal-pending"
   | "no-vision"
+  | "api-cap"
+  | "not-a-source"
+  | "not-in-source"
+  | "no-working-memory"
+  | "not-on-the-trunk"
+  | "not-a-pinned-ask"
+  | "not-a-suggestion"
+  | "answered-already"
+  | "not-the-operators"
+  | "wrapped-already"
+  | "anchor-not-unique"
+  | "model-fixed"
+  | "no-such-model"
+  | "too-long"
 ;
 
 export type FailReason =
@@ -114,6 +163,7 @@ export type FailReason =
   | "crashed"
   | "context_overflow"
   | "refusal"
+  | "api_cap"
 ;
 
 export type SettleReason =
@@ -123,6 +173,9 @@ export type SettleReason =
   | "timeout"
   | "failed"
   | "capped"
+  | "api_cap"
+  | "summary_failed"
+  | "stopped"
 ;
 
 export type GapEnd =
@@ -197,6 +250,8 @@ export type Warrant =
   | "evidence"
   | "trouble"
   | "open"
+  | "refutation"
+  | "operator"
 ;
 
 export type ForkOutcome =
@@ -223,7 +278,6 @@ export type MeditationReason =
   | "budget"
   | "cadence"
   | "window"
-  | "prune"
 ;
 
 export type Framing =
@@ -253,6 +307,11 @@ export type MeditationToolOutputs =
   | "keep"
 ;
 
+export type MeditationCarry =
+  | "render"
+  | "native_summary"
+;
+
 export type RenderPlacement =
   | "system"
   | "message"
@@ -262,6 +321,13 @@ export type BackgroundStatus =
   | "completed"
   | "failed"
   | "cancelled"
+;
+
+export type SuggestionOutcome =
+  | "accepted"
+  | "rejected"
+  | "unanswered"
+  | "withdrawn"
 ;
 
 export interface HeadMessage {
@@ -291,6 +357,29 @@ export interface Usage {
 export interface Serving {
   dialect: string;
   concurrency?: number;
+}
+
+export interface Run {
+  script_sha256: string;
+  repeat: number;
+  of: number;
+  arm?: string;
+  pair?: string;
+  arms?: string;
+  batch?: string;
+}
+
+export interface CarriedFrom {
+  log_sha256: string;
+  meditation_seq: number;
+  trunk_sha256: string;
+  object_sha256?: string;
+  worktree_sha256?: string;
+  worktree_from?: string;
+  variant_sha256?: string;
+  rerooted?: number;
+  rerooted_trunk_sha256?: string;
+  rerooted_object_sha256?: string;
 }
 
 export interface TemplateKwargs {
@@ -342,6 +431,12 @@ export interface OperatorChange {
   kind: string;
 }
 
+export interface PassedOverRegion {
+  why: string;
+  tag?: string;
+  text: string;
+}
+
 export interface ToolCallPiece {
   index: number;
   id?: string;
@@ -373,13 +468,23 @@ export interface PatchEntry {
   id: string;
   text: string;
   category?: string;
+  authority?: string;
+  kept_from?: string;
+  confirms?: string;
+  pinned?: boolean;
+}
+
+export interface Refuted {
+  confidence: number;
+  because: string;
+  pointer: string;
 }
 
 export type SessionStartLine = {
   seq: number;
   t: number;
   kind: "session.start";
-  version: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  version: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54;
   opened: number;
   model: string;
   head: HeadMessage[];
@@ -395,6 +500,7 @@ export type SessionStartLine = {
   fork_delivery?: ForkDelivery;
   levers?: Record<string, string>;
   notes_in_the_ask?: boolean;
+  compaction_persists?: boolean;
   build_commit?: string;
   build_dirty?: boolean;
   fork_asks?: string;
@@ -409,6 +515,21 @@ export type SessionStartLine = {
   tool_output_max_lines?: number;
   tool_output_max_bytes?: number;
   bash_timeout_ms?: number;
+  shown_roots?: Record<string, string>;
+  scenario_fixed?: string[];
+  api_unchecked?: string[];
+  sampler_pins?: string;
+  max_api_requests?: number;
+  api_retries?: number;
+  api_retry_after_max_seconds?: number;
+  run?: Run;
+  rehearsing_as?: string;
+  head_nonce?: string;
+  phase_tool_description_sha256?: string;
+  answer_tool_sha256?: string;
+  answer_tools_sha256?: string[];
+  carried_from?: CarriedFrom;
+  carried_source?: string[];
 } & ({ substrate: string; registry_sha256: string } | { substrate?: never; registry_sha256?: never });
 
 export type AskLine = {
@@ -419,7 +540,9 @@ export type AskLine = {
   text: string;
   scoping?: boolean;
   files?: RecordedFile[];
-};
+  task?: string;
+  steer?: number;
+} & ({ resumed_meditation_seq: number; resumed_turn_steps_kept: number; resumed_steps_sha256: string } | { resumed_meditation_seq?: never; resumed_turn_steps_kept?: never; resumed_steps_sha256?: never });
 
 export type SettlementLine = {
   seq: number;
@@ -439,6 +562,7 @@ export type RequestLine = {
   fork?: number;
   max_tokens?: number;
   beside?: number;
+  sized_tokens?: number;
 };
 
 export type RefusedLine = {
@@ -572,7 +696,6 @@ export type ForkLine = {
   question: string;
   view?: string;
   trigger?: string;
-  role?: string;
   ask?: string;
   hazard?: string;
   after_meditation?: number;
@@ -581,7 +704,12 @@ export type ForkLine = {
   view_overridden?: string;
   reserved?: number;
   prefix_shared?: boolean;
-} & ({ substrate: string; model: string } | { substrate?: never; model?: never });
+  chunk?: number;
+  offered?: string[];
+  queued_at?: number;
+  imperative?: string;
+  model?: string;
+};
 
 export type ForkSettledLine = {
   seq: number;
@@ -589,11 +717,11 @@ export type ForkSettledLine = {
   kind: "fork.settled";
   fork: number;
   outcome: ForkOutcome;
-  prompt_tokens?: number;
-  wall_ms?: number;
   refused?: string;
   trailer?: string;
   not_run?: number;
+  not_run_tools?: string[];
+  passed_over?: PassedOverRegion[];
 } & ({ window: number; trunk_tokens: number; beside_tokens: number; fork_tokens: number } | { window?: never; trunk_tokens?: never; beside_tokens?: never; fork_tokens?: never });
 
 export type PatchLine = {
@@ -605,6 +733,7 @@ export type PatchLine = {
   supersedes?: string;
   tangent?: string;
   reason?: string;
+  refuted?: Refuted;
 } & ({ fork: number; lane?: never } | { lane: string; fork?: never });
 
 export type MeditationLine = {
@@ -625,6 +754,7 @@ export type MeditationLine = {
   phase_document?: PhaseDocument;
   tool_outputs?: MeditationToolOutputs;
   outputs?: string;
+  asks?: string;
   carried_outputs?: number;
   carried_output_bytes?: number;
   background?: string;
@@ -637,15 +767,25 @@ export type MeditationLine = {
   render_window_line?: number;
   prompt_tokens?: number;
   window?: number;
-  pruned?: string[];
+  native_reserve?: number;
+  fork_room?: number;
   operator_changes?: OperatorChange[];
   unaddressed?: string[];
   newest_turn_tokens?: number;
   refilled_anyway?: boolean;
+  empty?: boolean;
+  trunk_sha256?: string;
+  object_sha256?: string;
+  restored_files?: string[];
+  worktree_sha256?: string;
+  carry?: MeditationCarry;
+  summary_tokens?: number;
   warm?: Timings;
   audit_notes?: number;
   audit_notes_left?: number;
+  audit_notes_unreached?: number;
   audit_window_line?: number;
+  turn_steps_collapsed?: number;
 } & ({ turn_steps_kept: number; turn_steps_compacted: number } | { turn_steps_kept?: never; turn_steps_compacted?: never });
 
 export type DeliveredLine = {
@@ -695,17 +835,82 @@ export type PatchRefusedLine = {
   op: PatchOp;
   entry: string;
   reason: string;
+  text?: string;
+  why?: string;
 };
 
-export type PrunedLine = {
+export type WrappedLine = {
   seq: number;
   t: number;
-  kind: "pruned";
+  kind: "wrapped";
   turn: number;
-  call: string;
-  sha256: string;
-  bytes: number;
+  call: number;
+  from: number;
+  entry?: string;
   text: string;
+  bytes_before: number;
+  bytes_after: number;
+  prefix_before: string;
+  prefix_after: string;
+  tail_tokens: number;
+};
+
+export type WrapAcceptedLine = {
+  seq: number;
+  t: number;
+  kind: "wrap.accepted";
+  call: number;
+  from: number;
+  entry?: string;
+};
+
+export type OperatorNoteLine = {
+  seq: number;
+  t: number;
+  kind: "operator.note";
+  command: Command;
+  note: string;
+};
+
+export type ForkQueuedLine = {
+  seq: number;
+  t: number;
+  kind: "fork.queued";
+  question: string;
+};
+
+export type SteerLine = {
+  seq: number;
+  t: number;
+  kind: "steer";
+  turn: number;
+  text: string;
+  files?: RecordedFile[];
+};
+
+export type SteeredLine = {
+  seq: number;
+  t: number;
+  kind: "steered";
+  turn: number;
+  steer: number;
+};
+
+export type SteerReturnedLine = {
+  seq: number;
+  t: number;
+  kind: "steer.returned";
+  steer: number;
+};
+
+export type ModelChangedLine = {
+  seq: number;
+  t: number;
+  kind: "model.changed";
+  from: string;
+  to: string;
+  window: number;
+  window_by: string;
 };
 
 export type PhaseRuledLine = {
@@ -838,12 +1043,96 @@ export type ForkSkippedLine = {
   cut?: number;
 };
 
+export type ForkShadowedLine = {
+  seq: number;
+  t: number;
+  kind: "fork.shadowed";
+  of_turn: number;
+  at: number;
+  why: Warrant;
+  trigger: string;
+  ask: string;
+  question?: string;
+};
+
+export type SuggestionLine = {
+  seq: number;
+  t: number;
+  kind: "suggestion";
+  shadow: number;
+  outcome: SuggestionOutcome;
+  fork?: number;
+};
+
+export type CorrectionLine = {
+  seq: number;
+  t: number;
+  kind: "correction";
+  refused: number;
+  outcome: SuggestionOutcome;
+  entry?: string;
+};
+
 export type PhaseNotedLine = {
   seq: number;
   t: number;
   kind: "phase.noted";
   turn: number;
   text: string;
+};
+
+export type TrunkClampedLine = {
+  seq: number;
+  t: number;
+  kind: "trunk.clamped";
+  turn: number;
+  window_cap: number;
+  cap: number;
+  forks: string[];
+};
+
+export type TrunkWaitedLine = {
+  seq: number;
+  t: number;
+  kind: "trunk.waited";
+  turn: number;
+  forks: string[];
+  wait_ms: number;
+  window_cap: number;
+  cap: number;
+};
+
+export type RequestRetriedLine = {
+  seq: number;
+  t: number;
+  kind: "request.retried";
+  request: number;
+  status: number;
+  retry_after?: number;
+  attempt: number;
+  wait_ms: number;
+};
+
+export type GradeLine = {
+  seq: number;
+  t: number;
+  kind: "grade";
+  turn: number;
+  task: string;
+  attempt: number;
+  attempts: number;
+  right: boolean;
+  timed_out?: boolean;
+  check_sha256: string;
+};
+
+export type MeditationSkippedLine = {
+  seq: number;
+  t: number;
+  kind: "meditation.skipped";
+  at_turn: number;
+  reason: MeditationReason;
+  to?: string;
 };
 
 export type LogLine =
@@ -870,7 +1159,14 @@ export type LogLine =
   | FlagLine
   | MeditationHeldLine
   | PatchRefusedLine
-  | PrunedLine
+  | WrappedLine
+  | WrapAcceptedLine
+  | OperatorNoteLine
+  | ForkQueuedLine
+  | SteerLine
+  | SteeredLine
+  | SteerReturnedLine
+  | ModelChangedLine
   | PhaseRuledLine
   | PhaseProposedLine
   | PhaseAnsweredLine
@@ -883,5 +1179,13 @@ export type LogLine =
   | NoticeLine
   | TimeoutNearLine
   | ForkSkippedLine
+  | ForkShadowedLine
+  | SuggestionLine
+  | CorrectionLine
   | PhaseNotedLine
+  | TrunkClampedLine
+  | TrunkWaitedLine
+  | RequestRetriedLine
+  | GradeLine
+  | MeditationSkippedLine
 ;

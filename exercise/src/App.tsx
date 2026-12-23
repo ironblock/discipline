@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { CannedTransport } from './drive/canned.ts';
 import { HttpTransport } from './drive/http.ts';
+import { notices, shellNotify } from './drive/notices.ts';
+import type { Waits } from './drive/notices.ts';
 import type { Web } from './drive/http.ts';
 import { ReplayTransport } from './drive/recorded.ts';
 import { SESSIONS } from './drive/sessions.ts';
@@ -58,7 +60,7 @@ export function App({
   const dispatch = async (command: Command) => {
     // An answer to a prompt and a move to the background (#614) come mid-turn, and a tangent's open or close (#608) is no
     // `GapEnd`: none of them ends a gap.
-    if (command.kind === 'approve' || command.kind === 'background' || command.kind === 'ratify-phase' || command.kind === 'start-phase' || command.kind === 'propose-phase' || command.kind === 'move-phase' || command.kind === 'edit-entry' || command.kind === 'flag-entry' || command.kind === 'open-tangent' || command.kind === 'close-tangent' || command.kind === 'refill-anyway') return transport.dispatch(command);
+    if (command.kind === 'approve' || command.kind === 'background' || command.kind === 'ratify-phase' || command.kind === 'start-phase' || command.kind === 'propose-phase' || command.kind === 'move-phase' || command.kind === 'edit-entry' || command.kind === 'flag-entry' || command.kind === 'open-tangent' || command.kind === 'close-tangent' || command.kind === 'refill-anyway' || command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'take-back' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry' || command.kind === 'change-model') return transport.dispatch(command);
     // A command's kind is the word for what it ends the gap with (the format's `GapEnd`): ask, meditation, cancel, end.
     const idleGap = gap.carry(command.kind);
     const ack = await transport.dispatch(command, idleGap ? { idle_gap: idleGap } : undefined);
@@ -68,11 +70,24 @@ export function App({
   };
   const [waiting, setWaiting] = useState<Prompt | undefined>(undefined);
   useEffect(() => (transport as DriveTransport).watchPrompt?.(setWaiting), [transport]);
+  // What waits on the operator, told by the native shell as it begins (#1049); in a browser nothing is sent.
+  const waits = useRef<Waits>({});
+  useEffect(() => {
+    if (!drive) return;
+    const now: Waits = { waiting, held: session.held, proposal: session.proposal };
+    for (const notice of notices(waits.current, now)) void shellNotify(notice).catch(() => undefined);
+    waits.current = now;
+  }, [drive, waiting, session.held, session.proposal]);
   const decide = (call: string, scope: Decision) => transport.dispatch({ kind: 'approve', call, scope });
   const [link, setLink] = useState<{ readonly link: Link; readonly why?: string }>({ link: 'live' });
   useEffect(() => (transport as DriveTransport).watchLink?.((next, why) => setLink(why === undefined ? { link: next } : { link: next, why })), [transport]);
   const [surface, setSurface] = useState<Surface>({ curtain: true, gaps: false });
   const expects = transport instanceof CannedTransport ? transport.expects : undefined;
+  // Another of the server's models (#1182), where the drive can say which there are.
+  const picking = useMemo(() => {
+    const served: DriveTransport = transport;
+    return served.models ? { list: () => served.models!(), change: (model: string) => served.dispatch({ kind: 'change-model', model }) } : undefined;
+  }, [transport]);
   // The operator's PNGs go here ahead of the ask (#372); a replay takes none.
   const uploader = (transport as DriveTransport).upload;
   return (
@@ -80,10 +95,12 @@ export function App({
       session={session}
       link={link.link}
       {...(link.why !== undefined ? { linkWhy: link.why } : {})}
+      {...((transport as DriveTransport).reconnect ? { onReconnect: () => (transport as DriveTransport).reconnect?.() } : {})}
       surface={surface}
       onSurface={setSurface}
       follow
       {...(transport.file ? { files: transport.file } : {})}
+      {...(picking ? { picking } : {})}
       approving={{ waiting, decide }}
       composer={{
         // The canned script's phases; under `?drive`, the moves the logged phase graph allows from where the session is (#563).
@@ -92,6 +109,8 @@ export function App({
         // Tangents are the served drive's (#608): the canned script plays none.
         tangents: drive === true,
         ...(uploader ? { upload: (bytes: Uint8Array) => uploader.call(transport, bytes) } : {}),
+        ...((transport as DriveTransport).paths ? { paths: (transport as DriveTransport).paths } : {}),
+        ...((transport as DriveTransport).slashCommands ? { slashCommands: (transport as DriveTransport).slashCommands } : {}),
         hint: drive
           ? // A drive the page was pointed at -- `?drive=<url>`, or a meta -- is named, so the operator sees where it talks (#733).
             `driving: diet's session${base !== '' ? ` at ${base}` : ''}, over HTTP`

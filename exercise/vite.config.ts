@@ -34,7 +34,7 @@ const configure: NonNullable<ProxyOptions['configure']> = (proxy) => {
   proxy.on('proxyRes', (upstream, _req, res) => upstream.on('close', () => res.destroy()));
   proxy.on('error', (_error, _req, res) => res.destroy());
 };
-const proxied = drive ? Object.fromEntries(['/events', '/commands', '/approve', '/files'].map((route) => [route, { target: drive, changeOrigin: false, configure, ...(headers ? { headers } : {}) }])) : undefined;
+const proxied = drive ? Object.fromEntries(['/events', '/commands', '/approve', '/files', '/models', '/paths', '/slash-commands'].map((route) => [route, { target: drive, changeOrigin: false, configure, ...(headers ? { headers } : {}) }])) : undefined;
 
 // The replay page (#32): `pnpm build:replay` builds `replay.html` alone into
 // ../_site/replay/, its index, with `base: './'` so it works under whatever
@@ -71,11 +71,13 @@ const replayPayload: Plugin = {
   },
 };
 
-// One config for the app (`pnpm dev`), Storybook and Vitest. Two test
+// One config for the app (`pnpm dev`), Storybook and Vitest. Three test
 // projects: every story that is not tagged `!test` is a browser test
-// (`storybook`), and every `*.test.ts` is a plain unit test in Node (`unit`)
+// (`storybook`); every `*.test.ts` is a plain unit test in Node (`unit`)
 // -- the fold, the transports, the layout maths: cases that are sequences,
-// not pictures.
+// not pictures; and every `*.browser.test.tsx` drives a component with the
+// browser's own clicks and keys (`browser`), which a story's synthetic
+// events are not.
 export default defineConfig(({ mode }) => ({
   plugins: [react(), ...(mode === 'replay' ? [replayPayload] : [])],
   // The replay and the app build both resolve every asset and route against the page, never the origin root (#716):
@@ -97,6 +99,21 @@ export default defineConfig(({ mode }) => ({
       {
         extends: true,
         test: { name: 'unit', include: ['src/**/*.test.ts'], environment: 'node' },
+      },
+      {
+        // A component under a real browser's own clicks, focus and selection (the app audit): what a synthetic event
+        // cannot show, such as a selection a focus moves.
+        extends: true,
+        test: {
+          name: 'browser',
+          include: ['src/**/*.browser.test.tsx'],
+          browser: {
+            enabled: true,
+            headless: true,
+            provider: playwright({}),
+            instances: [{ browser: 'chromium' }],
+          },
+        },
       },
       {
         extends: true,

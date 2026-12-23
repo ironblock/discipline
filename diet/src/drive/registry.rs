@@ -42,6 +42,114 @@ pub fn registry_sha256() -> String {
     crate::digest::sha256_hex(REGISTRY.as_bytes())
 }
 
+/// The keys a rehearsal takes from the rung it rehearses for (#926), each
+/// with its `_is` beside it: what the rung declares of its requests --
+/// window, output cap, efforts, sampler, vision, thinking -- and nothing
+/// that identifies the claim, its transport or its model.
+pub const REHEARSED: &[&str] = &[
+    "serving_context",
+    "max_output_tokens",
+    "efforts",
+    "api_temperature",
+    "api_top_p",
+    "api_top_k",
+    "api_temperature_with_top_p",
+    "api_sampler",
+    "served_vision",
+    "served_use_vision",
+    "thinking",
+];
+
+/// Whether `key` is one [`REHEARSED`] names, or its `_is`.
+fn rehearsed(key: &str) -> bool {
+    REHEARSED
+        .iter()
+        .any(|named| key == *named || key.strip_suffix("_is") == Some(*named))
+}
+
+/// A one-line binding's key, as the scan reads it.
+fn key_of(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once('=')?;
+    let key = key.trim();
+    (!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(key)
+}
+
+/// A header line's table name, as [`tables`] reads it.
+fn header_of(trimmed: &str) -> Option<String> {
+    let header = trimmed
+        .split_once('#')
+        .map_or(trimmed, |(header, _)| header)
+        .trim();
+    header
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(|name| name.replace('"', ""))
+}
+
+/// `document` with `canned`'s table declaring what `rung`'s declares of
+/// its requests (#926): each [`REHEARSED`] binding of `canned` dropped and
+/// each of `rung`'s put at its table's end, line for line. Every other line,
+/// and every other table, as written. What a rehearsal on `canned` reads,
+/// so it is refused at start where a run on `rung` would be.
+///
+/// # Errors
+///
+/// When either table is missing, or `rung` declares nothing a rehearsal
+/// takes.
+pub fn rehearsing_as(document: &str, canned: &str, rung: &str) -> Result<String, String> {
+    let (canned_table, rung_table) = (format!("substrate.{canned}"), format!("substrate.{rung}"));
+    let present = tables(document);
+    for table in [&canned_table, &rung_table] {
+        if !present.contains_key(table) {
+            return Err(format!("the registry has no `[{table}]`"));
+        }
+    }
+    // Each line, with the table it sits in and whether it is a one-line
+    // binding the scan reads.
+    let mut placed: Vec<(&str, String, bool)> = Vec::new();
+    let (mut current, mut long) = (String::new(), false);
+    for line in document.lines() {
+        if line.matches("\"\"\"").count() % 2 == 1 {
+            long = !long;
+            placed.push((line, current.clone(), false));
+            continue;
+        }
+        if !long && let Some(name) = header_of(line.trim()) {
+            current = name;
+        }
+        placed.push((line, current.clone(), !long));
+    }
+    let taken: Vec<&str> = placed
+        .iter()
+        .filter(|(line, table, read)| {
+            *read && *table == rung_table && key_of(line).is_some_and(rehearsed)
+        })
+        .map(|(line, _, _)| *line)
+        .collect();
+    if taken.is_empty() {
+        return Err(format!("`{rung}` declares nothing a rehearsal takes"));
+    }
+    let last = placed
+        .iter()
+        .rposition(|(line, table, _)| *table == canned_table && !line.trim().is_empty())
+        .ok_or_else(|| format!("the registry's `[{canned_table}]` binds nothing"))?;
+    let mut out = String::new();
+    for (at, (line, table, read)) in placed.iter().enumerate() {
+        let dropped = *read && *table == canned_table && key_of(line).is_some_and(rehearsed);
+        if !dropped {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if at == last {
+            for line in &taken {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One `[kind.id]` table, as the scan reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Table {
@@ -242,6 +350,62 @@ pub struct Identity {
     /// name for each field: every `served_<field>` key, prefix removed
     /// (#509). What the engine reports is compared against these.
     pub served: BTreeMap<String, String>,
+    /// What a hosted API would refuse with a 400, as the entry declares it
+    /// from its provider's docs (#555): read at start, never probed.
+    pub api: ApiDeclared,
+    /// The entry's `weights_model_id`, whatever its weights' kind (#555):
+    /// the model a hosted API's requests must be sent as, and are billed as.
+    pub model_id: Option<String>,
+}
+
+/// What an `api` entry declares its API refuses (#555), each from the
+/// provider's docs. A key the entry leaves out is unchecked, and the
+/// session's start says which.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiDeclared {
+    /// `serving_context`: the window, in tokens.
+    pub serving_context: Option<u64>,
+    /// `max_output_tokens`: the largest `max_tokens` the API takes.
+    pub max_output_tokens: Option<u64>,
+    /// `efforts`: the `output_config.effort` levels it takes.
+    pub efforts: Option<Vec<String>>,
+    /// `api_temperature`, `api_top_p`, `api_top_k`, by setting: the one
+    /// value it accepts, or `none` when no value is known to pass.
+    pub sampler: BTreeMap<String, String>,
+    /// `api_temperature_with_top_p = "refused"`: the two together are a 400.
+    pub temperature_with_top_p_refused: Option<bool>,
+}
+
+/// The registry keys an [`ApiDeclared`] is read from, in the order a
+/// session's start names those left out.
+pub const API_DECLARABLE: &[&str] = &[
+    "serving_context",
+    "max_output_tokens",
+    "efforts",
+    "api_temperature",
+    "api_top_p",
+    "api_top_k",
+    "api_temperature_with_top_p",
+];
+
+impl ApiDeclared {
+    /// The [`API_DECLARABLE`] keys the entry leaves out: what nothing checks.
+    #[must_use]
+    pub fn unchecked(&self) -> Vec<&'static str> {
+        API_DECLARABLE
+            .iter()
+            .copied()
+            .filter(|key| match *key {
+                "serving_context" => self.serving_context.is_none(),
+                "max_output_tokens" => self.max_output_tokens.is_none(),
+                "efforts" => self.efforts.is_none(),
+                "api_temperature_with_top_p" => self.temperature_with_top_p_refused.is_none(),
+                sampler => !self
+                    .sampler
+                    .contains_key(sampler.trim_start_matches("api_")),
+            })
+            .collect()
+    }
 }
 
 /// The identity the registry in `document` gives substrate `id`.
@@ -344,6 +508,54 @@ pub fn identity(document: &str, id: &str) -> Result<Identity, String> {
                     .map(|field| (field.to_owned(), value.clone()))
             })
             .collect(),
+        api: api_declared(document, id, table)?,
+        model_id: table.strings.get("weights_model_id").cloned(),
+    })
+}
+
+/// What `id`'s entry `table` in `document` declares its API refuses (#555).
+///
+/// # Errors
+///
+/// An `efforts` that is not a one-line list of levels, or an
+/// `api_temperature_with_top_p` other than `refused`.
+fn api_declared(document: &str, id: &str, table: &Table) -> Result<ApiDeclared, String> {
+    Ok(ApiDeclared {
+        serving_context: serving_context(document, id),
+        max_output_tokens: substrate_count(document, id, "max_output_tokens"),
+        efforts: match table.lists.get("efforts") {
+            None => None,
+            Some(Some(levels)) if !levels.is_empty() => Some(levels.clone()),
+            Some(_) => {
+                return Err(format!(
+                    "the registry's `efforts` for `{id}` is not a one-line list of levels: \
+                     the entry is malformed"
+                ));
+            }
+        },
+        sampler: ["temperature", "top_p", "top_k"]
+            .into_iter()
+            .filter_map(|setting| {
+                table
+                    .strings
+                    .get(&format!("api_{setting}"))
+                    .map(|value| (setting.to_owned(), value.clone()))
+            })
+            .collect(),
+        temperature_with_top_p_refused: match table
+            .strings
+            .get("api_temperature_with_top_p")
+            .map(String::as_str)
+        {
+            None => None,
+            Some("refused") => Some(true),
+            Some(other) => {
+                return Err(format!(
+                    "the registry's `api_temperature_with_top_p` for `{id}` is \"{other}\", \
+                     not \"refused\": the entry is malformed"
+                ));
+            }
+        },
     })
 }
 
@@ -452,6 +664,53 @@ mod tests {
         );
         assert_eq!(serving_context(doc, "b.c"), Some(4096));
         assert_eq!(serving_context(doc, "d"), None);
+    }
+
+    /// #555: every Anthropic rung declares what its API would 400 on -- its
+    /// window, its output cap, its effort levels and its sampler -- each
+    /// with the `_is` that cites where it was read, so serve can refuse at
+    /// start what the API would refuse after a paid request.
+    #[test]
+    fn every_anthropic_rung_declares_its_window_cap_efforts_and_sampler() {
+        let rungs: Vec<(String, Table)> = tables(REGISTRY)
+            .into_iter()
+            .filter(|(_, table)| {
+                table.strings.get("weights_provider").map(String::as_str) == Some("Anthropic")
+            })
+            .collect();
+        assert!(
+            rungs.len() >= 2,
+            "{:?}",
+            rungs.iter().map(|(n, _)| n).collect::<Vec<_>>()
+        );
+        for (name, table) in &rungs {
+            let id = name.strip_prefix("substrate.").expect("a substrate");
+            assert!(
+                serving_context(REGISTRY, id).is_some(),
+                "{id}: serving_context"
+            );
+            assert!(
+                substrate_count(REGISTRY, id, "max_output_tokens").is_some(),
+                "{id}: max_output_tokens"
+            );
+            let efforts = table.lists.get("efforts").cloned().flatten();
+            assert!(efforts.is_some_and(|e| !e.is_empty()), "{id}: efforts");
+            for key in ["api_temperature", "api_top_p", "api_top_k"] {
+                assert!(table.strings.contains_key(key), "{id}: {key}");
+            }
+            for key in [
+                "serving_context_is",
+                "max_output_tokens_is",
+                "efforts_is",
+                "api_sampler_is",
+            ] {
+                let cited = table
+                    .strings
+                    .get(key)
+                    .is_some_and(|text| text.contains("https://platform.claude.com/docs/"));
+                assert!(cited, "{id}: {key} cites no docs page");
+            }
+        }
     }
 
     /// #782: a substrate's `serving_slots`, from its own table only.
@@ -786,5 +1045,51 @@ mod tests {
         );
         assert!(!table.strings.contains_key("weights_main"));
         assert_eq!(table.strings["engine_name"], "e");
+    }
+
+    /// #926: a rehearsal's registry gives the canned table the rung's
+    /// declarations, and nothing else of the rung's: its window, output cap,
+    /// efforts, sampler and vision; its claim, model and transport stay the
+    /// canned entry's.
+    #[test]
+    fn a_rehearsals_registry_takes_the_rungs_declarations_alone() {
+        let (canned, rung) = ("canned-scenario-hosted", "anthropic-claude-haiku-5-5");
+        let rehearsal = rehearsing_as(REGISTRY, canned, rung).expect("overlaid");
+        let (was, now, of) = (
+            identity(REGISTRY, canned).expect("the canned entry"),
+            identity(&rehearsal, canned).expect("the rehearsal's entry"),
+            identity(REGISTRY, rung).expect("the rung"),
+        );
+        assert_eq!(now.api, of.api, "the rung's declarations");
+        assert_eq!(now.thinking, of.thinking);
+        assert_eq!(
+            crate::drive::served::takes_images(&now),
+            crate::drive::served::takes_images(&of)
+        );
+        assert_eq!(
+            serving_context(&rehearsal, canned),
+            serving_context(REGISTRY, rung)
+        );
+        assert_eq!(
+            (
+                now.weights,
+                now.model_id,
+                now.hardware_fingerprint,
+                now.engine
+            ),
+            (
+                was.weights,
+                was.model_id,
+                was.hardware_fingerprint,
+                was.engine
+            ),
+            "the canned claim"
+        );
+        assert_eq!(
+            identity(&rehearsal, rung),
+            identity(REGISTRY, rung),
+            "the rung as it was"
+        );
+        assert!(rehearsing_as(REGISTRY, canned, "no-such-rung").is_err());
     }
 }

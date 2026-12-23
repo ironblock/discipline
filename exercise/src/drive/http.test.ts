@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { EventSourceLike, Web } from './http.ts';
 import { HttpTransport } from './http.ts';
@@ -27,6 +27,10 @@ class FakeSource implements EventSourceLike {
   emit(type: string, data: Record<string, unknown>): void {
     for (const listener of this.named.get(type) ?? []) listener(new MessageEvent(type, { data: JSON.stringify(data) }));
   }
+  /** A line serve leaves out of the stream, declared (a shadow while the shadows are hidden): `skipped`, with its `id:`. */
+  skip(seq: number, opened = OPENED): void {
+    for (const listener of this.named.get('skipped') ?? []) listener(new MessageEvent('skipped', { data: JSON.stringify({ seq }), lastEventId: `${opened}-${String(seq)}` }));
+  }
   open(): void {
     this.readyState = 1;
     this.onopen?.(new Event('open'));
@@ -45,7 +49,10 @@ class FakeSource implements EventSourceLike {
   }
 }
 
-function stand(answers: { readonly events?: number; readonly commands?: (body: Record<string, unknown>) => Response } = {}) {
+/** What a probe of `/events` is answered with: a status, or no answer at all -- a refused connection, a network asleep. */
+type EventsAnswer = number | 'unreachable';
+
+function stand(answers: { readonly events?: EventsAnswer | (() => EventsAnswer); readonly commands?: (body: Record<string, unknown>) => Response } = {}) {
   const sources: FakeSource[] = [];
   const fetched: { url: string; init?: RequestInit }[] = [];
   const web: Web = {
@@ -57,7 +64,11 @@ function stand(answers: { readonly events?: number; readonly commands?: (body: R
     },
     fetch: async (url, init) => {
       fetched.push({ url, ...(init ? { init } : {}) });
-      if (url.startsWith('events')) return new Response(null, { status: answers.events ?? 200 });
+      if (url.startsWith('events')) {
+        const answer = typeof answers.events === 'function' ? answers.events() : (answers.events ?? 200);
+        if (answer === 'unreachable') throw new TypeError('Failed to fetch');
+        return new Response(null, { status: answer });
+      }
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       return answers.commands ? answers.commands(body) : new Response('{}', { status: 200 });
     },
@@ -93,6 +104,16 @@ describe('HttpTransport: the log, served', () => {
     last().send(ask(3));
     last().send(ask(1));
     expect(lines.map((l) => l.seq)).toEqual([0, 1]);
+  });
+
+  it('reads past a line serve declares it left out, and still drops a line past a gap nothing declared', () => {
+    const { lines, last } = stand();
+    last().send(start);
+    last().send(ask(1));
+    last().skip(2);
+    last().send(ask(3));
+    last().send(ask(5));
+    expect(lines.map((l) => l.seq)).toEqual([0, 1, 3]);
   });
 
   it('lets an ended session’s stream go: serve exits after `end`, and that close is the end, not a dropped link', async () => {
@@ -175,6 +196,58 @@ describe('HttpTransport: a closed stream (finding 17)', () => {
     }
     expect(sources).toHaveLength(4);
     expect(links.at(-1)).toBe('lost: the drive answers, but its stream keeps closing');
+  });
+
+  // The app audit, finding 4: a lost link is never lost for good.
+  it('asks again after a probe found the drive unreachable, and is live once it answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const answers: EventsAnswer[] = ['unreachable'];
+      const { sources, links, last } = stand({ events: () => answers.shift() ?? 200 });
+      last().open();
+      last().send(start);
+      last().fail(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(links.at(-1)).toMatch(/^lost: /);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sources).toHaveLength(2);
+      last().open();
+      expect(links.at(-1)).toBe('live');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconnects at once when asked to, after a lost link', async () => {
+    const answers: EventsAnswer[] = ['unreachable'];
+    const { transport, sources, links, last } = stand({ events: () => answers.shift() ?? 200 });
+    last().open();
+    last().send(start);
+    last().fail(2);
+    await settle();
+    expect(links.at(-1)).toMatch(/^lost: /);
+    transport.reconnect();
+    await settle();
+    expect(sources).toHaveLength(2);
+    last().open();
+    expect(links.at(-1)).toBe('live');
+  });
+
+  it('says why, while the browser keeps retrying a stream the drive does not answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { sources, links, last } = stand({ events: 'unreachable' });
+      last().open();
+      last().send(start);
+      last().fail(0);
+      expect(links.at(-1)).toBe('reconnecting');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(links.at(-1)).toMatch(/^reconnecting: /);
+      // The browser's own retry is let be: no stream of the transport's own.
+      expect(sources).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts over when an id names another session: a restart a fresh resume could not name', () => {
@@ -273,6 +346,101 @@ describe('HttpTransport: commands', () => {
     ]);
   });
 
+  it('posts what the operator says while a turn runs, and takes it back by the line serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), new Response(body['kind'] === 'steer' ? '{"steer":6,"turn":1}' : '{}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'steer', text: 'Use pnpm.' })).resolves.toEqual({ ok: true, answer: { steer: 6, turn: 1 } });
+    await expect(transport.dispatch({ kind: 'steer', text: 'As here.', files: ['abc'] })).resolves.toMatchObject({ ok: true });
+    await expect(transport.dispatch({ kind: 'take-back', steer: 6 })).resolves.toEqual({ ok: true });
+    expect(posted).toEqual([
+      { kind: 'steer', text: 'Use pnpm.' },
+      { kind: 'steer', text: 'As here.', files: ['abc'] },
+      { kind: 'take-back', steer: 6 },
+    ]);
+  });
+
+  it('asks serve for its server’s models, each once, and has none where serve has no list (#1182)', async () => {
+    const listed = [{ id: 'my-model', context: 65_536 }, { id: 'other', context: null }];
+    const answered = (body: unknown, status = 200) => stand({ commands: () => new Response(JSON.stringify(body), { status }) });
+    const { transport, fetched } = answered({ ok: true, models: [...listed, listed[0]] });
+    await expect(transport.models()).resolves.toEqual(listed);
+    expect(fetched.at(-1)).toEqual({ url: 'models' });
+    await expect(answered({}, 404).transport.models()).resolves.toEqual([]);
+    await expect(answered({ ok: false, error: 'It did not answer.', kind: 'unreachable' }).transport.models()).resolves.toEqual([]);
+  });
+
+  it('posts a change of model as serve takes it, and reads its refusal (#1182)', async () => {
+    const bodies: unknown[] = [];
+    const { transport } = stand({ commands: (body) => (bodies.push(body), new Response('{"refused":"no-such-model","why":"The server lists no model named other."}', { status: 409 })) });
+    await expect(transport.dispatch({ kind: 'change-model', model: 'other' })).resolves.toEqual({ ok: false, refused: 'no-such-model' });
+    expect(bodies).toEqual([{ kind: 'change-model', model: 'other' }]);
+  });
+
+  it('posts the operator’s pin as they wrote it, and reads the entry serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"entry":"user-pin-3"}', { status: 200 })) });
+    await expect(transport.dispatch({ kind: 'pin', text: 'Use pnpm.\nNever npm.' })).resolves.toEqual({ ok: true, answer: { entry: 'user-pin-3' } });
+    expect(posted).toEqual([{ kind: 'pin', text: 'Use pnpm.\nNever npm.' }]);
+  });
+
+  it('posts the operator\u2019s fork and keep as serve takes them (#1021), and reads what serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({
+      commands: (body) => {
+        posted.push(body);
+        if (body['kind'] === 'fork') return new Response('{"fork":16}', { status: 200 });
+        return body['span'] === 'a note'
+          ? new Response('{"refused":"restates","entry":"operator-14"}', { status: 409 })
+          : new Response('{"entry":"operator-30"}', { status: 200 });
+      },
+    });
+    await expect(transport.dispatch({ kind: 'fork', at: 6, ask: 'GOTCHAS' })).resolves.toEqual({ ok: true, answer: { fork: 16 } });
+    await expect(transport.dispatch({ kind: 'fork', text: 'Why?' })).resolves.toEqual({ ok: true, answer: { fork: 16 } });
+    await expect(transport.dispatch({ kind: 'keep', from: 6, span: 'a fresh note', tag: 'notes' })).resolves.toEqual({ ok: true, answer: { entry: 'operator-30' } });
+    await expect(transport.dispatch({ kind: 'keep', from: 6, span: 'a note' })).resolves.toEqual({ ok: false, refused: 'restates', entry: 'operator-14' });
+    expect(posted).toEqual([
+      { kind: 'fork', at: 6, ask: 'GOTCHAS' },
+      { kind: 'fork', text: 'Why?' },
+      { kind: 'keep', from: 6, span: 'a fresh note', tag: 'notes' },
+      { kind: 'keep', from: 6, span: 'a note' },
+    ]);
+  });
+
+  it('posts an answer to a suggestion as serve takes it (#1031), and reads the fork an accept fired', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({
+      commands: (body) => {
+        posted.push(body);
+        if (body['answer'] === 'accept') return new Response('{"fork":18}', { status: 200 });
+        return body['shadow'] === 13 ? new Response('{}', { status: 200 }) : new Response('{"refused":"answered-already"}', { status: 409 });
+      },
+    });
+    await expect(transport.dispatch({ kind: 'suggestion', shadow: 12, answer: 'accept' })).resolves.toEqual({ ok: true, answer: { fork: 18 } });
+    await expect(transport.dispatch({ kind: 'suggestion', shadow: 13, answer: 'reject' })).resolves.toEqual({ ok: true });
+    await expect(transport.dispatch({ kind: 'suggestion', shadow: 14, answer: 'reject' })).resolves.toEqual({ ok: false, refused: 'answered-already' });
+    expect(posted).toEqual([
+      { kind: 'suggestion', shadow: 12, answer: 'accept' },
+      { kind: 'suggestion', shadow: 13, answer: 'reject' },
+      { kind: 'suggestion', shadow: 14, answer: 'reject' },
+    ]);
+  });
+
+  it('posts a wrap as serve takes it (#1030), and reads the entry serve answered', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { transport } = stand({
+      commands: (body) => {
+        posted.push(body);
+        return body['from'] === 6 ? new Response('{"entry":"operator-22"}', { status: 200 }) : new Response('{"refused":"wrapped-already"}', { status: 409 });
+      },
+    });
+    await expect(transport.dispatch({ kind: 'wrap', call: 6, from: 6, span: 'a note' })).resolves.toEqual({ ok: true, answer: { entry: 'operator-22' } });
+    await expect(transport.dispatch({ kind: 'wrap', call: 6, from: 19, span: 'It holds a note.' })).resolves.toEqual({ ok: false, refused: 'wrapped-already' });
+    expect(posted).toEqual([
+      { kind: 'wrap', call: 6, from: 6, span: 'a note' },
+      { kind: 'wrap', call: 6, from: 19, span: 'It holds a note.' },
+    ]);
+  });
+
   it('posts an end as serve.rs takes it (#289)', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{}', { status: 200 })) });
@@ -355,6 +523,64 @@ describe('HttpTransport: a tool call’s file, by digest (#372)', () => {
     // As a digest is written: lowercase, as the replay's source reads it too.
     await expect(transport.file(sha.toUpperCase())).resolves.toEqual({ kind: 'not-found' });
     expect(asked).toEqual([]);
+  });
+});
+
+describe('HttpTransport: the project’s files like what was typed', () => {
+  const answered = (reply: () => Response) => {
+    const asked: string[] = [];
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    return { transport, asked };
+  };
+
+  it('asks serve for them as typed, and answers them in its order', async () => {
+    const { transport, asked } = answered(() => Response.json({ paths: ['src/a b.md', 'src/'] }));
+    expect(await transport.paths('src/a b')).toEqual({ paths: ['src/a b.md', 'src/'] });
+    expect(asked).toEqual(['paths?like=src%2Fa%20b']);
+  });
+
+  it('seeks an accent as one letter and as two, whichever way it was typed', async () => {
+    for (const typed of ['caf\u00e9', 'cafe\u0301']) {
+      const { transport, asked } = answered(() => Response.json({ paths: [] }));
+      await transport.paths(typed);
+      expect(asked).toEqual(['paths?like=caf%C3%A9&like=cafe%CC%81']);
+    }
+  });
+
+  it('answers why files may be missing, and gives up when nobody waits', async () => {
+    expect(await answered(() => Response.json({ paths: [], missing: 'reading' })).transport.paths('')).toEqual({ paths: [], missing: 'reading' });
+    expect(await answered(() => Response.json({ paths: ['a.rs'], missing: 'cut' })).transport.paths('')).toEqual({ paths: ['a.rs'], missing: 'cut' });
+    const stop = new AbortController();
+    const fetch = async (_: string, init?: RequestInit) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('gone', 'AbortError'))));
+    const waiting = new HttpTransport('', { EventSource: FakeSource, fetch }).paths('', stop.signal);
+    stop.abort();
+    expect(await waiting).toBeUndefined();
+  });
+
+  it('answers why they could not be listed, and nothing where there is no project or no drive', async () => {
+    expect(await answered(() => Response.json({ reason: 'the folder is gone' }, { status: 500 })).transport.paths('')).toEqual({ why: 'the folder is gone' });
+    expect(await answered(() => new Response('{}', { status: 404 })).transport.paths('')).toBeUndefined();
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await answered(down).transport.paths('')).toBeUndefined();
+  });
+});
+
+describe('HttpTransport: a person’s own slash commands', () => {
+  it('reads them from serve each time, and answers nothing where there is no such route or no drive', async () => {
+    const held = { commands: [{ name: 'ship', text: 'Ship $1.', from: 'project' }], left_out: [{ file: '.opencode/commands/x.md', reason: 'it is not text' }] };
+    const asked: string[] = [];
+    let reply = () => Response.json(held);
+    const transport = new HttpTransport('', { EventSource: FakeSource, fetch: async (url) => (asked.push(url), reply()) });
+    expect(await transport.slashCommands()).toEqual(held);
+    reply = () => new Response('{}', { status: 404 });
+    expect(await transport.slashCommands()).toBeUndefined();
+    reply = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await transport.slashCommands()).toBeUndefined();
+    expect(asked).toEqual(['slash-commands', 'slash-commands', 'slash-commands']);
   });
 });
 

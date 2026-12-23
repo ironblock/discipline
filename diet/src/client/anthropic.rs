@@ -130,15 +130,12 @@ impl Ttls {
         }
     }
 
-    /// These, a fork's: its tools and system read the trunk's entries at
-    /// the trunk's lifetimes, and its own tail is never written for an
-    /// hour -- nothing reuses it.
+    /// These, a fork's: the trunk's own (#555 step 4d). A fork writes
+    /// nothing: its last mark is the block the trunk marked, at the
+    /// trunk's lifetime, so it reads the entry the trunk wrote.
     #[must_use]
     pub fn for_a_fork(self) -> Self {
-        Self {
-            tail: Ttl::FiveMinutes,
-            ..self
-        }
+        self
     }
 }
 
@@ -200,7 +197,11 @@ pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
     }
     out.insert(
         "messages".to_owned(),
-        Value::Array(messages(&shape.messages[head..], ttl.tail)?),
+        Value::Array(messages(
+            &shape.messages[head..],
+            ttl.tail,
+            shape.cache_prefix.map(|shared| shared.saturating_sub(head)),
+        )?),
     );
     let mut tools: Vec<Value> = shape
         .tools
@@ -262,21 +263,38 @@ pub fn body(shape: &RequestShape, options: &Options) -> Result<String, String> {
 /// The turns after the head as Anthropic's messages: a tool result joins
 /// the user message its neighbours make, and the last block of the final
 /// user message carries the third breakpoint.
-fn messages(turns: &[Message], tail: Ttl) -> Result<Vec<Value>, String> {
+fn messages(turns: &[Message], tail: Ttl, prefix: Option<usize>) -> Result<Vec<Value>, String> {
     let mut out: Vec<(&'static str, Vec<Value>)> = Vec::new();
+    // Where each turn's last block went on the wire: its message and block.
+    let mut ends: Vec<Option<(usize, usize)>> = Vec::with_capacity(turns.len());
     for message in turns {
         let (role, blocks) = match message.role {
-            Role::User | Role::System | Role::Developer => ("user", user_blocks(message)),
+            Role::User | Role::System => ("user", user_blocks(message)),
             Role::Tool => ("user", vec![tool_result(message)]),
             Role::Assistant => ("assistant", assistant_blocks(message)?),
         };
+        let added = blocks.len();
         match out.last_mut() {
             Some((last, held)) if *last == role => held.extend(blocks),
             _ => out.push((role, blocks)),
         }
+        let at = out.len() - 1;
+        ends.push((added > 0).then(|| (at, out[at].1.len() - 1)));
     }
-    if let Some(("user", blocks)) = out.last_mut()
-        && let Some(Value::Object(block)) = blocks.last_mut()
+    // A fork's tail (#555 step 4d): the last block of the prefix the
+    // trunk or the pre-warm wrote, so the fork reads that entry and writes
+    // nothing; a prefix that is the head alone leaves the head's mark.
+    // Every other request marks its final user turn.
+    let marked = match prefix {
+        Some(0) => None,
+        Some(shared) => ends.get(shared - 1).copied().flatten(),
+        None => match out.last() {
+            Some(("user", blocks)) if !blocks.is_empty() => Some((out.len() - 1, blocks.len() - 1)),
+            _ => None,
+        },
+    };
+    if let Some((message, block)) = marked
+        && let Some(Value::Object(block)) = out[message].1.get_mut(block)
     {
         block.insert("cache_control".to_owned(), breakpoint(tail));
     }
@@ -595,6 +613,7 @@ pub(crate) mod tests {
     fn shape(messages: Vec<Message>) -> RequestShape {
         RequestShape {
             model: "a-hosted-model".to_owned(),
+            cache_prefix: None,
             messages,
             sampler: SamplerCard::empty(),
             limits: Limits {
@@ -717,10 +736,106 @@ pub(crate) mod tests {
         assert_eq!(Options::default().beta(), None);
     }
 
+    /// #555 step 4d: a fork reads the cache the trunk (or the pre-warm)
+    /// wrote and writes nothing. Its tail breakpoint marks the last block of
+    /// the prefix it shares with that request -- where the trunk's own tail
+    /// breakpoint sat -- never its settled reply or its ask; its tools and
+    /// system breakpoints are the trunk's. A request with no shared prefix
+    /// marks its final user turn, as before.
+    #[test]
+    fn a_forks_tail_breakpoint_marks_the_prefix_the_trunk_wrote() {
+        let five = json!({"type": "ephemeral"});
+        let marked = |value: &Value| -> Vec<(usize, usize)> {
+            let mut at = Vec::new();
+            for (m, message) in value["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .enumerate()
+            {
+                for (b, block) in message["content"]
+                    .as_array()
+                    .expect("blocks")
+                    .iter()
+                    .enumerate()
+                {
+                    if block.get("cache_control").is_some() {
+                        at.push((m, b));
+                    }
+                }
+            }
+            at
+        };
+        let mut request = shape(vec![
+            Message::new(Role::System, "you are a coder"),
+            Message::new(Role::User, "read a.rs"),
+        ]);
+        request.tools = vec![ToolDefinition {
+            name: "read".to_owned(),
+            description: None,
+            schema: crate::formats::record::json::Value::Object(
+                crate::formats::record::json::line(r#"{"type":"object"}"#).expect("a schema"),
+            ),
+        }];
+        let trunk = parsed(&body(&request, &Options::default()).expect("a body"));
+        assert_eq!(
+            marked(&trunk),
+            [(0, 0)],
+            "the trunk marks its final user turn"
+        );
+
+        // An interview fork: the trunk's turn, its settled reply, the ask.
+        let mut fork = request.clone();
+        fork.messages
+            .push(Message::new(Role::Assistant, "a.rs holds fn a"));
+        fork.messages
+            .push(Message::new(Role::User, "what did you decide?"));
+        fork.cache_prefix = Some(2);
+        let sent = parsed(&body(&fork, &Options::default()).expect("a body"));
+        assert_eq!(marked(&sent), [(0, 0)], "{sent}");
+        assert_eq!(sent["messages"][0]["content"][0]["cache_control"], five);
+        assert_eq!(
+            sent["tools"][0]["cache_control"],
+            trunk["tools"][0]["cache_control"]
+        );
+        assert_eq!(
+            sent["system"][0]["cache_control"],
+            trunk["system"][0]["cache_control"]
+        );
+
+        // An audit fork: the pre-warm's prefix, the ask merged into its last
+        // user turn on the wire.
+        let mut audit = request.clone();
+        audit.messages.push(Message::new(Role::User, "audit these"));
+        audit.cache_prefix = Some(2);
+        let sent = parsed(&body(&audit, &Options::default()).expect("a body"));
+        assert_eq!(
+            marked(&sent),
+            [(0, 0)],
+            "the warm's block, not the ask's: {sent}"
+        );
+        assert_eq!(
+            sent["messages"][0]["content"].as_array().map(Vec::len),
+            Some(2)
+        );
+
+        // At an hour, the fork's mark is the trunk's: it reads that entry.
+        let hour = Options {
+            ttl: Ttls::all(Ttl::Hour),
+            ..Options::default()
+        };
+        let trunk = parsed(&body(&request, &hour).expect("a body"));
+        let sent = parsed(&body(&fork, &hour).expect("a body"));
+        assert_eq!(
+            sent["messages"][0]["content"][0]["cache_control"],
+            trunk["messages"][0]["content"][0]["cache_control"]
+        );
+    }
+
     /// #556: each breakpoint at its lifetime, longer before shorter in the
     /// cache's tools, system, messages order -- an anchor promoted to an hour
     /// when one after it asks for an hour, as Qwen Code resolves it -- and a
-    /// fork's tail never written for an hour.
+    /// fork's the trunk's own (#555 step 4d): it marks the trunk's blocks.
     #[test]
     fn breakpoints_carry_their_lifetimes_longer_before_shorter() {
         let hour = json!({"type": "ephemeral", "ttl": "1h"});
@@ -779,11 +894,187 @@ pub(crate) mod tests {
             sent(system_only),
             (hour.clone(), hour.clone(), five.clone())
         );
-        // A fork reads the trunk's system and tools, its tail five minutes.
+        // A fork marks as the trunk does: the trunk's blocks, at its lifetimes.
         assert_eq!(
             sent(Ttls::all(Ttl::Hour).for_a_fork()),
-            (hour.clone(), hour, five)
+            (hour.clone(), hour.clone(), hour)
         );
+    }
+
+    /// A canned hosted reply (#555) decodes as what it was written as: the
+    /// signed thinking, the text, each call whole, the usage with its
+    /// cache counts, and the stop that asks for the calls.
+    #[test]
+    fn a_canned_hosted_reply_decodes_as_its_parts() {
+        use crate::drive::canned::{HOSTED_SIGNATURE, HostedReply, StreamedCall, hosted_events};
+        let calls = [StreamedCall {
+            id: "toolu_ls",
+            name: "bash",
+            arguments: r#"{"command": "ls"}"#,
+        }];
+        let events = hosted_events(&HostedReply {
+            thinking: Some("one ls"),
+            text: "Listing.",
+            calls: &calls,
+            prompt_tokens: 600,
+            cache_read: 512,
+            cache_write: 64,
+        });
+        let mut decoder = Decoder::default();
+        let (mut text, mut reasoning, mut signature, mut call) =
+            (String::new(), String::new(), String::new(), Vec::new());
+        let mut usage = None;
+        let mut ended = None;
+        for data in events
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+        {
+            let mut on = |piece: Piece<'_>| match piece {
+                Piece::Text(t) => text.push_str(t),
+                Piece::Reasoning(t) => reasoning.push_str(t),
+                Piece::Signature(t) => signature.push_str(t),
+                Piece::Usage(u) => usage = Some(*u),
+                Piece::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    ..
+                } => {
+                    call.push((
+                        id.map(str::to_owned),
+                        name.map(str::to_owned),
+                        arguments.to_owned(),
+                    ));
+                }
+                _ => {}
+            };
+            if let Some(end) = decoder.event(data, &mut on).expect("decodes") {
+                ended = Some(end);
+            }
+        }
+        assert_eq!((text.as_str(), reasoning.as_str()), ("Listing.", "one ls"));
+        assert_eq!(signature, HOSTED_SIGNATURE);
+        let arguments: String = call.iter().map(|(_, _, a)| a.as_str()).collect();
+        assert_eq!(call[0].0.as_deref(), Some("toolu_ls"));
+        assert_eq!(call[0].1.as_deref(), Some("bash"));
+        assert_eq!(arguments, r#"{"command": "ls"}"#);
+        let usage = usage.expect("a usage");
+        assert_eq!(usage.input_tokens, Some(24));
+        assert_eq!(usage.cache_read_input_tokens, Some(512));
+        assert_eq!(usage.cache_creation_input_tokens, Some(64));
+        assert_eq!(usage.ephemeral_5m_input_tokens, Some(64));
+        assert_eq!(usage.prompt_tokens(), Some(600));
+        assert_eq!(usage.output_tokens, Some(7));
+        assert!(
+            matches!(&ended, Some(Ended::Finished { finish_reason: Some(r), .. }) if r == "tool_calls"),
+            "{ended:?}"
+        );
+    }
+
+    /// #555 step 4b: a 429 or 529 is retried under the regimen's policy --
+    /// at most `retries` times, after its `retry-after` when that is at most
+    /// the cap, else not at all; with no header, after a backoff the cap
+    /// bounds -- each retry announced before it goes, and taken from the
+    /// session's request budget first, so a retry never passes the cap.
+    #[test]
+    fn a_429_or_529_is_retried_as_the_policy_says_and_never_past_the_cap() {
+        use crate::client::stream::{RequestBudget, RetryPolicy};
+        use crate::drive::canned::{HostedReply, hosted_error, hosted_streamed};
+        let answer = || {
+            Act::Raw(hosted_streamed(&HostedReply {
+                thinking: None,
+                text: "answered",
+                calls: &[],
+                prompt_tokens: 10,
+                cache_read: 0,
+                cache_write: 0,
+            }))
+        };
+        let refused = |status, after| Act::Raw(hosted_error(status, after));
+        let policy = |retries, max_wait_seconds| {
+            move |transport: HttpStream| {
+                transport.with_retries(RetryPolicy {
+                    retries,
+                    max_wait_seconds,
+                })
+            }
+        };
+        let finished =
+            |ended: &Result<Ended, TransportFailure>| matches!(ended, Ok(Ended::Finished { .. }));
+        let rejected = |ended: &Result<Ended, TransportFailure>| match ended {
+            Ok(Ended::Rejected { status, class, .. }) => Some((*status, *class)),
+            _ => None,
+        };
+
+        // A 529 with a retry-after inside the cap: waited, retried, answered.
+        let stub = Stub::serving(vec![refused(529, Some(0)), answer()]).expect("loopback");
+        let (pieces, ended) = played_through(&stub, Options::default(), policy(2, 5));
+        assert!(finished(&ended), "{ended:?}");
+        assert!(
+            pieces.contains(&"retried 529 Some(0) 1 0".to_owned()),
+            "{pieces:?}"
+        );
+        assert_eq!(stub.received().len(), 2);
+
+        // A 429 asking a longer wait than the cap: not retried.
+        let stub = Stub::serving(vec![refused(429, Some(7)), answer()]).expect("loopback");
+        let (pieces, ended) = played_through(&stub, Options::default(), policy(2, 5));
+        assert_eq!(rejected(&ended), Some((429, None)), "{ended:?}");
+        assert!(!pieces.iter().any(|piece| piece.starts_with("retried")));
+        assert_eq!(stub.received().len(), 1);
+
+        // Any other status: not retried.
+        let stub = Stub::serving(vec![refused(500, Some(0)), answer()]).expect("loopback");
+        let (_, ended) = played_through(&stub, Options::default(), policy(2, 5));
+        assert_eq!(rejected(&ended), Some((500, None)), "{ended:?}");
+        assert_eq!(stub.received().len(), 1);
+
+        // Retries spent: the last refusal ends it.
+        let stub =
+            Stub::serving(vec![refused(529, Some(0)), refused(529, Some(0))]).expect("loopback");
+        let (pieces, ended) = played_through(&stub, Options::default(), policy(1, 5));
+        assert_eq!(rejected(&ended), Some((529, None)), "{ended:?}");
+        assert_eq!(
+            pieces
+                .iter()
+                .filter(|piece| piece.starts_with("retried"))
+                .count(),
+            1
+        );
+        assert_eq!(stub.received().len(), 2);
+
+        // No header: the backoff, bounded by the cap -- here 0, so at once.
+        let stub = Stub::serving(vec![refused(529, None), answer()]).expect("loopback");
+        let (pieces, ended) = played_through(&stub, Options::default(), policy(1, 0));
+        assert!(finished(&ended), "{ended:?}");
+        assert!(
+            pieces.contains(&"retried 529 None 1 0".to_owned()),
+            "{pieces:?}"
+        );
+
+        // The budget holds one request: the retry is never sent, nor
+        // announced, and the request ends at the cap.
+        let stub = Stub::serving(vec![refused(529, Some(0)), answer()]).expect("loopback");
+        let budget = std::sync::Arc::new(RequestBudget::new(1));
+        let (pieces, ended) = played_through(&stub, Options::default(), |transport| {
+            policy(2, 5)(transport).with_budget(std::sync::Arc::clone(&budget))
+        });
+        assert_eq!(
+            rejected(&ended),
+            Some((0, Some(super::super::stream::Rejection::ApiCap))),
+            "{ended:?}"
+        );
+        assert!(!pieces.iter().any(|piece| piece.starts_with("retried")));
+        assert_eq!((stub.received().len(), budget.sent()), (1, 1));
+
+        // Two allowed: the retry takes the second, and is counted.
+        let stub = Stub::serving(vec![refused(529, Some(0)), answer()]).expect("loopback");
+        let budget = std::sync::Arc::new(RequestBudget::new(2));
+        let (_, ended) = played_through(&stub, Options::default(), |transport| {
+            policy(2, 5)(transport).with_budget(std::sync::Arc::clone(&budget))
+        });
+        assert!(finished(&ended), "{ended:?}");
+        assert_eq!(budget.sent(), 2);
     }
 
     /// What has no Anthropic parameter is refused, never dropped; reasoning
@@ -934,11 +1225,22 @@ pub(crate) mod tests {
 
     /// What a stream delivered, piece by piece, in words.
     fn played(stub: &Stub, options: Options) -> (Vec<String>, Result<Ended, TransportFailure>) {
+        played_through(stub, options, |transport| transport)
+    }
+
+    /// [`played`], the transport made by `made` from the plain one.
+    fn played_through(
+        stub: &Stub,
+        options: Options,
+        made: impl FnOnce(HttpStream) -> HttpStream,
+    ) -> (Vec<String>, Result<Ended, TransportFailure>) {
         let mut endpoint = Endpoint::parse(&stub.url()).expect("an endpoint");
         "/v1/messages".clone_into(&mut endpoint.path);
-        let transport = HttpStream::new(endpoint)
-            .with_bearer(crate::client::stream::Bearer::new("sk-test-key").expect("a key"))
-            .with_anthropic(options);
+        let transport = made(
+            HttpStream::new(endpoint)
+                .with_bearer(crate::client::stream::Bearer::new("sk-test-key").expect("a key"))
+                .with_anthropic(options),
+        );
         let mut pieces = Vec::new();
         let ended = transport.stream(
             &shape(vec![Message::new(Role::User, "read a.rs")]),
@@ -960,6 +1262,12 @@ pub(crate) mod tests {
                     }
                     Piece::Usage(usage) => format!("usage {usage:?}"),
                     Piece::Progress(_) => "progress".to_owned(),
+                    Piece::Retried {
+                        status,
+                        retry_after,
+                        attempt,
+                        wait_ms,
+                    } => format!("retried {status} {retry_after:?} {attempt} {wait_ms}"),
                 });
             },
         );

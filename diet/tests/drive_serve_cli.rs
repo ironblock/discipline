@@ -62,6 +62,8 @@ struct Served {
     page: Option<String>,
     /// Every later line it writes on stdout.
     said: std::sync::mpsc::Receiver<String>,
+    /// Its stdin, held open, when it was started fed (#1047).
+    stdin: Option<std::process::ChildStdin>,
     _head: HeadFile,
 }
 
@@ -87,23 +89,49 @@ fn start(endpoint: &str, extra: &[&str]) -> Served {
 
 /// [`start`], with `env` set in the program's environment.
 fn start_with(endpoint: &str, extra: &[&str], env: &[(&str, &str)]) -> Served {
+    start_as_with("a-model", endpoint, extra, env)
+}
+
+/// [`start`], its requests sent as `model`: a hosted entry's own
+/// `weights_model_id`, which serve requires (#555).
+fn start_as(model: &str, endpoint: &str, extra: &[&str]) -> Served {
+    start_as_with(model, endpoint, extra, &[])
+}
+
+/// [`start_with`], its requests sent as `model`.
+fn start_as_with(model: &str, endpoint: &str, extra: &[&str], env: &[(&str, &str)]) -> Served {
+    start_fed(model, endpoint, extra, env, None)
+}
+
+/// [`start_as_with`], `fed` written to its stdin first and the pipe held
+/// open, as the shell's is (#1047).
+fn start_fed(
+    model: &str,
+    endpoint: &str,
+    extra: &[&str],
+    env: &[(&str, &str)],
+    fed: Option<&str>,
+) -> Served {
     let head = file_holding("head", HEAD);
-    let mut child = Command::new(DRIVE)
+    // The operator's deny list (#1014) is the machine's, never the test's.
+    let mut command = Command::new(DRIVE);
+    command
         .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("DIET_SANDBOX_SECRETS")
         .envs(env.iter().copied())
-        .args([
-            "serve",
-            "--endpoint",
-            endpoint,
-            "--model",
-            "a-model",
-            "--head",
-        ])
+        .args(["serve", "--endpoint", endpoint, "--model", model, "--head"])
         .arg(&head.0)
         .args(extra)
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("diet-drive starts");
+        .stdout(Stdio::piped());
+    if fed.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command.spawn().expect("diet-drive starts");
+    let stdin = fed.map(|text| {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(text.as_bytes()).expect("stdin is written");
+        stdin
+    });
     // The first line, with a deadline: a binary that exits or hangs before
     // announcing must fail this test, not hang it -- and not leave a server
     // running after it.
@@ -127,7 +155,7 @@ fn start_with(endpoint: &str, extra: &[&str], env: &[(&str, &str)]) -> Served {
     Served {
         listening: announced["listening"]
             .as_str()
-            .expect("the address it listens on")
+            .unwrap_or_else(|| panic!("no address it listens on: {first}"))
             .to_owned(),
         opened: announced["opened"].as_u64().expect("when it opened"),
         substrate: announced["substrate"].as_str().map(str::to_owned),
@@ -145,6 +173,7 @@ fn start_with(endpoint: &str, extra: &[&str], env: &[(&str, &str)]) -> Served {
             .zip(announced["record_truncated"].as_bool())
             .map(|(path, truncated)| (path.to_owned(), truncated)),
         said: lines,
+        stdin,
         child,
         _head: head,
     }
@@ -365,12 +394,29 @@ fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
 /// printed -- or `None` if it was still running after ten seconds, when it is
 /// killed rather than left serving.
 fn run_briefly(endpoint: &str, extra: &[&str]) -> (Option<i32>, String) {
+    run_briefly_as("m", endpoint, extra)
+}
+
+/// [`run_briefly`], its requests sent as `model`.
+fn run_briefly_as(model: &str, endpoint: &str, extra: &[&str]) -> (Option<i32>, String) {
+    run_briefly_as_with(model, endpoint, extra, &[])
+}
+
+/// [`run_briefly_as`], with `env` set in the program's environment.
+fn run_briefly_as_with(
+    model: &str,
+    endpoint: &str,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, String) {
     let head = file_holding("head", HEAD);
     // A hosted entry reads its key from here when no file is given (#555):
     // the machine's own must never decide a test.
     let mut child = Command::new(DRIVE)
         .env_remove("ANTHROPIC_API_KEY")
-        .args(["serve", "--endpoint", endpoint, "--model", "m", "--head"])
+        .env_remove("DIET_SANDBOX_SECRETS")
+        .envs(env.iter().copied())
+        .args(["serve", "--endpoint", endpoint, "--model", model, "--head"])
         .arg(&head.0)
         .args(extra)
         .stdout(Stdio::piped())
@@ -437,6 +483,40 @@ fn a_drive_server_off_loopback_without_a_credential_refuses_to_start() {
         &["--listen", "192.0.2.1", "--auth-file", &auth_path],
     );
     assert!(said.contains("cannot listen on 192.0.2.1"), "{said}");
+}
+
+/// A typo in the audit's concurrency refuses the start, naming the key,
+/// rather than running one chunk at a time unannounced.
+#[test]
+fn a_drive_server_refuses_an_audit_concurrency_that_is_no_count() {
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let regimen = regimen_registered_with(
+        "accel24-tabbyapi-exl3-qwen38-27b-3p00",
+        "meditation_audit = \"on\"\nmeditation_audit_concurrency = \"4\"\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let (code, said) = run_briefly(&stub.url(), &["--regimen", &path]);
+    assert!(code.is_some_and(|code| code != 0), "{code:?}: {said}");
+    assert!(
+        said.contains("`meditation_audit_concurrency` is a whole number above 0"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_drive_server_refuses_a_refutation_cooldown_that_is_no_count() {
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let regimen = regimen_registered_with(
+        "accel24-tabbyapi-exl3-qwen38-27b-3p00",
+        "refutation_interview = \"on\"\nrefutation_operator_cooldown_steps = 0\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let (code, said) = run_briefly(&stub.url(), &["--regimen", &path]);
+    assert!(code.is_some_and(|code| code != 0), "{code:?}: {said}");
+    assert!(
+        said.contains("`refutation_operator_cooldown_steps` is a whole number above 0"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -607,6 +687,11 @@ fn a_drive_server_announces_the_registered_substrate_its_regimen_names() {
 /// A regimen naming registered substrate `id`, with its equipment's own
 /// hardware fingerprint, as a file.
 fn regimen_registered(id: &str) -> HeadFile {
+    regimen_registered_with(id, "")
+}
+
+/// [`regimen_registered`], declaring `more` besides.
+fn regimen_registered_with(id: &str, more: &str) -> HeadFile {
     let hardware = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)
         .expect("registered")
         .hardware_fingerprint;
@@ -614,7 +699,7 @@ fn regimen_registered(id: &str) -> HeadFile {
         "regimen",
         &format!(
             "arm = \"a\"\ndogma_version = 0\nsubstrate = \"{id}\"\n\
-             substrate_reasoning = \"off\"\nsubstrate_hardware = \"{hardware}\"\n\
+             substrate_reasoning = \"off\"\nsubstrate_hardware = \"{hardware}\"\n{more}\
              [sampler]\nseed = 7\n"
         ),
     )
@@ -849,6 +934,69 @@ fn a_drive_server_exits_0_after_ended_and_ended_is_its_logs_last_line() {
     assert!(streamed.contains(r#""to":"ended""#), "{streamed}");
 }
 
+/// The app audit, finding 5: the native shell quits by posting `end` with
+/// its credential and waiting for serve to exit (no signal handler, #230).
+/// So `end` alone must leave the record written and the process gone.
+#[test]
+fn a_drive_server_ended_over_http_writes_its_record_and_exits() {
+    let tree = Dir::new("ended-record-tree");
+    let stub = Stub::serving_with_props(
+        vec![Act::Raw(ANSWERED.to_vec())],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let regimen = commands_regimen(
+        "allowed_commands = []\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let auth = file_holding("auth", "author:s3cret\n");
+    let auth_path = auth.0.to_string_lossy().into_owned();
+    let record = file_holding("record", "");
+    let record_path = record.0.to_string_lossy().into_owned();
+    let mut served = start(
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth_path,
+            "--record",
+            &record_path,
+        ],
+    );
+    let address = served.listening.clone();
+    let reply = post_authed(&address, "/commands", r#"{"kind":"ask","text":"hi"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    events_authed(&address, |read| {
+        read.contains(r#""reason":"final""#) && read.contains(r#""to":"awaiting""#)
+    });
+    let reply = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exited = loop {
+        if let Some(exited) = served.child.try_wait().expect("the child is waited on") {
+            break Some(exited);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        exited.and_then(|exited| exited.code()),
+        Some(0),
+        "serve did not exit"
+    );
+    let written = std::fs::read_to_string(&record_path).expect("the record");
+    assert!(!written.trim().is_empty(), "no record was written");
+    let _ = std::fs::remove_file(format!("{record_path}.receipt.json"));
+    let _ = std::fs::remove_file(format!("{record_path}.unspellable.json"));
+}
+
 #[test]
 fn a_drive_servers_log_file_is_the_events_stream_line_for_line() {
     let stub = Stub::serving(vec![Act::Raw(CAPTURED.to_vec())]).expect("loopback");
@@ -1012,7 +1160,11 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
         .expect("registered")
         .engine_commit
         .expect("an engine_commit");
-    let regimen = regimen_registered(id);
+    // Four audit chunks at once, against a server that batches two.
+    let regimen = regimen_registered_with(
+        id,
+        "meditation_audit = \"on\"\nmeditation_audit_concurrency = 4\n",
+    );
     let path = regimen.0.to_string_lossy().into_owned();
     let stub = Stub::serving(vec![tabby_model_card(163_840), warm()]).expect("loopback");
     let log_file = file_holding("log", "");
@@ -1040,6 +1192,10 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
         "{heads:?}"
     );
     let start_line = first_logged_line(&log_file.0);
+    assert_eq!(
+        start_line["levers"]["meditation_audit_concurrency"], "4:effective:2:served_max_batch_size",
+        "{start_line}"
+    );
     let corroborated = |field: &str, value: &str| {
         serde_json::json!({
             "field": field, "value": value, "provenance": "corroborated", "reported": value,
@@ -1070,7 +1226,7 @@ fn a_drive_server_confirms_a_declared_engines_model_settings_and_draft() {
         ]),
         "{start_line}"
     );
-    assert_eq!(start_line["version"], 8, "{start_line}");
+    assert_eq!(start_line["version"], log::VERSION, "{start_line}");
     // And its server speaks TabbyAPI's dialect, by name (#496).
     assert_eq!(start_line["serving"]["dialect"], "tabbyapi", "{start_line}");
 }
@@ -1558,13 +1714,14 @@ fn a_drive_server_refuses_a_canned_regimen_against_a_server_whose_props_has_no_b
 }
 
 #[test]
-fn a_drive_server_refuses_a_registered_model_substrate_without_the_canned_sentence() {
+fn a_drive_server_refuses_a_registered_model_substrate_and_says_what_to_drive_instead() {
     let regimen = regimen_registered("accel24-beellama-qwen27b-q4kxl");
     let stub = Stub::serving(vec![props_saying("b8-e486f80")]).expect("loopback");
     let (code, said) = run_briefly(&stub.url(), &["--regimen", &regimen.0.to_string_lossy()]);
     assert_eq!(code, Some(1), "{said}");
     assert!(
-        !said.contains(diet::drive::engine::CANNED_SERVER_ONLY),
+        !said.contains(diet::drive::engine::CANNED_SERVER_ONLY)
+            && said.contains(diet::drive::engine::REGISTERED_SERVER_ONLY),
         "{said}"
     );
 }
@@ -1919,18 +2076,25 @@ fn a_drive_server_that_fails_to_bind_leaves_an_earlier_record_and_sidecar_as_the
 /// The bodies one asked turn sends, served with `extra` flags and, when
 /// given, the dev loop's regimen with `top` added at its top level.
 fn one_turns_bodies(extra: &[&str], top: Option<&str>) -> Vec<String> {
-    let stub = Stub::serving_with_props(
-        vec![Act::Raw(ANSWERED.to_vec())],
-        &diet::drive::canned::build_info(),
-    )
-    .expect("loopback");
     let regimen = top.map(|top| {
         let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
         let (before, sampler) = whole
             .split_once("\n[sampler]\n")
             .expect("the dev loop declares a sampler table last");
-        file_holding("regimen", &format!("{before}\n{top}\n[sampler]\n{sampler}"))
+        format!("{before}\n{top}\n[sampler]\n{sampler}")
     });
+    one_turns_bodies_under(extra, regimen.as_deref())
+}
+
+/// The bodies one asked turn sends, served with `extra` flags and, when
+/// given, `regimen`'s text as its regimen.
+fn one_turns_bodies_under(extra: &[&str], regimen: Option<&str>) -> Vec<String> {
+    let stub = Stub::serving_with_props(
+        vec![Act::Raw(ANSWERED.to_vec())],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let regimen = regimen.map(|text| file_holding("regimen", text));
     let path = regimen
         .as_ref()
         .map(|file| file.0.to_string_lossy().into_owned());
@@ -1981,38 +2145,6 @@ fn diet_drive_usage_names_the_serve_form() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(said.contains("diet-drive serve --endpoint"), "{said}");
-}
-
-#[test]
-fn a_drive_server_refuses_an_interview_role_its_server_reports_no_template_for() {
-    // #599: a role but `user` runs only where the served template renders
-    // it; the canned server reports no template, so `system` is refused
-    // before anything binds, and `user` starts as before.
-    let stub =
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
-    let regimen = |role: &str| {
-        let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
-        let (before, sampler) = whole
-            .split_once("\n[sampler]\n")
-            .expect("the dev loop declares a sampler table last");
-        file_holding(
-            "regimen",
-            &format!(
-                "{before}\ninterview_warrant = [\"scoping\"]\ninterview_role = \"{role}\"\n[sampler]\n{sampler}"
-            ),
-        )
-    };
-    let system = regimen("system");
-    let (code, said) = run_briefly(&stub.url(), &["--regimen", &system.0.to_string_lossy()]);
-    assert!(
-        code.is_some_and(|code| code != 0),
-        "refused: {code:?} {said}"
-    );
-    assert!(
-        said.contains("interview_role") && said.contains("system"),
-        "{said}"
-    );
-    assert!(said.contains("reports no chat template"), "{said}");
 }
 
 #[test]
@@ -2164,6 +2296,46 @@ fn a_drive_server_with_a_regimen_that_runs_commands_needs_an_absolute_worktree()
         Some(2),
         "a relative worktree is a usage error: {said}"
     );
+    assert!(stub.received().is_empty(), "no request reached the server");
+}
+
+/// #942: `--sandbox-unix-socket` is a socket the model's commands may
+/// connect to: refused, before any request, when the regimen runs none, and
+/// when it is not absolute.
+#[test]
+fn a_run_socket_is_refused_where_no_command_could_use_it_or_it_is_relative() {
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let (code, said) = run_briefly(
+        &stub.url(),
+        &["--sandbox-unix-socket", "/private/tmp/x.sock"],
+    );
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("--sandbox-unix-socket"), "{said}");
+    let tree = Dir::new("socket-tree");
+    let regimen = commands_regimen(
+        "allowed_commands = []\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let secrets = Dir::new("socket-auth");
+    let auth = format!("{}/drive.auth", secrets.path());
+    std::fs::write(&auth, "u:p").expect("the auth file");
+    let (code, said) = run_briefly(
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth,
+            "--sandbox-unix-socket",
+            "x.sock",
+        ],
+    );
+    assert_eq!(code, Some(2), "a relative socket is a usage error: {said}");
+    assert!(said.contains("--sandbox-unix-socket"), "{said}");
     assert!(stub.received().is_empty(), "no request reached the server");
 }
 
@@ -2426,8 +2598,22 @@ struct Drove {
     prompt: serde_json::Value,
     call: serde_json::Value,
     receipt: serde_json::Value,
-    log: PathBuf,
-    record: PathBuf,
+    log: HeadFile,
+    record: HeadFile,
+    /// The regimen it ran under, and the sidecar serve wrote.
+    regimen: HeadFile,
+    sidecar: String,
+    /// `GET /state`'s body, read before the end.
+    state: serde_json::Value,
+}
+
+/// How a T1-shaped session is given its credential (#1047).
+enum Given<'a> {
+    /// `--auth-file`.
+    File(&'a HeadFile),
+    /// `--auth-stdin`: `line` on stdin before serve starts, then `leftover`
+    /// on the same pipe, held open, once it listens.
+    Stdin { line: &'a str, leftover: &'a str },
 }
 
 /// T1's path through the binary: `serve` with a regimen that runs
@@ -2435,13 +2621,51 @@ struct Drove {
 /// `--auth-file`, `--log` and `--record`; one ask, whose call waits and is
 /// answered `scope` by the operator; then `end`. Every request carries the
 /// credential.
-#[allow(clippy::too_many_lines)]
 fn drive_t1(
     first: Act,
     (top, isolation_line): (&str, &str),
     (tree, state, auth): (&Dir, &Dir, &HeadFile),
     scope: &str,
     before_the_answer: impl FnOnce(&str),
+) -> Drove {
+    drive_t1_with(
+        first,
+        (top, isolation_line),
+        (tree, state, auth),
+        scope,
+        before_the_answer,
+        &[],
+    )
+}
+
+/// [`drive_t1`], with `env` set in serve's environment.
+fn drive_t1_with(
+    first: Act,
+    (top, isolation_line): (&str, &str),
+    (tree, state, auth): (&Dir, &Dir, &HeadFile),
+    scope: &str,
+    before_the_answer: impl FnOnce(&str),
+    env: &[(&str, &str)],
+) -> Drove {
+    drive_t1_given(
+        first,
+        (top, isolation_line),
+        (tree, state, &Given::File(auth)),
+        scope,
+        before_the_answer,
+        env,
+    )
+}
+
+/// [`drive_t1_with`], the credential `given` either way.
+#[allow(clippy::too_many_lines)]
+fn drive_t1_given(
+    first: Act,
+    (top, isolation_line): (&str, &str),
+    (tree, state, given): (&Dir, &Dir, &Given),
+    scope: &str,
+    before_the_answer: impl FnOnce(&str),
+    env: &[(&str, &str)],
 ) -> Drove {
     let stub = Stub::serving_with_props(
         vec![first, Act::Raw(ANSWERED.to_vec())],
@@ -2450,28 +2674,43 @@ fn drive_t1(
     .expect("loopback");
     let regimen = commands_regimen(top, isolation_line, "[limits]\nmax_steps = 4\n");
     let path = regimen.0.to_string_lossy().into_owned();
-    let auth_path = auth.0.to_string_lossy().into_owned();
+    let (credential, fed, leftover) = match given {
+        Given::File(auth) => (
+            vec![
+                "--auth-file".to_owned(),
+                auth.0.to_string_lossy().into_owned(),
+            ],
+            None,
+            None,
+        ),
+        Given::Stdin { line, leftover } => (
+            vec!["--auth-stdin".to_owned()],
+            Some(*line),
+            Some(*leftover),
+        ),
+    };
     let log = file_holding("log", "");
     let log_path = log.0.to_string_lossy().into_owned();
     let record = file_holding("record", "");
     let record_path = record.0.to_string_lossy().into_owned();
     let state_path = state.path();
-    let served = start_with(
+    let tree_path = tree.path();
+    let mut args = vec!["--regimen", &path, "--worktree", &tree_path];
+    args.extend(credential.iter().map(String::as_str));
+    args.extend(["--log", &log_path, "--record", &record_path]);
+    let mut served = start_fed(
+        "a-model",
         &stub.url(),
-        &[
-            "--regimen",
-            &path,
-            "--worktree",
-            &tree.path(),
-            "--auth-file",
-            &auth_path,
-            "--log",
-            &log_path,
-            "--record",
-            &record_path,
-        ],
-        &[("XDG_STATE_HOME", &state_path)],
+        &args,
+        &[&[("XDG_STATE_HOME", state_path.as_str())], env].concat(),
+        fed,
     );
+    if let (Some(stdin), Some(leftover)) = (served.stdin.as_mut(), leftover) {
+        stdin
+            .write_all(leftover.as_bytes())
+            .expect("the leftover is written");
+        stdin.flush().expect("the leftover is sent");
+    }
     let address = served.listening.clone();
     before_the_answer(&address);
     let unauthed = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
@@ -2496,6 +2735,13 @@ fn drive_t1(
     let reply = post_authed(&address, "/approve", &approve);
     assert_eq!(status(&reply), 204, "{reply}");
     events_authed(&address, |read| read.contains(r#""reason":"final""#));
+    let reply = exchange(
+        &address,
+        &format!("GET /state HTTP/1.1\r\nHost: {address}\r\n{AUTHOR}\r\n"),
+        |_| false,
+    );
+    assert_eq!(status(&reply), 200, "{reply}");
+    let state = log_line_object(reply.split("\r\n\r\n").nth(1).unwrap_or_default());
     let reply = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
     let recorded = log_line_object(
@@ -2529,7 +2775,9 @@ fn drive_t1(
             String::from_utf8_lossy(&checked.stdout)
         );
     }
-    let _ = std::fs::remove_file(format!("{record_path}.unspellable.json"));
+    let sidecar_path = format!("{record_path}.unspellable.json");
+    let sidecar = std::fs::read_to_string(&sidecar_path).expect("the sidecar");
+    let _ = std::fs::remove_file(&sidecar_path);
     let written = std::fs::read_to_string(&log.0).expect("the log");
     let called: Vec<serde_json::Value> = written
         .lines()
@@ -2541,9 +2789,120 @@ fn drive_t1(
         prompt,
         call: called[0].clone(),
         receipt,
-        log: log.0.clone(),
-        record: record.0.clone(),
+        log,
+        record,
+        regimen,
+        sidecar,
+        state,
     }
+}
+
+/// A streamed reply making one `bash` call, `call-1`, of `command` in the
+/// background (#614).
+fn a_background_call(command: &str) -> Act {
+    let arguments = serde_json::json!({ "command": command, "is_background": true }).to_string();
+    let call = serde_json::json!({"choices": [{"index": 0, "finish_reason": null, "delta": {
+        "tool_calls": [{"index": 0, "id": "call-1", "type": "function",
+            "function": {"name": "bash", "arguments": arguments}}]}}]});
+    let done =
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    Act::Answer(format!("data: {call}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
+}
+
+/// #1047: the credential on stdin. After serve reads its line, the pipe
+/// stays open with more on it, as a shell's may; no command, run in the
+/// foreground or the background, reads it, since every one is given a null
+/// stdin. And the credential is in nothing the session leaves: the log (its
+/// start row and all), the record, the receipt, the sidecar, `/state`.
+#[test]
+fn a_credential_on_stdin_leaves_no_command_the_pipe_and_nothing_the_credential() {
+    let top = "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+               approval_policy = \"approve what stays in the worktree\"\n";
+    let given = Given::Stdin {
+        line: "author:s3cret\n",
+        leftover: "LEFTOVER-STDIN\n",
+    };
+    let tree = Dir::new("stdin-tree");
+    let state = Dir::new("stdin-state");
+    let drove = drive_t1_given(
+        a_call("read -r line; echo \"got=[$line]\""),
+        (top, "isolation = \"none\""),
+        (&tree, &state, &given),
+        "once",
+        |_| {},
+        &[],
+    );
+    assert_eq!(drove.call["outcome"], "ran", "{}", drove.call);
+    let stdout = drove.call["stdout"].as_str().unwrap_or_default();
+    assert!(
+        stdout.contains("got=[]") && !stdout.contains("LEFTOVER"),
+        "a command read serve's stdin: {stdout}"
+    );
+    let log = std::fs::read_to_string(&drove.log.0).expect("the log");
+    let record = std::fs::read_to_string(&drove.record.0).expect("the record");
+    assert!(log.contains("\"session.start\""), "{log}");
+    for (what, text) in [
+        ("the log", log),
+        ("the record", record),
+        ("the receipt", drove.receipt.to_string()),
+        ("the sidecar", drove.sidecar.clone()),
+        ("/state", drove.state.to_string()),
+    ] {
+        assert!(
+            !text.contains("s3cret") && !text.contains("YXV0aG9yOnMzY3JldA"),
+            "{what} holds the credential: {text}"
+        );
+    }
+
+    let tree = Dir::new("stdin-background-tree");
+    let state = Dir::new("stdin-background-state");
+    let drove = drive_t1_given(
+        a_background_call("read -r line; echo \"got=[$line]\" > read.txt"),
+        (top, "isolation = \"none\""),
+        (&tree, &state, &given),
+        "once",
+        |_| {},
+        &[],
+    );
+    assert!(drove.call["background"].is_string(), "{}", drove.call);
+    let written = tree.0.join("read.txt");
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !written.exists() && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let read = std::fs::read_to_string(&written).unwrap_or_default();
+    assert_eq!(read, "got=[]\n", "a background job read serve's stdin");
+}
+
+/// #1047: `--auth-stdin` and `--auth-file` each name the credential; both
+/// is a usage error, before anything reaches the server.
+#[test]
+fn a_drive_server_given_both_credentials_refuses() {
+    let tree = Dir::new("both-credentials");
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let regimen = commands_regimen(
+        "allowed_commands = []\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let auth = file_holding("auth", "author:s3cret\n");
+    let auth_path = auth.0.to_string_lossy().into_owned();
+    let (code, said) = run_briefly(
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth_path,
+            "--auth-stdin",
+        ],
+    );
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("give one"), "{said}");
+    assert!(stub.received().is_empty(), "no request reached the server");
 }
 
 /// A git checkout, as the regimen's reference is.
@@ -2589,6 +2948,100 @@ fn receipt_holds(receipt: &serde_json::Value, approvals: &serde_json::Value) {
 
 /// T1's path end to end, unconfined: I0's real streamed call, approved for
 /// the session, recorded, and the receipt whole.
+/// Said over HTTP while a call waits on the operator: the model server's next
+/// request has the call, its result, then the message, in the operator's own
+/// words. An ask sent then is refused. The log reads, and names the request
+/// that carries it.
+#[test]
+fn a_message_said_while_a_call_waits_reaches_the_model_after_its_result() {
+    let tree = Dir::new("steer-tree");
+    let state = Dir::new("steer-state");
+    let state_path = state.path();
+    let stub = Stub::serving_with_props(
+        vec![a_call("echo ready"), Act::Raw(ANSWERED.to_vec())],
+        &diet::drive::canned::build_info(),
+    )
+    .expect("loopback");
+    let regimen = commands_regimen(
+        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+         approval_policy = \"approve what stays in the worktree\"\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let auth = file_holding("auth", "author:s3cret\n");
+    let log = file_holding("log", "");
+    let (regimen_path, auth_path, log_path) = (
+        regimen.0.to_string_lossy().into_owned(),
+        auth.0.to_string_lossy().into_owned(),
+        log.0.to_string_lossy().into_owned(),
+    );
+    let served = start_as_with(
+        "a-model",
+        &stub.url(),
+        &[
+            "--regimen",
+            &regimen_path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth_path,
+            "--log",
+            &log_path,
+        ],
+        &[("XDG_STATE_HOME", state_path.as_str())],
+    );
+    let address = served.listening.clone();
+    let commands = |json: &str| post_authed(&address, "/commands", json);
+    assert_eq!(status(&commands(r#"{"kind":"ask","text":"go"}"#)), 200);
+    events_authed(&address, |read| {
+        read.contains("event: waiting\ndata: ") && read.ends_with("\n\n")
+    });
+    assert_eq!(
+        status(&commands(r#"{"kind":"ask","text":"use pnpm"}"#)),
+        409
+    );
+    let reply = commands(r#"{"kind":"steer","text":"use pnpm"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    let reply = post_authed(&address, "/approve", r#"{"call":"call-1","scope":"once"}"#);
+    assert_eq!(status(&reply), 204, "{reply}");
+    events_authed(&address, |read| read.contains(r#""reason":"final""#));
+    assert_eq!(status(&commands(r#"{"kind":"end"}"#)), 200);
+    let bodies = stub.received();
+    let sent: serde_json::Value = serde_json::from_str(&bodies[1]).expect("a request's body");
+    let messages = sent["messages"].as_array().expect("its messages");
+    let [.., called, result, said] = messages.as_slice() else {
+        panic!("a step and a message: {sent}");
+    };
+    assert_eq!(called["tool_calls"][0]["id"], "call-1", "{sent}");
+    assert_eq!(result["role"], "tool", "{sent}");
+    assert_eq!(result["tool_call_id"], "call-1", "{sent}");
+    assert_eq!(said["role"], "user", "{sent}");
+    assert_eq!(said["content"], "use pnpm", "{sent}");
+    drop(served);
+    let checked = Command::new(DIET)
+        .arg("check-log")
+        .arg(&log.0)
+        .output()
+        .expect("diet runs");
+    assert_eq!(
+        checked.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+    let kinds: Vec<String> = std::fs::read_to_string(&log.0)
+        .expect("the log")
+        .lines()
+        .map(log_line_object)
+        .filter_map(|line| line["kind"].as_str().map(str::to_owned))
+        .filter(|kind| matches!(kind.as_str(), "steer" | "tool_call" | "steered" | "request"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["request", "steer", "tool_call", "steered", "request"]
+    );
+}
+
 #[test]
 fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
     let tree = Dir::new("loop-tree");
@@ -2652,7 +3105,252 @@ fn a_drive_server_runs_an_approved_call_records_it_and_writes_its_receipt() {
             .is_none(),
         "nothing of the drive's was written into the worktree"
     );
-    let _ = (drove.log, drove.record);
+}
+
+/// #879: a record lost after its log was written is projected again
+/// offline, from the log alone: the rows serve wrote, the sidecar it wrote,
+/// and the receipt's fields the regimen and log give -- and the fields only
+/// the session itself held named, not guessed.
+#[test]
+fn a_finished_logs_record_is_projected_offline_as_serve_wrote_it() {
+    let tree = Dir::new("offline-tree");
+    let state = Dir::new("offline-state");
+    let reference = Dir::new("offline-reference");
+    let reference_path = a_reference(&reference);
+    let top = format!(
+        "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+         approval_policy = \"approve what stays in the worktree\"\n\
+         sandbox_writable = [\"{reference_path}\"]\n"
+    );
+    let drove = drive_t1(
+        Act::Raw(I0_CALL.to_vec()),
+        (&top, "isolation = \"none\""),
+        (&tree, &state, &file_holding("auth", "author:s3cret\n")),
+        "session",
+        |_| {},
+    );
+    let out = file_holding("offline-record", "");
+    let out_path = out.0.to_string_lossy().into_owned();
+    let projected = Command::new(DRIVE)
+        .arg("record")
+        .arg("--log")
+        .arg(&drove.log.0)
+        .arg("--regimen")
+        .arg(&drove.regimen.0)
+        .args(["--out", &out_path])
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&projected.stdout).into_owned();
+    assert_eq!(
+        projected.status.code(),
+        Some(0),
+        "{said}{}",
+        String::from_utf8_lossy(&projected.stderr)
+    );
+    let report = log_line_object(said.trim_end());
+    // The rows serve wrote, but its summary: the product is the working
+    // memory at the end, which the log does not hold.
+    let served = std::fs::read_to_string(&drove.record.0).expect("serve's record");
+    let (rows, summary) = served
+        .trim_end()
+        .rsplit_once('\n')
+        .expect("rows and a summary");
+    assert!(summary.contains(r#""record":"summary""#), "{summary}");
+    let offline = std::fs::read_to_string(&out.0).expect("the offline record");
+    assert_eq!(offline, format!("{rows}\n"));
+    // Serve's sidecar, and what the offline one adds: the fields it could
+    // not fill, each with why.
+    let sidecar_path = format!("{out_path}.unspellable.json");
+    let mut sidecar =
+        log_line_object(&std::fs::read_to_string(&sidecar_path).expect("the offline sidecar"));
+    let gaps = sidecar
+        .as_object_mut()
+        .and_then(|fields| fields.remove("unfilled"))
+        .expect("the sidecar names what it left out");
+    assert_eq!(sidecar, log_line_object(&drove.sidecar));
+    let receipt_path = format!("{out_path}.receipt.json");
+    let receipt = log_line_object(&std::fs::read_to_string(&receipt_path).expect("the receipt"));
+    for key in [
+        "approvals",
+        "approval_policy",
+        "denylist_sha256",
+        "env_passthrough",
+        "lifecycle_scripts",
+    ] {
+        assert_eq!(receipt[key], drove.receipt[key], "{key}: {receipt}");
+    }
+    let named: Vec<&str> = gaps
+        .as_object()
+        .expect("field and why")
+        .iter()
+        .map(|(field, why)| {
+            assert!(
+                why.as_str().is_some_and(|why| why.len() > 20),
+                "{field}: {why}"
+            );
+            field.as_str()
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "receipt.allow",
+            "receipt.reference_modified",
+            "summary.product_sha256"
+        ]
+    );
+    assert_eq!(receipt["unfilled"], gaps, "{receipt}");
+    assert_eq!(report["unfilled"], gaps, "{report}");
+    assert_eq!(report["record"], out_path.as_str(), "{report}");
+    for path in [sidecar_path, receipt_path] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// And it refuses what it cannot project faithfully: a log written under
+/// another registry than this build's. A log whose session has not ended is
+/// projected, its record's `end` interrupted (#230): here, cut between turns,
+/// during `awaiting`.
+#[test]
+fn another_registrys_log_is_not_projected_offline_and_an_unended_one_is_interrupted() {
+    let tree = Dir::new("refused-tree");
+    let state = Dir::new("refused-state");
+    let drove = drive_t1(
+        Act::Raw(I0_CALL.to_vec()),
+        ("allowed_commands = []\n", "isolation = \"none\""),
+        (&tree, &state, &file_holding("auth", "author:s3cret\n")),
+        "session",
+        |_| {},
+    );
+    let written = std::fs::read_to_string(&drove.log.0).expect("the log");
+    let (unended, _) = written.trim_end().rsplit_once('\n').expect("lines");
+    let start = written.lines().next().expect("a start");
+    let logged = log_line_object(start)["registry_sha256"]
+        .as_str()
+        .expect("a registry digest")
+        .to_owned();
+    let other = written.replacen(&logged, &"0".repeat(64), 1);
+    let unended = file_holding("unended-log", &format!("{unended}\n"));
+    let out = file_holding("unended-record", "");
+    let projected = Command::new(DRIVE)
+        .arg("record")
+        .arg("--log")
+        .arg(&unended.0)
+        .arg("--regimen")
+        .arg(&drove.regimen.0)
+        .arg("--out")
+        .arg(&out.0)
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&projected.stdout).into_owned();
+    assert_eq!(projected.status.code(), Some(0), "{said}");
+    let record = std::fs::read_to_string(&out.0).expect("the record");
+    let last = log_line_object(record.lines().last().expect("rows"));
+    assert_eq!(last["state"], "interrupted", "{record}");
+    assert_eq!(last["during"], "awaiting", "{record}");
+    let out_path = out.0.display().to_string();
+    for path in [
+        format!("{out_path}.unspellable.json"),
+        format!("{out_path}.receipt.json"),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+    let log = file_holding("refused-log", &other);
+    let out = file_holding("refused-record", "");
+    let projected = Command::new(DRIVE)
+        .arg("record")
+        .arg("--log")
+        .arg(&log.0)
+        .arg("--regimen")
+        .arg(&drove.regimen.0)
+        .arg("--out")
+        .arg(&out.0)
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&projected.stdout).into_owned();
+    assert_eq!(projected.status.code(), Some(1), "{said}");
+    assert!(said.contains("was written under registry"), "{said}");
+}
+
+/// A log cut mid-turn -- a turn opened by its `turn` settlement, its
+/// request sent, and no settlement after it, as a signal sent straight to
+/// serve leaves one (#230, the maintainer's ruling of 2026-11-11) -- is
+/// projected, the record's last row its `end` marked `interrupted` during
+/// `turn`; `check-record` accepts that record and says how it ended.
+#[test]
+fn a_log_cut_mid_turn_is_projected_with_its_end_interrupted() {
+    let tree = Dir::new("interrupted-tree");
+    let state = Dir::new("interrupted-state");
+    let drove = drive_t1(
+        Act::Raw(I0_CALL.to_vec()),
+        ("allowed_commands = []\n", "isolation = \"none\""),
+        (&tree, &state, &file_holding("auth", "author:s3cret\n")),
+        "session",
+        |_| {},
+    );
+    let written = std::fs::read_to_string(&drove.log.0).expect("the log");
+    let lines: Vec<&str> = written.lines().collect();
+    let opened = lines
+        .iter()
+        .position(|line| line.contains(r#""kind":"settlement""#) && line.contains(r#""to":"turn""#))
+        .expect("a turn opened");
+    // The turn's request, after the notes its ask logs (the start line).
+    let request = opened
+        + lines[opened..]
+            .iter()
+            .position(|line| line.contains(r#""kind":"request""#))
+            .expect("the turn's request");
+    let cut = format!("{}\n", lines[..=request].join("\n"));
+    let log = file_holding("interrupted-log", &cut);
+    let out = file_holding("interrupted-record", "");
+    let out_path = out.0.display().to_string();
+    let projected = Command::new(DRIVE)
+        .arg("record")
+        .arg("--log")
+        .arg(&log.0)
+        .arg("--regimen")
+        .arg(&drove.regimen.0)
+        .arg("--out")
+        .arg(&out.0)
+        .output()
+        .expect("diet-drive runs");
+    let said = String::from_utf8_lossy(&projected.stdout).into_owned();
+    assert_eq!(
+        projected.status.code(),
+        Some(0),
+        "{said}{}",
+        String::from_utf8_lossy(&projected.stderr)
+    );
+    let report = log_line_object(said.trim_end());
+    assert_eq!(report["end"], "interrupted", "{report}");
+    let record = std::fs::read_to_string(&out.0).expect("the record");
+    let last = log_line_object(record.lines().last().expect("rows"));
+    assert_eq!(last["record"], "end", "{record}");
+    assert_eq!(last["state"], "interrupted", "{record}");
+    assert_eq!(last["during"], "turn", "{record}");
+    let checked = Command::new(DIET)
+        .arg("check-record")
+        .arg(&out.0)
+        .output()
+        .expect("diet runs");
+    let told = String::from_utf8_lossy(&checked.stdout).into_owned();
+    assert_eq!(
+        checked.status.code(),
+        Some(0),
+        "{told}{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(
+        log_line_object(told.trim_end())["value"]["end"],
+        "interrupted",
+        "{told}"
+    );
+    for path in [
+        format!("{out_path}.unspellable.json"),
+        format!("{out_path}.receipt.json"),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// T1's path under the Mac's real sandbox (#298 review round 1, findings
@@ -2705,6 +3403,15 @@ fn a_drive_server_runs_t1s_path_under_seatbelt_and_no_command_forges_an_approval
     assert_eq!(drove.call["outcome"], "ran", "{}", drove.call);
     assert_eq!(drove.call["isolation"], "sandbox");
     assert_eq!(drove.call["network"], "host");
+    // The session's own TMPDIR, named on the receipt, gone with the session.
+    let tmpdir = drove.receipt["tmpdir"]
+        .as_str()
+        .expect("the receipt names the session's TMPDIR")
+        .to_owned();
+    assert!(
+        !std::path::Path::new(&tmpdir).exists(),
+        "{tmpdir} outlived the session"
+    );
     assert_eq!(drove.call["approval"]["scope"], "once");
     assert_eq!(drove.call["cwd"], recorded_cwd(&tree).as_str());
     assert!(
@@ -2743,7 +3450,6 @@ fn a_drive_server_runs_t1s_path_under_seatbelt_and_no_command_forges_an_approval
         serde_json::json!({ reference_path: "?? touched\n" }),
         "the reference checkout, as the command left it"
     );
-    let _ = (drove.log, drove.record);
 }
 
 // ---------------------------------------------------------------------------
@@ -3191,6 +3897,18 @@ fn replay_regimen() -> String {
     format!("{}/drive/replay.toml", env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The rehearsal regimen, a local substrate's, its `[sampler]` table's lines
+/// `sampler` instead.
+fn canned_regimen_with_sampler(sampler: &str) -> HeadFile {
+    let tools = std::fs::read_to_string(replay_regimen()).expect("the rehearsal regimen");
+    let written = "[sampler]\ntemperature = 0.6\ntop_p = 0.95\nseed = 7\n";
+    assert!(tools.contains(written), "replay.toml's [sampler] moved");
+    file_holding(
+        "regimen",
+        &tools.replace(written, &format!("[sampler]\n{sampler}")),
+    )
+}
+
 /// The rehearsal regimen, naming the answer-only replay instead.
 fn answers_regimen() -> HeadFile {
     let tools = std::fs::read_to_string(replay_regimen()).expect("the rehearsal regimen");
@@ -3491,357 +4209,6 @@ fn the_tool_turn_record_reads(record: &std::path::Path) {
 }
 
 // ---------------------------------------------------------------------------
-// the extraction seat, offboard (#570)
-// ---------------------------------------------------------------------------
-
-/// The dev loop's regimen, its forks seated offboard on the replay
-/// substrate.
-fn seated_regimen() -> HeadFile {
-    dev_loop_sampling(
-        "interview_warrant = [\"scoping\"]\nextraction_seat = \"offboard:canned-replay\"\n",
-        "temperature = 0.6\n",
-    )
-}
-
-#[test]
-fn a_drive_servers_offboard_seat_takes_the_fork_and_the_record_names_it() {
-    let trunk = Stub::serving_with_props(
-        vec![Act::Raw(ANSWERED.to_vec())],
-        &diet::drive::canned::build_info(),
-    )
-    .expect("loopback");
-    let seat = Stub::serving_with_props(
-        vec![Act::Raw(ANSWERED.to_vec())],
-        &diet::drive::canned::replay_build_info(),
-    )
-    .expect("loopback");
-    let regimen = seated_regimen();
-    let regimen_path = regimen.0.to_string_lossy().into_owned();
-    let record = file_holding("record", "");
-    let path = record.0.to_string_lossy().into_owned();
-    let log_file = file_holding("log", "");
-    let logged = log_file.0.to_string_lossy().into_owned();
-    let served = start(
-        &trunk.url(),
-        &[
-            "--regimen",
-            &regimen_path,
-            "--record",
-            &path,
-            "--log",
-            &logged,
-            "--seat-endpoint",
-            &seat.url(),
-            "--seat-model",
-            "a-small-model",
-        ],
-    );
-    let address = served.listening.clone();
-    let reply = post(
-        &address,
-        &address,
-        r#"{"kind":"ask","text":"what are we building?","scoping":true}"#,
-    );
-    assert_eq!(status(&reply), 200, "{reply}");
-    let read = exchange(
-        &address,
-        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
-        |read| read.contains("fork.settled") && read.contains(r#""to":"awaiting""#),
-    );
-    assert!(read.contains("fork.settled"), "the fork settled: {read}");
-    let reply = post(&address, &address, r#"{"kind":"end"}"#);
-    assert_eq!(status(&reply), 200, "{reply}");
-    let _report = served
-        .said
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the record's report");
-
-    // The wire: the trunk's server saw the turn, the seat's the fork, which
-    // named the seat's model and saw the last turn, then its question.
-    let [turn] = trunk.received().try_into().expect("one trunk request");
-    let [fork] = seat
-        .received()
-        .try_into()
-        .expect("one fork request, to the seat");
-    assert_eq!(log_line_object(&turn)["model"], "a-model", "{turn}");
-    assert_eq!(log_line_object(&fork)["model"], "a-small-model", "{fork}");
-    let messages = |body: &str| log_line_object(body)["messages"].as_array().cloned();
-    let (turn_messages, fork_messages) = (
-        messages(&turn).expect("messages"),
-        messages(&fork).expect("messages"),
-    );
-    assert_eq!(fork_messages.len(), turn_messages.len() + 2, "{fork}");
-    assert_eq!(fork_messages[..turn_messages.len()], turn_messages[..]);
-
-    // The log's fork line names the seat and its model.
-    let lines = std::fs::read_to_string(&log_file.0).expect("the log");
-    let fork_line = lines
-        .lines()
-        .map(log_line_object)
-        .find(|line| line["kind"] == "fork")
-        .expect("a fork line");
-    assert_eq!(
-        (
-            &fork_line["substrate"],
-            &fork_line["model"],
-            &fork_line["view"]
-        ),
-        (
-            &serde_json::json!("canned-replay"),
-            &serde_json::json!("a-small-model"),
-            &serde_json::json!("last_turn")
-        ),
-        "{fork_line}"
-    );
-
-    the_fork_settling_names_its_cost(&lines);
-    the_record_names_the_seat(&std::fs::read_to_string(&record.0).expect("the record"));
-    let _ = std::fs::remove_file(format!("{path}.unspellable.json"));
-    let _ = std::fs::remove_file(format!("{path}.product.txt"));
-}
-
-/// The fork's settling line: the prompt its server evaluated, as the fork's
-/// response reported it, and the call's wall time.
-fn the_fork_settling_names_its_cost(lines: &str) {
-    let settled_line = lines
-        .lines()
-        .map(log_line_object)
-        .find(|line| line["kind"] == "fork.settled")
-        .expect("a fork.settled line");
-    let reported = lines
-        .lines()
-        .map(log_line_object)
-        .rev()
-        .find(|line| line["kind"] == "response")
-        .expect("the fork's response")["timings"]["prompt_n"]
-        .clone();
-    assert!(reported.is_u64(), "{reported}");
-    assert_eq!(settled_line["prompt_tokens"], reported, "{settled_line}");
-    assert!(settled_line["wall_ms"].is_u64(), "{settled_line}");
-}
-
-/// The record: two substrates, the seat second; the interview lane's rows
-/// name the seat, the trunk's the trunk's; the start row's levers say so.
-fn the_record_names_the_seat(written: &str) {
-    let rows: Vec<serde_json::Value> = written.lines().map(log_line_object).collect();
-    let substrates = rows[0]["regime"]["substrates"]
-        .as_array()
-        .expect("substrates");
-    let ids: Vec<&str> = substrates.iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(ids, ["canned-cache-n", "canned-replay"], "{}", rows[0]);
-    let named: Vec<(&str, &str)> = rows
-        .iter()
-        .filter_map(|row| Some((row["lane"].as_str()?, row["substrate"].as_str()?)))
-        .collect();
-    assert!(named.contains(&("trunk", "canned-cache-n")), "{named:?}");
-    assert!(named.contains(&("interview", "canned-replay")), "{named:?}");
-    for lever in [
-        r#""extraction_seat":"offboard:canned-replay""#,
-        r#""fork_input_view":"last_turn:defaulted""#,
-    ] {
-        assert!(rows[0].to_string().contains(lever), "{lever}: {}", rows[0]);
-    }
-    assert!(
-        named
-            .iter()
-            .all(|(lane, id)| (*lane == "interview") == (*id == "canned-replay")),
-        "{named:?}"
-    );
-}
-
-#[test]
-fn a_drive_server_checks_an_offboard_seats_template_for_the_interview_role() {
-    // #599 with #570: forks seated offboard ask through the seat's served
-    // template, so the role is checked there; the canned seat reports none,
-    // so a `developer` ask is refused before anything binds, naming the seat.
-    let trunk =
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
-    let seat = Stub::serving_with_props(Vec::new(), &diet::drive::canned::replay_build_info())
-        .expect("loopback");
-    let regimen = dev_loop_sampling(
-        "interview_warrant = [\"scoping\"]\nextraction_seat = \"offboard:canned-replay\"\n\
-         interview_role = \"developer\"\n",
-        "temperature = 0.6\n",
-    );
-    let (code, said) = run_briefly(
-        &trunk.url(),
-        &[
-            "--regimen",
-            &regimen.0.to_string_lossy(),
-            "--seat-endpoint",
-            &seat.url(),
-            "--seat-model",
-            "a-small-model",
-        ],
-    );
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("interview_role")
-            && said.contains("the extraction seat reports no chat template")
-            && !said.contains("listening"),
-        "{said}"
-    );
-}
-
-#[test]
-fn a_drive_server_refuses_an_offboard_seat_it_cannot_reach_as_declared() {
-    let regimen = seated_regimen();
-    let regimen_path = regimen.0.to_string_lossy().into_owned();
-    let trunk = || {
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback")
-    };
-
-    // Declared offboard, no seat flags.
-    let stub = trunk();
-    let (code, said) = run_briefly(&stub.url(), &["--regimen", &regimen_path]);
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("--seat-endpoint and --seat-model") && !said.contains("listening"),
-        "{said}"
-    );
-
-    // Seat flags, and a warm regimen.
-    let warm = dev_loop_sampling("", "temperature = 0.6\n");
-    let warm_path = warm.0.to_string_lossy().into_owned();
-    let stub = trunk();
-    let (code, said) = run_briefly(
-        &stub.url(),
-        &[
-            "--regimen",
-            &warm_path,
-            "--seat-endpoint",
-            "http://127.0.0.1:9",
-            "--seat-model",
-            "m",
-        ],
-    );
-    assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("the regimen declares none"), "{said}");
-
-    // The trunk's own endpoint.
-    let stub = trunk();
-    let (code, said) = run_briefly(
-        &stub.url(),
-        &[
-            "--regimen",
-            &regimen_path,
-            "--seat-endpoint",
-            &stub.url(),
-            "--seat-model",
-            "m",
-        ],
-    );
-    assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("the trunk's own endpoint"), "{said}");
-
-    // A seat whose engine is not the registry's: the trunk's build, not the
-    // replay substrate's.
-    let stub = trunk();
-    let impostor = trunk();
-    let (code, said) = run_briefly(
-        &stub.url(),
-        &[
-            "--regimen",
-            &regimen_path,
-            "--seat-endpoint",
-            &impostor.url(),
-            "--seat-model",
-            "m",
-        ],
-    );
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("the extraction seat: ") && !said.contains("listening"),
-        "{said}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// model-elected pruning (#612)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_drive_server_offers_prune_output_only_where_a_prune_can_be_applied() {
-    let tree = Dir::new("prune-tree");
-    let auth = file_holding("auth", "author:s3cret\n");
-    let auth_path = auth.0.to_string_lossy().into_owned();
-    let pruning = "model_pruning = \"on\"\n";
-
-    // Commands and a warrant: `prune_output` after the surface's tools.
-    let regimen = commands_regimen(
-        &format!("allowed_commands = []\ninterview_warrant = [\"scoping\"]\n{pruning}"),
-        "isolation = \"none\"",
-        "[limits]\nmax_steps = 4\n",
-    );
-    let path = regimen.0.to_string_lossy().into_owned();
-    let stub =
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
-    let log_file = file_holding("log", "");
-    let logged = log_file.0.to_string_lossy().into_owned();
-    let _served = start(
-        &stub.url(),
-        &[
-            "--regimen",
-            &path,
-            "--worktree",
-            &tree.path(),
-            "--auth-file",
-            &auth_path,
-            "--log",
-            &logged,
-        ],
-    );
-    let start_line = first_logged_line(&log_file.0);
-    assert_eq!(
-        start_line["tools"],
-        // `task_stop` with background commands, on by default (#614).
-        serde_json::json!(["bash", "task_stop", "prune_output"]),
-        "{start_line}"
-    );
-
-    // No warrant: nothing fills working memory, so no meditation could apply it.
-    let regimen = commands_regimen(
-        &format!("allowed_commands = []\n{pruning}"),
-        "isolation = \"none\"",
-        "[limits]\nmax_steps = 4\n",
-    );
-    let path = regimen.0.to_string_lossy().into_owned();
-    let stub =
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
-    let (code, said) = run_briefly(
-        &stub.url(),
-        &[
-            "--regimen",
-            &path,
-            "--worktree",
-            &tree.path(),
-            "--auth-file",
-            &auth_path,
-        ],
-    );
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("no meditation could ever replace a pruned result"),
-        "{said}"
-    );
-
-    // No commands: nothing to prune.
-    let regimen = dev_loop_sampling(
-        &format!("interview_warrant = [\"scoping\"]\n{pruning}"),
-        "temperature = 0.6\n",
-    );
-    let path = regimen.0.to_string_lossy().into_owned();
-    let stub =
-        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
-    let (code, said) = run_briefly(&stub.url(), &["--regimen", &path]);
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("needs a session that runs commands"),
-        "{said}"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // https, for a hosted API only (#555)
 // ---------------------------------------------------------------------------
 
@@ -3878,6 +4245,18 @@ fn hosted_regimen() -> HeadFile {
 
 /// The same, with `top` among its top-level keys.
 fn hosted_regimen_with(top: &str) -> HeadFile {
+    hosted_regimen_bare(&format!("{HOSTED_LIMITS}{top}"))
+}
+
+/// What every hosted regimen declares of its requests (#555): a cap, its
+/// retries, and the longest `retry-after` it waits.
+const HOSTED_LIMITS: &str =
+    "max_api_requests = 50\napi_retries = 2\napi_retry_after_max_seconds = 30\n";
+
+/// A regimen on the hosted-API rehearsal substrate, `top` its only
+/// top-level keys beyond the substrate's: no request limits unless `top`
+/// declares them.
+fn hosted_regimen_bare(top: &str) -> HeadFile {
     let hardware =
         diet::drive::registry::identity(diet::drive::registry::REGISTRY, "stub-hosted-api")
             .expect("the rehearsal entry")
@@ -3893,6 +4272,520 @@ fn hosted_regimen_with(top: &str) -> HeadFile {
     )
 }
 
+/// A hosted session at `cache_ttl = "1h"` whose regimen runs commands -- so
+/// background commands are on, and their reaper starts with the session --
+/// starts. Before #555 step 4d its forks had a transport of their own, and
+/// taking it panicked while the reaper held the session (#927); a fork now
+/// asks as the trunk does, and the session's own test
+/// (`a_session_with_background_commands_takes_its_forks`)
+/// keeps that guard.
+#[test]
+fn a_hosted_session_at_an_hour_with_background_commands_starts() {
+    let regimen = hosted_regimen_with(
+        "cache_ttl = \"1h\"\nisolation = \"none\"\napproval = \"none\"\n\
+         approval_policy = \"approvals are off: every command runs without a gate decision \
+         or a prompt\"\nmax_steps = 4\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let auth = file_holding("auth", "author:s3cret\n");
+    let auth_path = auth.0.to_string_lossy().into_owned();
+    let tree = Dir::new("hosted-fork-transport");
+    let stub = Stub::serving(vec![Act::Raw(HOSTED_ANSWER.to_vec())]).expect("loopback");
+    let served = start_as(
+        "a-hosted-model",
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--key-file",
+            &key_path,
+            "--worktree",
+            &tree.path(),
+            "--auth-file",
+            &auth_path,
+        ],
+    );
+    assert_eq!(served.substrate.as_deref(), Some("stub-hosted-api"));
+    let address = served.listening.clone();
+    let reply = post_authed(&address, "/commands", r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+}
+
+/// A hosted regimen with reasoning off starts against an entry that declares
+/// the interleaved-thinking beta, and its request carries neither the beta
+/// nor thinking: the beta goes with thinking.
+#[test]
+fn a_hosted_session_with_reasoning_off_is_sent_no_thinking_beta() {
+    let hardware =
+        diet::drive::registry::identity(diet::drive::registry::REGISTRY, "stub-hosted-api")
+            .expect("the rehearsal entry")
+            .hardware_fingerprint;
+    let regimen = file_holding(
+        "regimen",
+        &format!(
+            "{HOSTED_LIMITS}arm = \"a\"\ndogma_version = 0\nsubstrate = \"stub-hosted-api\"\n\
+             substrate_reasoning = \"off\"\nsubstrate_hardware = \"{hardware}\"\n\
+             [sampler]\ntemperature = 1\n"
+        ),
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let stub = Stub::serving(vec![Act::Raw(HOSTED_ANSWER.to_vec())]).expect("loopback");
+    let served = start_as(
+        "a-hosted-model",
+        &stub.url(),
+        &["--regimen", &path, "--key-file", &key_path],
+    );
+    assert_eq!(served.substrate.as_deref(), Some("stub-hosted-api"));
+    let address = served.listening.clone();
+    let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains("turn.settled") && read.contains(r#""to":"awaiting""#),
+    );
+    let reply = post(&address, &address, r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+
+    let heads = stub.heads();
+    assert_eq!(heads.len(), 1, "{heads:#?}");
+    let head = heads[0].to_ascii_lowercase();
+    assert!(!head.contains("anthropic-beta:"), "{head}");
+    let body = log_line_object(&stub.received()[0]);
+    assert!(body.get("thinking").is_none(), "{body}");
+}
+
+/// What a refused start said: its `error`, else everything it printed.
+fn refusal(said: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(said.trim())
+        .ok()
+        .and_then(|value| value["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| said.to_owned())
+}
+
+/// A regimen on hosted rung `id`, at `effort`, with `sampler` its
+/// `[sampler]` table's lines.
+fn rung_regimen(id: &str, effort: &str, sampler: &str) -> HeadFile {
+    rung_regimen_with(HOSTED_LIMITS, id, effort, sampler)
+}
+
+/// [`rung_regimen`], `top` its top-level keys in place of [`HOSTED_LIMITS`].
+fn rung_regimen_with(top: &str, id: &str, effort: &str, sampler: &str) -> HeadFile {
+    let hardware = diet::drive::registry::identity(diet::drive::registry::REGISTRY, id)
+        .expect("the rung's entry")
+        .hardware_fingerprint;
+    file_holding(
+        "regimen",
+        &format!(
+            "{top}arm = \"a\"\ndogma_version = 0\nsubstrate = \"{id}\"\n\
+             substrate_reasoning = \"on\"\nsubstrate_hardware = \"{hardware}\"\n\
+             [reasoning]\neffort = \"{effort}\"\nbudget_tokens = \"none\"\n\
+             [sampler]\n{sampler}"
+        ),
+    )
+}
+
+/// #555: the tree's Sonnet 5.5 regimen passes start -- its entry declares
+/// every sampler setting `none`, and `pins = "none"` sends none -- and the
+/// start row names what the entry leaves unchecked. No request is made: the
+/// endpoint is a closed loopback port, never contacted at start.
+#[test]
+fn the_trees_sonnet_5_5_regimen_passes_start_and_names_what_is_unchecked() {
+    let regimen = concat!(env!("CARGO_MANIFEST_DIR"), "/drive/sonnet-5-5.toml");
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let log_file = file_holding("log", "");
+    let logged = log_file.0.to_string_lossy().into_owned();
+    // This crate's loopback stub, playing a constructed answer: no provider.
+    let stub = Stub::serving(vec![Act::Raw(HOSTED_ANSWER.to_vec())]).expect("loopback");
+    let record = file_holding("record", "");
+    let recorded = record.0.to_string_lossy().into_owned();
+    let served = start_as(
+        "claude-sonnet-5-5",
+        &stub.url(),
+        &[
+            "--regimen",
+            regimen,
+            "--key-file",
+            &key_path,
+            "--log",
+            &logged,
+            "--record",
+            &recorded,
+        ],
+    );
+    assert_eq!(
+        served.substrate.as_deref(),
+        Some("anthropic-claude-sonnet-5-5")
+    );
+    let start_line = first_logged_line(&log_file.0);
+    assert_eq!(
+        start_line["api_unchecked"],
+        serde_json::json!(["api_temperature_with_top_p"]),
+        "{start_line}"
+    );
+    // It pinned nothing on purpose, and says so plainly: in the start row,
+    // and in the record's sampler card.
+    assert_eq!(start_line["sampler_pins"], "none", "{start_line}");
+    let address = served.listening.clone();
+    let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains("turn.settled"),
+    );
+    let body = log_line_object(&stub.received()[0]);
+    for setting in ["temperature", "top_p", "top_k"] {
+        assert!(body.get(setting).is_none(), "{setting}: {body}");
+    }
+    assert_eq!(body["output_config"]["effort"], "medium", "{body}");
+    let reply = post(&address, &address, r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    // The record is written whole at the end; its report says when.
+    served
+        .said
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the record's report");
+    let written = std::fs::read_to_string(&record.0).expect("the record");
+    let start_row = written.lines().next().expect("a start row");
+    assert_eq!(
+        log_line_object(start_row)["regime"]["substrates"][0]["sampler_card"],
+        serde_json::json!({"pins": "none"}),
+        "{start_row}"
+    );
+}
+
+/// #555: what a rung's entry declares its API refuses is refused at start,
+/// before anything binds, naming the declaration -- Haiku 5.5 takes only a
+/// `temperature` of 1, and only the efforts it declares.
+#[test]
+fn a_hosted_rung_refuses_at_start_what_its_entry_declares() {
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    for (effort, sampler, named) in [
+        ("low", "temperature = 0.6\n", "api_temperature = \"1\""),
+        ("low", "top_k = 20\n", "api_top_k = \"none\""),
+        (
+            "low",
+            "temperature = 1\ntop_p = 0.99\n",
+            "api_temperature_with_top_p",
+        ),
+    ] {
+        let regimen = rung_regimen("anthropic-claude-haiku-5-5", effort, sampler);
+        let path = regimen.0.to_string_lossy().into_owned();
+        let (code, printed) = run_briefly_as(
+            "claude-haiku-5-5",
+            "https://127.0.0.1:9/v1/messages",
+            &["--regimen", &path, "--key-file", &key_path],
+        );
+        let said = refusal(&printed);
+        assert_eq!(code, Some(1), "{sampler}: {said}");
+        assert!(
+            said.contains(named) && said.contains("400") && !said.contains("listening"),
+            "{sampler}: {said}"
+        );
+    }
+    let regimen = rung_regimen("anthropic-claude-haiku-5-5", "low", "temperature = 1\n");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let served = start_as(
+        "claude-haiku-5-5",
+        "https://127.0.0.1:9/v1/messages",
+        &["--regimen", &path, "--key-file", &key_path],
+    );
+    assert_eq!(
+        served.substrate.as_deref(),
+        Some("anthropic-claude-haiku-5-5")
+    );
+}
+
+/// #555: a hosted rung's requests are sent as the model its entry names,
+/// or not at all -- `--model` is what the provider bills, and the record
+/// names the entry's model, so the two must be one.
+#[test]
+fn a_hosted_rung_refuses_a_model_its_entry_does_not_name() {
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let regimen = rung_regimen("anthropic-claude-haiku-5-5", "low", "temperature = 1\n");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let (code, printed) = run_briefly_as(
+        "claude-opus-5-5",
+        "https://127.0.0.1:9/v1/messages",
+        &["--regimen", &path, "--key-file", &key_path],
+    );
+    let said = refusal(&printed);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("claude-opus-5-5")
+            && said.contains("`weights_model_id = \"claude-haiku-5-5\"`")
+            && !said.contains("listening"),
+        "{said}"
+    );
+}
+
+/// #555 step 4: a hosted regimen declares its request limits -- the cap,
+/// the retries, the longest `retry-after` waited -- with no default; one
+/// missing is refused at start, each named, and a cap of 0 sends nothing.
+#[test]
+fn a_hosted_regimen_names_its_request_limits_or_is_refused() {
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    for (top, named) in [
+        (
+            "",
+            vec![
+                "max_api_requests",
+                "api_retries",
+                "api_retry_after_max_seconds",
+            ],
+        ),
+        (
+            "max_api_requests = 9\n",
+            vec!["api_retries", "api_retry_after_max_seconds"],
+        ),
+        (
+            "max_api_requests = 0\napi_retries = 0\napi_retry_after_max_seconds = 0\n",
+            vec!["max_api_requests"],
+        ),
+        (
+            "max_api_requests = \"many\"\napi_retries = 0\napi_retry_after_max_seconds = 0\n",
+            vec!["max_api_requests"],
+        ),
+    ] {
+        let regimen = rung_regimen_with(
+            top,
+            "anthropic-claude-haiku-5-5",
+            "low",
+            "temperature = 1\n",
+        );
+        let path = regimen.0.to_string_lossy().into_owned();
+        let (code, printed) = run_briefly_as(
+            "claude-haiku-5-5",
+            "https://127.0.0.1:9/v1/messages",
+            &["--regimen", &path, "--key-file", &key_path],
+        );
+        let said = refusal(&printed);
+        assert_eq!(code, Some(1), "{top}: {said}");
+        for key in named {
+            assert!(said.contains(&format!("`{key}`")), "{top}: {key}: {said}");
+        }
+    }
+}
+
+/// #555 step 4: a hosted session sends no request past `max_api_requests`.
+/// The request that would pass it is never sent: its `request.failed` says
+/// `api_cap`, the turn settles `api_cap`, the start row names the cap, and
+/// every later ask is refused `api-cap`.
+#[test]
+fn a_hosted_session_sends_nothing_past_max_api_requests() {
+    let stub = Stub::serving(vec![
+        Act::Raw(HOSTED_ANSWER.to_vec()),
+        Act::Raw(HOSTED_ANSWER.to_vec()),
+    ])
+    .expect("loopback");
+    let regimen = hosted_regimen_bare(
+        "max_api_requests = 1\napi_retries = 0\napi_retry_after_max_seconds = 0\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let log_file = file_holding("log", "");
+    let logged = log_file.0.to_string_lossy().into_owned();
+    let served = start_as(
+        "a-hosted-model",
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--key-file",
+            &key_path,
+            "--log",
+            &logged,
+        ],
+    );
+    let address = served.listening.clone();
+    for turn in 1..=2 {
+        let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        exchange(
+            &address,
+            &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+            |read| read.matches("turn.settled").count() >= turn,
+        );
+    }
+    let reply = post(&address, &address, r#"{"kind":"ask","text":"and again?"}"#);
+    assert_eq!(status(&reply), 409, "{reply}");
+    assert!(reply.contains(r#""refused":"api-cap""#), "{reply}");
+    let reply = post(&address, &address, r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    assert_eq!(stub.received().len(), 1, "one request was sent");
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log_file.0)
+        .expect("the log")
+        .lines()
+        .map(log_line_object)
+        .collect();
+    assert_eq!(lines[0]["max_api_requests"], 1, "{}", lines[0]);
+    let failed: Vec<_> = lines
+        .iter()
+        .filter(|l| l["kind"] == "request.failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["reason"], "api_cap", "{}", failed[0]);
+    let settled: Vec<_> = lines
+        .iter()
+        .filter(|l| l["kind"] == "turn.settled")
+        .collect();
+    assert_eq!(
+        (settled[0]["reason"].as_str(), settled[1]["reason"].as_str()),
+        (Some("final"), Some("api_cap")),
+        "{settled:?}"
+    );
+}
+
+/// #555 step 4b: a hosted session retries a 529 as its regimen allows, logs
+/// the retry as its own line before the next attempt goes, and counts that
+/// attempt against `max_api_requests`; the start row names the policy.
+#[test]
+fn a_hosted_session_retries_a_529_and_logs_and_counts_each_attempt() {
+    let stub = Stub::serving(vec![
+        Act::Raw(diet::drive::canned::hosted_error(529, Some(0))),
+        Act::Raw(HOSTED_ANSWER.to_vec()),
+    ])
+    .expect("loopback");
+    let regimen = hosted_regimen_bare(
+        "max_api_requests = 2\napi_retries = 1\napi_retry_after_max_seconds = 5\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let log_file = file_holding("log", "");
+    let logged = log_file.0.to_string_lossy().into_owned();
+    let served = start_as(
+        "a-hosted-model",
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--key-file",
+            &key_path,
+            "--log",
+            &logged,
+        ],
+    );
+    let address = served.listening.clone();
+    let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains("turn.settled"),
+    );
+    // The budget is spent: the next ask's request is never sent.
+    let reply = post(&address, &address, r#"{"kind":"ask","text":"again?"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.matches("turn.settled").count() >= 2,
+    );
+    let reply = post(&address, &address, r#"{"kind":"end"}"#);
+    assert_eq!(status(&reply), 200, "{reply}");
+    assert_eq!(stub.received().len(), 2, "the first attempt and its retry");
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log_file.0)
+        .expect("the log")
+        .lines()
+        .map(log_line_object)
+        .collect();
+    assert_eq!(
+        (
+            &lines[0]["api_retries"],
+            &lines[0]["api_retry_after_max_seconds"]
+        ),
+        (&serde_json::json!(1), &serde_json::json!(5)),
+        "{}",
+        lines[0]
+    );
+    let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
+    let retried = kinds
+        .iter()
+        .position(|k| *k == "request.retried")
+        .expect("a retry line");
+    let answered = kinds
+        .iter()
+        .position(|k| *k == "response")
+        .expect("the answer");
+    assert!(retried < answered, "{kinds:?}");
+    let line = &lines[retried];
+    assert_eq!(
+        (&line["status"], &line["retry_after"], &line["attempt"]),
+        (
+            &serde_json::json!(529),
+            &serde_json::json!(0),
+            &serde_json::json!(1)
+        ),
+        "{line}"
+    );
+    let settled: Vec<_> = lines
+        .iter()
+        .filter(|l| l["kind"] == "turn.settled")
+        .map(|l| l["reason"].as_str())
+        .collect();
+    assert_eq!(settled, [Some("final"), Some("api_cap")]);
+}
+
+/// #555: `pins = "none"` is a hosted API's word, and the `[sampler]`
+/// table's only key: a server we run would sample at defaults nobody
+/// recorded, and a pin beside it would contradict it.
+#[test]
+fn pins_none_is_a_hosted_apis_word_and_stands_alone() {
+    let key = file_holding("key", "sk-rehearsal\n");
+    let key_path = key.0.to_string_lossy().into_owned();
+    let beside = rung_regimen(
+        "anthropic-claude-sonnet-5-5",
+        "low",
+        "pins = \"none\"\ntop_k = 1\n",
+    );
+    let path = beside.0.to_string_lossy().into_owned();
+    let (code, printed) = run_briefly_as(
+        "claude-sonnet-5-5",
+        "https://127.0.0.1:9/v1/messages",
+        &["--regimen", &path, "--key-file", &key_path],
+    );
+    let said = refusal(&printed);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("`pins = \"none\"`") && said.contains("alone"),
+        "{said}"
+    );
+    let other = rung_regimen("anthropic-claude-sonnet-5-5", "low", "pins = \"all\"\n");
+    let path = other.0.to_string_lossy().into_owned();
+    let (code, printed) = run_briefly_as(
+        "claude-sonnet-5-5",
+        "https://127.0.0.1:9/v1/messages",
+        &["--regimen", &path, "--key-file", &key_path],
+    );
+    let said = refusal(&printed);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("pins"), "{said}");
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let local = canned_regimen_with_sampler("pins = \"none\"\n");
+    let path = local.0.to_string_lossy().into_owned();
+    let (code, printed) = run_briefly_as("claude-sonnet-5-5", &stub.url(), &["--regimen", &path]);
+    let said = refusal(&printed);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("`pins = \"none\"`")
+            && said.contains("server_kind = \"api\"")
+            && said.contains("the engine's defaults")
+            && said.contains("unrecorded"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_drive_server_on_a_hosted_api_entry_speaks_its_messages_api_with_the_key() {
     let stub = Stub::serving(vec![Act::Raw(HOSTED_ANSWER.to_vec())]).expect("loopback");
@@ -3902,7 +4795,8 @@ fn a_drive_server_on_a_hosted_api_entry_speaks_its_messages_api_with_the_key() {
     let key_path = key.0.to_string_lossy().into_owned();
     let log_file = file_holding("log", "");
     let logged = log_file.0.to_string_lossy().into_owned();
-    let served = start(
+    let served = start_as(
+        "a-hosted-model",
         &stub.url(),
         &[
             "--regimen",
@@ -3960,6 +4854,12 @@ fn a_drive_server_on_a_hosted_api_entry_speaks_its_messages_api_with_the_key() {
         start_line["serving"]["dialect"], "anthropic-messages",
         "{start_line}"
     );
+    // The rehearsal entry declares nothing its API refuses: every key unchecked.
+    assert_eq!(
+        start_line["api_unchecked"],
+        serde_json::json!(diet::drive::registry::API_DECLARABLE),
+        "{start_line}"
+    );
     let response = lines
         .lines()
         .map(log_line_object)
@@ -3981,7 +4881,7 @@ fn a_drive_server_on_a_hosted_api_entry_needs_its_key() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let regimen = hosted_regimen();
     let path = regimen.0.to_string_lossy().into_owned();
-    let (code, said) = run_briefly(&stub.url(), &["--regimen", &path]);
+    let (code, said) = run_briefly_as("a-hosted-model", &stub.url(), &["--regimen", &path]);
     assert_eq!(code, Some(1), "{said}");
     assert!(
         said.contains("neither --key-file nor ANTHROPIC_API_KEY") && !said.contains("listening"),
@@ -4002,7 +4902,8 @@ fn a_drive_server_on_a_hosted_api_entry_asks_the_cache_for_the_lifetimes_declare
     let key_path = key.0.to_string_lossy().into_owned();
     let log_file = file_holding("log", "");
     let logged = log_file.0.to_string_lossy().into_owned();
-    let served = start(
+    let served = start_as(
+        "a-hosted-model",
         &stub.url(),
         &[
             "--regimen",
@@ -4044,7 +4945,11 @@ fn a_drive_server_on_a_hosted_api_entry_asks_the_cache_for_the_lifetimes_declare
     let refused = hosted_regimen_with("cache_ttl = \"10m\"\n");
     let path = refused.0.to_string_lossy().into_owned();
     let stub = Stub::serving(Vec::new()).expect("loopback");
-    let (code, said) = run_briefly(&stub.url(), &["--regimen", &path, "--key-file", &key_path]);
+    let (code, said) = run_briefly_as(
+        "a-hosted-model",
+        &stub.url(),
+        &["--regimen", &path, "--key-file", &key_path],
+    );
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("cache_ttl"), "{said}");
 }
@@ -4079,7 +4984,11 @@ fn review_net_a_hosted_base_url_is_completed_to_its_messages_path() {
     let key = file_holding("key", "sk-rehearsal\n");
     let key_path = key.0.to_string_lossy().into_owned();
     let base = format!("http://{}/v1", stub.address());
-    let served = start(&base, &["--regimen", &path, "--key-file", &key_path]);
+    let served = start_as(
+        "a-hosted-model",
+        &base,
+        &["--regimen", &path, "--key-file", &key_path],
+    );
     let address = served.listening.clone();
     let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
     assert_eq!(status(&reply), 200, "{reply}");
@@ -4259,7 +5168,7 @@ fn an_mcp_client_drives_a_served_session_to_a_held_meditation_and_refills_anyway
     let listed = mcp.request("tools/list", serde_json::json!({}));
     assert_eq!(
         listed["tools"].as_array().map(Vec::len),
-        Some(20),
+        Some(29),
         "{listed}"
     );
 
@@ -4950,4 +5859,172 @@ fn a_drive_mcp_move_phase_moves_alone_unless_the_regimen_forbids_it() {
         serde_json::json!({"status": 409, "body": {"refused": "not-unilateral"}}),
         "{refused}"
     );
+}
+
+/// `--shown-root` is a scenario's, and only a canned substrate takes it: a
+/// real model is shown where it really ran, so a path rewritten in what it
+/// saw would make its record lie (path-free scenario outputs). On a canned
+/// substrate the server starts with it.
+#[test]
+fn a_drive_server_takes_shown_roots_only_on_a_canned_substrate() {
+    let stub = Stub::serving(Vec::new()).expect("loopback");
+    let regimen = regimen_registered("accel24-llamacpp-qwen38-27b-iq3s");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let (code, said) = run_briefly(
+        &stub.url(),
+        &[
+            "--regimen",
+            &path,
+            "--shown-root",
+            "/tmp/a-scenario-recording=/scenario/recording",
+        ],
+    );
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("only a canned substrate takes it"), "{said}");
+    let stub =
+        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
+    let dev_loop = format!("{}/drive/dev-loop.toml", env!("CARGO_MANIFEST_DIR"));
+    let served = start(
+        &stub.url(),
+        &[
+            "--regimen",
+            &dev_loop,
+            "--shown-root",
+            "/tmp/a-scenario-recording=/scenario/recording",
+        ],
+    );
+    assert_eq!(served.substrate.as_deref(), Some("canned-cache-n"));
+}
+
+/// #912: a regimen's `arm` is only a label. Two regimens differing in
+/// nothing else send byte-identical request bodies, so a pair may differ in
+/// it; one differing in a lever (`max_output_tokens`) does not, so the
+/// comparison can tell.
+#[test]
+fn a_regimens_arm_reaches_no_request() {
+    let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
+    assert!(
+        whole.contains("\narm = \"dev-loop\"\n"),
+        "the dev loop names its arm"
+    );
+    let renamed = whole.replace("\narm = \"dev-loop\"\n", "\narm = \"another-label\"\n");
+    let as_written = one_turns_bodies_under(&[], Some(&whole));
+    assert!(!as_written.is_empty(), "the turn sent a request");
+    assert_eq!(one_turns_bodies_under(&[], Some(&renamed)), as_written);
+    let (before, sampler) = whole
+        .split_once("\n[sampler]\n")
+        .expect("the dev loop declares a sampler table last");
+    let capped = format!("{before}\nmax_output_tokens = 512\n[sampler]\n{sampler}");
+    assert_ne!(one_turns_bodies_under(&[], Some(&capped)), as_written);
+}
+
+/// #1014: a directly started serve denies the operator's deny list,
+/// `DIET_SANDBOX_SECRETS`, to the model's commands, as the scenario runner's
+/// `--sandbox-secret` does: under `sandbox_reads = "all"` a file under a
+/// denied path does not read; the start line counts the paths and the
+/// receipt counts them as the run's own secrets; neither names one.
+#[test]
+fn a_served_session_is_denied_the_operators_deny_list() {
+    // `sandbox_reads = "all"` is built for Seatbelt alone: on Linux serve
+    // refuses it, as the Seatbelt test above says.
+    if std::env::var_os("DIET_REQUIRE_SANDBOX").is_none() || !cfg!(target_os = "macos") {
+        eprintln!("not run: needs DIET_REQUIRE_SANDBOX on a Mac (Seatbelt)");
+        return;
+    }
+    let tree = Dir::new("deny-tree");
+    let state = Dir::new("deny-state");
+    let private = Dir::new("deny-private");
+    std::fs::write(private.0.join("solution.txt"), "operator-private-text\n").expect("written");
+    let top = "allowed_commands = []\nenv_passthrough = [\"XDG_STATE_HOME\"]\n\
+               sandbox_reads = \"all\"\n";
+    let private_path = private.path();
+    let drove = drive_t1_with(
+        a_call(&format!("cat {private_path}/solution.txt")),
+        (top, "isolation = \"sandbox\""),
+        (&tree, &state, &file_holding("auth", "author:s3cret\n")),
+        "once",
+        |_| {},
+        &[("DIET_SANDBOX_SECRETS", private_path.as_str())],
+    );
+    assert_eq!(drove.call["isolation"], "sandbox", "{}", drove.call);
+    let stdout = drove.call["stdout"].as_str().unwrap_or_default();
+    assert!(
+        !stdout.contains("operator-private-text"),
+        "a confined command read a denied file: {}",
+        drove.call
+    );
+    assert!(
+        drove.call["exit"].as_i64().is_some_and(|exit| exit != 0),
+        "{}",
+        drove.call
+    );
+    let levers = &first_logged_line(&drove.log.0)["levers"];
+    assert_eq!(levers["sandbox_secrets"], "1", "{levers}");
+    assert_eq!(
+        drove.receipt["run_secrets"]["count"], 1,
+        "{}",
+        drove.receipt
+    );
+    assert!(
+        !first_logged_line(&drove.log.0)
+            .to_string()
+            .contains(&private_path),
+        "the start line names a denied path"
+    );
+}
+
+/// #1014: the start line's `sandbox_secrets` lever says what the operator's
+/// deny list was for a session that runs commands -- its count, `waived`
+/// or `unset` -- and a list that does not parse refuses the start before
+/// any request; a session that runs no commands is not refused for it.
+#[test]
+fn serve_counts_the_operators_deny_list_and_refuses_one_that_does_not_parse() {
+    let tree = Dir::new("deny-count-tree");
+    let regimen = commands_regimen(
+        "allowed_commands = []\n",
+        "isolation = \"none\"",
+        "[limits]\nmax_steps = 4\n",
+    );
+    let path = regimen.0.to_string_lossy().into_owned();
+    let auth = file_holding("auth", "author:s3cret\n");
+    let auth_path = auth.0.to_string_lossy().into_owned();
+    let tree_path = tree.path();
+    for (value, word) in [
+        (Some("/nowhere/one:/nowhere/two"), "2"),
+        (Some("none"), "waived"),
+        (None, "unset"),
+    ] {
+        let stub = Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info())
+            .expect("loopback");
+        let log_file = file_holding("log", "");
+        let logged = log_file.0.to_string_lossy().into_owned();
+        let env: Vec<(&str, &str)> = value
+            .map(|value| ("DIET_SANDBOX_SECRETS", value))
+            .into_iter()
+            .collect();
+        let _served = start_with(
+            &stub.url(),
+            &[
+                "--regimen",
+                &path,
+                "--worktree",
+                &tree_path,
+                "--auth-file",
+                &auth_path,
+                "--log",
+                &logged,
+            ],
+            &env,
+        );
+        let levers = &first_logged_line(&log_file.0)["levers"];
+        assert_eq!(levers["sandbox_secrets"], word, "{value:?}: {levers}");
+    }
+    for bad in ["relative/path", ":"] {
+        let stub = Stub::serving(Vec::new()).expect("loopback");
+        let (code, said) =
+            run_briefly_as_with("m", &stub.url(), &[], &[("DIET_SANDBOX_SECRETS", bad)]);
+        assert_eq!(code, Some(2), "{bad:?}: {said}");
+        assert!(said.contains("DIET_SANDBOX_SECRETS"), "{said}");
+        assert!(stub.received().is_empty(), "no request reached the server");
+    }
 }

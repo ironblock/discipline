@@ -2,8 +2,21 @@
 
 The reference coding harness: it implements `diet`'s dogma perfectly, is
 inspectable if you choose, and is otherwise a conventional, minimal harness.
-Its charter and its definition of done are on #31. The loop it drives is
-#117.
+The loop it drives is #117.
+
+From the author's charter for it, of 2026-09-24 (#31):
+
+> Very basically, my goal is this: a reference implementation of an agentic coding harness that implements the dogma of `diet` *perfectly*, and allows deep inspection of the exact behaviors of the entire system *if the user so chooses*, while otherwise functioning like a conventional (if minimal) coding harness. It should be attractive, but with an "as much design as is necessary, as little design as possible" aesthetic. The purpose of lanes/slots/rows/sidings should be functional, and should map to *why* those things exist, and they should be visually distinct from "the primary session".
+>
+> A successful implementation of `exercise` could look almost exactly like the Claude app I'm using to talk to you right now, just with extra optional "click here to peek behind the curtain" functionality that a user could very reasonably never need to see.
+
+And on its shape:
+
+> The *primary* session is the canonical trunk, the "`main`" from which all interviews "branch" like commits in a git graph. It can and should look different, and the forks should be optional "extra" detail that *can* be viewed.
+>
+> I wanted to have interviews literally branch off of the message node that originated them and occupy space in the literal slot that was serving their interview.
+>
+> I imagined every message node having its stats as a header or footer — everything relevant to the turn (pp/tg, wall clock, concurrency, latency, ratio of CoT to output; the list could go on). I intended for these to be monospaced and low contrast so that they were unobtrusive.
 
 `exercise` is the vehicle that exercises `diet`. `diet` meets the UX and
 workflow requirements this application expresses, not the other way round.
@@ -62,13 +75,40 @@ path.
 apart from the recordings, never as sessions: `kitchen-sink` is listed under
 "Authored examples (not sessions)" and replayed under the maintainer's
 sentence, `EXAMPLE_LABEL` in `src/replay/published.ts`, pinned over the page
-for the whole replay. An example is written in TypeScript and committed as
-`src/drive/examples/<name>.json` by `node scripts/write-examples.mjs`, which
-is what the page publishes; `published.test.ts` fails while the two differ.
-It is admitted by the same `admit`, under the same snapshot, with an
-`Authored:` line carrying the sentence where a recording carries its
-`Scrubbed:` line. After editing an example's source: write it, then admit it
-again.
+for the whole replay. The kitchen sink is what `diet/scenarios/kitchen-sink.jsonl`
+writes (#798), committed as `src/drive/examples/kitchen-sink.json` by
+`node exercise/scripts/kitchen-sink.mjs write`: the scenario run on the canned
+substrate, its own paths, process and job ids scrubbed (`src/drive/scenario-log.ts`),
+and **retimed** -- every `t` placed on assumed rates (`src/drive/retime.ts`),
+not measured, which the example's `timing` and its `retimed:` line say. It is admitted by the same `admit`,
+under the same snapshot, with an `Authored:` line carrying the sentence where a
+recording carries its `Scrubbed:` line.
+
+**The sink lags** (the maintainer's ruling, 2026-11-11). Its `check`, in
+verify's `exercise` check, compares the committed log with what the scenario
+writes today, lane by lane, and:
+
+- **fails** when `diet/scenarios/kitchen-sink.jsonl` is not the file the
+  example was written from (its `scenario_sha256`): a PR that changes the
+  scenario writes the example too (`node exercise/scripts/kitchen-sink.mjs write`,
+  then `python3 exercise/scripts/admission.py admit kitchen-sink`);
+- **warns** when only the code changed what the scenario writes: `STALE`, built
+  at the example's `build_commit`, with each lane that differs. On CI the
+  warning is an annotation and the lane diff is in the job's summary, so a
+  reviewer sees the behaviour change. Nothing fails, so a PR merges without
+  writing the example and develop stays green;
+- passes when each lane is what the scenario writes.
+
+`exercise/scripts/regenerate-kitchen-sink.sh` catches the example up in one
+command: from a clean branch at develop's head, it builds, writes, admits,
+checks with `check --current` (which fails on a stale example), and commits.
+Dispatch runs it after a merge leaves develop's sink stale, or routes it to a
+seat, and merges it ahead of the queue. A PR whose tests need its new behaviour
+in the example may write the example itself, as before.
+
+The tests and stories read the example's values through `src/drive/moments.ts`
+(#875), by a line's kind and content, never pinned: a stale example is a real
+earlier run of the scenario, so what they read stays true of it.
 
 **Driving `diet`.** `?drive` drives `diet`'s own session, served over HTTP
 by `diet-drive serve` (`src/drive/http.ts`); the page reaches it same-origin
@@ -76,6 +116,12 @@ through the dev server's proxy (`vite.config.ts`). How to start one --
 `serve`, then this surface, with a model server or with none -- is in one
 place, the repository's [`diet/drive/BEGIN.md`](../diet/drive/BEGIN.md);
 this file keeps no recipe of its own.
+
+**The desktop app** (`src-tauri/`) is this page in a native window, and it
+starts `serve` itself. On its first launch it asks for a project folder and a
+model server. [`src-tauri/README.md`](src-tauri/README.md) says how to build
+it, what its menu does, and where it keeps settings, keys and sessions. It
+lists the sessions that it kept, and opens an old one to read.
 
 `npx --yes pnpm@11.20.0 -C exercise perf` (`scripts/perf.mjs`) drives a production build in headless
 Chromium through three sessions -- the kitchen sink, `first-drive` and
@@ -97,6 +143,53 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   it printed under it, first lines until opened from under them -- and its
   footer the tool's stats instead of tokens: `18 lines · 475 B in 30 ms`,
   and its exit.
+- **The box stays open while the model works,** in a session that is
+  driven. Enter sends what is typed and stops nothing. The message stands
+  under the running step, marked `waiting`, until the model reads it. Then
+  it stands at its place in the turn, or it is the next turn's ask. Until
+  then `take back` puts it back in the box. A turn that is cancelled or
+  fails puts it back too. Esc twice cancels the turn.
+- **The model's name** stands in the header. Where the session runs on a
+  person's own server and that server lists another model, the name opens the
+  list, by the mouse or the keyboard. Typing narrows it. The next message goes
+  to the model that is taken. The page marks where the model was changed, and
+  says how much the model can take or that the server does not say it. Until a
+  message has gone, it says that the new model reads the conversation from the
+  start. The model in use can be taken again. The session then reads again how
+  much it can take. While a turn runs the list says when a model can be taken.
+  On any other session, and on a replay, the name is only a name.
+- **`@` in the box completes the name of a project file.** Typed at the start
+  of the text or after a space, it opens a list of the project's files and
+  folders, and the letters after it narrow the list. Enter or Tab takes the
+  marked entry, a click takes any entry, and Esc closes the list. The message
+  then holds the path from the project's folder, without the `@`. The model
+  gets the path and not the text of the file, and reads the file with its own
+  tools. The list holds what the model's `glob` tool finds. Where the machine
+  has ripgrep, that leaves out what the project's ignore rules name. The list
+  says so when files may be missing from it: while a large project is read for
+  the first time, and when it was too large to read whole. A replay lists
+  nothing, and neither does a session with no project folder.
+- **`/` in an empty box lists commands.** `/refill` is built in and does what
+  the refill button does. The others are the person's own. They are the
+  Markdown files that OpenCode 2 reads: those under `commands/` or `command/`
+  in the project's `.opencode`, and in `~/.config/opencode` or the folder that
+  `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
+  person sends it with Enter as any message, so they see what goes to the
+  model. The words typed after a command's name stand where its text says
+  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
+  left out has a line under the list that says why.
+  - **A project's command was written by whoever wrote the project.** It is
+    only text, and a person sees it before they send it. The box grows with
+    its text, up to a part of the window, and says when it holds more than it
+    shows. A file that holds a character that does not show is left out.
+  - **Some of what OpenCode 2 does with these files is not done here.** A
+    shell command in the text (`` !`git diff` ``) is not run, and a file's
+    name (`@README.md`) is not replaced by the file: both stay as they are
+    written. The fields that name an agent or a model are ignored. The
+    commands in an `opencode.json` are not read.
+  - **A new session and the settings have no command.** They stay in the
+    desktop app's menu (Cmd-N and Cmd-,). This page draws what a model wrote,
+    so it must not be able to start a session on another server.
 - **Behind the curtain**, each server slot other than the trunk's is a
   column. An interview sits level with the trunk message it came from, in
   the slot that served it, with the patches it landed, cabled to it. A meditation
@@ -107,7 +200,12 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   then a side call opens under the message it came from.
 - **Working memory** is always on the right: a column when the row has
   room, a drawer on the right edge when it does not. Each side call on
-  screen has a line into every entry it wrote.
+  screen has a line into every entry it wrote. While a session that keeps
+  working memory is driven, its field **Pin a fact** takes a fact in the
+  person's own words: Enter pins it, and Shift+Enter starts a new line.
+  The model learns it with the next message, and each rebuild of the context
+  carries it. A pin is marked `pinned by you`, and `edit` and `retire`
+  work on it.
 - **Lines** -- the trunk's cables to its side calls, and those into working
   memory -- are traces by default, routed as a wiring harness
   (`src/ui/harness.ts`): each net on its own track in a gutter, forking to
@@ -136,16 +234,20 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
 | `src/drive/projection.ts`, `projections.ts` | **Every placed session, read by `diet`'s own log reader** (#300, ruled 5974717646): the repository's `exercise` check writes each one's PROJECTION (`scripts/export-projections.mjs`) and runs `diet check-log` on it. The projection takes out what the format does not have yet -- side lanes, forks, patches, meditations, and the AHEAD keys -- declared in one list that only shrinks: an entry the format's generated types carry fails the typecheck. |
 | `src/drive/transport.ts` | The drive interface: subscribe to the session's log; send an ask, cancel, declare a meditation. |
 | `src/drive/http.ts` | The transport against `diet`'s served session: `/events` as server-sent events, `/commands` as JSON. A closed stream asks, once, what it was answered with (finding 17, #117): 410 rebuilds from a new session's first line, anything else is shown to the author with its reason. |
+| `src/drive/shell.ts`, `src/drive/shellPage.ts`, `src/ui/ShellPages.tsx`, `src/ui/Setup.tsx` | The desktop app's own pages, while its window has no session: the setup page, a start under way, and why there is no session. What the setup page's fields hold is a pure function of what happened to them (`src/ui/setup.ts`). The app keeps the settings and starts the session, and the page asks it to by name. A browser never shows these pages. |
+| `src/ui/Sessions.tsx`, `src/ui/sessions.ts`, `src/ui/OldSession.tsx`, `src/session/old.ts` | The sessions that the desktop app kept: a list that a person narrows by typing, and one of them open to read. An old session's log comes whole from the app, and is folded once by the same `fold()` as a live one, with no transport and no composer. A log of 50 MB opens in about a second, since the surface mounts only the trunk's newest blocks until a person asks for more. |
 | `src/drive/specimen.ts` | **Authored, not recorded.** One session walking the definition of done, as a script. Deleted when a recorded session replaces it. |
 | `src/drive/canned.ts` | A transport that plays the specimen with real timing, and `snapshot()`, the same session stopped at any moment. |
 | `src/drive/recorded/` | **Recorded, not authored** -- adapter-shaped inputs: foreign logs through a PII-scrubbed migration, allowed as stand-ins by #31's fixture rule as amended (Planning, #25, 2026-09-28); the migration is an adapter, not a second parser of `diet`. Sessions the predecessor recorded against a real model, migrated once by `scripts/migrate-recorded.py` (each file's `migration` header says what the migration decided) and scrubbed of names and paths. `?session=first-drive` replays one (also `cancelled-capture`, `step-limit`); `Session/Recorded` stops each where it went wrong. `voxel-stress` is an OpenCode session (`scripts/migrate-opencode.py`): native tool calls, several a step, six tools -- its side calls did not run, and are stitched on by `scripts/stitch-sides.py`, their answers written by a model from the trunk's own text; a stand-in until a drive's recording replaces it. A kind the vocabulary lacks is carried under its own name, never dropped. Deltas and progress frames are synthesized from each response's timings, since neither was recorded. |
 | `src/drive/served/` | **Served, as `diet-drive serve` wrote it** -- a log in the format itself, not migrated: `rehearsal-turns-1-4.log` is lines 1-1440 of the rehearsal drive's log (#177), four turns, the fourth stopped mid-answer with its prefill's `progress` lines and no response. Committed under the recorded-fixture rule after the genesis scan. `served.test.ts` folds it at every line; `Session/Live` serves it to `?drive` through a stand-in for `serve` (#288). Beside it, `stopped-in-prefill.ts` is **constructed, not served**: the lines a stop in prefill would add after seq 1185, since no turn in the rehearsal stopped there (ruled on #294); a real capture replaces it. Log v3's tool calls are the courier's own fixtures (`diet/formats/log/fixtures/valid/a-v3-tool-call-*`, #297): `served.test.ts` folds them, through diet's projection, and `Session/Live` serves a ran, a refused and a policy-failed call (#300). |
-| `src/drive/kitchen-sink.ts` | **Authored, at a working drive's cadence.** Six asks over three phases and two refills, side calls where #31 wants them (an extraction while a tool runs, an interview in the person's gap, a ratify before each refill): the happy path, to hold a recording's receipt up against. Written as a script and placed on a clock by `compose.ts` (tokens from text, prefill and decode from assumed rates). `?session=kitchen-sink` replays it; `Session/Kitchen sink` stops it at moments. Published on the replay page as an example, from `src/drive/examples/kitchen-sink.json` (#272). |
+| `src/drive/examples/kitchen-sink.json` | **Written by a scenario, retimed** (#798): every lever in one session, as `diet/scenarios/kitchen-sink.jsonl` drives it on the canned scenario substrate -- every line `diet`'s own, the model's replies the scenario's, its times placed on assumed rates (`retime.ts`), not measured. `?session=kitchen-sink` replays it; `Session/Kitchen sink` stops it at moments. Published on the replay page as an example (#272). |
 | `src/ui/sets.ts` | The registries for the open sets -- lanes, tools, outcomes, patch ops, reasons, refusals: each known member and how it is drawn, and a neutral fallback, under its own name, for everything else. |
 | `src/session/gap.ts`, `useIdleGap.ts` | The idle gap (Q4 on #117), measured on the page: from a turn settling to the person's next accepted command, split into notice, read, compose, away and blocked -- integer ms, summing exactly to the gap -- and carried as `idle_gap` on the command that ends it, which the drive logs as `idle.gap`. `diet` logs it only if that command is admitted (#146); the canned transport does the same. The receipt's sixth number is exact once every gap was measured. |
 | `src/session/fold.ts` | The only place an event becomes something drawable. Every node is branded `Folded`, carries the log positions it came from, and the steps of #117 it waits on. |
 | `src/ui/` | The parts. `Block` is the session event; messages, tool calls and lane bars refine it. |
-| `src/stories/` | `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: the happy path. `Session/Failures`: every way a session fails, drawn. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
+| `src/ui/FileWork.tsx`, `diff.ts`, `work.ts` | The standard file tools drawn as file work (`tool_surface = "standard"`). An `edit` is a diff of its `old_string` and `new_string` -- the lines taken out and put in, with the unchanged lines its strings hold around them, signed as well as coloured -- and a `write` is the file it made. `read`, `grep` and `glob` are one line each (`sets.ts`). The log does not say whether a standard tool's call failed, so a call counts as landed only when its result begins with the tool's success sentence (`work.ts`); any other result is drawn as a failure with the tool's error under it. |
+| `src/ui/Changed.tsx`, `Gauge.tsx`, `gauge.ts` | In the header: the files this session changed, from the `edit` and `write` calls that landed (a `bash` call's changes are not guessed, and the list says so), each linking to its last call (one file is one row when the paths agree after `./`, `/./` and a closing slash are folded and, where a call's `cwd` is in the log, an absolute path under it is made relative; `cwd` is logged for `bash`, so a `write` or `edit` named by an absolute path, or by `~/`, is its own row unless the log names the directory); and the context gauge, the prompt of the last answered trunk request (`timings`, or `usage`) out of the window `session.start` names in `step_and_output_limits`, with a tick at the size a meditation's line says the context is rebuilt at. |
+| `src/stories/` | `Session/Moments`: the whole surface at eleven moments of the specimen. `Session/Recorded`: a real session where it went wrong. `Session/Kitchen sink`: every lever, as a scenario drives it. `Session/Failures`: every way a session fails, drawn. `Session/Setup`: the desktop app's own pages. `Session/Sessions`: the sessions that it kept, as a list and open to read. `Session/Live`: the canned transport, to drive by hand, and one ask driven by the test. `Parts`: one story per state each part distinguishes, and each open set's fallback. |
 
 Theme tokens (`src/theme/tokens.css`) are named for kinds of text and
 meanings, never for faces or hues; several resolve to the same value on

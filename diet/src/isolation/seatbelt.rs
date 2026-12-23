@@ -13,13 +13,15 @@
 //! port**. Every value -- the working tree, each `sandbox_readable` path,
 //! each declared loopback port -- enters through a `-D` parameter
 //! (`(param "WORKTREE")`, `READABLE_<n>`, `WRITABLE_<n>`, `PORT_<n>`,
-//! `SECRET_<n>`), and the values are
+//! `SOCKET_<n>`, `SECRET_<n>`), and the values are
 //! recorded in the composed argv (`Ran::confined`).
 //!
 //! **What the digest is a function of, exactly:** the policy's network
 //! (`none` or `host`), its read mode (`sandbox_reads`), the NUMBER of
 //! `sandbox_readable` paths, of `sandbox_writable` dirs and of secrets, and,
-//! under `network = "none"`, the NUMBER of declared loopback ports. Nothing
+//! under `network = "none"`, the NUMBER of declared loopback ports, and
+//! the NUMBER of `sandbox_unix_sockets` (with any, a liveness signal is
+//! allowed too). Nothing
 //! else: not the worktree, not its depth, not `HOME`, not the paths or ports
 //! themselves.
 //!
@@ -55,6 +57,15 @@
 //!   and DNS plus HTTPS under `network = "host"` all still worked on the Mac
 //!   Pro (macOS 26.6.2); what failed was naming: `id` and `ls -l` printed
 //!   numeric ids. That one service is what remains.
+//! - `mach-lookup` of **`com.apple.FSEvents`**, the file-event service a
+//!   native watcher subscribes to (Vite through `fsevents`). Without it the
+//!   watcher starts, reports no error, and never sees an edit, so a dev
+//!   server keeps serving its first transform (measured 2026-11-10, Vite
+//!   6.4.3 with `fsevents` 2.3.3: stale 3 of 3 without the lookup, fresh 3
+//!   of 3 with it). fseventsd delivers a sandboxed client only the events
+//!   of paths it may read: watching `/` or a denied dir's parent, no event
+//!   arrived for a file changed in a denied dir, under either read mode,
+//!   nor, under `listed`, for one outside the readable set.
 //! - Reads: `/`, `/usr`, `/bin`, `/sbin`, `/System`, `/Library`,
 //!   `/private/etc`, `/private/var/db/dyld`, `/private/var/db/timezone`,
 //!   `/private/var/db/xcode_select_link`, `/dev`, the `/etc`, `/var` and
@@ -70,7 +81,13 @@
 //!   `~/.docker/config.json`, `~/.gnupg`, plus the regimen's additions, `~`
 //!   being the drive's `HOME`), and on every `.env` or `.env.*` file outside
 //!   the tree. The later rule wins in Seatbelt, so these beat `reads =
-//!   "all"`, a readable path and a writable dir alike.
+//!   "all"`, a readable path and a writable dir alike. **And `deny
+//!   process-exec`** on every secret path (#971, 2026-10-29): a read deny
+//!   does not stop exec, so a denied binary or script ran by its path
+//!   (measured). The denies open with `;; secrets v2: no read, no write, no
+//!   exec`, so the profile's digest, and each `confined` argv the log keeps,
+//!   tells which semantics a run had. A link made from inside to a secret
+//!   (`ln`, `ln -s`) is refused, read or exec'd (measured, same test).
 //! - The environment is not the profile's: `Confinement::run` clears it and
 //!   passes only `PATH`, `HOME`, `LANG`, `TERM`, `TMPDIR` and the regimen's
 //!   `env_passthrough`, on every backend.
@@ -150,6 +167,7 @@ const HEAD: &str = r#"(version 1)
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow mach-lookup (global-name "com.apple.FSEvents"))
 "#;
 
 /// The system paths a command reads.
@@ -184,6 +202,12 @@ const ALL_READS: &str = "(allow file-read*)\n";
 /// `.Env.Production` and `.env.EXAMPLE` alike (review of 0dec34b, G). Measured:
 /// `.env` and `.env.production` outside are refused (exit 1); `.env.example`,
 /// `.env.template` and `not.env` outside, and `.env` inside, read (exit 0).
+/// The secrets' semantics, a comment inside their first deny: in the
+/// profile text, so in its digest and in each `confined` argv the log keeps.
+/// Version 2 (#971, 2026-10-29) adds `process-exec` to version 1's reads and
+/// writes: a run's log tells which it ran under.
+const SECRETS_SEMANTICS: &str = ";; secrets v2: no read, no write, no exec";
+
 const ENV_FILES: &str = r#"(deny file-read* file-write* (require-all (regex #"/\.env(\.[^/]*)?$") (require-not (regex #"/\.env\.(example|sample|template|dist)$")) (require-not (subpath (param "WORKTREE")))))
 "#;
 
@@ -373,6 +397,21 @@ impl Seatbelt {
             }
         }
 
+        // The Unix sockets the regimen names, each a literal (the browser-testing
+        // design): a client in the sandbox reaches its daemon outside it.
+        // With one named, a liveness check -- signal 0, which delivers
+        // nothing -- is allowed: such a client reads a refused check as a
+        // daemon that is not running, and starts its own.
+        if !policy.unix_sockets.is_empty() {
+            out.push_str("(allow signal (signal-number 0))\n");
+            for index in 0..policy.unix_sockets.len() {
+                let _ = writeln!(
+                    out,
+                    "(allow network-outbound (literal (param \"SOCKET_{index}\")))"
+                );
+            }
+        }
+
         let denies = Self::secrets(policy);
         // The denies LAST. In a Seatbelt profile the later matching rule
         // wins, so a deny after every allow beats `sandbox_reads = "all"`,
@@ -383,11 +422,23 @@ impl Seatbelt {
     /// The secrets' denies: reads (metadata included) and writes, of each
     /// secret path and of `.env` files outside the tree.
     fn secrets(policy: &Policy) -> String {
-        let mut out = String::from("(deny file-read* file-write*");
+        // The secrets' semantics, named in the profile text and so in its
+        // digest and in every `confined` the log records (#971, 2026-10-29).
+        let mut out = String::from("(deny file-read* file-write*\n  ");
+        out.push_str(SECRETS_SEMANTICS);
         for index in 0..policy.secrets.len() {
             let _ = write!(out, "\n  (subpath (param \"SECRET_{index}\"))");
         }
         out.push_str(")\n");
+        // Exec too: a read deny does not stop `process-exec`, so a denied
+        // binary or script ran by its path (measured, #971).
+        if !policy.secrets.is_empty() {
+            out.push_str("(deny process-exec");
+            for index in 0..policy.secrets.len() {
+                let _ = write!(out, "\n  (subpath (param \"SECRET_{index}\"))");
+            }
+            out.push_str(")\n");
+        }
         out.push_str(ENV_FILES);
         out
     }
@@ -412,6 +463,12 @@ impl Seatbelt {
             for (index, port) in policy.loopback.iter().enumerate() {
                 out.push(format!("PORT_{index}={port}"));
             }
+        }
+        for (index, socket) in policy.unix_sockets.iter().enumerate() {
+            out.push(format!(
+                "SOCKET_{index}={}",
+                canonical(&home_expanded(socket))
+            ));
         }
         for (index, secret) in policy.secrets.iter().enumerate() {
             out.push(format!(

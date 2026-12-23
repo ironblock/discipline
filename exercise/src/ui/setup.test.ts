@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+
+import type { Kept, Models } from '../drive/shell.ts';
+import { EMPTY, entered, fieldOf, fieldsAfter, keyIsHere, keyOf } from './setup.ts';
+import type { Fields, Happening } from './setup.ts';
+
+/** The setup page's fields as a sequence: what each thing that happens leaves in them. */
+const after = (happenings: readonly Happening[], from: Fields = EMPTY) => happenings.reduce(fieldsAfter, from);
+
+const KEPT: Kept = {
+  folder: '~/projects/my-app',
+  endpoint: 'http://localhost:8000/v1',
+  model: 'my-model',
+  contextWindow: 65_536,
+  keyFor: 'http://localhost:8000',
+  back: true,
+  instead: null,
+};
+const TWO: Models = {
+  ok: true,
+  models: [
+    { id: 'my-model', context: 262_144, session: 131_072 },
+    { id: 'other', context: null, session: 128_000 },
+  ],
+};
+
+/** One ask of a server, and its answer. */
+const answered = (said: Models): Happening[] => {
+  const ask = Symbol('ask');
+  return [
+    { kind: 'asking', ask },
+    { kind: 'answered', ask, said },
+  ];
+};
+
+describe('the setup page’s fields', () => {
+  it('fill the context window in with what a session takes of the model that is chosen', () => {
+    const listed = after(answered(TWO));
+    expect(listed).toMatchObject({ model: '', contextWindow: '', asked: { state: 'listed' } });
+    const chosen = after([{ kind: 'model', model: 'my-model' }], listed);
+    expect(chosen).toMatchObject({ model: 'my-model', contextWindow: '131072' });
+    // The next model's is not the last one's.
+    expect(after([{ kind: 'model', model: 'other' }], chosen)).toMatchObject({ model: 'other', contextWindow: '128000' });
+  });
+
+  it('choose the one model that a server lists', () => {
+    expect(after(answered({ ok: true, models: [{ id: 'only', context: 32_768, session: 32_768 }] }))).toMatchObject({ model: 'only', contextWindow: '32768' });
+  });
+
+  it('keep what was kept, with a window that a person typed over the server’s', () => {
+    const filled = after([{ kind: 'opened', kept: KEPT }, ...answered(TWO)]);
+    expect(filled).toMatchObject({ model: 'my-model', contextWindow: '65536' });
+    // A kept model that the server has no more is not started from by surprise.
+    const gone = after([{ kind: 'opened', kept: { ...KEPT, model: 'gone' } }, ...answered(TWO)]);
+    expect(gone.model).toBe('');
+    // Nothing was typed the last time, so the field shows what a session takes.
+    expect(after([{ kind: 'opened', kept: { ...KEPT, contextWindow: null } }, ...answered(TWO)]).contextWindow).toBe('131072');
+  });
+
+  it('pass on the window that a person typed, and leave the one that was filled in to the session', () => {
+    const chosen = after([...answered(TWO), { kind: 'model', model: 'my-model' }]);
+    const typed = (contextWindow: string) => after([{ kind: 'context-window', contextWindow }], chosen);
+    expect(entered(chosen).contextWindow).toBe('');
+    const passed = (contextWindow: string) => entered(typed(contextWindow)).contextWindow;
+    expect(['262144', '65,536', '131,072', ''].map(passed)).toEqual(['262144', '65,536', '131,072', '']);
+    // It stays the person's until they choose another model, whatever the server then says of it.
+    expect(after(answered(TWO), typed('65536')).contextWindow).toBe('65536');
+    expect(entered(after([{ kind: 'model', model: 'other' }], typed('65536'))).contextWindow).toBe('');
+  });
+
+  it('do not pass on, or keep, what another start of the server or another server said', () => {
+    const small: Models = { ok: true, models: [{ id: 'my-model', context: 32_768, session: 32_768 }] };
+    const filled = after(answered(small));
+    expect(filled).toMatchObject({ model: 'my-model', contextWindow: '32768' });
+    const elsewhere: Happening = { kind: 'endpoint', endpoint: 'https://HOST/v1' };
+    for (const next of [answered(TWO), [elsewhere, ...answered(TWO)]]) {
+      const again = after(next, filled);
+      expect(again).toMatchObject({ model: 'my-model', contextWindow: '131072' });
+      expect(entered(again).contextWindow).toBe('');
+    }
+    // Where the other server gives no list, nothing is known of it.
+    const silent = after([elsewhere, ...answered({ ok: false, error: 'No list.', kind: 'not-a-model-server' })], filled);
+    expect([silent.contextWindow, entered(silent).contextWindow]).toEqual(['', '']);
+    const typed = after([{ kind: 'context-window', contextWindow: '65536' }, elsewhere], filled);
+    expect([typed.contextWindow, entered(typed).contextWindow]).toEqual(['65536', '65536']);
+  });
+
+  it('leave a model that was typed when the server lists none, or fails', () => {
+    const typed: Happening = { kind: 'model', model: 'by-hand' };
+    expect(after([typed, ...answered({ ok: true, models: [] })]).model).toBe('by-hand');
+    expect(after([typed, ...answered({ ok: false, error: 'The server did not answer.', kind: 'unreachable' })]).model).toBe('by-hand');
+  });
+
+  it('do not hear an answer for an address or a key that was typed over, nor an earlier one', () => {
+    const [asking, answer] = answered(TWO);
+    for (const edit of [{ kind: 'endpoint', endpoint: 'https://HOST/v1' }, { kind: 'key', key: 'k' }, { kind: 'remove-key' }] satisfies Happening[]) {
+      expect(after([asking!, edit, answer!]).asked).toEqual({ state: 'not-asked' });
+    }
+    const [again] = answered(TWO);
+    expect(after([asking!, again!, answer!]).asked.state).toBe('asking');
+  });
+
+  it('say what to do about a refused key on this page, and leave every other sentence as it came', () => {
+    const why = (kind: string, from: Happening[]) => {
+      const { asked } = after([...from, ...answered({ ok: false, error: 'give one (--key-file)', kind })]);
+      return asked.state === 'failed' ? asked.why : undefined;
+    };
+    expect(why('refused', [])).toMatch(/^The server asks for a key\. Type it in the field for the API key\./);
+    expect(why('refused', [{ kind: 'key', key: 'typed' }])).toMatch(/^The server refused the key\. Type the key again\./);
+    expect(why('refused', [{ kind: 'opened', kept: KEPT }])).toMatch(/^The server refused the key\./);
+    // A company's gateway refuses a request in the same way.
+    expect(why('refused', [])).toMatch(/If a gateway stands in front of the server, it may want a header of its own\./);
+    // The kept key is another server's, so this one was sent none.
+    const elsewhere: Happening[] = [{ kind: 'opened', kept: KEPT }, { kind: 'endpoint', endpoint: 'https://HOST/v1' }];
+    expect(why('refused', elsewhere)).toMatch(/^The server asks for a key\./);
+    expect(why('unreachable', [])).toBe('give one (--key-file)');
+  });
+
+  it('say which field a failure is about', () => {
+    const failed = (kind: string) => fieldOf(after(answered({ ok: false, error: 'why', kind })).asked);
+    expect(failed('refused')).toBe('key');
+    expect(failed('unreachable')).toBe('endpoint');
+    expect(failed('not-a-model-server')).toBe('endpoint');
+    expect(failed('not-asked')).toBeUndefined();
+  });
+});
+
+describe('the key that the shell is given', () => {
+  it('is null for the kept one, what was typed over it, or none', () => {
+    const opened = after([{ kind: 'opened', kept: KEPT }]);
+    expect(keyOf(opened)).toBeNull();
+    expect(keyOf(after([{ kind: 'key', key: 'typed' }], opened))).toBe('typed');
+    // Removed, an empty field is a server that asks for none.
+    expect(keyOf(after([{ kind: 'remove-key' }], opened))).toBe('');
+    expect(keyOf(EMPTY)).toBe('');
+  });
+
+  it('is known to be for the server at the address, whatever its path, or for another', () => {
+    const at = (endpoint: string) => keyIsHere(after([{ kind: 'opened', kept: KEPT }, { kind: 'endpoint', endpoint }]));
+    expect([at('http://localhost:8000'), at('http://localhost:8000/v1')]).toEqual([true, true]);
+    expect([at('http://localhost:8001/v1'), at('https://localhost:8000/v1'), at('localh'), at('')]).toEqual([false, false, false, false]);
+  });
+
+  it('goes with everything else that a session is started from', () => {
+    expect(entered(after([{ kind: 'opened', kept: KEPT }]))).toEqual({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '65536' });
+  });
+});

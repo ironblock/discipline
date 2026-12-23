@@ -4,11 +4,20 @@
 //!
 //! These routes, and nothing else answers:
 //!
-//! * `GET /events` replays the log from a sequence number and then tails it.
+//! * `GET /events` replays the log from a sequence number and then tails it,
+//!   every line or, with `kinds=<kind>,<kind>`, only those kinds; with
+//!   `elide=confined` each call's confinement argv is dropped (#1037).
 //!   Each event is `id: <opened>-<seq>` and one `data:` line; `opened` is the
 //!   session's own start time, read from its first event, so a page that
 //!   resumes against a restarted process is told `410` instead of being fed
 //!   another session's events as if they continued its own (D7).
+//! * `GET /line/<seq>` answers one logged line whole, and `GET
+//!   /refill-preview` the next refill (#1038): its render, sections and
+//!   whole message, read by the refill's own code.
+//!   While a session's shadows are hidden, `/events` and `/line/<seq>`
+//!   leave their `fork.shadowed` lines out; `/events` declares each one it
+//!   leaves out, `event: skipped` with the line's `id:` and `{"seq"}`, so a
+//!   reader that holds the log gapless reads on past it.
 //! * `GET /state` answers what the session is doing now, as one JSON
 //!   object ([`Session::status`], #756); `GET /wait?until=idle|<kind>&
 //!   after=<seq>&timeout=<s>` answers the same once the session is idle or
@@ -17,8 +26,33 @@
 //!   logs anything. `GET /memory` answers working memory as the session
 //!   holds it ([`Session::memory`]): the live entries, or every one with
 //!   `?all`, in the object's own dump shape.
+//! * `GET /models` answers the models that the session's server lists, each
+//!   with its context window when the server gives one (#1182): the line that
+//!   `diet-drive models` prints, asked with the session's own key, headers,
+//!   proxy and certificates, and holding none of them. It logs nothing.
+//!   `{"kind": "change-model", "model": <name>}` asks another of them from the
+//!   next request on, or reads the window of the one in use again. Any session
+//!   but one on the operator's own server keeps the model that it started with:
+//!   there the route is `404`, and the command is refused in a sentence.
+//! * `GET /paths?like=<text>` answers the project's files and folders whose
+//!   path is like the text a person typed after `@` ([`super::paths`]), the
+//!   best first, as `{"paths": [<path>, ...]}`: each from the project's
+//!   folder, a folder with a slash at its end. `like` may be given again,
+//!   with the same text in another normal form. `missing` says why files may
+//!   be missing: `reading` while the project is read for the first time, and
+//!   `cut` when it was too large to read whole. A file whose name holds a
+//!   character that does not show is not among them. `404` when the session
+//!   has no project folder. It logs nothing.
+//! * `GET /slash-commands` answers the person's own commands and the
+//!   project's, read from their files now ([`super::slash`]), as
+//!   `{"commands": [{"name", "description"?, "text", "from"}], "left_out":
+//!   [{"file", "reason"}]}`: `from` is `person` or `project`, and
+//!   `left_out` names each file or folder that was left out. It logs
+//!   nothing.
 //! * `POST /commands` takes `{"kind": <command>, ...}`. A refusal is `409`
-//!   with its tag, and the session has logged it (D8). An ask may carry
+//!   with its tag, and the session has logged it (D8). A malformed command
+//!   is `400`, logging nothing; one carrying keys its kind does not take
+//!   names them, `{"stray_keys": [...]}`. An ask may carry
 //!   `"scoping": true`, the operator's mark that warrants the capture gap's
 //!   fork (#374); its `ask` line carries it.
 //! * `POST /approve` takes `{"call": <id>, "scope": once|session|workspace|
@@ -48,7 +82,9 @@
 //! finding 1). So every request's `Host` must be one this server answers to,
 //! an `Origin`, when present, must be on the allowed list, and a post must be
 //! `application/json` -- which a page on another site can only send after a
-//! preflight, and the preflight has no route (D17). `/files` takes
+//! preflight, and the preflight is answered only for an origin on the
+//! allowed list (D17; #719, for the native shell's webview), every answer to
+//! one saying the origin is allowed. `/files` takes
 //! `image/png`, which is no form encoding either, so the same holds. What this does not stop
 //! is another program on the same machine, or another host once the server
 //! listens off loopback; that is Basic auth's job (I7, D10). With a
@@ -68,7 +104,7 @@
 //! -- and nothing here reads an event's kind but `/wait`, which reads the
 //! log's own line for it (`session::line_value`), whatever `Render` is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -78,8 +114,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::attach::{self, Attaching, Unattachable, Upload};
+use super::paths::Paths;
 use super::session::{
-    CommandKind, GapEnd, IdleGap, Logged, Refusal, Rejected, Session, Settlement,
+    CommandKind, Forking, GapEnd, IdleGap, Logged, Refusal, Rejected, Said, Session, Settlement,
 };
 use super::tool_loop::{Decision, Prompt};
 use crate::client::stream::Streaming;
@@ -147,11 +184,21 @@ impl Emptied {
     }
 }
 
+/// How soon a comment follows the last line of a stream. `WebKit`'s network
+/// stack, which the desktop app reads through, may hold a write back when it
+/// comes within a millisecond of the one before it, until more comes. A turn's
+/// last lines come that close together, so the page got them a heartbeat late
+/// and showed the turn as running until then. A long session's history is still
+/// on its way when this comment comes, and may be held back with it. So each
+/// comment after it waits twice as long as the one before, up to a heartbeat.
+const AFTER_A_LINE: Duration = Duration::from_millis(50);
+
 /// How a server behaves at its edges.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// How long a stream may be silent before a comment line is sent. The
-    /// write is also how a reader that left is noticed.
+    /// write is also how a reader that left is noticed. After a line, the
+    /// first one comes sooner ([`AFTER_A_LINE`]).
     pub heartbeat: Duration,
     /// How long a request may take to arrive, head and body together: one
     /// deadline for the whole request, not a bound on each read, so a client
@@ -180,6 +227,12 @@ pub struct Config {
     /// route answers is a file under it. The page then drives the session
     /// same-origin, with no proxy. `None` serves no page.
     pub ui: Option<std::path::PathBuf>,
+    /// The operator's own server, whose models they may change between
+    /// (#1182). `None` for a session that keeps the model it started with.
+    pub own_server: Option<super::own_server::Own>,
+    /// The folder of the person's own slash commands ([`super::slash`]).
+    /// `None` reads the project's alone.
+    pub slash: Option<std::path::PathBuf>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -259,6 +312,8 @@ impl Default for Config {
             credential: None,
             attaching: Attaching::default(),
             ui: None,
+            own_server: None,
+            slash: None,
         }
     }
 }
@@ -310,6 +365,7 @@ impl Server {
             stopping: Arc::clone(&stopping),
             live: Arc::clone(&live),
             uploads: Arc::new(Mutex::new(BTreeMap::new())),
+            paths: Arc::default(),
         };
         let accept = thread::Builder::new()
             .name("diet-serve".to_owned())
@@ -380,6 +436,8 @@ struct Serving<S: Streaming + 'static> {
     live: Arc<AtomicUsize>,
     /// What `/files` was posted this session, by digest (#513).
     uploads: Arc<Mutex<BTreeMap<String, Upload>>>,
+    /// The project's files, as `/paths` last read them.
+    paths: Arc<Paths>,
 }
 
 impl<S: Streaming + 'static> Clone for Serving<S> {
@@ -393,6 +451,7 @@ impl<S: Streaming + 'static> Clone for Serving<S> {
             stopping: Arc::clone(&self.stopping),
             live: Arc::clone(&self.live),
             uploads: Arc::clone(&self.uploads),
+            paths: Arc::clone(&self.paths),
         }
     }
 }
@@ -440,16 +499,21 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 8] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 13] {
     [
         ("GET", "/events", Serving::<S>::events),
+        ("GET", "/line/", Serving::<S>::line),
+        ("GET", "/refill-preview", Serving::<S>::refill_preview),
         ("GET", "/state", Serving::<S>::state),
         ("GET", "/wait", Serving::<S>::wait),
         ("GET", "/memory", Serving::<S>::memory),
+        ("GET", "/paths", Serving::<S>::paths),
+        ("GET", "/slash-commands", Serving::<S>::slash_commands),
         ("POST", "/commands", Serving::<S>::command),
         ("POST", "/approve", Serving::<S>::approve),
         ("POST", "/files", Serving::<S>::upload),
         ("GET", "/files/", Serving::<S>::file),
+        ("GET", "/models", Serving::<S>::models),
     ]
 }
 
@@ -534,6 +598,19 @@ impl<S: Streaming + 'static> Serving<S> {
         if !host_allowed || !origin_allowed {
             return respond(&mut stream, 403, &empty());
         }
+        // A page on another origin this server admits (#719): every answer
+        // tells its browser so, and its preflight is answered here, before
+        // any credential, as a browser sends none on a preflight.
+        let admitted = request.header("origin").filter(|origin| {
+            self.config
+                .allowed_origins
+                .iter()
+                .any(|allowed| allowed == origin)
+        });
+        let _cors = Cors::set(admitted);
+        if request.method == "OPTIONS" && admitted.is_some() {
+            return respond_preflight(&mut stream);
+        }
         if let Some(credential) = &self.config.credential
             && !credential.admits(request.header("authorization"))
         {
@@ -554,6 +631,13 @@ impl<S: Streaming + 'static> Serving<S> {
 
     /// `GET /events`: replay from a sequence number, then tail.
     fn events(&self, stream: &mut TcpStream, request: &Request) {
+        // Which lines, and whether to drop a call's confinement argv (#1037).
+        let Some((kinds, elide)) = events_filter(&request.query) else {
+            return respond(stream, 400, &empty());
+        };
+        // While the shadows are hidden (#1038), their forks stay off the live
+        // operator's view, asked for or not; the log keeps them.
+        let hidden = self.session.shadows_hidden();
         let first = match request.header("last-event-id") {
             Some(id) => match resume_after(id, self.opened) {
                 Ok(seq) => match seq.checked_add(1) {
@@ -567,8 +651,11 @@ impl<S: Streaming + 'static> Serving<S> {
                 None => return respond(stream, 400, &empty()),
             },
         };
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                    Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\n{}Content-Type: text/event-stream\r\n\
+             Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+            Cors::headers()
+        );
         if stream.write_all(head.as_bytes()).is_err() {
             return;
         }
@@ -576,6 +663,7 @@ impl<S: Streaming + 'static> Serving<S> {
         // The prompt this stream last showed: a waiting prompt is shown once
         // per stream, after the lines before it.
         let mut shown: Option<Prompt> = None;
+        let mut patience = self.config.heartbeat;
         while !self.stopping.load(Ordering::SeqCst) {
             // Once ended, nothing more is logged (#291): a stream past the
             // last line, `ended`, is done, and closes -- at once, not after
@@ -586,9 +674,7 @@ impl<S: Streaming + 'static> Serving<S> {
             {
                 return;
             }
-            let (batch, prompt, decided) =
-                self.session
-                    .wait_for(next, self.config.heartbeat, shown.as_ref());
+            let (batch, prompt, decided) = self.session.wait_for(next, patience, shown.as_ref());
             let fresh = prompt.is_some() && prompt != shown;
             // The prompt this stream showed is over: `answered` when the
             // operator decided it (#389 5982826097 point 3), before the
@@ -605,15 +691,40 @@ impl<S: Streaming + 'static> Serving<S> {
             }
             if batch.is_empty() && !fresh && answered.is_none() {
                 out.push_str(":\n\n");
+                patience = patience.saturating_mul(2).min(self.config.heartbeat);
+            } else {
+                patience = AFTER_A_LINE.min(self.config.heartbeat);
             }
             for logged in &batch {
-                let data = (self.render)(logged);
+                next = logged.seq + 1;
+                // Left out while the shadows are hidden, and declared so: a
+                // gapless reader (the page) reads on past the seq, where an
+                // undeclared gap waits for a resume. Its `id:` is the line's,
+                // so a resume from here starts after it.
+                if hidden && matches!(logged.event, super::session::Event::Shadowed { .. }) {
+                    let _ = write!(
+                        out,
+                        "event: skipped\nid: {}-{}\ndata: {{\"seq\":{}}}\n\n",
+                        self.opened, logged.seq, logged.seq
+                    );
+                    continue;
+                }
+                if let Some(kinds) = &kinds
+                    && !crate::formats::log::kind_of(&super::session::line_of(logged))
+                        .is_some_and(|kind| kinds.contains(&kind))
+                {
+                    continue;
+                }
+                let data = if elide {
+                    (self.render)(&elided(logged))
+                } else {
+                    (self.render)(logged)
+                };
                 debug_assert!(
                     !data.contains(['\n', '\r']),
                     "a renderer broke an event across lines: {data:?}"
                 );
                 let _ = write!(out, "id: {}-{}\ndata: {data}\n\n", self.opened, logged.seq);
-                next = logged.seq + 1;
             }
             if let Some(waiting) = prompt.as_ref().filter(|_| fresh) {
                 let _ = write!(out, "event: waiting\ndata: {}\n\n", waiting.render());
@@ -622,6 +733,42 @@ impl<S: Streaming + 'static> Serving<S> {
             if stream.write_all(out.as_bytes()).is_err() || stream.flush().is_err() {
                 return;
             }
+        }
+    }
+
+    /// `GET /line/<seq>`: one logged line whole (#1038); `404` for a seq
+    /// the log has not reached, or a shadow's fork while the shadows are
+    /// hidden; `400` for no number.
+    fn line(&self, stream: &mut TcpStream, request: &Request) {
+        let Ok(seq) = request
+            .path
+            .strip_prefix("/line/")
+            .unwrap_or_default()
+            .parse::<u64>()
+        else {
+            return respond(stream, 400, &empty());
+        };
+        match self.session.logged(seq) {
+            Some(logged)
+                if !(self.session.shadows_hidden()
+                    && matches!(logged.event, super::session::Event::Shadowed { .. })) =>
+            {
+                respond(
+                    stream,
+                    200,
+                    &Value::Object(super::session::line_value(&logged)),
+                );
+            }
+            _ => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// `GET /refill-preview`: what the next refill would carry (#1038), as
+    /// [`Session::refill_preview`] reads it; `404` with no working memory.
+    fn refill_preview(&self, stream: &mut TcpStream, _request: &Request) {
+        match self.session.refill_preview() {
+            Some(preview) => respond(stream, 200, &preview),
+            None => respond(stream, 404, &empty()),
         }
     }
 
@@ -642,6 +789,78 @@ impl<S: Streaming + 'static> Serving<S> {
         respond(stream, 200, &self.session.memory(all));
     }
 
+    /// `GET /paths?like=<text>`: the project's files and folders whose path
+    /// is like the text, as [`Paths::like`] orders them. `400` for any other
+    /// query, `404` with no project folder, and `500` with the `reason` when
+    /// the files could not be listed.
+    fn paths(&self, stream: &mut TcpStream, request: &Request) {
+        let typed = request.query.split('&');
+        let typed = typed.map(|form| form.strip_prefix("like=").and_then(unescaped));
+        let Some(typed) = typed.collect::<Option<Vec<String>>>() else {
+            return respond(stream, 400, &empty());
+        };
+        if self.session.project().is_none() {
+            return respond(stream, 404, &empty());
+        }
+        let (session, stopping) = (Arc::clone(&self.session), Arc::clone(&self.stopping));
+        let found = self.paths.like(&typed, move || {
+            let begun = Instant::now();
+            session
+                .project_files(&|| begun.elapsed() >= LISTED_FOR || stopping.load(Ordering::SeqCst))
+        });
+        match found {
+            Ok(found) => {
+                let paths = found.paths.into_iter().map(Value::String).collect();
+                let mut answer = BTreeMap::from([("paths".to_owned(), Value::Array(paths))]);
+                if let Some(missing) = found.missing {
+                    let missing = Value::String(missing.tag().to_owned());
+                    answer.insert("missing".to_owned(), missing);
+                }
+                respond(stream, 200, &Value::Object(answer));
+            }
+            Err(why) => {
+                let why = BTreeMap::from([("reason".to_owned(), Value::String(why))]);
+                respond(stream, 500, &Value::Object(why));
+            }
+        }
+    }
+
+    /// `GET /slash-commands`: what the person's own folder and the project's
+    /// hold now ([`super::slash::read`]).
+    fn slash_commands(&self, stream: &mut TcpStream, _request: &Request) {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let held = super::slash::read(
+            self.config.slash.as_deref(),
+            self.session.project(),
+            home.as_deref(),
+        );
+        let object = |fields: Vec<(&str, String)>| {
+            let fields = fields.into_iter();
+            Value::Object(
+                fields
+                    .map(|(key, value)| (key.to_owned(), Value::String(value)))
+                    .collect(),
+            )
+        };
+        let commands = held.commands.into_iter().map(|(name, command)| {
+            let from = if command.project { "project" } else { "person" };
+            let mut fields = vec![
+                ("name", name),
+                ("text", command.text),
+                ("from", from.to_owned()),
+            ];
+            fields.extend(command.description.map(|text| ("description", text)));
+            object(fields)
+        });
+        let left_out = held.left_out.into_iter();
+        let left_out = left_out.map(|(file, why)| object(vec![("file", file), ("reason", why)]));
+        let held = BTreeMap::from([
+            ("commands".to_owned(), Value::Array(commands.collect())),
+            ("left_out".to_owned(), Value::Array(left_out.collect())),
+        ]);
+        respond(stream, 200, &Value::Object(held));
+    }
+
     /// `GET /wait?until=idle|<kind>&after=<seq>&timeout=<s>` (#756): the
     /// state once the session is idle, or once a line of that kind is
     /// logged after `after` (from the first line when absent), with that
@@ -659,8 +878,13 @@ impl<S: Streaming + 'static> Serving<S> {
         loop {
             let mut matched = None;
             if let Some(kind) = until {
+                let hidden = self.session.shadows_hidden();
                 for logged in self.session.events_from(next) {
                     next = logged.seq + 1;
+                    // A hidden shadow is no line this view waits for (#1038).
+                    if hidden && matches!(logged.event, super::session::Event::Shadowed { .. }) {
+                        continue;
+                    }
                     let line = super::session::line_value(&logged);
                     if line.get("kind") == Some(&Value::String(kind.to_owned())) {
                         matched = Some(line);
@@ -698,7 +922,7 @@ impl<S: Streaming + 'static> Serving<S> {
             return;
         };
         let Some(command) = Command::from_object(&object) else {
-            return respond(stream, 400, &empty());
+            return respond(stream, 400, &malformed(&object));
         };
         let (status, reply) = self.run(command);
         respond(stream, status, &Value::Object(reply));
@@ -831,9 +1055,52 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
+    /// `GET /models`: the models that the session's server lists, or why it
+    /// lists none ([`super::own_server::Own::listing`]); `404` for a session
+    /// that keeps the model it started with.
+    fn models(&self, stream: &mut TcpStream, _request: &Request) {
+        match &self.config.own_server {
+            Some(own) => respond_bytes(stream, "application/json", own.listing().as_bytes()),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// The operator's change of model (#1182), answered `409` with a sentence
+    /// beside the tag where the model itself is why it is refused.
+    fn model_changed(&self, model: &str) -> Result<(), (Rejected, Option<String>)> {
+        let changed = match &self.config.own_server {
+            Some(own) => self.session.change_model(model, || own.window(model)),
+            None => Err(self.session.refuse_another_model()),
+        };
+        changed.map_err(|rejection| {
+            let why = match rejection {
+                Rejected::Refused(Refusal::ModelFixed) => Some(
+                    "This session keeps the model that it started with. Only a session on the \
+                     substrate `own-server`, a server that nobody registered, can change it."
+                        .to_owned(),
+                ),
+                Rejected::Refused(Refusal::NoSuchModel) => Some(format!(
+                    "The server lists no model named {model}, so the model was not changed."
+                )),
+                Rejected::Refused(Refusal::TangentOpen) => Some(format!(
+                    "The conversation is longer than {model} can take, and it is not rebuilt \
+                     while a tangent is open. End the tangent first, then change the model."
+                )),
+                Rejected::Refused(Refusal::TooLong) => Some(format!(
+                    "The conversation is longer than {model} can take, and this session does not \
+                     rebuild it for another model. Refill the context first, or take a model with \
+                     a larger window."
+                )),
+                _ => None,
+            };
+            (rejection, why)
+        })
+    }
+
     /// A post's JSON object, or `None` once its refusal is answered: `415`
-    /// for a body that is not `application/json`, `400` for a length that is
-    /// not one or a body that is not one object, `413` past the cap.
+    /// naming the content type for a body that is not `application/json`,
+    /// `400` for a length that is not one or a body that is not one object,
+    /// `413` past the cap.
     fn posted(&self, stream: &mut TcpStream, request: &Request) -> Option<BTreeMap<String, Value>> {
         let json_body = request.header("content-type").is_some_and(|kind| {
             kind.split(';')
@@ -841,7 +1108,16 @@ impl<S: Streaming + 'static> Serving<S> {
                 .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
         });
         if !json_body {
-            respond(stream, 415, &empty());
+            // Named, so that it does not read as the `{}` a command that
+            // was taken is answered with.
+            respond(
+                stream,
+                415,
+                &Value::Object(BTreeMap::from([(
+                    "refused".to_owned(),
+                    Value::String("content-type".to_owned()),
+                )])),
+            );
             drained(stream, request);
             return None;
         }
@@ -882,17 +1158,47 @@ impl<S: Streaming + 'static> Serving<S> {
         text: &str,
         files: &[String],
         gap: Option<IdleGap>,
-        scoping: bool,
+        (scoping, task): (bool, Option<String>),
     ) -> (u16, BTreeMap<String, Value>) {
-        let attached = self
-            .uploads_named(files)
-            .and_then(|uploads| attach::attached_with(text, &uploads, &self.config.attaching));
-        let attached = match attached {
-            Ok(attached) => attached,
-            Err(unattachable) => return (400, unattached(&unattachable)),
-        };
-        match self.session.ask_attached(attached, gap, scoping) {
-            Ok(admitted) => (
+        match self.attached(text, files) {
+            Ok(attached) => self.said(
+                &self
+                    .session
+                    .ask_for(attached, gap, (scoping, task))
+                    .map(Said::Asked),
+            ),
+            Err(unattachable) => (400, unattached(&unattachable)),
+        }
+    }
+
+    /// Something the operator said while a turn runs: its words and the
+    /// uploads it names, as an ask's. Held, it is answered with its `steer`
+    /// line's seq, which takes it back; with no turn running it is an ask,
+    /// and answered as one.
+    fn steered(&self, text: &str, files: &[String]) -> (u16, BTreeMap<String, Value>) {
+        match self.attached(text, files) {
+            Ok(attached) => self.said(&self.session.steer(attached)),
+            Err(unattachable) => (400, unattached(&unattachable)),
+        }
+    }
+
+    /// `text` with the uploads `files` names, as a user message.
+    fn attached(&self, text: &str, files: &[String]) -> Result<attach::Attached, Unattachable> {
+        self.uploads_named(files)
+            .and_then(|uploads| attach::attached_with(text, &uploads, &self.config.attaching))
+    }
+
+    /// The answer to something the operator said, by what became of it.
+    fn said(&self, said: &Result<Said, Rejected>) -> (u16, BTreeMap<String, Value>) {
+        match said {
+            Ok(Said::Held { seq, turn }) => (
+                200,
+                BTreeMap::from([
+                    ("steer".to_owned(), integer(*seq)),
+                    ("turn".to_owned(), integer(u64::from(*turn))),
+                ]),
+            ),
+            Ok(Said::Asked(admitted)) => (
                 200,
                 BTreeMap::from([
                     ("seq".to_owned(), integer(admitted.seq)),
@@ -904,7 +1210,7 @@ impl<S: Streaming + 'static> Serving<S> {
                     "refused".to_owned(),
                     Value::String(because.tag().to_owned()),
                 )]);
-                if because == Refusal::NoVision
+                if *because == Refusal::NoVision
                     && let Some(substrate) = self.session.blind()
                 {
                     body.insert("substrate".to_owned(), Value::String(substrate));
@@ -912,6 +1218,7 @@ impl<S: Streaming + 'static> Serving<S> {
                 (409, body)
             }
             Err(Rejected::NoSuchTurn(_) | Rejected::BadGap(_)) => (400, BTreeMap::new()),
+            Err(Rejected::KeptAlready(_)) => unreachable!("an ask is no keep"),
         }
     }
 
@@ -929,6 +1236,70 @@ impl<S: Streaming + 'static> Serving<S> {
             .collect()
     }
 
+    /// The operator's fork, keep (#1021) and pin: the fork's seq, to read its
+    /// answer by, or the entry the keep or the pin wrote, by id; and an answer to a
+    /// shadow's suggestion (#1031): accepted, the fork it fired.
+    fn gesture(&self, command: Command) -> Result<BTreeMap<String, Value>, Rejected> {
+        match command {
+            // Posted while a turn runs (N4), it is queued: no line yet.
+            Command::Fork(at, ask) => self.session.fork(at, &ask).map(|forking| match forking {
+                Forking::Fired(fork) => BTreeMap::from([(
+                    "fork".to_owned(),
+                    Value::Integer(i64::try_from(fork).unwrap_or(i64::MAX)),
+                )]),
+                Forking::Queued => BTreeMap::from([("queued".to_owned(), Value::Boolean(true))]),
+            }),
+            Command::Keep(from, Span::Exact(span), tag) => self
+                .session
+                .keep(from, &span, tag.as_deref())
+                .map(|entry| BTreeMap::from([("entry".to_owned(), Value::String(entry))])),
+            // By anchors (#1038): the span it resolved to rides back.
+            Command::Keep(from, Span::Anchored(start, end), tag) => self
+                .session
+                .keep_anchored(from, (&start, &end), tag.as_deref())
+                .map(|(entry, span)| {
+                    BTreeMap::from([
+                        ("entry".to_owned(), Value::String(entry)),
+                        ("span".to_owned(), Value::String(span)),
+                    ])
+                }),
+            Command::Pin(text) => self
+                .session
+                .pin(&text)
+                .map(|entry| BTreeMap::from([("entry".to_owned(), Value::String(entry))])),
+            Command::Wrap(call, from, Some(span)) => self
+                .session
+                .wrap(call, from, &span)
+                .map(|entry| BTreeMap::from([("entry".to_owned(), Value::String(entry))])),
+            // No span (#1050): nothing kept, so no entry rides back.
+            Command::Wrap(call, _, None) => self
+                .session
+                .wrap_without_span(call)
+                .map(|()| BTreeMap::new()),
+            Command::Suggestion(shadow, answer) => {
+                self.session.suggestion(shadow, answer).map(|fork| {
+                    fork.map_or_else(BTreeMap::new, |fork| {
+                        BTreeMap::from([(
+                            "fork".to_owned(),
+                            Value::Integer(i64::try_from(fork).unwrap_or(i64::MAX)),
+                        )])
+                    })
+                })
+            }
+            // #1050: accepted, the entry the change wrote or ruled on.
+            Command::Correction(refused, answer) => {
+                self.session.correction(refused, answer).map(|entry| {
+                    entry.map_or_else(BTreeMap::new, |entry| {
+                        BTreeMap::from([("entry".to_owned(), Value::String(entry))])
+                    })
+                })
+            }
+            Command::RetireEntry(id) => self.session.retire_entry(&id).map(|()| BTreeMap::new()),
+            _ => unreachable!("only the operator's gestures"),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per command
     fn run(&self, command: Posted) -> (u16, BTreeMap<String, Value>) {
         let refused = |because: Refusal| {
             (
@@ -943,15 +1314,39 @@ impl<S: Streaming + 'static> Serving<S> {
             command,
             gap,
             scoping,
+            task,
+            note,
         } = command;
+        // Logged before the gesture's outcome, dropped if it is refused.
+        if let Some((note, kind)) = note {
+            self.session.carry_note(&note, kind);
+        }
         let rejected = |rejection: Rejected| match rejection {
             Rejected::Refused(because) => refused(because),
             // Not a command the session could refuse, or a gap it could not
             // log: either way nothing was logged, and the request was wrong.
             Rejected::NoSuchTurn(_) | Rejected::BadGap(_) => (400, BTreeMap::new()),
+            Rejected::KeptAlready(entry) => kept_already(entry),
         };
         match command {
-            Command::Ask(text, files) => self.asked(&text, &files, gap, scoping),
+            Command::Ask(text, files) => self.asked(&text, &files, gap, (scoping, task)),
+            Command::Steer(text, files) => self.steered(&text, &files),
+            Command::TakeBack(steer) => match self.session.take_back(steer) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err(rejection) => rejected(rejection),
+            },
+            Command::ChangeModel(model) => match self.model_changed(&model) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err((rejection, why)) => {
+                    let (status, mut body) = rejected(rejection);
+                    body.extend(why.map(|why| ("why".to_owned(), Value::String(why))));
+                    (status, body)
+                }
+            },
+            Command::Grade(grade) => match self.session.grade(grade) {
+                Ok(()) => (200, BTreeMap::new()),
+                Err(rejection) => rejected(rejection),
+            },
             Command::Cancel(turn) => match self.session.cancel(turn, gap) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -988,6 +1383,17 @@ impl<S: Streaming + 'static> Serving<S> {
             },
             Command::FlagEntry(id, note) => match self.session.flag_entry(&id, &note) {
                 Ok(()) => (200, BTreeMap::new()),
+                Err(rejection) => rejected(rejection),
+            },
+            // The operator's gestures (#1021).
+            command @ (Command::Fork(..)
+            | Command::Keep(..)
+            | Command::Pin(..)
+            | Command::Suggestion(..)
+            | Command::Wrap(..)
+            | Command::Correction(..)
+            | Command::RetireEntry(..)) => match self.gesture(command) {
+                Ok(body) => (200, body),
                 Err(rejection) => rejected(rejection),
             },
             // The operator's phase commands (#788).
@@ -1029,6 +1435,17 @@ struct Posted {
     command: Command,
     gap: Option<IdleGap>,
     scoping: bool,
+    /// For an ask, the task it asks or answers the grade of (#942).
+    task: Option<String>,
+    /// For an operator's gesture, the operator's note on it (#1037).
+    note: Option<(String, CommandKind)>,
+}
+
+/// What a keep keeps (#1038): an exact span, or the span from a start
+/// anchor through an end anchor.
+enum Span {
+    Exact(String),
+    Anchored(String, String),
 }
 
 /// A command.
@@ -1060,6 +1477,32 @@ enum Command {
     ProposePhase(String, bool),
     /// Move the phase alone, through a meditation or not (#788).
     MovePhase(String, bool),
+    /// A scenario runner's grade of the latest turn (#942).
+    Grade(crate::drive::session::Grade),
+    /// Keep this span of the logged line with this seq as an operator
+    /// entry, with an optional tag (#1021).
+    Keep(u64, Span, Option<String>),
+    /// Pin this fact, the operator's own words, as an entry of theirs.
+    Pin(String),
+    /// Say this while a turn runs, with these uploads attached, by digest.
+    Steer(String, Vec<String>),
+    /// Take back what was said at the `steer` line with this seq.
+    TakeBack(u64),
+    /// Ask this model of the server's from the next request on (#1182).
+    ChangeModel(String),
+    /// Fork off the trunk at the logged line with this seq, or its end,
+    /// asking this (#1021).
+    Fork(Option<u64>, crate::drive::session::OperatorAsk),
+    /// Answer the shadow at the `fork.shadowed` line with this seq (#1031).
+    Suggestion(u64, crate::drive::session::SuggestionAnswer),
+    /// Wrap the result of the `tool_call` line with the first seq, by the
+    /// span from the line with the second (#1030).
+    Wrap(u64, u64, Option<String>),
+    /// Answer the correction at the `patch.refused` line with this seq
+    /// (#1050).
+    Correction(u64, crate::drive::session::SuggestionAnswer),
+    /// Retire this entry of the operator's own (#1050).
+    RetireEntry(String),
 }
 
 /// A command's word as a client written before #583's rename may send it,
@@ -1114,37 +1557,8 @@ impl Command {
     /// one that kind takes.
     #[allow(clippy::too_many_lines)]
     fn from_object(object: &BTreeMap<String, Value>) -> Option<Posted> {
-        let Some(Value::String(kind)) = object.get("kind") else {
-            return None;
-        };
-        let kind = current(kind);
-        let kind = CommandKind::ALL
-            .iter()
-            .copied()
-            .find(|candidate| candidate.tag() == kind)?;
-        // Any command may carry the idle gap it ended (#117, D13 (c)).
-        let takes: &[&str] = match kind {
-            CommandKind::Ask => &["kind", "text", "idle_gap", "scoping", "files"],
-            CommandKind::Cancel => &["kind", "turn", "idle_gap"],
-            CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
-            CommandKind::End => &["kind", "idle_gap"],
-            // No idle gap (#22): a tangent's open and close end none.
-            CommandKind::OpenTangent => &["kind", "id"],
-            CommandKind::CloseTangent => &["kind", "dispositions"],
-            // #614: moving the running call ends no idle gap either; nor
-            // does #150's refill-anyway, the held meditation being the one.
-            CommandKind::Background | CommandKind::RefillAnyway => &["kind"],
-            // #124: the proposal's call and the operator's choice; a ruling
-            // ends no idle gap.
-            CommandKind::RatifyPhase => &["kind", "call", "choice"],
-            // #150: the entry and the operator's text; an edit or a flag
-            // ends no idle gap.
-            CommandKind::EditEntry => &["kind", "id", "content"],
-            CommandKind::FlagEntry => &["kind", "id", "note"],
-            // #788: the operator's phase commands; none ends an idle gap.
-            CommandKind::StartPhase => &["kind", "phase"],
-            CommandKind::ProposePhase | CommandKind::MovePhase => &["kind", "to", "meditate"],
-        };
+        let kind = posted_kind(object)?;
+        let takes = takes(kind);
         if object.keys().any(|key| !takes.contains(&key.as_str())) {
             return None;
         }
@@ -1159,17 +1573,43 @@ impl Command {
             Some(Value::Boolean(mark)) => *mark,
             Some(_) => return None,
         };
+        // An ask's task (#942), and a grade's: text, never blank.
+        let task = match object.get("task") {
+            None => None,
+            Some(Value::String(task)) if !task.trim().is_empty() => Some(task.clone()),
+            Some(_) => return None,
+        };
         let command = match kind {
-            CommandKind::Ask => match (object.get("text"), object.get("files")) {
-                (Some(Value::String(text)), None) => Some(Self::Ask(text.clone(), Vec::new())),
-                (Some(Value::String(text)), Some(Value::Array(files))) => files
-                    .iter()
-                    .map(|file| match file {
-                        Value::String(digest) => Some(digest.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|files| Self::Ask(text.clone(), files)),
+            CommandKind::Ask | CommandKind::Steer => {
+                let files = match object.get("files") {
+                    None => Some(Vec::new()),
+                    Some(Value::Array(files)) => files
+                        .iter()
+                        .map(|file| match file {
+                            Value::String(digest) => Some(digest.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    Some(_) => None,
+                };
+                match (object.get("text"), files) {
+                    (Some(Value::String(text)), Some(files)) if kind == CommandKind::Steer => {
+                        Some(Self::Steer(text.clone(), files))
+                    }
+                    (Some(Value::String(text)), Some(files)) => {
+                        Some(Self::Ask(text.clone(), files))
+                    }
+                    _ => None,
+                }
+            }
+            CommandKind::TakeBack => match object.get("steer") {
+                Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::TakeBack),
+                _ => None,
+            },
+            CommandKind::ChangeModel => match object.get("model") {
+                Some(Value::String(model)) if !model.trim().is_empty() => {
+                    Some(Self::ChangeModel(model.clone()))
+                }
                 _ => None,
             },
             CommandKind::Cancel => match object.get("turn") {
@@ -1223,13 +1663,168 @@ impl Command {
                 entry_and(object, "note").map(|(id, text)| Self::FlagEntry(id, text))
             }
             CommandKind::RefillAnyway => Some(Self::RefillAnyway),
+            CommandKind::Grade => grade_of(object, task.clone()).map(Self::Grade),
+            CommandKind::Fork => {
+                let at = match object.get("at") {
+                    None => None,
+                    Some(Value::Integer(at)) => Some(u64::try_from(*at).ok()?),
+                    Some(_) => return None,
+                };
+                let ask = match (object.get("ask"), object.get("text")) {
+                    (Some(Value::String(name)), None) => {
+                        crate::drive::session::OperatorAsk::Pinned(name.clone())
+                    }
+                    (None, Some(Value::String(text))) => {
+                        crate::drive::session::OperatorAsk::Text(text.clone())
+                    }
+                    _ => return None,
+                };
+                Some(Self::Fork(at, ask))
+            }
+            CommandKind::Wrap => {
+                match (object.get("call"), object.get("from"), object.get("span")) {
+                    (
+                        Some(Value::Integer(call)),
+                        Some(Value::Integer(from)),
+                        Some(Value::String(span)),
+                    ) => u64::try_from(*call)
+                        .ok()
+                        .zip(u64::try_from(*from).ok())
+                        .map(|(call, from)| Self::Wrap(call, from, Some(span.clone()))),
+                    // No span (#1050): the result is cleared, and nothing kept;
+                    // its source is the call, named or not.
+                    (Some(Value::Integer(call)), from, None) => {
+                        let call = u64::try_from(*call).ok()?;
+                        match from {
+                            None => Some(Self::Wrap(call, call, None)),
+                            Some(Value::Integer(from)) if u64::try_from(*from).ok()? == call => {
+                                Some(Self::Wrap(call, call, None))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            CommandKind::Suggestion => {
+                use crate::drive::session::SuggestionAnswer;
+                let answer = match object.get("answer") {
+                    Some(Value::String(word)) if word == "accept" => SuggestionAnswer::Accept,
+                    Some(Value::String(word)) if word == "reject" => SuggestionAnswer::Reject,
+                    _ => return None,
+                };
+                match object.get("shadow") {
+                    Some(Value::Integer(shadow)) => u64::try_from(*shadow)
+                        .ok()
+                        .map(|shadow| Self::Suggestion(shadow, answer)),
+                    _ => None,
+                }
+            }
+            CommandKind::Correction => {
+                use crate::drive::session::SuggestionAnswer;
+                let answer = match object.get("answer") {
+                    Some(Value::String(word)) if word == "accept" => SuggestionAnswer::Accept,
+                    Some(Value::String(word)) if word == "reject" => SuggestionAnswer::Reject,
+                    _ => return None,
+                };
+                match object.get("refused") {
+                    Some(Value::Integer(refused)) => u64::try_from(*refused)
+                        .ok()
+                        .map(|refused| Self::Correction(refused, answer)),
+                    _ => None,
+                }
+            }
+            CommandKind::RetireEntry => match object.get("id") {
+                Some(Value::String(id)) if !id.is_empty() => Some(Self::RetireEntry(id.clone())),
+                _ => None,
+            },
+            CommandKind::Pin => match object.get("text") {
+                Some(Value::String(text)) => Some(Self::Pin(text.clone())),
+                _ => None,
+            },
+            CommandKind::Keep => {
+                // An exact span, or a start and an end anchor (#1038): one
+                // or the other, never both.
+                let span = match (object.get("span"), object.get("start"), object.get("end")) {
+                    (Some(Value::String(span)), None, None) => Span::Exact(span.clone()),
+                    (None, Some(Value::String(start)), Some(Value::String(end))) => {
+                        Span::Anchored(start.clone(), end.clone())
+                    }
+                    _ => return None,
+                };
+                let tag = match object.get("tag") {
+                    None => None,
+                    Some(Value::String(tag)) => Some(tag.clone()),
+                    Some(_) => return None,
+                };
+                match object.get("from") {
+                    Some(Value::Integer(from)) => u64::try_from(*from)
+                        .ok()
+                        .map(|from| Self::Keep(from, span, tag)),
+                    _ => None,
+                }
+            }
         }?;
+        // The operator's note on a gesture (#1037): text, never blank. A
+        // flag's `note` is the flag itself, never a reason carried beside it.
+        let note = match object.get("note") {
+            None => None,
+            _ if kind == CommandKind::FlagEntry => None,
+            Some(Value::String(note)) if !note.trim().is_empty() => Some((note.clone(), kind)),
+            Some(_) => return None,
+        };
         Some(Posted {
             command,
             gap,
             scoping,
+            task,
+            note,
         })
     }
+}
+
+/// A runner's grade (#942): its task, its attempt from 1, its verdict,
+/// `timed_out` only as `true`, and its check's sha256.
+fn grade_of(
+    object: &BTreeMap<String, Value>,
+    task: Option<String>,
+) -> Option<crate::drive::session::Grade> {
+    let count = |key: &str| match object.get(key) {
+        Some(Value::Integer(n)) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let (attempt, attempts) = (count("attempt")?, count("attempts")?);
+    if attempt > attempts {
+        return None;
+    }
+    let right = match object.get("right") {
+        Some(Value::Boolean(right)) => *right,
+        _ => return None,
+    };
+    let timed_out = match object.get("timed_out") {
+        None => false,
+        Some(Value::Boolean(true)) => true,
+        Some(_) => return None,
+    };
+    let check_sha256 = match object.get("check_sha256") {
+        Some(Value::String(digest))
+            if digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            digest.clone()
+        }
+        _ => return None,
+    };
+    Some(crate::drive::session::Grade {
+        task: task?,
+        attempt,
+        attempts,
+        right,
+        timed_out,
+        check_sha256,
+    })
 }
 
 /// An operator edit's or flag's entry `id` and its `key`'s text (#150).
@@ -1282,6 +1877,103 @@ fn idle_gap(value: &Value) -> Option<IdleGap> {
     })
 }
 
+/// The command a posted body's `kind` names, a retired spelling read as its
+/// current one.
+fn posted_kind(object: &BTreeMap<String, Value>) -> Option<CommandKind> {
+    let Some(Value::String(kind)) = object.get("kind") else {
+        return None;
+    };
+    let kind = current(kind);
+    CommandKind::ALL
+        .iter()
+        .copied()
+        .find(|candidate| candidate.tag() == kind)
+}
+
+/// The keys a command of `kind` takes, `kind` among them.
+#[allow(clippy::too_many_lines)]
+fn takes(kind: CommandKind) -> &'static [&'static str] {
+    // Any command may carry the idle gap it ended (#117, D13 (c)).
+    match kind {
+        CommandKind::Ask => &["kind", "text", "idle_gap", "scoping", "files", "task"],
+        // Said while a turn runs, it ends no idle gap; nor does taking it
+        // back.
+        CommandKind::Steer => &["kind", "text", "files"],
+        CommandKind::TakeBack => &["kind", "steer"],
+        // Nor does a change of model: the next ask ends it.
+        CommandKind::ChangeModel => &["kind", "model"],
+        CommandKind::Cancel => &["kind", "turn", "idle_gap"],
+        CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
+        CommandKind::End => &["kind", "idle_gap"],
+        // No idle gap (#22): a tangent's open and close end none.
+        CommandKind::OpenTangent => &["kind", "id"],
+        CommandKind::CloseTangent => &["kind", "dispositions"],
+        // #614: moving the running call ends no idle gap either; nor
+        // does #150's refill-anyway, the held meditation being the one.
+        CommandKind::Background | CommandKind::RefillAnyway => &["kind"],
+        // #124: the proposal's call and the operator's choice; a ruling
+        // ends no idle gap.
+        CommandKind::RatifyPhase => &["kind", "call", "choice", "note"],
+        // #150: the entry and the operator's text; an edit or a flag
+        // ends no idle gap.
+        CommandKind::EditEntry => &["kind", "id", "content", "note"],
+        // #1050: so does the operator's retire of their own entry.
+        CommandKind::FlagEntry | CommandKind::RetireEntry => &["kind", "id", "note"],
+        // #788: the operator's phase commands; none ends an idle gap.
+        CommandKind::StartPhase => &["kind", "phase", "note"],
+        CommandKind::ProposePhase | CommandKind::MovePhase => &["kind", "to", "meditate", "note"],
+        // #1021: the operator's keep ends no idle gap.
+        CommandKind::Keep => &["kind", "from", "span", "start", "end", "tag", "note"],
+        // Nor does their pin.
+        CommandKind::Pin => &["kind", "text"],
+        // #1021: the operator's fork ends no idle gap.
+        CommandKind::Fork => &["kind", "at", "ask", "text", "note"],
+        // #1031: the answer to a shadow's suggestion ends no idle gap.
+        CommandKind::Suggestion => &["kind", "shadow", "answer", "note"],
+        // #1030: the operator's wrap ends no idle gap.
+        CommandKind::Wrap => &["kind", "call", "from", "span", "note"],
+        // #1050: a correction's answer and a retire end no idle gap.
+        CommandKind::Correction => &["kind", "refused", "answer", "note"],
+        // #942: a runner's grade ends no idle gap.
+        CommandKind::Grade => &[
+            "kind",
+            "task",
+            "attempt",
+            "attempts",
+            "right",
+            "timed_out",
+            "check_sha256",
+        ],
+    }
+}
+
+/// The keys of a posted command that its kind does not take, in key order;
+/// none when no known `kind` names it.
+fn stray_keys(object: &BTreeMap<String, Value>) -> Vec<String> {
+    let Some(kind) = posted_kind(object) else {
+        return Vec::new();
+    };
+    let takes = takes(kind);
+    object
+        .keys()
+        .filter(|key| !takes.contains(&key.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// A malformed command's `400` body: `{"stray_keys": [...]}` naming each
+/// key its kind does not take, or `{}` when every key is one it takes.
+fn malformed(object: &BTreeMap<String, Value>) -> Value {
+    let stray = stray_keys(object);
+    if stray.is_empty() {
+        return empty();
+    }
+    Value::Object(BTreeMap::from([(
+        "stray_keys".to_owned(),
+        Value::Array(stray.into_iter().map(Value::String).collect()),
+    )]))
+}
+
 /// A `400`'s body for an ask whose named PNG cannot be attached (#372):
 /// `{"unattachable": {"path", "check", "reason"}}` -- the path as named, the
 /// check it failed, one of [`attach::Check`]'s words, and a sentence. Nothing
@@ -1316,6 +2008,24 @@ fn resume_after(id: &str, opened: u64) -> Result<u64, u16> {
     let process: u64 = process.parse().map_err(|_| 400_u16)?;
     let seq: u64 = seq.parse().map_err(|_| 400_u16)?;
     if process == opened { Ok(seq) } else { Err(410) }
+}
+
+/// How long the project's files are read for, at most: no answer waits for
+/// all of it, and a folder that takes longer, such as the root of a disk, is
+/// searched as far as it was read.
+const LISTED_FOR: Duration = Duration::from_secs(30);
+
+/// A query's value as it was before a browser escaped it: each `%XX` its
+/// byte. `None` when an escape is not one, or the bytes are not text.
+fn unescaped(value: &str) -> Option<String> {
+    let mut parts = value.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (byte, rest) = part.split_at_checked(2)?;
+        bytes.push(u8::from_str_radix(byte, 16).ok()?);
+        bytes.extend_from_slice(rest.as_bytes());
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// The `from` a first connection asks to start at: `0` when it names none,
@@ -1362,6 +2072,44 @@ fn wait_query(query: &str) -> Option<(Option<&'static str>, Option<u64>, Duratio
         Duration::from_secs(seconds).min(WAIT_CAP)
     });
     Some((until?, after, patience))
+}
+
+/// `/events`'s filter (#1037): `kinds=` a comma-separated list of the
+/// log's kinds, the only lines sent; `elide=confined`, each call's
+/// confinement argv dropped. `None` for an empty or unknown kind, or any
+/// other elision.
+fn events_filter(query: &str) -> Option<(Option<BTreeSet<String>>, bool)> {
+    let mut kinds = None;
+    let mut elide = false;
+    for pair in query.split('&') {
+        if let Some(listed) = pair.strip_prefix("kinds=") {
+            let known = |kind: &&str| {
+                crate::formats::log::Kind::ALL
+                    .iter()
+                    .any(|candidate| candidate.tag() == *kind)
+            };
+            let listed: Vec<&str> = listed.split(',').collect();
+            if listed.iter().any(|kind| kind.is_empty() || !known(kind)) {
+                return None;
+            }
+            kinds = Some(listed.into_iter().map(str::to_owned).collect());
+        } else if let Some(what) = pair.strip_prefix("elide=") {
+            if what != "confined" {
+                return None;
+            }
+            elide = true;
+        }
+    }
+    Some((kinds, elide))
+}
+
+/// `logged` with a call's confinement argv dropped (#1037).
+fn elided(logged: &Logged) -> Logged {
+    let mut logged = logged.clone();
+    if let super::session::Event::ToolCalled(line) = &mut logged.event {
+        line.confined = None;
+    }
+    logged
 }
 
 fn from_query(query: &str) -> Option<u64> {
@@ -1489,7 +2237,11 @@ fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
 /// The same, with `headers` -- each line ending in CRLF -- added.
 /// `204 No Content`: a reply with no body at all.
 fn respond_no_content(stream: &mut TcpStream) {
-    let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    let head = format!(
+        "HTTP/1.1 204 No Content\r\n{}Connection: close\r\n\r\n",
+        Cors::headers()
+    );
+    let _ = stream.write_all(head.as_bytes());
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
 }
@@ -1540,13 +2292,65 @@ fn page(stream: &mut TcpStream, ui: &std::path::Path, path: &str) {
     respond_bytes(stream, media_type, &bytes);
 }
 
+/// The CORS headers this connection's answers carry (#719): set at its
+/// start for a page on another origin the server admits, and cleared when
+/// its guard drops. A connection is served on a thread of its own, so the
+/// headers are that thread's.
+struct Cors;
+
+thread_local! {
+    static CORS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+impl Cors {
+    /// This connection's CORS headers: those of `origin`, or none. Cleared
+    /// when the guard drops.
+    fn set(origin: Option<&str>) -> Cors {
+        CORS.with(|cors| {
+            *cors.borrow_mut() = origin.map_or_else(String::new, |origin| {
+                format!(
+                    "Access-Control-Allow-Origin: {origin}\r\n\
+                     Access-Control-Allow-Credentials: true\r\nVary: Origin\r\n"
+                )
+            });
+        });
+        Cors
+    }
+
+    /// The header lines, each ending in CRLF; empty for none.
+    fn headers() -> String {
+        CORS.with(|cors| cors.borrow().clone())
+    }
+}
+
+impl Drop for Cors {
+    fn drop(&mut self) {
+        CORS.with(|cors| cors.borrow_mut().clear());
+    }
+}
+
+/// `204` to an admitted origin's preflight (#719): the methods and headers
+/// this server's routes take, beside the origin's CORS headers.
+fn respond_preflight(stream: &mut TcpStream) {
+    let head = format!(
+        "HTTP/1.1 204 No Content\r\n{}Access-Control-Allow-Methods: GET, POST\r\n\
+         Access-Control-Allow-Headers: content-type, authorization, last-event-id\r\n\
+         Access-Control-Max-Age: 600\r\nConnection: close\r\n\r\n",
+        Cors::headers()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
 /// `200` with `bytes` as `media_type`.
 fn respond_bytes(stream: &mut TcpStream, media_type: &str, bytes: &[u8]) {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {media_type}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 200 OK\r\n{}Content-Type: {media_type}\r\nContent-Length: {}\r\n\
          Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n\
          Connection: close\r\n\r\n",
+        Cors::headers(),
         bytes.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -1563,13 +2367,29 @@ fn respond_with(stream: &mut TcpStream, status: u16, headers: &str, body: &Value
     let mut text = String::new();
     json::render(body, &mut text);
     let reply = format!(
-        "HTTP/1.1 {status} {reason}\r\n{headers}Content-Type: application/json\r\n\
+        "HTTP/1.1 {status} {reason}\r\n{}{headers}Content-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        Cors::headers(),
         text.len()
     );
     let _ = stream.write_all(reply.as_bytes());
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// A keep the operator made before (#1021): refused `restates`, naming the
+/// entry that holds it.
+fn kept_already(entry: String) -> (u16, BTreeMap<String, Value>) {
+    (
+        409,
+        BTreeMap::from([
+            (
+                "refused".to_owned(),
+                Value::String(Refusal::Restates.tag().to_owned()),
+            ),
+            ("entry".to_owned(), Value::String(entry)),
+        ]),
+    )
 }
 
 #[cfg(test)]
@@ -1868,6 +2688,294 @@ mod tests {
         }
     }
 
+    /// The operator's `pin` is their own words, as they wrote them, and
+    /// nothing beside them.
+    #[test]
+    fn a_pin_reads_its_text_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"pin","text":"The port is 5182.\nNever 5173."}"#),
+            Some(Command::Pin(text)) if text == "The port is 5182.\nNever 5173."
+        ));
+        for refused in [
+            r#"{"kind":"pin"}"#,
+            r#"{"kind":"pin","text":7}"#,
+            r#"{"kind":"pin","text":"x","from":7}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// A `steer` takes its words and the files an ask takes, and a
+    /// `take-back` the line it names; neither takes an idle gap or a mark.
+    #[test]
+    fn a_steer_and_a_take_back_read_their_keys_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"steer","text":"Use pnpm."}"#),
+            Some(Command::Steer(text, files)) if text == "Use pnpm." && files.is_empty()
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"steer","text":"As here.","files":["ab"]}"#),
+            Some(Command::Steer(_, files)) if files == ["ab"]
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"take-back","steer":6}"#),
+            Some(Command::TakeBack(6))
+        ));
+        for refused in [
+            r#"{"kind":"steer"}"#,
+            r#"{"kind":"steer","text":"x","files":[7]}"#,
+            r#"{"kind":"steer","text":"x","scoping":true}"#,
+            r#"{"kind":"take-back"}"#,
+            r#"{"kind":"take-back","steer":-1}"#,
+            r#"{"kind":"take-back","steer":6,"text":"x"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// A `change-model` takes the model's name, which is not blank, and
+    /// nothing else (#1182).
+    #[test]
+    fn a_change_of_model_reads_a_name_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"change-model","model":"my-model"}"#),
+            Some(Command::ChangeModel(model)) if model == "my-model"
+        ));
+        for refused in [
+            r#"{"kind":"change-model"}"#,
+            r#"{"kind":"change-model","model":" "}"#,
+            r#"{"kind":"change-model","model":7}"#,
+            r#"{"kind":"change-model","model":"my-model","text":"x"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// #1021: `keep` takes the line's seq, the span and an optional tag;
+    /// `fork` an optional seq and exactly one of a pinned ask's name or the
+    /// operator's words; a stray key, both asks or neither is no command.
+    #[test]
+    fn the_operators_keep_and_fork_read_their_line_and_ask_and_nothing_else() {
+        use crate::drive::session::OperatorAsk;
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"keep","from":7,"span":"two tables","tag":"schema"}"#),
+            Some(Command::Keep(7, Span::Exact(span), Some(tag))) if span == "two tables" && tag == "schema"
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"keep","from":7,"span":"two tables"}"#),
+            Some(Command::Keep(7, _, None))
+        ));
+        // #1038: by a start and an end anchor, never with a span too.
+        assert!(matches!(
+            read(r#"{"kind":"keep","from":7,"start":"two","end":"tables"}"#),
+            Some(Command::Keep(7, Span::Anchored(start, end), None)) if start == "two" && end == "tables"
+        ));
+        for refused in [
+            r#"{"kind":"keep","from":7,"span":"x","start":"a","end":"b"}"#,
+            r#"{"kind":"keep","from":7,"start":"a"}"#,
+            r#"{"kind":"keep","from":7,"end":"b"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+        assert!(matches!(
+            read(r#"{"kind":"fork","at":9,"ask":"GOTCHAS"}"#),
+            Some(Command::Fork(Some(9), OperatorAsk::Pinned(name))) if name == "GOTCHAS"
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"fork","text":"Why two tables?"}"#),
+            Some(Command::Fork(None, OperatorAsk::Text(text))) if text == "Why two tables?"
+        ));
+        for refused in [
+            r#"{"kind":"keep","span":"x"}"#,
+            r#"{"kind":"keep","from":-1,"span":"x"}"#,
+            r#"{"kind":"keep","from":7,"span":"x","reason":"y"}"#,
+            r#"{"kind":"fork"}"#,
+            r#"{"kind":"fork","ask":"GOTCHAS","text":"x"}"#,
+            r#"{"kind":"fork","at":"9","text":"x"}"#,
+            r#"{"kind":"fork","text":"x","idle_gap":{}}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// #1037: every operator's gesture takes an optional `note`, text and
+    /// never blank, carried with its kind; a command that is no gesture, or
+    /// a blank note, is no command.
+    #[test]
+    fn a_gestures_note_is_read_with_its_kind_and_nothing_else_takes_one() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.note)
+        };
+        for (body, kind) in [
+            (
+                r#"{"kind":"keep","from":7,"span":"x","note":"why"}"#,
+                CommandKind::Keep,
+            ),
+            (
+                r#"{"kind":"fork","text":"x","note":"why"}"#,
+                CommandKind::Fork,
+            ),
+            (
+                r#"{"kind":"wrap","call":6,"from":6,"span":"x","note":"why"}"#,
+                CommandKind::Wrap,
+            ),
+            (
+                r#"{"kind":"suggestion","shadow":12,"answer":"reject","note":"why"}"#,
+                CommandKind::Suggestion,
+            ),
+            (
+                r#"{"kind":"edit-entry","id":"d1","content":"x","note":"why"}"#,
+                CommandKind::EditEntry,
+            ),
+            (
+                r#"{"kind":"ratify-phase","call":"c","choice":"keep","note":"why"}"#,
+                CommandKind::RatifyPhase,
+            ),
+            (
+                r#"{"kind":"start-phase","phase":"plan","note":"why"}"#,
+                CommandKind::StartPhase,
+            ),
+            (
+                r#"{"kind":"propose-phase","to":"build","note":"why"}"#,
+                CommandKind::ProposePhase,
+            ),
+            (
+                r#"{"kind":"move-phase","to":"build","note":"why"}"#,
+                CommandKind::MovePhase,
+            ),
+        ] {
+            assert_eq!(read(body), Some(Some(("why".to_owned(), kind))), "{body}");
+        }
+        assert_eq!(read(r#"{"kind":"keep","from":7,"span":"x"}"#), Some(None));
+        // A flag's `note` is the flag, not a reason beside it.
+        assert_eq!(
+            read(r#"{"kind":"flag-entry","id":"d1","note":"still true?"}"#),
+            Some(None)
+        );
+        for refused in [
+            r#"{"kind":"keep","from":7,"span":"x","note":" "}"#,
+            r#"{"kind":"keep","from":7,"span":"x","note":3}"#,
+            r#"{"kind":"ask","text":"x","note":"why"}"#,
+            r#"{"kind":"end","note":"why"}"#,
+        ] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+    }
+
+    /// #1030: a wrap names the `tool_call` line, the line its span comes
+    /// from and the span; anything else, or an idle gap, is no command.
+    /// #1050: a correction reads its refused line and its answer; a retire
+    /// its entry; each nothing else.
+    #[test]
+    fn a_correction_and_a_retire_read_what_they_name_and_nothing_else() {
+        use crate::drive::session::SuggestionAnswer;
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"correction","refused":14,"answer":"accept"}"#),
+            Some(Command::Correction(14, SuggestionAnswer::Accept))
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"correction","refused":14,"answer":"reject","note":"no"}"#),
+            Some(Command::Correction(14, SuggestionAnswer::Reject))
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"retire-entry","id":"operator-9"}"#),
+            Some(Command::RetireEntry(id)) if id == "operator-9"
+        ));
+        for refused in [
+            r#"{"kind":"correction","refused":14}"#,
+            r#"{"kind":"correction","answer":"accept"}"#,
+            r#"{"kind":"correction","refused":14,"answer":"maybe"}"#,
+            r#"{"kind":"correction","refused":-1,"answer":"accept"}"#,
+            r#"{"kind":"retire-entry"}"#,
+            r#"{"kind":"retire-entry","id":""}"#,
+            r#"{"kind":"retire-entry","id":"x","content":"y"}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_wrap_reads_its_call_source_and_span_and_nothing_else() {
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"wrap","call":6,"from":19,"span":"It holds a note."}"#),
+            Some(Command::Wrap(6, 19, Some(span))) if span == "It holds a note."
+        ));
+        // No span (#1050): the call alone, or with itself as the source.
+        for cleared in [
+            r#"{"kind":"wrap","call":6}"#,
+            r#"{"kind":"wrap","call":6,"from":6}"#,
+        ] {
+            assert!(
+                matches!(read(cleared), Some(Command::Wrap(6, 6, None))),
+                "{cleared}"
+            );
+        }
+        for refused in [
+            r#"{"kind":"wrap","call":6,"span":"x"}"#,
+            r#"{"kind":"wrap","from":6,"span":"x"}"#,
+            r#"{"kind":"wrap","call":6,"from":19}"#,
+            r#"{"kind":"wrap","call":-1,"from":6,"span":"x"}"#,
+            r#"{"kind":"wrap","call":6,"from":6,"span":"x","tag":"y"}"#,
+            r#"{"kind":"wrap","call":6,"from":6,"span":"x","idle_gap":{}}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
+    /// #1031: an answer to a shadow's suggestion names its `fork.shadowed`
+    /// line and `accept` or `reject`; anything else, or an idle gap, is no
+    /// command.
+    #[test]
+    fn a_suggestions_answer_reads_its_shadow_and_answer_and_nothing_else() {
+        use crate::drive::session::SuggestionAnswer;
+        let read = |body: &str| {
+            let object = crate::formats::record::json::line(body).expect("an object");
+            Command::from_object(&object).map(|posted| posted.command)
+        };
+        assert!(matches!(
+            read(r#"{"kind":"suggestion","shadow":12,"answer":"accept"}"#),
+            Some(Command::Suggestion(12, SuggestionAnswer::Accept))
+        ));
+        assert!(matches!(
+            read(r#"{"kind":"suggestion","shadow":12,"answer":"reject"}"#),
+            Some(Command::Suggestion(12, SuggestionAnswer::Reject))
+        ));
+        for refused in [
+            r#"{"kind":"suggestion","shadow":12}"#,
+            r#"{"kind":"suggestion","answer":"accept"}"#,
+            r#"{"kind":"suggestion","shadow":-1,"answer":"accept"}"#,
+            r#"{"kind":"suggestion","shadow":12,"answer":"unanswered"}"#,
+            r#"{"kind":"suggestion","shadow":12,"answer":"accept","idle_gap":{}}"#,
+        ] {
+            assert!(read(refused).is_none(), "{refused}");
+        }
+    }
+
     /// #150: `edit-entry` takes the entry and its new content, `flag-entry`
     /// the entry and the operator's note; a missing key, a stray one or an
     /// idle gap is no command.
@@ -1916,6 +3024,69 @@ mod tests {
         for piece in [r#"text: "Hel""#, r#"text: "lo""#, r#"text: "Hello""#] {
             assert!(data.contains(piece), "{piece} is not in {data}");
         }
+    }
+
+    /// #1037: `/events?kinds=` sends only those kinds of line, and
+    /// `elide=confined` drops a call's confinement argv; an unknown kind or
+    /// elision is `400`.
+    #[test]
+    fn a_reader_filters_events_by_kind_and_elides_the_confinement_argv() {
+        use crate::drive::session::tests::{bash, looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-events-filter");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([vec![bash("call-1", "touch a")], deltas(&["ok"])]),
+            looping(),
+            None,
+            tools(
+                Confinement::Unconfined,
+                &tree,
+                &["touch"],
+                None,
+                Decider::Decline,
+            ),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        session.ask("go", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        let read = |query: &str| {
+            let mut reader = Client::send(&server, &events_request(&server, query, ""));
+            reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+            reader.data()
+        };
+        let all = read("?from=0");
+        assert!(
+            all.iter()
+                .any(|data| data.contains("ToolCalled") && data.contains("confined: Some")),
+            "{all:?}"
+        );
+        let few = read("?from=0&kinds=tool_call,turn.settled");
+        assert!(!few.is_empty());
+        assert!(
+            few.iter()
+                .all(|data| data.contains("ToolCalled") || data.contains("TurnSettled")),
+            "{few:?}"
+        );
+        let elided = read("?from=0&kinds=tool_call,turn.settled&elide=confined");
+        assert!(
+            elided
+                .iter()
+                .any(|data| data.contains("ToolCalled") && data.contains("confined: None")),
+            "{elided:?}"
+        );
+        for bad in [
+            "?from=0&kinds=nonsense",
+            "?from=0&kinds=",
+            "?from=0&elide=argv",
+        ] {
+            let reply = Client::send(&server, &events_request(&server, bad, "")).reply();
+            assert_eq!(status(&reply), 400, "{bad}: {reply}");
+        }
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     #[test]
@@ -2013,6 +3184,7 @@ mod tests {
         )
         .reply();
         assert_eq!(status(&reply), 415, "{reply}");
+        assert_eq!(body(&reply), r#"{"refused":"content-type"}"#);
         // The preflight a browser would send first has no route.
         let preflight = Client::send(
             &server,
@@ -2266,6 +3438,99 @@ mod tests {
         assert!(
             !hostless.contains("data: "),
             "a request with no host read the log"
+        );
+    }
+
+    /// #719: a page on another origin the server admits -- the native
+    /// shell's webview -- may drive it across origins: its preflight is
+    /// answered, before any credential, as a browser sends none on one; and
+    /// every answer to it says the origin is allowed. A foreign origin's
+    /// preflight is `403`, and a request with no `Origin` carries no CORS
+    /// header.
+    #[test]
+    fn an_admitted_origin_drives_the_session_across_origins() {
+        const SHELL: &str = "tauri://localhost";
+        let config = Config {
+            allowed_origins: vec![SHELL.to_owned()],
+            credential: Credential::basic("author:s3cret"),
+            ..quick()
+        };
+        let (session, server) = serve(Canned::new([deltas(&["x"])]), config);
+        let preflight = |origin: &str| {
+            Client::send(
+                &server,
+                &format!(
+                    "OPTIONS /commands HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\n\
+                     Access-Control-Request-Method: POST\r\n\
+                     Access-Control-Request-Headers: content-type, authorization\r\n\r\n",
+                    host(&server)
+                ),
+            )
+            .reply()
+        };
+        let answered = preflight(SHELL);
+        assert_eq!(status(&answered), 204, "{answered}");
+        let head = answered.to_ascii_lowercase();
+        assert!(
+            head.contains(&format!("access-control-allow-origin: {SHELL}")),
+            "{answered}"
+        );
+        assert!(
+            head.contains("access-control-allow-methods: get, post"),
+            "{answered}"
+        );
+        assert!(head.contains("content-type"), "{answered}");
+        assert!(head.contains("authorization"), "{answered}");
+        assert!(
+            head.contains("access-control-allow-credentials: true"),
+            "{answered}"
+        );
+        assert_eq!(status(&preflight("http://elsewhere.example")), 403);
+        let json = r#"{"kind":"ask","text":"hi"}"#;
+        let reply = post(
+            &server,
+            json,
+            &format!("Origin: {SHELL}\r\nAuthorization: Basic YXV0aG9yOnMzY3JldA==\r\n"),
+        );
+        assert_eq!(status(&reply), 200, "{reply}");
+        assert!(
+            reply
+                .to_ascii_lowercase()
+                .contains(&format!("access-control-allow-origin: {SHELL}")),
+            "{reply}"
+        );
+        assert!(
+            reply.to_ascii_lowercase().contains("vary: origin"),
+            "{reply}"
+        );
+        assert_eq!(asked(&session), 1);
+        let mut events = Client::send(
+            &server,
+            &events_request(
+                &server,
+                "?from=0",
+                &format!("Origin: {SHELL}\r\nAuthorization: Basic YXV0aG9yOnMzY3JldA==\r\n"),
+            ),
+        );
+        events.read_until(Duration::from_secs(5), |read| read.contains("data: "));
+        assert!(
+            events
+                .read
+                .to_ascii_lowercase()
+                .contains(&format!("access-control-allow-origin: {SHELL}")),
+            "{}",
+            events.read
+        );
+        let plain = post(
+            &server,
+            json,
+            "Authorization: Basic YXV0aG9yOnMzY3JldA==\r\n",
+        );
+        assert!(
+            !plain
+                .to_ascii_lowercase()
+                .contains("access-control-allow-origin"),
+            "{plain}"
         );
     }
 
@@ -2572,6 +3837,172 @@ mod tests {
         drop(server);
     }
 
+    /// While a turn runs, an ask is refused `in-flight` and a steer is
+    /// taken, answered with its line's seq, by which it is taken back. With
+    /// no turn running a steer is an ask, and answered as one.
+    #[test]
+    fn a_steer_over_http_is_held_taken_back_or_an_ask() {
+        let gate = Gate::new();
+        let (session, server) = serve(
+            Canned::new([
+                vec![
+                    Step::Delta("Hel".to_owned()),
+                    Step::Hold(gate.clone()),
+                    Step::Delta("lo".to_owned()),
+                ],
+                deltas(&["With pnpm."]),
+            ]),
+            quick(),
+        );
+        assert_eq!(
+            status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
+            200
+        );
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        let refused = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
+        assert_eq!(body(&refused), r#"{"refused":"in-flight"}"#);
+        let held = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
+        assert_eq!(status(&held), 200, "{held}");
+        let said: serde_json::Value = serde_json::from_str(body(&held)).expect("an object");
+        assert_eq!(said["turn"], 1, "{said}");
+        let back = format!(r#"{{"kind":"take-back","steer":{}}}"#, said["steer"]);
+        assert_eq!(status(&post(&server, &back, "")), 200);
+        let again = post(&server, &back, "");
+        assert_eq!(body(&again), r#"{"refused":"nothing-held"}"#);
+        gate.open();
+        wait_until(&session, "the turn to settle", settled);
+        let asked = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
+        let said: serde_json::Value = serde_json::from_str(body(&asked)).expect("an object");
+        assert_eq!(said["turn"], 2, "{said}");
+        assert!(said.get("steer").is_none(), "an ask: {said}");
+        wait_until(&session, "turn two", |log| {
+            log.iter().any(|logged| {
+                matches!(&logged.event, Event::Answered { text, .. } if text == "With pnpm.")
+            })
+        });
+    }
+
+    /// A session that is not on the operator's own server has no list of
+    /// models, and a change of model is refused in a sentence and logged
+    /// (#1182).
+    #[test]
+    fn a_session_on_any_other_server_keeps_its_model_and_says_so() {
+        let (session, server) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&server, "/models").0, 404);
+        let refused = post(
+            &server,
+            r#"{"kind":"change-model","model":"another-model"}"#,
+            "",
+        );
+        assert_eq!(status(&refused), 409, "{refused}");
+        let said: serde_json::Value = serde_json::from_str(body(&refused)).expect("an object");
+        assert_eq!(said["refused"], "model-fixed", "{said}");
+        let why = said["why"].as_str().expect("a sentence");
+        assert!(
+            why.starts_with("This session keeps the model that it started with. "),
+            "{why}"
+        );
+        assert!(matches!(
+            session.events_from(0).last().map(|logged| &logged.event),
+            Some(Event::Refused {
+                command: CommandKind::ChangeModel,
+                because: Refusal::ModelFixed,
+                ..
+            })
+        ));
+    }
+
+    /// A session on a server that nobody registered answers with what that
+    /// server lists, and changes to a model of the list. A name that is not in
+    /// it is refused in a sentence that repeats the name. A list that fails
+    /// leaves the last one standing, and the window that it gave. This session
+    /// keeps no working memory to rebuild its context from, so a model that has
+    /// no room for the conversation is refused too.
+    #[test]
+    fn a_session_on_an_own_server_lists_its_models_and_changes_to_one() {
+        use crate::client::stub::{Act, Stub};
+        let listed = || {
+            Act::Answer(
+                r#"{"data":[{"id":"a-model"},{"id":"small-model","max_model_len":16384},{"id":"tiny-model","max_model_len":1}]}"#
+                    .to_owned(),
+            )
+        };
+        let stub = Stub::serving(vec![
+            listed(),
+            listed(),
+            listed(),
+            Act::Status(503, "busy".to_owned()),
+            Act::Hangup,
+            Act::Hangup,
+        ])
+        .expect("loopback");
+        let endpoint = crate::client::transport::Endpoint::parse(&stub.url()).expect("an endpoint");
+        let transport = crate::client::stream::HttpStream::new(endpoint);
+        let own = super::super::own_server::Own::new(transport, None);
+        let config = Config {
+            own_server: Some(own),
+            ..quick()
+        };
+        let (session, server) = serve(Canned::new([]), config);
+        assert_eq!(
+            get_json(&server, "/models"),
+            (
+                200,
+                serde_json::json!({"ok": true, "models": [
+                    {"id": "a-model", "context": null, "session": 128_000},
+                    {"id": "small-model", "context": 16384, "session": 16384},
+                    {"id": "tiny-model", "context": 1, "session": 1},
+                ]})
+            )
+        );
+        let change = |model: &str| {
+            let command = format!(r#"{{"kind":"change-model","model":"{model}"}}"#);
+            let reply = post(&server, &command, "");
+            (status(&reply), body(&reply).to_owned())
+        };
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("no-model"),
+            (
+                409,
+                r#"{"refused":"no-such-model","why":"The server lists no model named no-model, so the model was not changed."}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(change("a-model"), (200, "{}".to_owned()));
+        assert_eq!(change("small-model"), (200, "{}".to_owned()));
+        assert_eq!(
+            change("tiny-model"),
+            (
+                409,
+                r#"{"refused":"too-long","why":"The conversation is longer than tiny-model can take, and this session does not rebuild it for another model. Refill the context first, or take a model with a larger window."}"#
+                    .to_owned()
+            )
+        );
+        let changed: Vec<(String, u64, &str)> = session
+            .events_from(0)
+            .into_iter()
+            .filter_map(|logged| match logged.event {
+                Event::ModelChanged {
+                    to,
+                    window,
+                    window_by,
+                    ..
+                } => Some((to, window, window_by)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                ("small-model".to_owned(), 16_384, "reported"),
+                // Nothing was read in the window of the one before it.
+                ("a-model".to_owned(), 128_000, "kept"),
+                ("small-model".to_owned(), 16_384, "reported"),
+            ]
+        );
+    }
+
     #[test]
     fn a_refused_command_is_409_with_its_tag_and_is_in_the_log() {
         let gate = Gate::new();
@@ -2652,6 +4083,29 @@ mod tests {
         eventually("the stream's thread to let the reader go", || {
             server.connections() == 0
         });
+    }
+
+    #[test]
+    fn a_comment_follows_the_last_line_at_once_and_the_next_ones_at_growing_waits() {
+        // What a client's network stack holds back comes out with one of them,
+        // however long the history was that they follow.
+        let config = Config {
+            heartbeat: Duration::from_secs(30),
+            ..quick()
+        };
+        let (_session, server) = serve(Canned::new([]), config);
+        let mut reader = Client::send(&server, &events_request(&server, "", ""));
+        assert!(
+            reader.read_until(Duration::from_secs(5), |read| {
+                read.contains("Started") && read.ends_with("\n\n:\n\n")
+            }),
+            "{}",
+            reader.read
+        );
+        // After 50, 150 and 350 ms, where one wait for all would make eleven.
+        reader.read_until(Duration::from_millis(500), |_| false);
+        let comments = reader.read.matches("\n:\n").count();
+        assert!((2..=4).contains(&comments), "{comments}: {}", reader.read);
     }
 
     #[test]
@@ -2926,6 +4380,33 @@ mod tests {
         ));
     }
 
+    /// A command carrying a key its kind does not take is `400`, and the
+    /// reply names each such key, so a driver sees what to drop: a `note`
+    /// on a cancel or a declared meditation, which take none.
+    #[test]
+    fn a_command_with_a_key_its_kind_does_not_take_is_400_naming_the_key() {
+        let (session, server) = serve(Canned::new([]), quick());
+        for (json, stray) in [
+            (
+                r#"{"kind":"cancel","note":"why"}"#,
+                r#"{"stray_keys":["note"]}"#,
+            ),
+            (
+                r#"{"kind":"declare-meditation","note":"why"}"#,
+                r#"{"stray_keys":["note"]}"#,
+            ),
+            (
+                r#"{"kind":"ask","text":"x","also":1,"zed":2}"#,
+                r#"{"stray_keys":["also","zed"]}"#,
+            ),
+        ] {
+            let reply = post(&server, json, "");
+            assert_eq!(status(&reply), 400, "{json}: {reply}");
+            assert_eq!(body(&reply), stray, "{json}");
+        }
+        assert_eq!(session.events_from(0).len(), 1, "nothing was logged");
+    }
+
     #[test]
     fn a_malformed_command_is_400_and_not_logged() {
         let (session, server) = serve(Canned::new([]), quick());
@@ -3111,6 +4592,299 @@ mod tests {
         )
         .expect("the server starts");
         (session, server)
+    }
+
+    /// #1038: `GET /line/<seq>` answers one logged line whole; a seq the
+    /// log has not reached is `404`, and one that is no number `400`.
+    #[test]
+    fn a_line_is_read_whole_by_its_seq() {
+        let (session, server) = serve_interviewing(vec![deltas(&["The port is 5182."])], |_| {});
+        session.ask("which port?", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        let (code, line) = get_json(&server, "/line/0");
+        assert_eq!(code, 200);
+        assert_eq!(line["kind"], "session.start", "{line}");
+        assert_eq!(line["seq"], 0);
+        let answered = session
+            .events_from(0)
+            .iter()
+            .find(|logged| matches!(logged.event, Event::Answered { .. }))
+            .map(|logged| logged.seq)
+            .expect("an answer");
+        let (code, line) = get_json(&server, &format!("/line/{answered}"));
+        assert_eq!(code, 200);
+        assert_eq!(line["text"], "The port is 5182.", "{line}");
+        assert_eq!(get_json(&server, "/line/999999").0, 404);
+        assert_eq!(get_json(&server, "/line/x").0, 400);
+    }
+
+    /// #1038: `GET /refill-preview` answers the render the next refill
+    /// would carry, its tokens and the entries in it, before the operator
+    /// rules on a meditation; a session with no working memory has none.
+    #[test]
+    fn a_refill_preview_shows_what_the_next_refill_would_carry() {
+        let (session, server) = serve_interviewing(vec![deltas(&["The port is 5182."])], |_| {});
+        session.ask("which port?", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let answered = log
+            .iter()
+            .find(|logged| matches!(logged.event, Event::Answered { .. }))
+            .map(|logged| logged.seq)
+            .expect("an answer");
+        let entry = session.keep(answered, "port is 5182", None).expect("kept");
+        let (code, preview) = get_json(&server, "/refill-preview");
+        assert_eq!(code, 200, "{preview}");
+        assert!(
+            preview["render"]
+                .as_str()
+                .is_some_and(|render| render.contains("port is 5182")),
+            "{preview}"
+        );
+        assert!(
+            preview["tokens"].as_u64().is_some_and(|tokens| tokens > 0),
+            "{preview}"
+        );
+        assert_eq!(preview["entries"], serde_json::json!([entry]));
+        let (_bare, plain) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&plain, "/refill-preview").0, 404);
+    }
+
+    /// A pin over HTTP answers its entry's id, as a keep does; one the
+    /// operator pinned already is refused `restates`, naming the entry that
+    /// holds it, and one with no words `empty`.
+    #[test]
+    fn a_pin_over_http_answers_its_entry() {
+        let (session, server) = serve_interviewing(vec![deltas(&["Noted."])], |_| {});
+        let pinned = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(pinned.starts_with("HTTP/1.1 200"), "{pinned}");
+        let (_, memory) = get_json(&server, "/memory");
+        let entry = memory["entries"][0]["id"].as_str().expect("an id");
+        assert!(
+            pinned.ends_with(&format!(r#"{{"entry":"{entry}"}}"#)),
+            "{pinned}"
+        );
+        assert_eq!(memory["entries"][0]["pinned"], true, "{memory}");
+        let again = post(&server, r#"{"kind":"pin","text":"use pnpm"}"#, "");
+        assert!(again.starts_with("HTTP/1.1 409"), "{again}");
+        assert!(
+            again.contains(r#""refused":"restates""#) && again.contains(entry),
+            "{again}"
+        );
+        let empty = post(&server, r#"{"kind":"pin","text":" "}"#, "");
+        assert!(empty.contains(r#""refused":"empty""#), "{empty}");
+        drop(session);
+    }
+
+    /// #1086: `/refill-preview` is the next refill's render, byte for byte:
+    /// the meditation logs the same render, and the trunk's request carries
+    /// it, then the asks the preview names (N3) -- frame 2, with no legend line (the maintainer's ruling,
+    /// 2026-11-09).
+    #[test]
+    fn the_refill_preview_is_the_next_refills_render_byte_for_byte() {
+        let (session, server) = serve_interviewing(vec![deltas(&["The port is 5182."])], |_| {});
+        session.ask("which port?", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let answered = log
+            .iter()
+            .find(|logged| matches!(logged.event, Event::Answered { .. }))
+            .map(|logged| logged.seq)
+            .expect("an answer");
+        session.keep(answered, "port is 5182", None).expect("kept");
+        let (code, preview) = get_json(&server, "/refill-preview");
+        assert_eq!(code, 200, "{preview}");
+        let previewed = preview["render"].as_str().expect("a render").to_owned();
+        assert!(previewed.contains("frame_version: 2\n"), "{previewed}");
+        assert!(
+            !previewed.contains("A line with no source"),
+            "no legend line (the maintainer's ruling, 2026-11-09): {previewed}"
+        );
+        session.declare_meditation(None).expect("a meditation");
+        let rendered = session
+            .events_from(0)
+            .iter()
+            .rev()
+            .find_map(|logged| match &logged.event {
+                Event::Meditated { render, .. } => Some(render.clone()),
+                _ => None,
+            })
+            .expect("the meditation's render");
+        assert_eq!(rendered, previewed);
+        // The operator's asks it compacts away ride after the render (N3), as
+        // the preview names them.
+        let asks = preview["asks"].as_str().expect("the asks").to_owned();
+        assert!(asks.contains("which port?"), "{asks}");
+        assert_eq!(
+            session.trunk().last(),
+            Some(&crate::meditation::render::refill_message(&format!(
+                "{previewed}{asks}"
+            )))
+        );
+    }
+
+    /// The audit of 2026-11-11 (`refill-preview-not-the-refill-with-tools`):
+    /// with tools on, the preview is the refill -- its render ends with the
+    /// working-directory line, its `outputs` are the section a refill under
+    /// `reference` carries, and its `refill` is the message the model is sent.
+    #[test]
+    fn with_tools_on_the_refill_preview_is_the_refill() {
+        use crate::drive::session::tests::{bash, interviewing, looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-preview-with-tools");
+        std::fs::write(tree.join("notes.md"), "port 5182 is free\n").expect("a note");
+        let mut interview = interviewing(&[]);
+        interview.meditations.outputs = crate::formats::log::MeditationToolOutputs::Reference;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_with(
+            Canned::new([
+                vec![bash("call-1", "cat notes.md")],
+                deltas(&["The port is 5182."]),
+            ]),
+            looping(),
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        session.ask("which port?", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let answered = log
+            .iter()
+            .find(|logged| matches!(logged.event, Event::Answered { .. }))
+            .map(|logged| logged.seq)
+            .expect("an answer");
+        session.keep(answered, "port is 5182", None).expect("kept");
+        // A file changed since the session opened (N5): counted from the
+        // worktree, whoever wrote it.
+        std::fs::write(tree.join("report.txt"), "done\n").expect("a report");
+        let (code, preview) = get_json(&server, "/refill-preview");
+        assert_eq!(code, 200, "{preview}");
+        let previewed = preview["render"].as_str().expect("a render");
+        assert!(
+            previewed.ends_with(
+                "\n\nYou changed these files since the session started: report.txt (new).\n\nYou are in ~/git/a-worktree."
+            ),
+            "the changed-files line, then the working directory: {previewed}"
+        );
+        session.declare_meditation(None).expect("a meditation");
+        let (render, outputs) = wait_until(&session, "the meditation", |log| {
+            log.iter()
+                .any(|logged| matches!(logged.event, Event::Meditated { .. }))
+        })
+        .iter()
+        .find_map(|logged| match &logged.event {
+            Event::Meditated {
+                render, outputs, ..
+            } => Some((render.clone(), outputs.clone())),
+            _ => None,
+        })
+        .expect("the meditation");
+        let (outputs, _) = outputs.expect("a refill under `reference` carries the call's output");
+        assert_eq!(
+            preview["render"].as_str(),
+            Some(render.as_str()),
+            "{preview}"
+        );
+        assert_eq!(
+            preview["outputs"].as_str(),
+            Some(outputs.as_str()),
+            "{preview}"
+        );
+        assert_eq!(
+            preview["refill"].as_str(),
+            session
+                .trunk()
+                .last()
+                .map(|message| message.content.as_str()),
+            "{preview}"
+        );
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// #1038: while the shadows are hidden, `/events` and `/line/<seq>`
+    /// leave `fork.shadowed` out of the live operator's view; the log keeps
+    /// it.
+    #[test]
+    fn hidden_shadows_stay_off_events_and_line() {
+        use crate::drive::session::tests::{bash, interviewing, looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-hidden-shadows");
+        let mut interview = interviewing(&[]);
+        interview.shadow = vec![crate::formats::log::Warrant::Trouble];
+        interview.shadow_step = crate::drive::warrants::StepWarrants {
+            trouble: true,
+            ..crate::drive::warrants::StepWarrants::DEFAULTS
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_with(
+            Canned::new([
+                vec![bash("call-1", "cat missing.md")],
+                deltas(&["It is missing."]),
+            ]),
+            looping(),
+            None,
+            Some(tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            )),
+            None,
+            Some(interview),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        session.ask("look", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let shadow = log
+            .iter()
+            .find(|logged| matches!(logged.event, Event::Shadowed { .. }))
+            .map(|logged| logged.seq)
+            .expect("the log keeps the shadow");
+        let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
+        reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+        assert!(
+            !reader.data().iter().any(|data| data.contains("Shadowed")),
+            "{:?}",
+            reader.data()
+        );
+        // Left out, and declared so: a gapless reader (the page) reads on
+        // past it, where an undeclared gap waits for a resume.
+        let declared = format!("-{shadow}\ndata: {{\"seq\":{shadow}}}\n\n");
+        assert!(
+            reader
+                .read
+                .split("event: skipped\nid: ")
+                .skip(1)
+                .any(|event| event.starts_with(|c: char| c.is_ascii_digit())
+                    && event.contains(&declared)
+                    && !event[..event.find(&declared).unwrap_or(0)].contains('\n')),
+            "the shadow at {shadow} is declared skipped: {}",
+            reader.read
+        );
+        let mut asked = Client::send(
+            &server,
+            &events_request(&server, "?from=0&kinds=fork.shadowed", ""),
+        );
+        asked.read_until(Duration::from_secs(2), |read| read.contains("Shadowed"));
+        assert!(
+            !asked.data().iter().any(|data| data.contains("Shadowed")),
+            "not even asked for"
+        );
+        assert_eq!(get_json(&server, &format!("/line/{shadow}")).0, 404);
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     /// #756: a fresh session is idle at once -- `/state` says so, and a
@@ -3365,6 +5139,123 @@ mod tests {
         assert_eq!(waited["idle"], true, "{waited}");
         assert!(waited.get("approval").is_none(), "{waited}");
         let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// `GET /paths` answers the project's files and folders whose path is
+    /// like what was typed, as a browser escapes it, best first, and logs
+    /// nothing. Any other query is `400`, and a session with no project
+    /// folder answers `404`.
+    #[test]
+    fn paths_answers_the_projects_files_like_what_was_typed() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-paths");
+        for file in ["src/main.rs", "src/été.md", "my notes/a b.md"] {
+            let at = tree.join(file);
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, "").expect("written");
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        let logged = session.events_from(0).len();
+        let found = |typed: &str| {
+            let (code, found) = get_json(&server, &format!("/paths?like={typed}"));
+            assert_eq!(code, 200, "{typed}: {found}");
+            found["paths"].clone()
+        };
+        assert_eq!(found("main"), serde_json::json!(["src/main.rs"]));
+        assert_eq!(found("%C3%A9t%C3%A9"), serde_json::json!(["src/été.md"]));
+        // The same letters as the page sends them, in both their forms.
+        assert_eq!(
+            found("E%CC%81t&like=%C3%89t"),
+            serde_json::json!(["src/été.md"])
+        );
+        assert_eq!(found("a%20b"), serde_json::json!(["my notes/a b.md"]));
+        assert_eq!(found("src%2F").as_array().map(Vec::len), Some(3));
+        assert_eq!(found("zzz"), serde_json::json!([]));
+        for bad in [
+            "",
+            "?like",
+            "?of=main",
+            "?like=%C3",
+            "?like=%2",
+            "?like=%zz",
+        ] {
+            assert_eq!(get_json(&server, &format!("/paths{bad}")).0, 400, "{bad}");
+        }
+        assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
+        let (_session, folderless) = serve(Canned::new([]), quick());
+        assert_eq!(get_json(&folderless, "/paths?like=main").0, 404);
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// `GET /slash-commands` answers a person's own commands and the
+    /// project's as their files say now, and names the files left out. With
+    /// no project folder there are the person's alone. It logs nothing.
+    #[test]
+    fn slash_commands_answers_what_the_files_say_now() {
+        use crate::drive::session::tests::{looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let (tree, own) = (scratch("serve-slash"), scratch("serve-slash-own"));
+        let write = |at: std::path::PathBuf, text: &str| {
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, text).expect("written");
+        };
+        let ship = tree.join(".opencode/commands/ship.md");
+        write(ship.clone(), "---\ndescription: Ship it\n---\nShip $1.");
+        write(own.join("commands/commit.md"), "Commit it.");
+        write(tree.join(".opencode/commands/bad.md"), "---\n");
+        let config = || Config {
+            slash: Some(own.clone()),
+            ..quick()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([]),
+            looping(),
+            None,
+            tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), config(), render)
+            .expect("the server starts");
+        let logged = session.events_from(0).len();
+        let commit = serde_json::json!({"name": "commit", "text": "Commit it.", "from": "person"});
+        let (code, held) = get_json(&server, "/slash-commands");
+        assert_eq!(code, 200);
+        assert_eq!(
+            held["commands"],
+            serde_json::json!([commit, {
+                "name": "ship",
+                "description": "Ship it",
+                "text": "Ship $1.",
+                "from": "project",
+            }])
+        );
+        assert_eq!(held["left_out"][0]["file"], ".opencode/commands/bad.md");
+        assert_eq!(held["left_out"].as_array().map(Vec::len), Some(1));
+        write(ship, "Ship all of it.");
+        let (_, held) = get_json(&server, "/slash-commands");
+        assert_eq!(held["commands"][1]["text"], "Ship all of it.");
+        assert_eq!(session.events_from(0).len(), logged, "nothing is logged");
+        let (_session, folderless) = serve(Canned::new([]), config());
+        let (code, held) = get_json(&folderless, "/slash-commands");
+        assert_eq!(
+            (code, &held["commands"]),
+            (200, &serde_json::json!([commit]))
+        );
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_dir_all(&own);
     }
 
     /// #756: `GET /memory` is working memory as serve holds it, in the

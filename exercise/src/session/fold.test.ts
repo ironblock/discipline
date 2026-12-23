@@ -36,6 +36,21 @@ describe('fold over the specimen', () => {
     expect(s.occupancy[1]).toBeUndefined();
   });
 
+  it('says that a request waits for a server that limits it, until something comes back (#555)', () => {
+    const { log, labels } = place(scriptOf(2, 5_000).filter((e) => e.kind !== 'progress'));
+    const request = labels.get('q/3')!;
+    const last = log.at(-1)!;
+    const node = (more: readonly object[]) => fold([...log, ...more.map((l, i) => ({ ...l, request, seq: last.seq + 1 + i, t: last.t }))] as LogLine[]).eras[0]?.nodes.at(-1);
+    const held = (more: readonly object[]) => { const n = node(more); return n?.kind === 'assistant' ? n.heldBack : 'no answer node'; };
+    const first = { kind: 'request.retried', status: 429, attempt: 1, wait_ms: 2_000 };
+    expect(held([])).toBeUndefined();
+    expect(held([first])).toEqual({ status: 429, until: last.t + 2_000, attempt: 1 });
+    expect(held([first, { ...first, attempt: 2, wait_ms: 4_000 }])).toEqual({ status: 429, until: last.t + 4_000, attempt: 2 });
+    expect(held([first, { kind: 'delta', text: 'So' }])).toBeUndefined();
+    // Sent again at once, without a field that the server refused: nothing waits.
+    expect(held([{ ...first, status: 400, wait_ms: 0 }])).toBeUndefined();
+  });
+
   it('tracks a generation\'s last sign of life, so silence -- not length -- is what worries', () => {
     const s = at(2, 22_000);
     const node = s.eras[0]?.nodes.at(-1);
@@ -152,6 +167,33 @@ describe('fold over what it does not know', () => {
     expect(entry?.state).toBe('live');
     expect(entry?.op).toBe('pin');
     expect(entry?.text).toBe('pinned for later');
+  });
+});
+
+describe('fold over a fork queued mid-turn (audit 7)', () => {
+  /** The specimen mid-turn, and lines written straight after it. */
+  const midTurn = (...extra: readonly Record<string, unknown>[]) => {
+    const log = [...snapshot(SPECIMEN, { beat: 2, t: 20_000 })];
+    const t = log.at(-1)!.t;
+    return fold([...log, ...extra.map((line, i) => ({ t: t + i + 1, seq: log.length + i, ...line }) as unknown as LogLine)]);
+  };
+
+  it('reads the queued fork back off its line, so a reloaded page shows it', () => {
+    const s = midTurn({ kind: 'fork.queued', question: 'why that file?' });
+    expect(s.state).toBe('turn');
+    expect(s.queuedFork?.question).toBe('why that file?');
+    expect(s.unknown.size).toBe(0);
+  });
+
+  it('clears it when the fork that names its t fires', () => {
+    const queued = midTurn({ kind: 'fork.queued', question: 'why that file?' });
+    const posted = queued.queuedFork?.t;
+    expect(posted).toBeDefined();
+    const s = midTurn(
+      { kind: 'fork.queued', question: 'why that file?' },
+      { kind: 'fork', lane: 'interview', slot: 1, why: 'operator', trigger: 'operator', ask: 'generic', question: 'why that file?', timing: 'during_turn', queued_at: posted },
+    );
+    expect(s.queuedFork).toBeUndefined();
   });
 });
 

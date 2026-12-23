@@ -53,6 +53,8 @@ use std::fmt;
 pub mod asks;
 pub mod audits;
 pub mod capture;
+pub mod compaction;
+pub mod refutation;
 pub mod vocabulary;
 
 /// The version of the dogma this crate carries.
@@ -121,7 +123,88 @@ pub mod vocabulary;
 ///   ends its turn; and `PHASE_OPERATOR_PROPOSAL`, the note that puts the
 ///   operator's proposal to it. `propose_phase_transition` left the `c1`
 ///   and `c2` contracts, so both sets' contract pins moved.
-pub const VERSION: u32 = 11;
+/// * 12, 2026-10-16: `REFUTE_Q` joined (#878): the refutation interview's
+///   ask, put after a failed command or the operator's message over the
+///   live notes most like it, naming the one tool it is answered through;
+///   and `refutation/tool`, that tool's definition, `refute_beliefs` -- one
+///   call listing every belief shown wrong, each by note id or quoted claim,
+///   how firmly it was held then (1 to 10), why and what is believed now,
+///   `[]` for none; offered on the trunk too. The maintainer's wording from
+///   his second review, approved verbatim on 2026-10-16 (relayed by
+///   Dispatch). No template already pinned changed.
+/// * 13, 2026-10-20: `compaction/qwen-code-v0.25.3` joined (#936): Qwen
+///   Code's compression prompt at its `v0.25.3` tag, verbatim and under its
+///   Apache-2.0 notice (`diet/dogma/compaction/README.md`), the system
+///   message of `meditation_carry = "native_summary"`'s summary request, by
+///   the harness vote Dispatch relayed on 2026-10-20. No template already
+///   pinned changed.
+/// * 14, 2026-11-03: self-capture set `c3` joined (#1016): `update_record`
+///   takes a note in the model's own words, no field kind, and an optional
+///   evidence quote, the maintainer's approval of the drafted wording on
+///   2026-11-03 (relayed by Dispatch). `resolve_entry`, the reminder and the
+///   sweep are c2's, byte for byte. No template and no set already pinned
+///   changed.
+/// * 15, 2026-11-04: `PHASE_TOOL_TO` and `PHASE_TOOL_REASON` joined
+///   (#1050, item 1): the phase tool's `to`, now an enum of the library's
+///   phases, and `reason`, described, the maintainer's wording approved on
+///   2026-11-04 (relayed by Dispatch). No template and no set already pinned
+///   changed.
+/// * 16, 2026-11-05: fork ask sets `v5` and `t3` joined (#1050, item 4):
+///   `v4` and `t2`, each with its route's imperative -- "No tool can run
+///   here: answer in text, from what you have already read." on the fields
+///   route, "No tool runs here except `update_record` and `resolve_entry`,
+///   which are how you answer." on the tools route -- and under them a fork
+///   the operator fires, in their own words or a pinned ask, is sent with it
+///   first. The maintainer's wording approved on 2026-11-04 (relayed by
+///   Dispatch). No template and no set already pinned changed.
+/// * 17, 2026-11-05: `compaction/qwen-code-v0.25.3-cleared` joined (#1050,
+///   item 6): Qwen Code's stub for a cleared tool result,
+///   `[Old tool result content cleared]`, verbatim at `v0.25.3`, what the
+///   trunk carries in the place of a result the operator wraps with no span.
+///   The maintainer's ruling ("Yes" to a wrap that keeps nothing). No
+///   template already pinned changed.
+/// * 18, 2026-11-05: self-capture set `c4` and fork ask set `v6` joined
+///   (#1050, item 3): c4's `update_record` takes `replaces` and `with` --
+///   "the words in that entry this note corrects, copied exactly; give the
+///   new words in with" and "the words that replace them" -- and `confirms`,
+///   "id of an entry this note checks against tool output you saw; omit
+///   otherwise" -- and its `content` is optional, required unless `replaces`
+///   and `with` are given; the rest is c3's, byte for byte. v6 is v5 with the
+///   judgment ask's SUPERSEDE sentence asking for the corrected entry in
+///   full. The maintainer's approved wording (relayed by Dispatch). No
+///   template and no set already pinned changed.
+/// * 19: `START_CWD` joins, the line that names the working directory, in
+///   v6's own words ("You are in {cwd}."): a note on the session's first ask,
+///   and the last of every refill's computed render lines, since a refill
+///   drops that note. Before, the model was never told where it was. The
+///   maintainer's approved wording (relayed by Dispatch). No template and no
+///   set already pinned changed.
+/// * 20: `PHASE_DECLINED` joins, the note on the next ask that tells the
+///   model the user declined its phase proposal (`stay`), which before
+///   sent it nothing: "The user declined your move from phase {from} to
+///   phase {to}. You stay in phase {from}." The maintainer's approved
+///   wording, cut to the fact, saying "the user" by his rule (relayed by
+///   Dispatch). No template and no set already pinned changed.
+/// * 21: the model-facing "the operator" says "the user", the maintainer's
+///   rule (relayed by Dispatch), in seven templates and the word alone:
+///   `PHASE_OPERATOR_PROPOSAL`, `PHASE_PROPOSED`, `PHASE_TOOL`,
+///   `AUDIT_Q_HUMAN`, `AUDIT_Q_RECONCILE`, `AUDIT_Q_HUMAN_RECONCILE` and
+///   `AUDIT_Q_CADENCE_RECONCILE`, the reconciling asks quoting the edited
+///   note's marker as `[edited by the user]`, as it now renders. The t2
+///   audit set joins, t1 with `AUDIT_Q_HUMAN` saying "the user", and is the
+///   set a tools-route audit asks in. No set already pinned changed: t1, and
+///   the t2 and t3 fork-ask sets' priming, still say "operator".
+/// * 22, 2026-12-15: `MEDITATION_INTERVIEW` and `MEDITATION_INTERVIEW_KEPT`
+///   join: the interview a meditation asks before it rebuilds the context,
+///   under `meditation_interview`. It asks for what so far stands only in the
+///   model's own thinking, in at most five rows of `found`, `see` and `then`,
+///   or `NONE`, and then for the plan under `PLAN`; over rows already kept,
+///   it shows them numbered, asks only for what is new since, and takes
+///   `drop N`. The words are the ask a recorder put to the same model
+///   before another harness's compactions, kept word for word so that what
+///   was measured of it there still describes it here. No template and no
+///   set already pinned changed.
+pub const VERSION: u32 = 22;
 
 /// The digest of `diet/dogma/MANIFEST.tsv` that [`VERSION`] was declared
 /// against.
@@ -131,7 +214,7 @@ pub const VERSION: u32 = 11;
 /// that recomputes it fails until both lines are edited together. Without it
 /// the manifest could be regenerated after an edit and the version left at
 /// what it was, which is a bump that never happened.
-pub const MANIFEST_DIGEST: &str = "74bfe97e1444a9c5";
+pub const MANIFEST_DIGEST: &str = "c1424e6dcea50c81";
 
 /// The per-model operating points, as TOML text, exactly as pinned.
 ///
@@ -238,7 +321,9 @@ pub enum Hole {
     Category,
     /// How many lines the audited list has, and so how many the answer must.
     LineCount,
-    /// The numbered list of working notes to audit.
+    /// The list of working notes an ask is about: numbered, to audit; by
+    /// id, for a refutation (#878); the rows kept, numbered, for a
+    /// meditation's interview.
     Items,
     /// The material the ask is about: its name in one template, its full
     /// text in another. Which is which is the template's business.
@@ -255,6 +340,8 @@ pub enum Hole {
     From,
     /// The phase a move goes to (#788).
     To,
+    /// The working directory, as a call's line names it.
+    Cwd,
 }
 
 impl Hole {
@@ -273,6 +360,7 @@ impl Hole {
         Self::Entry,
         Self::From,
         Self::To,
+        Self::Cwd,
     ];
 
     /// The tag written between the braces in a template file.
@@ -292,6 +380,7 @@ impl Hole {
             Self::Entry => "entry",
             Self::From => "from",
             Self::To => "to",
+            Self::Cwd => "cwd",
         }
     }
 
@@ -349,6 +438,9 @@ pub enum Template {
     /// [`Self::AuditQHuman`], with operator changes to address (#150).
     AuditQHumanReconcile,
     /// Audit rider: the goal must state the current mission.
+    /// After a failed command or the operator's message: what it shows
+    /// was wrong of what the model believed (#878).
+    RefuteQ,
     AuditGoalNote,
     /// Audit rider: an answered question is updated, not dropped.
     AuditOpenNote,
@@ -362,11 +454,27 @@ pub enum Template {
     ForkNoteImperative,
     /// The phase tool's description (#788).
     PhaseTool,
+    /// The phase tool's `to`, described (#1050).
+    PhaseToolTo,
+    /// The phase tool's `reason`, described (#1050).
+    PhaseToolReason,
     /// What the model is shown when its own phase proposal is pending
     /// (#788): its turn ends.
     PhaseProposed,
     /// The note that puts the operator's phase proposal to the model (#788).
     PhaseOperatorProposal,
+    /// The line that names the working directory: a note on the session's
+    /// first ask, and the last line of every refill's render.
+    StartCwd,
+    /// The note that tells the model the operator declined its phase
+    /// proposal (`stay`).
+    PhaseDeclined,
+    /// Before a meditation rebuilds the context: what so far stands only in
+    /// the model's own thinking, in rows, and its plan.
+    MeditationInterview,
+    /// [`Self::MeditationInterview`] over the rows already kept: what is new
+    /// since them, and which of them to drop.
+    MeditationInterviewKept,
 }
 
 impl Template {
@@ -391,6 +499,7 @@ impl Template {
         Self::AuditQReconcile,
         Self::AuditQCadenceReconcile,
         Self::AuditQHumanReconcile,
+        Self::RefuteQ,
         Self::AuditGoalNote,
         Self::AuditOpenNote,
         Self::AddQ,
@@ -398,8 +507,14 @@ impl Template {
         Self::ForkNoteAdvisory,
         Self::ForkNoteImperative,
         Self::PhaseTool,
+        Self::PhaseToolTo,
+        Self::PhaseToolReason,
         Self::PhaseProposed,
         Self::PhaseOperatorProposal,
+        Self::StartCwd,
+        Self::PhaseDeclined,
+        Self::MeditationInterview,
+        Self::MeditationInterviewKept,
     ];
 
     /// The name the manifest pins this template under, and the stem of its
@@ -426,6 +541,7 @@ impl Template {
             Self::AuditQReconcile => "AUDIT_Q_RECONCILE",
             Self::AuditQCadenceReconcile => "AUDIT_Q_CADENCE_RECONCILE",
             Self::AuditQHumanReconcile => "AUDIT_Q_HUMAN_RECONCILE",
+            Self::RefuteQ => "REFUTE_Q",
             Self::AuditGoalNote => "AUDIT_GOAL_NOTE",
             Self::AuditOpenNote => "AUDIT_OPEN_NOTE",
             Self::AddQ => "ADD_Q",
@@ -433,8 +549,14 @@ impl Template {
             Self::ForkNoteAdvisory => "FORK_NOTE_ADVISORY",
             Self::ForkNoteImperative => "FORK_NOTE_IMPERATIVE",
             Self::PhaseTool => "PHASE_TOOL",
+            Self::PhaseToolTo => "PHASE_TOOL_TO",
+            Self::PhaseToolReason => "PHASE_TOOL_REASON",
             Self::PhaseProposed => "PHASE_PROPOSED",
             Self::PhaseOperatorProposal => "PHASE_OPERATOR_PROPOSAL",
+            Self::StartCwd => "START_CWD",
+            Self::PhaseDeclined => "PHASE_DECLINED",
+            Self::MeditationInterview => "MEDITATION_INTERVIEW",
+            Self::MeditationInterviewKept => "MEDITATION_INTERVIEW_KEPT",
         }
     }
 
@@ -474,6 +596,7 @@ impl Template {
             Self::AuditQHumanReconcile => {
                 include_str!("../../dogma/templates/AUDIT_Q_HUMAN_RECONCILE.txt")
             }
+            Self::RefuteQ => include_str!("../../dogma/templates/REFUTE_Q.txt"),
             Self::AuditGoalNote => include_str!("../../dogma/templates/AUDIT_GOAL_NOTE.txt"),
             Self::AuditOpenNote => include_str!("../../dogma/templates/AUDIT_OPEN_NOTE.txt"),
             Self::AddQ => include_str!("../../dogma/templates/ADD_Q.txt"),
@@ -485,9 +608,19 @@ impl Template {
                 include_str!("../../dogma/templates/FORK_NOTE_IMPERATIVE.txt")
             }
             Self::PhaseTool => include_str!("../../dogma/templates/PHASE_TOOL.txt"),
+            Self::PhaseToolTo => include_str!("../../dogma/templates/PHASE_TOOL_TO.txt"),
+            Self::PhaseToolReason => include_str!("../../dogma/templates/PHASE_TOOL_REASON.txt"),
             Self::PhaseProposed => include_str!("../../dogma/templates/PHASE_PROPOSED.txt"),
             Self::PhaseOperatorProposal => {
                 include_str!("../../dogma/templates/PHASE_OPERATOR_PROPOSAL.txt")
+            }
+            Self::StartCwd => include_str!("../../dogma/templates/START_CWD.txt"),
+            Self::PhaseDeclined => include_str!("../../dogma/templates/PHASE_DECLINED.txt"),
+            Self::MeditationInterview => {
+                include_str!("../../dogma/templates/MEDITATION_INTERVIEW.txt")
+            }
+            Self::MeditationInterviewKept => {
+                include_str!("../../dogma/templates/MEDITATION_INTERVIEW_KEPT.txt")
             }
         }
     }
@@ -500,13 +633,18 @@ impl Template {
             Self::ForkNoteAdvisory
             | Self::ForkNoteImperative
             | Self::PhaseTool
+            | Self::PhaseToolTo
+            | Self::PhaseToolReason
             | Self::PhaseProposed
-            | Self::PhaseOperatorProposal => Site::Trunk,
+            | Self::PhaseOperatorProposal
+            | Self::StartCwd
+            | Self::PhaseDeclined => Site::Trunk,
             Self::ApiSurface
             | Self::Doctrine
             | Self::DocRead
             | Self::TurnBoundary
             | Self::Evidence
+            | Self::RefuteQ
             | Self::Extract
             | Self::ExtractMinimal
             | Self::Gotchas
@@ -523,7 +661,9 @@ impl Template {
             | Self::AuditQHumanReconcile
             | Self::AuditGoalNote
             | Self::AuditOpenNote
-            | Self::AddQ => Site::Fork,
+            | Self::AddQ
+            | Self::MeditationInterview
+            | Self::MeditationInterviewKept => Site::Fork,
         }
     }
 
@@ -539,11 +679,14 @@ impl Template {
             Self::ApiSurface => &[Hole::Path, Hole::Depth, Hole::Intent],
             Self::Doctrine | Self::DocRead => &[Hole::Path],
             Self::Evidence => &[Hole::Source, Hole::Size],
+            Self::RefuteQ => &[Hole::Source, Hole::Items],
             Self::ExtractMinimal => &[Hole::Source],
             Self::Supersede => &[Hole::OldEntry, Hole::NewQuote],
             Self::ForkNoteAdvisory | Self::ForkNoteImperative => &[Hole::Entry],
             Self::PhaseProposed => &[Hole::To],
-            Self::PhaseOperatorProposal => &[Hole::From, Hole::To],
+            Self::PhaseOperatorProposal | Self::PhaseDeclined => &[Hole::From, Hole::To],
+            Self::StartCwd => &[Hole::Cwd],
+            Self::MeditationInterviewKept => &[Hole::Items],
             Self::AuditQ
             | Self::AuditQCadence
             | Self::AuditQHuman
@@ -561,8 +704,24 @@ impl Template {
             | Self::AuditOpenNote
             | Self::AddQ
             | Self::NativeGenerate
-            | Self::PhaseTool => &[],
+            | Self::PhaseTool
+            | Self::PhaseToolTo
+            | Self::PhaseToolReason
+            | Self::MeditationInterview => &[],
         }
+    }
+
+    /// Whether the operator's `fork` may name this template (#1021): a
+    /// holeless fork-site ask, but for the interview a meditation asks,
+    /// which is the meditation's alone.
+    #[must_use]
+    pub fn operator_may_ask(self) -> bool {
+        self.site() == Site::Fork
+            && self.holes().is_empty()
+            && !matches!(
+                self,
+                Self::MeditationInterview | Self::MeditationInterviewKept
+            )
     }
 
     /// The text with every hole filled.
@@ -767,6 +926,43 @@ pub fn operating_points() -> Result<&'static str, PinDrift> {
     }
 }
 
+/// Where the page's list of pinned fork asks is checked in (#1021).
+pub const FORK_ASKS_BINDINGS: &str = "dogma/fork-asks.ts";
+
+/// The pinned fork asks the operator's `fork` may name (#1021), as the
+/// page's TypeScript: each template [`Template::operator_may_ask`] admits,
+/// by name, with the text it sends, in declaration order -- what
+/// `session::operator_firing` admits, generated so the page's picker cannot
+/// drift from it.
+#[must_use]
+pub fn fork_asks_typescript() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from(
+        "// GENERATED by diet's `dogma::fork_asks_typescript` (#1021): do not edit by hand.\n\
+         // Regenerate: cargo test -p discipline-diet --lib dogma::tests::write_the_fork_asks -- --ignored\n\n\
+         /** A pinned fork ask the operator's `fork` may name: its template's name, and the text it sends. */\n\
+         export interface ForkAsk {\n  readonly name: string;\n  readonly text: string;\n}\n\n\
+         /** Every holeless fork-site template, in the dogma's order. */\n\
+         export const FORK_ASKS: readonly ForkAsk[] = [\n",
+    );
+    for template in Template::ALL {
+        if !template.operator_may_ask() {
+            continue;
+        }
+        let Ok(text) = template.fill(&[]) else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "  {{ name: {}, text: {} }},",
+            serde_json::to_string(template.name()).unwrap_or_default(),
+            serde_json::to_string(&text).unwrap_or_default()
+        );
+    }
+    out.push_str("];\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -786,6 +982,10 @@ mod tests {
             .filter(|line| !line.starts_with("fork-asks/"))
             // The tools-route audit sets' lines, held by `audits`' own test.
             .filter(|line| !line.starts_with("audit-tools/"))
+            // The refutation tool's line, held by `refutation`'s own test.
+            .filter(|line| !line.starts_with("refutation/"))
+            // The compaction prompt's line, held by `compaction`'s own test.
+            .filter(|line| !line.starts_with("compaction/"))
             .map(|line| {
                 let mut fields = line.split('\t');
                 let name = fields.next().expect("a manifest line starts with a name");
@@ -928,6 +1128,63 @@ mod tests {
                 "{template}'s declared holes disagree with its text"
             );
         }
+    }
+
+    // Model-facing text says "the user", never "the operator": the
+    // maintainer's rule. A template's name is not model-facing; its text is.
+    #[test]
+    fn no_template_says_the_operator() {
+        for template in Template::ALL {
+            assert!(
+                !template.text().to_lowercase().contains("operator"),
+                "{} says \"operator\" to the model: {}",
+                template.name(),
+                template.text()
+            );
+        }
+    }
+
+    // The interview a meditation asks before it rebuilds the context, word
+    // for word: with no row kept yet, and over the rows kept.
+    #[test]
+    fn the_meditation_interview_asks_in_these_words() {
+        const OPENS: &str = "Pause before your next step. No tool can run in this reply: answer \
+                             in text, from what you have already read.\n";
+        const ROW: &str = "Write at most five new rows, the ones your later work depends on most \
+                           first. A row is three lines:\n\
+                           found = what you found or decided, in one sentence, with the exact \
+                           names and values\n\
+                           see = the command that shows it again, or none if no command shows it\n\
+                           then = what you mean to do about it, in a few words\n";
+        const PLAN: &str = "Then write PLAN on a line of its own and, under it, your plan for \
+                            the work as it stands now where it is not yet in a file: the \
+                            decisions you have made, with the values you chose where there are \
+                            values, and then the next steps in order. At most twelve lines, one \
+                            decision or one step a line.\n";
+        const KEPT: &str =
+            "1. found = the port is 8080\n   see = cat server.toml\n   then = use it";
+        assert_eq!(
+            Template::MeditationInterview
+                .fill(&[])
+                .expect("nothing to fill"),
+            format!(
+                "{OPENS}First: is there anything you have found out or decided that so far \
+                 stands only in your own thinking: not in a file, not in a reply to me? \
+                 {ROW}If there is nothing new, write NONE.\n{PLAN}"
+            )
+        );
+        assert_eq!(
+            Template::MeditationInterviewKept
+                .fill(&[(Hole::Items, KEPT)])
+                .expect("its rows given"),
+            format!(
+                "{OPENS}These are the lines you have kept so far:\n{KEPT}\nFirst: is there \
+                 anything you have found out or decided since those lines that so far stands \
+                 only in your own thinking: not in a file, not in a reply to me, and not in \
+                 those lines? {ROW}If there is nothing new, write NONE. If one of the kept \
+                 lines is no longer true or no longer needed, write: drop N\n{PLAN}"
+            )
+        );
     }
 
     #[test]
@@ -1297,5 +1554,36 @@ mod tests {
         assert_eq!(digest(""), "cbf29ce484222325");
         assert_eq!(digest("a"), "af63dc4c8601ec8c");
         assert_eq!(digest("foobar"), "85944171f73967e8");
+    }
+
+    /// #1021: the page's pinned fork asks are what this dogma generates.
+    #[test]
+    fn the_checked_in_fork_asks_are_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(super::FORK_ASKS_BINDINGS);
+        let checked_in = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{} could not be read: {e}", super::FORK_ASKS_BINDINGS));
+        assert!(
+            checked_in == super::fork_asks_typescript(),
+            "{} is stale against the dogma; regenerate it: cargo test -p discipline-diet --lib \
+             dogma::tests::write_the_fork_asks -- --ignored",
+            super::FORK_ASKS_BINDINGS
+        );
+        for name in [
+            "GOTCHAS",
+            "DECISIONS",
+            "CONSTRAINTS",
+            "OPEN_NEXT",
+            "RATIONALE",
+        ] {
+            assert!(checked_in.contains(&format!("name: \"{name}\"")), "{name}");
+        }
+    }
+
+    /// Writes the page's pinned fork asks. Ignored: a test run never writes the tree.
+    #[test]
+    #[ignore = "writes dogma/fork-asks.ts; run it to regenerate the page's pinned fork asks"]
+    fn write_the_fork_asks() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(super::FORK_ASKS_BINDINGS);
+        std::fs::write(path, super::fork_asks_typescript()).expect("the fork asks are written");
     }
 }

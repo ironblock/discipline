@@ -1,0 +1,20 @@
+{
+  "parts": [
+    {
+      "text": "Here is what stands only in my thinking."
+    },
+    {
+      "row": {
+        "found": "the build needs node 20",
+        "see": "node --version",
+        "then": "pin it in the readme"
+      }
+    },
+    {
+      "text": "That is all that is new.\nThe kept lines still hold."
+    },
+    {
+      "text": "see = a command that belongs to no row"
+    }
+  ]
+}

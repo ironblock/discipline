@@ -94,28 +94,43 @@
 //! pair (design point 3) is not built: there is no rendered side to pair
 //! with.
 
+pub mod answer;
 pub mod archive;
 pub mod attach;
 pub mod background;
+pub mod call_changes;
+pub mod call_hook;
 pub mod canned;
+pub mod carry;
+pub mod edit_requires_shown;
 pub mod engine;
+pub mod grade;
 pub mod hosted;
 pub mod instructions;
 pub mod mcp;
+pub mod operator_script;
 pub mod output;
+pub mod own_server;
+pub mod pair;
+pub mod paths;
+pub mod probe;
 pub mod profile;
 pub mod projection;
-pub mod prune;
 pub mod regimen;
 pub mod registry;
 pub mod scenario;
 pub mod script;
 pub mod serve;
 pub mod served;
+pub mod services;
 pub mod session;
+pub mod sessions;
 pub mod shell_gate;
+pub mod shown;
+pub mod shown_files;
+pub mod slash;
 pub mod standard;
-pub mod template_roles;
+pub mod table;
 pub mod tool_loop;
 pub mod warrants;
 
@@ -588,6 +603,7 @@ impl<T: Transport> Ratifier for Interviewer<'_, T> {
             redacted: Vec::new(),
             tool_error: false,
             notes: Vec::new(),
+            steered: false,
         }];
         // Immediately before the call, like `Heads::about_to_call`: what a
         // cache lifetime is compared against is the gap between two
@@ -846,6 +862,9 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
         phase: None,
         // #583: the version this crate writes, spelling it `meditation`.
         version: Some(crate::formats::record::VERSION),
+        run: None,
+        rehearsing_as: None,
+        carried_from: None,
     }];
     let mut unspellable: Vec<Unspellable> = Vec::new();
     let mut uncaptured: Vec<Uncaptured> = Vec::new();
@@ -893,6 +912,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
             redacted: Vec::new(),
             tool_error: false,
             notes: Vec::new(),
+            steered: false,
         }];
         asking
             .template_kwargs
@@ -967,6 +987,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
                 redacted: Vec::new(),
                 tool_error: false,
                 notes: Vec::new(),
+                steered: false,
             },
             Message {
                 role: Role::User,
@@ -979,6 +1000,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
                 redacted: Vec::new(),
                 tool_error: false,
                 notes: Vec::new(),
+                steered: false,
             },
         ];
         // THE LINT, before the call. The main lane is the one whose head
@@ -1061,6 +1083,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
                 redacted: Vec::new(),
                 tool_error: false,
                 notes: Vec::new(),
+                steered: false,
             }];
             linted_head(&asking, index, INTERVIEW)?;
             heads.about_to_call(INTERVIEW);
@@ -1241,7 +1264,6 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
                 // Never the window's: the scripted drive has none.
                 prompt_tokens: None,
                 window: None,
-                pruned: None,
                 operator_changes: None,
                 unaddressed: None,
             });
@@ -1535,6 +1557,7 @@ mod tests {
     fn shape() -> RequestShape {
         RequestShape {
             model: "a-model".to_owned(),
+            cache_prefix: None,
             messages: vec![Message::new(Role::User, "replaced per call")],
             sampler: SamplerCard::empty(),
             limits: Limits {
@@ -1615,12 +1638,11 @@ mod tests {
                 isolation: &isolation,
                 worktree: &ground.tree,
                 // Nothing but the operator's own declaration fires a meditation
-                // here: no cadence, no byte budget, no phases. A drive whose
+                // here: no cadence, no phases. A drive whose
                 // meditation landed somewhere the script did not choose would prove
                 // less than it looks like it does.
                 meditation: MeditationPolicy {
                     every_turns: None,
-                    at_working_set_bytes: None,
                     phases: crate::meditation::phase::PhaseGraph::none(),
                 },
             },
@@ -2885,30 +2907,118 @@ mod tests {
             .unwrap_or_else(|why| panic!("the floor head carries a timestamp: {why}"));
     }
 
+    /// #1050: T1's head is the floor's answer rules under T1's own first line
+    /// -- the floor's names a Rust and TypeScript repository, which T1's is
+    /// not -- then the two dev-server lines a T1 run carries; the floor's head
+    /// is unchanged.
+    #[test]
+    fn t1s_head_is_the_floors_rules_under_its_own_first_line() {
+        let floor = include_str!("../../drive/heads/floor.md");
+        let t1 = include_str!("../../drive/heads/t1.md");
+        let (floor_first, rules) = floor.split_once('\n').expect("a first line");
+        assert!(floor_first.ends_with("on a repository written in Rust and TypeScript."));
+        assert_eq!(
+            t1,
+            format!(
+                "You are a coding assistant working with a person.\n{rules}\nA running command cannot be cancelled, so start long-lived servers (like the dev server) with the `bash` tool's `is_background: true`, not with `&`, and stop them with the `task_stop` tool.\nThe dev server uses port 5182 (ports 5173, 5180 and 5181 are taken).\n\n"
+            )
+        );
+        let sending = RequestShape {
+            messages: vec![
+                Message::new(Role::System, t1),
+                Message::new(Role::User, "the turn"),
+            ],
+            ..shape()
+        };
+        linted_head(&sending, 1, MAIN)
+            .unwrap_or_else(|why| panic!("the T1 head carries a timestamp: {why}"));
+    }
+
+    /// T1's head is static and the tool descriptions are conditional, so the
+    /// head names only what the tool surface of the regimen it runs under
+    /// offers: every tool or argument it names in backticks is a tool the
+    /// manual T1 regimen declares, or an argument of one.
+    #[test]
+    fn t1s_head_names_only_what_its_regimens_tool_surface_offers() {
+        use crate::drive::tool_loop::tool_surface;
+        let head = include_str!("../../drive/heads/t1.md");
+        let text = std::fs::read_to_string(format!(
+            "{}/../drafts/t1-session-one-flashnext-manual.regimen.toml",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("the manual T1 regimen");
+        let regimen = crate::formats::regimen::parse(&text).expect("a regimen");
+        let tools = tool_surface(&regimen).expect("a surface").tools_with(true);
+        let mut offered: std::collections::BTreeSet<String> =
+            tools.iter().map(|tool| tool.name.clone()).collect();
+        for tool in &tools {
+            if let crate::formats::record::json::Value::Object(schema) = &tool.schema
+                && let Some(crate::formats::record::json::Value::Object(properties)) =
+                    schema.get("properties")
+            {
+                offered.extend(properties.keys().cloned());
+            }
+        }
+        let named: Vec<&str> = head
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|word| {
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            })
+            .collect();
+        assert!(!named.is_empty(), "the head names a tool");
+        for word in named {
+            assert!(
+                offered.contains(word),
+                "the head names `{word}`, which {offered:?} does not offer"
+            );
+        }
+    }
+
     /// The lint fires BEFORE the call, and the drive stops.
     ///
-    /// A dated regime tag is how this arrives in practice -- an arm named for
-    /// the day it was run -- and the meditation's render puts the arm at the top of
-    /// every system prompt, so the date is in the frozen head of every turn.
+    /// The meditation's render is the system prompt, so whatever it carries
+    /// is in the frozen head of every turn after it. The arm no longer reaches
+    /// it (a dated arm, below, drives through); a note does, so a captured
+    /// note naming a day is how a date arrives here: the meditation at turn
+    /// two renders it, and turn three's head would carry it.
     #[test]
     fn a_head_carrying_a_date_stops_the_drive_before_the_call() {
         let ground = Ground::make("dated-head");
-        let mut dated = regime();
-        dated.arm = "dev-loop-2026-09-13".to_owned();
-        let script = canned::script(dated);
+        let script = canned::script(regime());
+        let mut acts = canned::acts();
+        acts[3] = Act::Answer(canned::reply(
+            "DECISION: ship the release cut on 2026-09-13",
+        ));
 
-        let halted = against(&script, canned::acts(), &ground)
-            .expect_err("a head carrying a date is refused");
+        let halted =
+            against(&script, acts, &ground).expect_err("a head carrying a date is refused");
         let Halt::HeadCarriesATimestamp { turn, lane, found } = &halted else {
             panic!("the drive stopped for the wrong reason: {halted:?}");
         };
-        assert_eq!(*turn, 1, "before the first call, not after the run");
+        assert_eq!(
+            *turn, 3,
+            "before turn three's call, the first whose head carries the note"
+        );
         assert_eq!(lane, MAIN);
         assert_eq!(found.found, "2026-09-13");
         assert!(
             format!("{halted}").contains("midnight"),
             "the complaint says what a dated head costs: {halted}"
         );
+    }
+
+    /// An arm named for the day it was run no longer dates the head: the
+    /// render names no arm (the maintainer's ruling, 2026-10-23), so the drive
+    /// runs where it used to stop at the lint.
+    #[test]
+    fn a_dated_arm_no_longer_reaches_the_head() {
+        let ground = Ground::make("dated-arm");
+        let mut dated = regime();
+        dated.arm = "dev-loop-2026-09-13".to_owned();
+        let script = canned::script(dated);
+        against(&script, canned::acts(), &ground).expect("a dated arm is not in the head");
     }
 
     /// #79's first acceptance row, end to end on this crate's own meditation.

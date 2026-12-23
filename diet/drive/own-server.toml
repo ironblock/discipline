@@ -1,0 +1,69 @@
+# The regimen built into `diet-drive`. `serve` runs it when it is given a worktree and no `--regimen`, against any
+# OpenAI-compatible model server, with nothing registered and nothing rebuilt. `diet/drive/BEGIN.md` opens with it.
+#
+# To change a line, copy this file, change the copy and name it with `--regimen`. `serve` still runs its own copy
+# when no regimen is named. Each line here is a decision with its reason. A key that is not here has its default.
+arm = "own-server"
+dogma_version = 0
+
+# The registry's entry for a server that whoever runs the session names at start. Nobody measured anything about
+# it, so a session on it never backs a claim.
+substrate = "own-server"
+# "off" is the record's word for "not requested". The session sends no thinking setting, so the server's own
+# default applies. Thinking that the server sends is read and kept.
+substrate_reasoning = "off"
+# The registry's `hardware_fingerprint` for the entry. It names no machine.
+substrate_hardware = "3242207fe94660bd766b6a717aee187dcd3ad3b041c258fe9519ab176b50cda3"
+
+# The model has a tool for each common act on a file (`read`, `write`, `edit`, `grep`, `glob`) and `bash` for
+# everything else. `task_stop` ends a command that it left running.
+tool_surface = "standard"
+
+# The sandbox protects the person's machine, not a question before each command. A command may write in the
+# project folder and in a temporary folder of the session's own, and nowhere else.
+isolation = "sandbox"
+approval = "none"
+approval_policy = "approvals are off: every command runs without a prompt; the sandbox confines writes to the worktree and the session's TMPDIR"
+
+# A command may read everything except the known secrets, because a build uses compilers and caches from all over
+# the machine. Only the macOS sandbox can do this. On Linux `serve` drops this line, and then a command reads the
+# system's folders and the project folder.
+sandbox_reads = "all"
+
+# Beside the secrets that no command ever reads (`~/.ssh`, `~/.aws` and others): the folder that `BEGIN.md` keeps
+# keys in. A command of one session has no use for the key of another.
+sandbox_secrets = ["~/.config/discipline"]
+
+# A command has the network that the machine has, because installing a package needs it.
+network = "host"
+# Behind a company's proxy, `npm` and `git` reach the network through the proxy that these name. A password in a
+# proxy's address is cut out first.
+env_passthrough = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]
+
+# Before the harness rebuilds the context, it asks the model one question: what does it know that stands only in
+# its thinking? A rebuilt context would lose that, and nothing else holds it. This key also keeps working memory,
+# which holds what the person keeps by hand.
+meditation_interview = "on"
+
+# A rebuild in the middle of a turn keeps the turn's own steps, so that the model goes on where it was. It keeps the
+# last ones whole. Before them it keeps older ones without their long outputs, which the same calls show again. Each
+# number is an estimate in tokens and an upper bound: on a small window, less is kept.
+meditation_tail_tokens = 15000
+meditation_collapsed_tokens = 15000
+
+# Nothing else asks the model a question, so there is no `interview_warrant`, no `refutation_interview` and no
+# `meditation_audit`. A question after each read makes the model describe files that are on the disk anyway.
+# `self_capture` stays off, because a model seldom follows a standing instruction to take notes.
+#
+# There is no `[reasoning]` table and no `max_steps`. The model thinks as its server has it think, and works until
+# it says that it is done.
+
+# A server that limits how fast it is asked (a 429, or a 529) is asked again as often as OpenCode 2 asks, so that one
+# refusal does not end a long turn. The waits double from 2 seconds and together outlast a limit that is counted by the
+# minute. A server that asks for a longer wait than a minute is not waited for.
+api_retries = 5
+api_retry_after_max_seconds = 60
+
+# The session pins no sampler setting. The server's own defaults apply.
+[sampler]
+pins = "none"

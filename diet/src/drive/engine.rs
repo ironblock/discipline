@@ -113,6 +113,9 @@ pub enum EngineIdentity {
     Unreported,
     /// The engine was not asked: the registry declares it (#509).
     Declared,
+    /// Nobody said which engine answers: the operator's own server, which
+    /// the registry describes nothing of ([`super::own_server`]).
+    Undeclared,
 }
 
 impl EngineIdentity {
@@ -123,6 +126,7 @@ impl EngineIdentity {
             Self::Checked => "checked (commit)",
             Self::Unreported => "unreported (literal matched)",
             Self::Declared => "declared (the engine not asked)",
+            Self::Undeclared => "undeclared (the operator's own server)",
         }
     }
 
@@ -132,7 +136,7 @@ impl EngineIdentity {
     pub fn provenance(self) -> log::FieldProvenance {
         match self {
             Self::Checked | Self::Unreported => log::FieldProvenance::Corroborated,
-            Self::Declared => log::FieldProvenance::Declared,
+            Self::Declared | Self::Undeclared => log::FieldProvenance::Declared,
         }
     }
 }
@@ -141,8 +145,9 @@ impl EngineIdentity {
 /// engine's identity was established, and the registry field it established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Passed {
-    /// `build_info`, as read; under [`EngineIdentity::Declared`], the
-    /// declared value, since nothing was read.
+    /// `build_info`, as read; under [`EngineIdentity::Declared`] and
+    /// [`EngineIdentity::Undeclared`], the entry's value, since nothing was
+    /// read.
     pub build_info: String,
     /// Which comparison passed.
     pub identity: EngineIdentity,
@@ -179,7 +184,11 @@ impl Passed {
             field: self.field.to_owned(),
             value: self.declared.clone(),
             provenance: self.identity.provenance(),
-            reported: (self.identity != EngineIdentity::Declared).then(|| self.build_info.clone()),
+            reported: (!matches!(
+                self.identity,
+                EngineIdentity::Declared | EngineIdentity::Undeclared
+            ))
+            .then(|| self.build_info.clone()),
         }];
         served.extend(confirmed);
         log::SubstrateClaim {
@@ -296,15 +305,14 @@ pub fn check(
     props: impl FnOnce() -> Result<HttpReply, TransportFailure>,
 ) -> Result<Passed, String> {
     // A canned substrate refused says where it IS served, since no model
-    // server ever passes its check (#219 item 11, ruled 5982113705).
+    // server ever passes its check (#219 item 11, ruled 5982113705). Any
+    // other registered substrate says what another server is driven under.
     let canned = registry::identity(document, id)
-        .is_ok_and(|identity| matches!(identity.weights, Weights::Canned { .. }));
-    checked(document, id, props).map_err(|why| {
-        if canned {
-            format!("{why}. {CANNED_SERVER_ONLY}")
-        } else {
-            why
-        }
+        .map(|identity| matches!(identity.weights, Weights::Canned { .. }));
+    checked(document, id, props).map_err(|why| match canned {
+        Ok(true) => format!("{why}. {CANNED_SERVER_ONLY}"),
+        Ok(false) => format!("{why}. {REGISTERED_SERVER_ONLY}"),
+        Err(_) => why,
     })
 }
 
@@ -315,7 +323,14 @@ pub const CANNED_SERVER_ONLY: &str = "A canned substrate is served only by this 
      rehearsal), or under a substrate registered for it (substrates/README.md, \
      its section Registering your own box)";
 
-/// [`check`], before a canned substrate's refusal is told where one is served.
+/// What a refused registered substrate adds: what a server other than its
+/// own is driven under instead.
+pub const REGISTERED_SERVER_ONLY: &str = "A registered substrate is served only by the server \
+     and engine its entry names: drive another server with no `--regimen` (a rehearsal), or \
+     under a substrate registered for it (substrates/README.md, its section Registering your \
+     own box)";
+
+/// [`check`], before a refusal is told what to drive the server under.
 fn checked(
     document: &str,
     id: &str,
@@ -371,9 +386,12 @@ fn checked(
 fn declared(id: &str, identity: &Identity) -> Result<Option<Passed>, String> {
     // A hosted API reports no build to check (#555): its engine is the one
     // its entry declares -- the API version -- whatever `engine_check` says.
+    // The operator's own server is not asked either, and its entry says
+    // that nothing is declared.
     let api = identity.server_kind.as_deref() == Some("api");
+    let own = identity.server_kind.as_deref() == Some("own");
     match identity.engine_check.as_deref() {
-        None if !api => Ok(None),
+        None if !api && !own => Ok(None),
         None | Some("declared") => {
             let (field, build) = match identity.engine_commit.as_deref() {
                 Some(commit) if commit.len() != 40 || !commit.chars().all(is_hex) => {
@@ -387,7 +405,11 @@ fn declared(id: &str, identity: &Identity) -> Result<Option<Passed>, String> {
             };
             Ok(Some(Passed {
                 build_info: build.clone(),
-                identity: EngineIdentity::Declared,
+                identity: if own {
+                    EngineIdentity::Undeclared
+                } else {
+                    EngineIdentity::Declared
+                },
                 field,
                 declared: build,
                 props: None,
@@ -678,7 +700,7 @@ mod tests {
         })
         .expect_err("a 500");
         assert!(
-            refused.len() < 1_000 && refused.ends_with('…'),
+            refused.len() < 1_000 && refused.ends_with(&format!("…. {REGISTERED_SERVER_ONLY}")),
             "{} bytes",
             refused.len()
         );

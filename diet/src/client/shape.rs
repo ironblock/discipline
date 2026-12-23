@@ -38,9 +38,6 @@ vocabulary! {
         /// A tool call's result, sent back to the model: `OpenAI`'s shape,
         /// answering the call its `tool_call_id` names (#29 Q9).
         Tool => "tool",
-        /// The interview's ask, where the regimen asks it in this role and
-        /// the served template renders it (#599).
-        Developer => "developer",
     }
 }
 
@@ -99,6 +96,10 @@ pub struct Message {
     /// Whether a [`Role::Tool`] result reports a failed call (#555): what a
     /// hosted API's `is_error` says.
     pub tool_error: bool,
+    /// Whether the operator sent it while a turn ran (log v53): it is that
+    /// turn's, and begins none of its own ([`Message::begins_turn`]). The
+    /// session's own mark: no request carries it.
+    pub steered: bool,
 }
 
 /// One image a message carries, as the wire sends it: its media type and
@@ -108,9 +109,51 @@ pub struct Message {
 pub struct Image {
     media_type: String,
     base64: String,
+    /// Its width and height in pixels, read from its header when it is
+    /// attached; `None` for an encoding whose header is not read.
+    pixels: Option<(u32, u32)>,
 }
 
+/// The pixels a vision token covers on a side: the registered vision lines
+/// (Qwen3.8) cut 16-pixel patches and merge them 2x2, one token a 32x32
+/// patch. Measured: a 4096x4096 image cost 16,461 prompt tokens and a
+/// 1024x1024 one 1,101 on the Flash-Next line, each the patches and the
+/// same 77 tokens of text (`substrates/measurements/2026-10-12-ada48-vision/`).
+pub const IMAGE_PATCH_SIDE: u32 = 32;
+
+/// The fewest tokens an image costs: the floor's preprocessor raises a
+/// smaller image to 1,048,576 pixels, 1,024 tokens
+/// (`substrates/measurements/2026-10-04-qwen38-27b-tabbyapi-vision/`).
+pub const IMAGE_MIN_TOKENS: u64 = 1_024;
+
+/// What an image whose size is not read is taken to cost: the largest the
+/// Flash-Next line takes, 4096x4096 (16,777,216 pixels, its
+/// `longest_edge`), in patches.
+pub const IMAGE_UNSIZED_TOKENS: u64 = 16_384;
+
+/// The longest side, in pixels, of an image the harness sends: one larger is
+/// scaled down to it as it is attached ([`attach`]), whatever its source --
+/// a `read`, the operator's attachment. No substrate's entry says how large
+/// an image its server takes, so one bound holds for every substrate, well
+/// under the smallest measured: Inkling 2 Mini on vLLM refused the live
+/// run's 2400x2950 screenshot, 4,440 embedding tokens, past its encoder
+/// cache of 2,704 -- one token a 40x40 patch -- and took the same screenshot
+/// at 1301x1600 for 1,321 (2026-12-15). At 1,600 a square costs it 1,601,
+/// and the vision lines' 32x32 patches 2,500.
+pub const IMAGE_LONGEST_SIDE: u32 = 1_600;
+
 impl Image {
+    /// An image as a carried trunk kept it (#948): its media type, bytes
+    /// and pixels as [`messages_json`] wrote them. Only a carry builds one
+    /// this way; the bytes were checked when they were first attached.
+    pub(crate) fn carried(media_type: String, base64: String, pixels: Option<(u32, u32)>) -> Self {
+        Self {
+            media_type,
+            base64,
+            pixels,
+        }
+    }
+
     /// The `data:` URI the wire carries it as:
     /// `data:<media_type>;base64,<bytes>`.
     #[must_use]
@@ -129,6 +172,66 @@ impl Image {
     pub fn base64(&self) -> &str {
         &self.base64
     }
+
+    /// Its width and height in pixels, when its header was read.
+    #[must_use]
+    pub fn pixels(&self) -> Option<(u32, u32)> {
+        self.pixels
+    }
+
+    /// The prompt tokens it is estimated to cost: its pixels in 32x32
+    /// patches, never fewer than [`IMAGE_MIN_TOKENS`] -- never its encoded
+    /// bytes, which say nothing of what a vision model sees. Unsized,
+    /// [`IMAGE_UNSIZED_TOKENS`]. The served usage after the request corrects
+    /// it, as it corrects every estimate (#588).
+    #[must_use]
+    pub fn estimated_tokens(&self) -> u64 {
+        self.pixels.map_or(IMAGE_UNSIZED_TOKENS, |(width, height)| {
+            let side = |pixels: u32| u64::from(pixels.div_ceil(IMAGE_PATCH_SIDE));
+            (side(width) * side(height)).max(IMAGE_MIN_TOKENS)
+        })
+    }
+}
+
+/// An image's width and height from its header: PNG's `IHDR`, a JPEG's
+/// start-of-frame, a GIF's screen descriptor. `None` for anything else, or
+/// a header too short to read.
+fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| -> Option<u32> {
+        Some(u32::from(u16::from_be_bytes(
+            bytes.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let be32 = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
+        return Some((be32(16)?, be32(20)?));
+    }
+    if bytes.starts_with(b"GIF8") {
+        let le16 = |at: usize| -> Option<u32> {
+            Some(u32::from(u16::from_le_bytes(
+                bytes.get(at..at + 2)?.try_into().ok()?,
+            )))
+        };
+        return Some((le16(6)?, le16(8)?));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        // Each marker segment in turn, to the first start-of-frame (SOF0
+        // to SOF15, but not DHT, JPG or DAC).
+        let mut at = 2;
+        while at + 4 <= bytes.len() {
+            if bytes[at] != 0xFF {
+                return None;
+            }
+            let marker = bytes[at + 1];
+            if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+                return Some((be16(at + 7)?, be16(at + 5)?));
+            }
+            at += 2 + usize::try_from(be16(at + 2)?).ok()?;
+        }
+    }
+    None
 }
 
 /// Why [`attach`] refused bytes: they are not the file the log names.
@@ -167,7 +270,9 @@ impl std::error::Error for Mismatch {}
 
 /// `message` with `bytes` attached as one more image, after checking that
 /// they are the bytes `file` names: its sha256 and its byte count (#372, the
-/// contract with track one). The image's media type is `file`'s.
+/// contract with track one). The image's media type is `file`'s; one larger
+/// than [`IMAGE_LONGEST_SIDE`] is attached scaled down ([`fitted`]), and
+/// `file` still names the bytes as they came.
 ///
 /// One way in, for the loop that attaches the operator's PNG and for the
 /// projection that rebuilds the message from the log's reference, so the
@@ -196,12 +301,56 @@ pub(crate) fn attach(
             got,
         });
     }
+    let image = match fitted(&file.media_type, bytes) {
+        Some((media_type, bytes, pixels)) => Image {
+            media_type,
+            base64: crate::drive::serve::base64(&bytes),
+            pixels: Some(pixels),
+        },
+        None => Image {
+            media_type: file.media_type.clone(),
+            base64: crate::drive::serve::base64(bytes),
+            pixels: dimensions(bytes),
+        },
+    };
     let mut message = message;
-    message.images.push(Image {
-        media_type: file.media_type.clone(),
-        base64: crate::drive::serve::base64(bytes),
-    });
+    message.images.push(image);
     Ok(message)
+}
+
+/// `bytes`, an image of `media_type`, scaled down to [`IMAGE_LONGEST_SIDE`]
+/// on its longest side, its aspect kept: its media type, its bytes and its
+/// pixels as it is sent, a JPEG encoded again as a JPEG and anything else as
+/// a PNG. `None` when it is no larger, or cannot be decoded, and is sent as
+/// it came.
+fn fitted(media_type: &str, bytes: &[u8]) -> Option<(String, Vec<u8>, (u32, u32))> {
+    if dimensions(bytes).is_some_and(|(width, height)| width.max(height) <= IMAGE_LONGEST_SIDE) {
+        return None;
+    }
+    let picture = image::load_from_memory(bytes).ok()?;
+    let longest = picture.width().max(picture.height());
+    if longest <= IMAGE_LONGEST_SIDE {
+        return None;
+    }
+    // Each side in proportion, rounded, and never none.
+    let scaled = |side: u32| {
+        let side = (u64::from(side) * u64::from(IMAGE_LONGEST_SIDE) + u64::from(longest) / 2)
+            / u64::from(longest);
+        u32::try_from(side).unwrap_or(IMAGE_LONGEST_SIDE).max(1)
+    };
+    let picture = picture.thumbnail_exact(scaled(picture.width()), scaled(picture.height()));
+    let (format, sent) = if media_type == "image/jpeg" {
+        (image::ImageFormat::Jpeg, "image/jpeg")
+    } else {
+        (image::ImageFormat::Png, "image/png")
+    };
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut encoded, format).ok()?;
+    Some((
+        sent.to_owned(),
+        encoded.into_inner(),
+        (picture.width(), picture.height()),
+    ))
 }
 
 impl Message {
@@ -219,7 +368,15 @@ impl Message {
             reasoning_signature: None,
             redacted: Vec::new(),
             tool_error: false,
+            steered: false,
         }
+    }
+
+    /// Whether a turn begins at this message: a user message, unless the
+    /// operator sent it while a turn ran.
+    #[must_use]
+    pub fn begins_turn(&self) -> bool {
+        self.role == Role::User && !self.steered
     }
 
     /// A tool call's result, answering the call `id`.
@@ -519,13 +676,38 @@ impl Dialect {
         }
     }
 
-    /// The dialect a registry entry names by `dialect`: `llama.cpp` or
-    /// `tabbyapi`. `None` for any other name.
+    /// vLLM's OpenAI-compatible chat endpoint.
+    ///
+    /// **Read from a live server's replies:** vLLM `0.35.0rc1.dev278+ga43558787`
+    /// on 2026-12-10, streamed and not. It puts the reasoning in `reasoning`,
+    /// where the llama.cpp family says `reasoning_content`, and sends no
+    /// `timings`. Its `usage` carries `prompt_tokens_details.cached_tokens`
+    /// only when the server was started with `--enable-prompt-tokens-details`;
+    /// that server was not, so the path is vLLM's own name for the field and
+    /// no reply read here carried it.
+    #[must_use]
+    pub fn vllm() -> Self {
+        Self {
+            name: "vllm".to_owned(),
+            sampler_echo: None,
+            prompt_tokens: Some("usage.prompt_tokens".to_owned()),
+            cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
+            finish_reason: Some("choices.0.finish_reason".to_owned()),
+            reasoning: Some("choices.0.message.reasoning".to_owned()),
+            timings: None,
+        }
+    }
+
+    /// The dialect a registry entry names by `dialect`: `llama.cpp`,
+    /// `tabbyapi`, `vllm`, `openai-compatible` or `anthropic-messages`.
+    /// `None` for any other name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::llama_cpp(),
             Self::tabbyapi(),
+            Self::vllm(),
+            Self::openai_compatible(),
             Self::anthropic_messages(),
         ]
         .into_iter()
@@ -595,6 +777,12 @@ pub struct ToolDefinition {
 pub struct RequestShape {
     /// The model, as the serving stack names it.
     pub model: String,
+    /// How many of `messages` a hosted API's cache already holds, written by
+    /// the request this one extends (#555 step 4d): a fork's, the trunk's or
+    /// the pre-warm's prefix it was cut from. Its tail breakpoint marks that
+    /// prefix's last block, so the fork reads the entry and writes nothing.
+    /// `None` marks the final user turn, as every other request does.
+    pub cache_prefix: Option<usize>,
     /// The tools this request declares, in the order it declares them.
     ///
     /// Empty is the ordinary case here and renders no key at all: a request
@@ -651,17 +839,357 @@ pub struct RequestShape {
 // the drift the hand-rendered sampler pins already exist to avoid one level
 // down.
 
+/// `messages` as JSON (#948): every field of every message, so
+/// [`messages_of_json`] gives back exactly these messages. What a carried
+/// trunk is kept as, beside the meditation that refilled it.
+#[must_use]
+pub fn messages_json(messages: &[Message]) -> String {
+    let value: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|message| {
+            let mut kept = serde_json::json!({
+                "role": message.role.tag(),
+                "content": message.content,
+                "reasoning": message.reasoning,
+                "tool_calls": message
+                    .tool_calls
+                    .iter()
+                    .map(|call| serde_json::json!({"id": call.id, "name": call.name, "arguments": call.arguments}))
+                    .collect::<Vec<_>>(),
+                "tool_call_id": message.tool_call_id,
+                "notes": message.notes,
+                "images": message
+                    .images
+                    .iter()
+                    .map(|image| serde_json::json!({
+                        "media_type": image.media_type,
+                        "base64": image.base64,
+                        "pixels": image.pixels.map(|(w, h)| [w, h]),
+                    }))
+                    .collect::<Vec<_>>(),
+                "reasoning_signature": message.reasoning_signature,
+                "redacted": message.redacted,
+                "tool_error": message.tool_error,
+            });
+            // Only where it holds, so messages kept before it was written
+            // keep their bytes and their digest.
+            if message.steered {
+                kept["steered"] = serde_json::Value::Bool(true);
+            }
+            kept
+        })
+        .collect();
+    serde_json::Value::Array(value).to_string()
+}
+
+/// The messages [`messages_json`] wrote.
+///
+/// # Errors
+///
+/// When `text` is not that JSON: a message's field missing, of the wrong
+/// kind, or a role this module does not name.
+pub fn messages_of_json(text: &str) -> Result<Vec<Message>, String> {
+    let read: serde_json::Value =
+        serde_json::from_str(text).map_err(|why| format!("not JSON: {why}"))?;
+    let messages = read.as_array().ok_or("not a list of messages")?;
+    messages
+        .iter()
+        .enumerate()
+        .map(|(at, value)| {
+            let wrong = |what: &str| format!("message {at}: {what}");
+            let text_of = |key: &str| {
+                value[key]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| wrong(&format!("`{key}` is not text")))
+            };
+            let maybe = |key: &str| match &value[key] {
+                serde_json::Value::Null => Ok(None),
+                serde_json::Value::String(text) => Ok(Some(text.clone())),
+                _ => Err(wrong(&format!("`{key}` is neither text nor null"))),
+            };
+            let texts = |key: &str| {
+                value[key]
+                    .as_array()
+                    .ok_or_else(|| wrong(&format!("`{key}` is not a list")))?
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| wrong(&format!("`{key}` holds a non-text")))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let tag = text_of("role")?;
+            let role = *Role::ALL
+                .iter()
+                .find(|role| role.tag() == tag)
+                .ok_or_else(|| wrong("an unknown role"))?;
+            let tool_calls = value["tool_calls"]
+                .as_array()
+                .ok_or_else(|| wrong("`tool_calls` is not a list"))?
+                .iter()
+                .map(|call| {
+                    let part = |key: &str| {
+                        call[key]
+                            .as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| wrong(&format!("a call's `{key}` is not text")))
+                    };
+                    Ok(ToolCall {
+                        id: part("id")?,
+                        name: part("name")?,
+                        arguments: part("arguments")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let images = value["images"]
+                .as_array()
+                .ok_or_else(|| wrong("`images` is not a list"))?
+                .iter()
+                .map(|image| image_of(image).map_err(|why| wrong(&why)))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Message {
+                role,
+                content: text_of("content")?,
+                reasoning: maybe("reasoning")?,
+                tool_calls,
+                tool_call_id: maybe("tool_call_id")?,
+                notes: texts("notes")?,
+                images,
+                reasoning_signature: maybe("reasoning_signature")?,
+                redacted: texts("redacted")?,
+                tool_error: value["tool_error"]
+                    .as_bool()
+                    .ok_or_else(|| wrong("`tool_error` is not true or false"))?,
+                steered: match &value["steered"] {
+                    serde_json::Value::Null => false,
+                    held => held
+                        .as_bool()
+                        .ok_or_else(|| wrong("`steered` is not true or false"))?,
+                },
+            })
+        })
+        .collect()
+}
+
+/// An image as [`messages_json`] wrote it.
+fn image_of(image: &serde_json::Value) -> Result<Image, String> {
+    let part = |key: &str| {
+        image[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("an image's `{key}` is not text"))
+    };
+    let side = |n: &serde_json::Value| n.as_u64().and_then(|n| u32::try_from(n).ok());
+    let pixels = match &image["pixels"] {
+        serde_json::Value::Null => None,
+        serde_json::Value::Array(sides) if sides.len() == 2 => Some((
+            side(&sides[0]).ok_or("an image's width is not a count")?,
+            side(&sides[1]).ok_or("an image's height is not a count")?,
+        )),
+        _ => return Err("an image's `pixels` is neither null nor two counts".to_owned()),
+    };
+    Ok(Image::carried(part("media_type")?, part("base64")?, pixels))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::{Limits, Message, Pin, RequestShape, Role, SamplerCard, SamplerSetting};
 
+    /// An image of `bytes`, attached as the log would name it.
+    /// #948: a carried trunk is every field of every message, written and
+    /// read back exactly: roles, text, reasoning and its signature, calls,
+    /// a tool result's id and error, notes, redacted blocks and an image.
+    #[test]
+    fn a_trunk_written_as_json_reads_back_exactly() {
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+            0, 0, 2, 0, 0, 0, 3, 8, 2, 0, 0, 0,
+        ];
+        let mut assistant = Message::new(Role::Assistant, "");
+        assistant.reasoning = Some("thinking \"aloud\"\n".to_owned());
+        assistant.reasoning_signature = Some("sig".to_owned());
+        assistant.redacted = vec!["opaque".to_owned()];
+        assistant.tool_calls = vec![super::ToolCall {
+            id: "c1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: r#"{"command": "ls"}"#.to_owned(),
+        }];
+        let mut tool = Message::new(Role::Tool, "error: no such file");
+        tool.tool_call_id = Some("c1".to_owned());
+        tool.tool_error = true;
+        let mut user = Message::new(Role::User, "ask, with ünïcode");
+        user.notes = vec!["a note".to_owned(), "another".to_owned()];
+        user.images = vec![attached("image/png", &png)];
+        let mut trunk = vec![
+            Message::new(Role::System, "you are the trunk"),
+            user,
+            assistant,
+            tool,
+        ];
+        // The mark of a message sent while a turn ran is written only where
+        // it holds, so a trunk kept before it keeps its bytes.
+        let before = super::messages_json(&trunk);
+        assert!(!before.contains("steered"), "{before}");
+        let mut steered = Message::new(Role::User, "use pnpm");
+        steered.steered = true;
+        trunk.push(steered);
+        let read = super::messages_of_json(&super::messages_json(&trunk)).expect("it reads");
+        assert_eq!(read, trunk);
+        assert!(super::messages_of_json(r#"[{"role":"oracle"}]"#).is_err());
+        assert!(super::messages_of_json("{}").is_err());
+    }
+
+    fn attached(media_type: &str, bytes: &[u8]) -> super::Image {
+        let file = crate::formats::log::RecordedFile {
+            path: "files/x".to_owned(),
+            sha256: crate::digest::sha256_hex(bytes),
+            media_type: media_type.to_owned(),
+            bytes: bytes.len() as u64,
+        };
+        super::attach(Message::new(Role::Tool, ""), &file, bytes)
+            .expect("its own bytes")
+            .images
+            .remove(0)
+    }
+
+    /// A PNG's signature and header for `width` by `height`.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13_u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png
+    }
+
+    /// An image is estimated by its pixels, one token a 32x32 patch, never
+    /// by its encoding: the Flash-Next line's measured 4096x4096 and
+    /// 1024x1024 (16,461 and 1,101 prompt tokens, 77 of them text), the
+    /// live run's 2400x2950 screenshot, padded to 3.4 MB; at least 1,024, the
+    /// floor's minimum; an unsized one at the most a vision line takes.
+    #[test]
+    fn an_image_is_estimated_by_its_pixels_not_its_bytes() {
+        let mut shot = png(2_400, 2_950);
+        shot.resize(3_400_000, 0);
+        for (bytes, pixels, tokens) in [
+            (png(4_096, 4_096), Some((4_096, 4_096)), 16_461 - 77),
+            (png(1_024, 1_024), Some((1_024, 1_024)), 1_101 - 77),
+            (shot, Some((2_400, 2_950)), 75 * 93),
+            (png(100, 100), Some((100, 100)), super::IMAGE_MIN_TOKENS),
+            (
+                b"\x89PNG\r\n\x1a\nno header".to_vec(),
+                None,
+                super::IMAGE_UNSIZED_TOKENS,
+            ),
+        ] {
+            let image = attached("image/png", &bytes);
+            assert_eq!(image.pixels(), pixels);
+            assert_eq!(image.estimated_tokens(), tokens, "{pixels:?}");
+        }
+    }
+
+    /// An image of `width` by `height` pixels, encoded as `format`.
+    fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([
+                u8::try_from(x % 256).expect("under 256"),
+                u8::try_from(y % 256).expect("under 256"),
+                128,
+            ])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).expect("encoded");
+        bytes.into_inner()
+    }
+
+    /// The live run's screenshot was 2400x2950 pixels, past what the
+    /// model's vision encoder takes. An image larger than
+    /// [`super::IMAGE_LONGEST_SIDE`] on its longest side is sent scaled
+    /// down to it, its aspect kept, a JPEG as a JPEG and anything else as a
+    /// PNG; one that fits, or that cannot be decoded, is sent as it came.
+    #[test]
+    fn an_image_past_the_longest_side_is_sent_scaled_down() {
+        for (format, media_type, (width, height), fitted) in [
+            (
+                image::ImageFormat::Png,
+                "image/png",
+                (100, 2_950),
+                (54, 1_600),
+            ),
+            (
+                image::ImageFormat::Jpeg,
+                "image/jpeg",
+                (3_200, 160),
+                (1_600, 80),
+            ),
+            (
+                image::ImageFormat::Gif,
+                "image/gif",
+                (2_400, 29),
+                (1_600, 19),
+            ),
+        ] {
+            let bytes = encoded(width, height, format);
+            let image = attached(media_type, &bytes);
+            assert_eq!(image.pixels(), Some(fitted), "{media_type}");
+            let sent = if format == image::ImageFormat::Jpeg {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            assert_eq!(image.media_type(), sent);
+            let (_, again, pixels) = super::fitted(media_type, &bytes).expect("scaled down");
+            let read = image::load_from_memory(&again).expect("it decodes");
+            assert_eq!((read.width(), read.height()), pixels);
+            assert_eq!(image.base64(), crate::drive::serve::base64(&again));
+        }
+        let fits = encoded(1_000, 800, image::ImageFormat::Png);
+        let image = attached("image/png", &fits);
+        assert_eq!(
+            (image.pixels(), image.base64()),
+            (
+                Some((1_000, 800)),
+                crate::drive::serve::base64(&fits).as_str()
+            )
+        );
+        let header = png(2_400, 2_950);
+        let image = attached("image/png", &header);
+        assert_eq!(
+            (image.pixels(), image.base64()),
+            (
+                Some((2_400, 2_950)),
+                crate::drive::serve::base64(&header).as_str()
+            )
+        );
+    }
+
+    /// A JPEG's size from its start-of-frame, past the segments before it;
+    /// a GIF's from its screen descriptor.
+    #[test]
+    fn a_jpeg_and_a_gif_are_sized_from_their_headers() {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        jpeg.extend_from_slice(&[0; 14]);
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08]);
+        jpeg.extend_from_slice(&1_080_u16.to_be_bytes());
+        jpeg.extend_from_slice(&1_920_u16.to_be_bytes());
+        jpeg.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        assert_eq!(attached("image/jpeg", &jpeg).pixels(), Some((1_920, 1_080)));
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&640_u16.to_le_bytes());
+        gif.extend_from_slice(&480_u16.to_le_bytes());
+        assert_eq!(attached("image/gif", &gif).pixels(), Some((640, 480)));
+    }
+
     #[test]
     fn the_shapes_vocabularies_are_the_words_the_wire_carries() {
         assert_eq!(
             Role::ALL.iter().map(|role| role.tag()).collect::<Vec<_>>(),
-            ["system", "user", "assistant", "tool", "developer"]
+            ["system", "user", "assistant", "tool"]
         );
         assert_eq!(
             SamplerSetting::ALL
@@ -730,6 +1258,7 @@ mod tests {
 
         let base = RequestShape {
             model: "a-model".to_owned(),
+            cache_prefix: None,
             tools: Vec::new(),
             messages: vec![
                 Message::new(Role::System, "the regimen"),

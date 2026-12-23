@@ -13,12 +13,24 @@
  *   GET  /files/<sha256>      a file the log names, its bytes; 404 naming the
  *                             digest when it has none (#372, 5976915436). The
  *                             page checks the bytes (`files.ts`).
+ *   GET  /paths?like=<text>   the project's files and folders like the text, the
+ *                             best first: `{"paths": [<path>, ...]}`, with
+ *                             `missing` when files may be missing: `reading` or
+ *                             `cut`; 404 in a session with no project folder,
+ *                             500 with the `reason` when they could not be
+ *                             listed.
+ *   GET  /slash-commands      a person's own commands, as their files say now:
+ *                             `{"commands": [{name, description?, text, from}],
+ *                             "left_out": [{file, reason}]}`.
  *   POST /files               the operator's PNG, raw, `Content-Type: image/png`:
  *                             200 `{"sha256", "bytes"}`, 400 when it is not a
  *                             PNG, 413 over the cap, 415 for another type. An
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
  *                             {path, check, reason}}`, nothing logged.
+ *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
+ *                             `{"ok": true, "models": [{"id", "context", "session"}]}`, or `{"ok": false, "error"}`. 404 where
+ *                             the session keeps the model it started with.
  *   POST /approve             the operator's answer to the call waiting on them,
  *                             `{"call": <id>, "scope": "once" | "session" |
  *                             "workspace" | "decline"}`: 204, or 409
@@ -45,8 +57,9 @@
 
 import type { IdleGapBody } from '../session/gap.ts';
 import type { LogLine } from './log.ts';
-import type { Ack, Command, DriveTransport, Link, Prompt, Uploaded } from './transport.ts';
+import type { Ack, Command, DriveTransport, Link, Paths, Prompt, SlashCommands, Uploaded } from './transport.ts';
 import type { FileAnswer } from './files.ts';
+import type { Model, Models } from './shell.ts';
 
 /** What the transport needs from the browser: injectable, so a test can stand in for the server. */
 export interface Web {
@@ -60,7 +73,7 @@ export interface EventSourceLike {
   onopen: ((event: Event) => void) | null;
   onmessage: ((event: MessageEvent<string>) => void) | null;
   onerror: ((event: Event) => void) | null;
-  /** A named event's listener: `waiting` and `answered` (#389). */
+  /** A named event's listener: `waiting` and `answered` (#389), and `skipped`. */
   addEventListener(type: string, listener: (event: MessageEvent<string>) => void): void;
   close(): void;
 }
@@ -69,6 +82,11 @@ const CONNECTING = 0;
 const CLOSED = 2;
 /** Resumes after a probe answered 200, in a row, before the stream is called lost. */
 const MAX_RETRIES = 3;
+/** A lost link's first wait before it asks again, and the most any wait grows to (the app audit, finding 4). */
+const FIRST_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 30_000;
+/** How long the browser retries a stream before the transport asks why (finding 4). */
+const SLOW_MS = 10_000;
 
 /** Why a closed stream is closed, from the status its resume was answered with. */
 export function whyClosed(status: number | undefined): string {
@@ -76,7 +94,7 @@ export function whyClosed(status: number | undefined): string {
     case undefined:
       return 'the drive cannot be reached';
     case 401:
-      return 'the drive asks for credentials (401): start the surface with DIET_DRIVE_AUTH_FILE naming serve’s --auth-file';
+      return 'the drive asks for credentials (401): start the surface with DIET_DRIVE_AUTH_FILE naming serve’s --auth-file, or name that file as auth_file in the desktop app’s settings.json';
     case 403:
       return "the drive refused this page: its origin or host is not allowed (start diet with --allow-origin naming this page's origin) (403)";
     case 404:
@@ -93,6 +111,8 @@ export class HttpTransport implements DriveTransport {
   readonly #web: Web;
 
   readonly #log: LogLine[] = [];
+  /** The next seq the stream owes: past every line held, and every line serve declared it left out (`skipped`). */
+  #next = 0;
   readonly #listeners = new Set<(line: LogLine) => void>();
   readonly #watchers = new Set<(link: Link, why?: string) => void>();
   readonly #prompts = new Set<(prompt: Prompt | undefined) => void>();
@@ -108,6 +128,11 @@ export class HttpTransport implements DriveTransport {
   #why: string | undefined;
   /** Bumped by `close()`: a probe begun before it does nothing after. */
   #epoch = 0;
+  /** The next probe of a lost link (the app audit, finding 4), and how long the one before waited: it doubles to a cap. */
+  #again: ReturnType<typeof setTimeout> | undefined;
+  #backoff = 0;
+  /** The probe that says why the browser's own retry has gone on this long. */
+  #slow: ReturnType<typeof setTimeout> | undefined;
 
   constructor(base = '', web: Web = { EventSource: globalThis.EventSource, fetch: globalThis.fetch.bind(globalThis) }) {
     // Routes join under a named drive's base, or stay relative to the page when none is named (#716): never root-absolute.
@@ -136,6 +161,31 @@ export class HttpTransport implements DriveTransport {
     return { kind: 'bytes', bytes: new Uint8Array(await reply.arrayBuffer()) };
   };
 
+  /** The project's files and folders like TYPED, or why they could not be listed (`GET /paths`). */
+  readonly paths = async (typed: string, signal?: AbortSignal): Promise<Paths | undefined> => {
+    // An accent is one letter or two: a file's name holds it as whoever named the file did, so it is sought as both.
+    const forms = [...new Set([typed.normalize('NFC'), typed.normalize('NFD')])];
+    try {
+      const reply = await this.#web.fetch(`${this.#base}paths?${forms.map((form) => `like=${encodeURIComponent(form)}`).join('&')}`, signal ? { signal } : undefined);
+      const said = (await reply.json()) as { readonly paths?: unknown; readonly missing?: unknown; readonly reason?: unknown };
+      if (Array.isArray(said.paths)) return { paths: said.paths.map(String), ...(said.missing === 'reading' || said.missing === 'cut' ? { missing: said.missing } : {}) };
+      return typeof said.reason === 'string' ? { why: said.reason } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The person's own slash commands (`GET /slash-commands`). */
+  readonly slashCommands = async (signal?: AbortSignal): Promise<SlashCommands | undefined> => {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}slash-commands`, signal ? { signal } : undefined);
+      const said = (await reply.json()) as Partial<SlashCommands>;
+      return said.commands && said.left_out ? { commands: said.commands, left_out: said.left_out } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** The operator's PNG, sent ahead of the ask that names it (`POST /files`). */
   async upload(bytes: Uint8Array): Promise<Uploaded> {
     let reply: Response;
@@ -149,6 +199,18 @@ export class HttpTransport implements DriveTransport {
     if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
     const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
+  }
+
+  /** The server's models, each once; none when it has no list to give, or there is no asking for one. */
+  async models(): Promise<readonly Model[]> {
+    try {
+      const reply = await this.#web.fetch(`${this.#base}models`);
+      const said = (await reply.json()) as Partial<Models>;
+      const listed = 'models' in said && said.models ? said.models : [];
+      return [...new Map(listed.map((model) => [model.id, model])).values()];
+    } catch {
+      return [];
+    }
   }
 
   watchPrompt(listener: (prompt: Prompt | undefined) => void): () => void {
@@ -178,6 +240,9 @@ export class HttpTransport implements DriveTransport {
     }
     const plain = this.#body(command);
     if (typeof plain['refused'] === 'string') return { ok: false, refused: plain['refused'] };
+    // What the drive answered rides back only for the operator's gestures (#1021): a fork's seq, a keep's or a pin's entry,
+    // and an accepted suggestion's fork (#1031).
+    if (command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry') return (await this.#post(plain, 'commands', true)).ack;
     const gap = extras?.idle_gap;
     const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain);
     // An ask whose attachment the drive refused is refused for that, gap or none: it does not go again.
@@ -185,17 +250,24 @@ export class HttpTransport implements DriveTransport {
   }
 
   /** One post, and what it came to: its status (0 when nothing answered), and the ack. */
-  async #post(body: Readonly<Record<string, unknown>>, route = 'commands'): Promise<{ readonly status: number; readonly ack: Ack; readonly unattachable?: true }> {
+  async #post(body: Readonly<Record<string, unknown>>, route = 'commands', answered = false): Promise<{ readonly status: number; readonly ack: Ack; readonly unattachable?: true }> {
     let reply: Response;
     try {
       reply = await this.#web.fetch(`${this.#base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     } catch {
       return { status: 0, ack: { ok: false, refused: 'unreachable' } };
     }
-    if (reply.ok) return { status: reply.status, ack: { ok: true } };
+    if (reply.ok) {
+      if (!answered) return { status: reply.status, ack: { ok: true } };
+      // What the drive answered: a fork's seq, a keep's entry (#1021).
+      const said: unknown = await reply.json().catch(() => undefined);
+      const answer = said !== null && typeof said === 'object' && Object.keys(said).length > 0 ? (said as Readonly<Record<string, unknown>>) : undefined;
+      return { status: reply.status, ack: answer ? { ok: true, answer } : { ok: true } };
+    }
     if (reply.status === 409) {
-      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown };
-      return { status: 409, ack: { ok: false, refused: typeof said.refused === 'string' ? said.refused : 'refused' } };
+      const said = (await reply.json().catch(() => ({}))) as { readonly refused?: unknown; readonly entry?: unknown };
+      const refused = typeof said.refused === 'string' ? said.refused : 'refused';
+      return { status: 409, ack: typeof said.entry === 'string' ? { ok: false, refused, entry: said.entry } : { ok: false, refused } };
     }
     if (reply.status === 400) {
       // An attachment the drive would not take (#372): an upload it never had, or a named path it refused -- by its check.
@@ -211,6 +283,22 @@ export class HttpTransport implements DriveTransport {
     this.#epoch += 1;
     this.#source?.close();
     this.#source = undefined;
+    this.#stopTimers();
+  }
+
+  /** Ask the drive again now, when the link is lost (the app audit, finding 4): the operator's own retry. */
+  reconnect(): void {
+    if (this.#link !== 'lost' || this.#source) return;
+    this.#stopTimers();
+    this.#retries = 0;
+    void this.#probe();
+  }
+
+  #stopTimers(): void {
+    clearTimeout(this.#again);
+    clearTimeout(this.#slow);
+    this.#again = undefined;
+    this.#slow = undefined;
   }
 
   /** A command as `serve.rs` takes it; one the log cannot place yet is refused here. */
@@ -250,19 +338,49 @@ export class HttpTransport implements DriveTransport {
         return { kind: 'background' };
       case 'refill-anyway':
         return { kind: 'refill-anyway' };
+      // The operator's gestures (#1021), as serve takes them.
+      case 'fork':
+        return { kind: 'fork', ...(command.at !== undefined ? { at: command.at } : {}), ...('ask' in command ? { ask: command.ask } : { text: command.text }) };
+      case 'keep':
+        return { kind: 'keep', from: command.from, span: command.span, ...(command.tag !== undefined ? { tag: command.tag } : {}) };
+      case 'pin':
+        return { kind: 'pin', text: command.text };
+      case 'steer':
+        return { kind: 'steer', text: command.text, ...(command.files ? { files: command.files } : {}) };
+      case 'take-back':
+        return { kind: 'take-back', steer: command.steer };
+      case 'suggestion':
+        return { kind: 'suggestion', shadow: command.shadow, answer: command.answer };
+      case 'wrap':
+        return { kind: 'wrap', call: command.call, from: command.from, span: command.span };
+      // The operator's answer to a correction, and their retire of their own entry (#1050).
+      case 'correction':
+        return { kind: 'correction', refused: command.refused, answer: command.answer };
+      case 'retire-entry':
+        return { kind: 'retire-entry', id: command.id };
+      case 'change-model':
+        return { kind: 'change-model', model: command.model };
     }
   }
 
   #connect(): void {
-    const source = new this.#web.EventSource(`${this.#base}events?from=${this.#log.length}`);
+    const source = new this.#web.EventSource(`${this.#base}events?from=${this.#next}`);
     this.#source = source;
-    source.onopen = () => this.#setLink('live');
+    source.onopen = () => {
+      this.#backoff = 0;
+      this.#stopTimers();
+      this.#setLink('live');
+    };
     // A source this transport has let go of -- closed, or replaced while a probe was out -- is not heard.
     source.onmessage = (event) => {
       if (source === this.#source) this.#receive(event);
     };
     source.addEventListener('waiting', (event) => {
       if (source === this.#source) this.#waiting(event);
+    });
+    // A line serve leaves out (a shadow while the shadows are hidden), declared: read on past its seq.
+    source.addEventListener('skipped', (event) => {
+      if (source === this.#source) this.#skipped(event);
     });
     source.addEventListener('answered', (event) => {
       if (source !== this.#source) return;
@@ -279,7 +397,12 @@ export class HttpTransport implements DriveTransport {
         return this.#setLink('live');
       }
       // Still trying: the browser retries a dropped stream itself, resuming from the last id.
-      if (source.readyState === CONNECTING) return this.#setLink('reconnecting');
+      if (source.readyState === CONNECTING) {
+        // Past a while, ask once why, and say it beside the browser's retry, which goes on (the app audit, finding 4).
+        if (this.#slow === undefined) this.#slow = setTimeout(() => void this.#whyStill(source), SLOW_MS);
+        if (this.#link !== 'reconnecting') this.#setLink('reconnecting');
+        return;
+      }
       if (source.readyState === CLOSED) void this.#probe();
     };
   }
@@ -297,14 +420,23 @@ export class HttpTransport implements DriveTransport {
     const opened = event.lastEventId ? Number(event.lastEventId.split('-')[0]) : undefined;
     if (opened !== undefined && this.#opened !== undefined && opened !== this.#opened) return this.#restart();
     // Gapless, from 0: a line already held is a resume's overlap; one past the next is a gap the resume closes.
-    if (line.seq !== this.#log.length) return;
+    if (line.seq !== this.#next) return;
     if (line.kind === 'session.start') this.#opened = line.opened;
     this.#lastId = event.lastEventId || this.#lastId;
     this.#retries = 0;
     // The call's outcome is known: whatever it waited on is decided.
     if (line.kind === 'tool_call' && line.id === this.#prompt?.id && line.request === this.#prompt?.request) this.#setPrompt(undefined);
     this.#log.push(line);
+    this.#next = line.seq + 1;
     for (const listener of this.#listeners) listener(line);
+  }
+
+  /** A line serve declares it left out of the stream: the next seq moves past it, and nothing is held for it. */
+  #skipped(event: MessageEvent<string>): void {
+    const said = parse(event.data);
+    if (!said || said['seq'] !== this.#next) return;
+    this.#next += 1;
+    this.#lastId = event.lastEventId || this.#lastId;
   }
 
   /** A call waits on the operator: the page shows it until it is decided. One that does not read as a prompt is not shown. */
@@ -334,6 +466,7 @@ export class HttpTransport implements DriveTransport {
     this.#source = undefined;
     this.#setPrompt(undefined);
     this.#log.length = 0;
+    this.#next = 0;
     this.#lastId = undefined;
     this.#opened = undefined;
     this.#setLink('reconnecting', 'the drive restarted: a new session');
@@ -349,7 +482,7 @@ export class HttpTransport implements DriveTransport {
     let status: number | undefined;
     const abort = new AbortController();
     try {
-      const reply = await this.#web.fetch(`${this.#base}events?from=${this.#log.length}`, {
+      const reply = await this.#web.fetch(`${this.#base}events?from=${this.#next}`, {
         headers: this.#lastId ? { 'Last-Event-ID': this.#lastId } : {},
         signal: abort.signal,
       });
@@ -371,6 +504,30 @@ export class HttpTransport implements DriveTransport {
       return;
     }
     this.#setLink('lost', status === 200 ? 'the drive answers, but its stream keeps closing' : whyClosed(status));
+    // Lost is never for good (the app audit, finding 4): ask again, each wait twice the last, to a cap.
+    this.#backoff = Math.min(MAX_BACKOFF_MS, this.#backoff === 0 ? FIRST_BACKOFF_MS : this.#backoff * 2);
+    this.#again = setTimeout(() => {
+      this.#again = undefined;
+      this.#retries = 0;
+      void this.#probe();
+    }, this.#backoff);
+  }
+
+  /** The browser still retrying SOURCE: what the drive answers now, said beside it. */
+  async #whyStill(source: EventSourceLike): Promise<void> {
+    this.#slow = undefined;
+    const epoch = this.#epoch;
+    let status: number | undefined;
+    const abort = new AbortController();
+    try {
+      status = (await this.#web.fetch(`${this.#base}events?from=${this.#next}`, { signal: abort.signal })).status;
+    } catch {
+      status = undefined;
+    } finally {
+      abort.abort();
+    }
+    if (epoch !== this.#epoch || source !== this.#source || source.readyState !== CONNECTING) return;
+    if (status !== 200) this.#setLink('reconnecting', whyClosed(status));
   }
 
   #setLink(link: Link, why?: string): void {

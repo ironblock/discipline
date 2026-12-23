@@ -11,6 +11,7 @@
 import type { IdleGapBody } from '../session/gap.ts';
 import type { FileSource } from './files.ts';
 import type { LogLine, Open } from './log.ts';
+import type { Model } from './shell.ts';
 
 /**
  * What a person can ask of the drive. Closed: the surface owns what it
@@ -58,7 +59,34 @@ export type Command =
   /** Refill a meditation held for the operator over its unaddressed changes (#150's gate, #698). */
   | { readonly kind: 'refill-anyway' }
   /** The operator's answer to the call waiting on them (#389): `call` is its id as the model streamed it. */
-  | { readonly kind: 'approve'; readonly call: string; readonly scope: Decision };
+  | { readonly kind: 'approve'; readonly call: string; readonly scope: Decision }
+  /**
+   * The operator's fork (#1021): at the step, tool result or trunk answer whose log line `at` names -- the trunk's end
+   * when absent -- asking a pinned fork ask by its template's name, or the operator's own words. It writes nothing to
+   * working memory; its answer is logged and shown, and the operator keeps what they want.
+   */
+  | ({ readonly kind: 'fork'; readonly at?: number } & ({ readonly ask: string } | { readonly text: string }))
+  /** The operator keeps an exact span of a logged line (#1021): an operator entry, with an optional tag. */
+  | { readonly kind: 'keep'; readonly from: number; readonly span: string; readonly tag?: string }
+  /** The operator pins a fact in their own words: an entry of theirs the model is told of at the next ask, and every refill carries. */
+  | { readonly kind: 'pin'; readonly text: string }
+  /** The operator says something while a turn runs: the model reads it after the step in flight, or it starts the next turn. With no turn running it is an ask. */
+  | { readonly kind: 'steer'; readonly text: string; readonly files?: readonly string[] }
+  /** The operator takes back what they said before it is sent, by its `steer` line. */
+  | { readonly kind: 'take-back'; readonly steer: number }
+  /** The operator answers a shadow offered as a suggestion (#1031): by its `fork.shadowed` line, accept or reject. */
+  | { readonly kind: 'suggestion'; readonly shadow: number; readonly answer: 'accept' | 'reject' }
+  /**
+   * The operator wraps a tool result (#1030): by its `tool_call` line, a span of the line `from` names -- that call, or
+   * the answer to the operator's fork cut at it -- takes the result's place on the trunk from the next trunk request.
+   */
+  | { readonly kind: 'wrap'; readonly call: number; readonly from: number; readonly span: string }
+  /** The operator answers a correction offered as a chip (#1050): by its `patch.refused` line, accept or reject. */
+  | { readonly kind: 'correction'; readonly refused: number; readonly answer: 'accept' | 'reject' }
+  /** The operator retires an entry of their own (#1050). */
+  | { readonly kind: 'retire-entry'; readonly id: string }
+  /** The operator picks another of the server's models (#1182): the next message goes to it. */
+  | { readonly kind: 'change-model'; readonly model: string };
 
 /** How the operator rules on a proposed phase move (#651, #788): `keep` moves without a meditation (v7's `continue`). */
 export type PhaseChoice = 'meditation' | 'keep' | 'stay';
@@ -143,12 +171,65 @@ export type Refusal = Open<
   /** `diet`'s gate (#150, #698): a meditation is held for the operator, so asks wait; a refill-anyway with no meditation held. */
   | 'meditation-held'
   | 'nothing-held'
+  /**
+   * `diet`'s answers to the operator's keep, pin and fork (#1021): a line with no text to keep or fork at; a span not in
+   * it character for character; a session with no working memory; a line a meditation replaced; no such pinned ask; a
+   * span the operator already kept, or a text they already pinned (its entry named).
+   */
+  | 'not-a-source'
+  | 'not-in-source'
+  | 'no-working-memory'
+  | 'not-on-the-trunk'
+  | 'not-a-pinned-ask'
+  | 'restates'
+  /** `diet`'s answers to a suggestion's (#1031): no shadow offered at that line; one answered already, or let go. */
+  | 'not-a-suggestion'
+  | 'answered-already'
+  /** `diet`'s answer to a retire of an entry the operator did not write (#1050). */
+  | 'not-the-operators'
+  /** `diet`'s answer to a wrap of a result already wrapped, or waiting to be (#1030). */
+  | 'wrapped-already'
+  /** `diet`'s answer to a keep by anchors whose start or end anchor is in its line more than once (#1038). */
+  | 'anchor-not-unique'
+  /** `diet`'s answers to a change of model (#1182): the session keeps the one it started with; the server lists no such one;
+   * the conversation is longer than it can take, in a session that does not rebuild it for another model. */
+  | 'model-fixed'
+  | 'no-such-model'
+  | 'too-long'
 >;
 
-export type Ack = { readonly ok: true } | { readonly ok: false; readonly refused: Refusal };
+/**
+ * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
+ * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
+ */
+export type Ack =
+  | { readonly ok: true; readonly answer?: Readonly<Record<string, unknown>> }
+  | { readonly ok: false; readonly refused: Refusal; readonly entry?: string };
 
 /** What an upload came to: the digest an ask names it by, and its size; or why it was not kept. */
 export type Uploaded = { readonly ok: true; readonly sha256: string; readonly bytes: number } | { readonly ok: false; readonly refused: Refusal };
+
+/**
+ * The project's files and folders like what a person typed after `@`, the best first; or why they could not be listed.
+ * `missing` says why files may be missing from them: the project is still being read, or was too large to read whole.
+ */
+export type Paths = { readonly paths: readonly string[]; readonly missing?: 'reading' | 'cut' } | { readonly why: string };
+
+/** A slash command of a person's own, as `serve` read it from its file (`diet/src/drive/slash.rs`). */
+export interface SlashCommand {
+  readonly name: string;
+  readonly description?: string;
+  /** What it puts in the ask box, its places for the words typed after its name as they are written. */
+  readonly text: string;
+  /** Who holds the file: the person's own folder, or the project, which whoever wrote it wrote. */
+  readonly from: 'person' | 'project';
+}
+
+/** The slash commands a person has in this session, and the files that did not read, each with why. */
+export interface SlashCommands {
+  readonly commands: readonly SlashCommand[];
+  readonly left_out: readonly { readonly file: string; readonly reason: string }[];
+}
 
 /**
  * The connection to the drive, which the log cannot carry: while it is down,
@@ -177,8 +258,26 @@ export interface DriveTransport {
    * transport takes no attachments (a replay).
    */
   upload?(bytes: Uint8Array): Promise<Uploaded>;
+  /**
+   * The models that the session's server lists, to change to one: `serve`'s `GET /models`. None where the session keeps
+   * the model it started with, and where the server lists none. Absent: a script, a replay.
+   */
+  models?(): Promise<readonly Model[]>;
+  /**
+   * The project's files and folders whose path is like TYPED, each from the project's folder: `serve`'s `GET /paths`.
+   * Nothing when the session has no project folder, or the drive does not answer before SIGNAL says that nobody waits.
+   * Absent: this transport lists none.
+   */
+  readonly paths?: (typed: string, signal?: AbortSignal) => Promise<Paths | undefined>;
+  /**
+   * The person's own slash commands, read from their files now: `serve`'s `GET /slash-commands`. Nothing when the drive
+   * does not answer before SIGNAL says that nobody waits. Absent: this transport takes no commands.
+   */
+  readonly slashCommands?: (signal?: AbortSignal) => Promise<SlashCommands | undefined>;
   /** The connection's state now, then each change, and why when it is not live. Absent: always `live`. */
   watchLink?(listener: (link: Link, why?: string) => void): () => void;
+  /** Ask the drive again now, when the link is lost (the app audit, finding 4). Absent: a link that cannot be lost. */
+  reconnect?(): void;
   /** The call waiting on the operator now, then each change: `undefined` when none waits. Absent: none ever does (a replay). */
   watchPrompt?(listener: (prompt: Prompt | undefined) => void): () => void;
 }

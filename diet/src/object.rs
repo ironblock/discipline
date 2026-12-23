@@ -152,6 +152,9 @@ pub enum Patch {
         voids: EntryId,
         /// Where it came from.
         provenance: Provenance,
+        /// What showed the voided entry wrong, when a refutation voided it
+        /// (#878): it stays rendered as what was believed.
+        refuted: Option<Refutation>,
     },
     /// Mark an entry settled.
     Resolve {
@@ -259,6 +262,135 @@ pub struct Entry {
     /// which of them said it is exactly what a later reviewer needs to
     /// attribute a wrong outcome to the model or to the reconciler.
     pub provenances: Vec<Provenance>,
+    /// What showed it wrong, when a refutation voided it (#878).
+    pub refuted: Option<Refutation>,
+    /// Where its words came from, beyond its lane (#1050): what the
+    /// render's source column says of it. Absent where the lane says enough.
+    pub origin: Option<Origin>,
+    /// The entry this note checks against tool output, under c4 (#1050):
+    /// the link's one record; [`WorkingObject::checks_of`] reads it back.
+    pub confirms: Option<EntryId>,
+}
+
+/// Where an entry's words came from, beyond its lane (#1050).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The operator kept it from a logged line: what that line was, and the
+    /// keep's tag.
+    Kept {
+        /// What it was kept from.
+        from: KeptFrom,
+        /// The keep's tag, when it named one.
+        tag: Option<String>,
+    },
+    /// A note in the model's own words, and what vouches for it.
+    Noted(Vouched),
+    /// The model's correction of the operator's entry, which the operator
+    /// accepted (#1050).
+    Corrected,
+    /// The operator pinned it, in their own words: no line it was kept from.
+    Pinned,
+}
+
+/// What an operator's keep kept from (#1050).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptFrom {
+    /// The user's ask.
+    Ask,
+    /// A tool result, as shown.
+    ToolResult,
+    /// An answer or a step's words: the trunk's or a fork's.
+    Answer,
+}
+
+impl KeptFrom {
+    /// The log's and the dump's word for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::ToolResult => "tool-result",
+            Self::Answer => "answer",
+        }
+    }
+
+    /// The one named `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Ask, Self::ToolResult, Self::Answer]
+            .into_iter()
+            .find(|from| from.word() == word)
+    }
+}
+
+/// What vouches for a note in the model's own words (#1016, #1050).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vouched {
+    /// Its quote was found in the turn's tool output.
+    Observed,
+    /// Its quote was found in the user's ask, and not the tool output.
+    UserStated,
+    /// Nothing: no quote, or one found in neither.
+    SelfStated,
+}
+
+impl Vouched {
+    /// The log's and the dump's word for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::UserStated => "user-stated",
+            Self::SelfStated => "self-stated",
+        }
+    }
+
+    /// The one named `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Observed, Self::UserStated, Self::SelfStated]
+            .into_iter()
+            .find(|vouched| vouched.word() == word)
+    }
+}
+
+/// How firmly a refuted claim was held then (#878): an integer from 1,
+/// absolute uncertainty, to 10, complete conviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Confidence(u8);
+
+impl Confidence {
+    /// The least: absolute uncertainty.
+    pub const LEAST: u8 = 1;
+    /// The most: complete conviction.
+    pub const MOST: u8 = 10;
+
+    /// `n` as a confidence; `None` outside 1--10.
+    #[must_use]
+    pub fn new(n: i64) -> Option<Self> {
+        u8::try_from(n)
+            .ok()
+            .filter(|n| (Self::LEAST..=Self::MOST).contains(n))
+            .map(Self)
+    }
+
+    /// The integer.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// What refuted a claim (#878): how firmly it was held then, why it is
+/// wrong, and where that was shown -- a durable pointer, never "earlier".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refutation {
+    /// How firmly it was held then, not now.
+    pub confidence: Confidence,
+    /// What shows it is wrong.
+    pub because: String,
+    /// Where: the failed call, or the operator's ask, by its log position.
+    pub pointer: String,
 }
 
 /// Why a patch could not be applied.
@@ -592,6 +724,73 @@ impl WorkingObject {
         self.entries.values().filter(|entry| entry.state.is_live())
     }
 
+    /// The live entries an audit may prune (#878): every one but a
+    /// correction -- the entry that voided a refuted claim, which the
+    /// refutation keeps beside it -- since an audit that retired it as a
+    /// duplicate of the claim would drop the correction and keep the error.
+    pub fn auditable(&self) -> impl Iterator<Item = &Entry> {
+        self.live().filter(|entry| {
+            entry
+                .supersedes
+                .as_ref()
+                .and_then(|voided| self.entries.get(voided))
+                .is_none_or(|voided| voided.refuted.is_none())
+        })
+    }
+
+    /// Record that note `note` checks entry `checked` against tool output
+    /// (#1050, c4's `confirms`).
+    ///
+    /// # Errors
+    ///
+    /// When the object holds no entry `note`, or none `checked`.
+    pub fn confirm(&mut self, note: &EntryId, checked: &EntryId) -> Result<(), ObjectError> {
+        if !self.entries.contains_key(checked) {
+            return Err(ObjectError::UnknownTarget(checked.clone()));
+        }
+        let entry = self
+            .entries
+            .get_mut(note)
+            .ok_or_else(|| ObjectError::UnknownTarget(note.clone()))?;
+        entry.confirms = Some(checked.clone());
+        Ok(())
+    }
+
+    /// The live notes that check entry `id` (#1050), most recent first: a
+    /// check superseded, resolved or otherwise not live no longer vouches.
+    #[must_use]
+    pub fn checks_of(&self, id: &EntryId) -> Vec<&Entry> {
+        let mut checks: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(|entry| entry.state.is_live() && entry.confirms.as_ref() == Some(id))
+            .collect();
+        checks.sort_by(|a, b| {
+            b.provenances
+                .iter()
+                .max()
+                .cmp(&a.provenances.iter().max())
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        checks
+    }
+
+    /// Say where entry `id`'s words came from (#1050), replacing what was
+    /// said: an operator's keep that restates a model's note is the keep's,
+    /// the user's endorsement being the authority that counts.
+    ///
+    /// # Errors
+    ///
+    /// When the object holds no entry `id`.
+    pub fn originate(&mut self, id: &EntryId, origin: Origin) -> Result<(), ObjectError> {
+        let entry = self
+            .entries
+            .get_mut(id)
+            .ok_or_else(|| ObjectError::UnknownTarget(id.clone()))?;
+        entry.origin = Some(origin);
+        Ok(())
+    }
+
     /// Apply one patch.
     ///
     /// Deterministic: the same object and the same patch give the same result
@@ -614,7 +813,8 @@ impl WorkingObject {
                 content,
                 voids,
                 provenance,
-            } => self.supersede(id, content, voids, provenance)?,
+                refuted,
+            } => self.supersede(id, content, voids, (provenance, refuted.as_ref()))?,
             Patch::Resolve { target, provenance } => {
                 self.set_state(target, EntryState::Resolved, provenance)?
             }
@@ -669,7 +869,8 @@ impl WorkingObject {
                 // with a correction but a new fact about a new file. A fresh
                 // entry under a fresh id; the retired one left as it was.
                 // Only the lane that retired it, and only a retire: every
-                // other restatement of an inactive entry stays refused.
+                // other restatement of an inactive entry stays refused, but
+                // for the one below.
                 let mechanical = crate::capture::mechanical::LANE;
                 if entry.state == EntryState::Retired
                     && provenance.lane == mechanical
@@ -679,6 +880,12 @@ impl WorkingObject {
                         .is_some_and(|retired| retired.lane == mechanical)
                     && self.canonical(id).is_none()
                 {
+                    return Ok(Applied::Created(self.create(id, content, key, provenance)));
+                }
+                // A row or the plan a meditation's interview keeps, or the
+                // operator's pin, written again after it stopped being live
+                // ([`written_again`]): it was said again, so it stands again.
+                if written_again(id, provenance) && self.canonical(id).is_none() {
                     return Ok(Applied::Created(self.create(id, content, key, provenance)));
                 }
                 return Err(ObjectError::RestatesInactive {
@@ -744,6 +951,9 @@ impl WorkingObject {
                 state: EntryState::Live,
                 supersedes: None,
                 provenances: vec![provenance.clone()],
+                refuted: None,
+                origin: None,
+                confirms: None,
             },
         );
         self.by_content.insert(key, id.clone());
@@ -756,7 +966,7 @@ impl WorkingObject {
         id: &EntryId,
         content: &str,
         voids: &EntryId,
-        provenance: &Provenance,
+        (provenance, refuted): (&Provenance, Option<&Refutation>),
     ) -> Result<Applied, ObjectError> {
         if id == voids {
             return Err(ObjectError::SelfSupersede(id.clone()));
@@ -797,14 +1007,24 @@ impl WorkingObject {
         let key = normalise(content);
         self.check_admissible(id, &key)?;
         if let Some(already) = self.by_content.get(&key).cloned() {
-            return Err(if already == *voids {
-                ObjectError::SelfSupersede(voids.clone())
-            } else {
-                ObjectError::SupersedeRestates {
-                    id: id.clone(),
-                    held: already,
-                }
-            });
+            // The plan written again in the words of one no longer live
+            // ([`written_again`]): a fresh entry, as `add` makes one.
+            let again = written_again(id, provenance)
+                && self.canonical(id).is_none()
+                && self
+                    .entries
+                    .get(&already)
+                    .is_some_and(|held| !held.state.is_live());
+            if !again {
+                return Err(if already == *voids {
+                    ObjectError::SelfSupersede(voids.clone())
+                } else {
+                    ObjectError::SupersedeRestates {
+                        id: id.clone(),
+                        held: already,
+                    }
+                });
+            }
         }
         let added = self.create(id, content, key, provenance);
         // Both directions. A reader arriving at either end can walk to the
@@ -815,6 +1035,8 @@ impl WorkingObject {
         }
         if let Some(old) = self.entries.get_mut(voids) {
             old.state = EntryState::Voided { by: added.clone() };
+            // What showed it wrong (#878), on the claim it showed wrong.
+            old.refuted = refuted.cloned();
         }
         Ok(Applied::Superseded {
             added,
@@ -937,6 +1159,110 @@ impl WorkingObject {
             .collect()
     }
 
+    /// The object a [`Self::dump`] wrote, opened under `regime` (#948): a
+    /// session carried from another's meditation starts from exactly the
+    /// working memory it carried. Every entry crosses as dumped -- its state,
+    /// links, provenances, refutation and aliases -- and the version. Where
+    /// two entries hold one content, the live one answers for it, else the
+    /// last in id order.
+    ///
+    /// # Errors
+    ///
+    /// When `text` is not a dump: no `dump` header first, or an entry whose
+    /// fields do not read.
+    pub fn from_dump(regime: Regime, text: &str) -> Result<Self, String> {
+        let lines = json::objects(text).map_err(|why| format!("not a dump: {why}"))?;
+        let mut lines = lines.into_iter();
+        let header = lines.next().ok_or("an empty dump")?;
+        if header.get("object") != Some(&Value::String("dump".to_owned())) {
+            return Err("its first line is not a dump's header".to_owned());
+        }
+        let version = match header.get("version") {
+            Some(Value::Integer(n)) => u32::try_from(*n).map_err(|_| "a version out of range")?,
+            _ => return Err("its header names no version".to_owned()),
+        };
+        let mut object = Self::open(regime);
+        object.version = version;
+        for (at, line) in lines.enumerate() {
+            let wrong = |what: &str| format!("entry {}: {what}", at + 1);
+            let text = |key: &str| match line.get(key) {
+                Some(Value::String(text)) => Ok(text.clone()),
+                _ => Err(wrong(&format!("`{key}` is not text"))),
+            };
+            let id_of = |text: &str| EntryId::new(text).map_err(|why| wrong(&why.to_string()));
+            let id = id_of(&text("id")?)?;
+            let state = match text("state")?.as_str() {
+                "live" => EntryState::Live,
+                "voided" => EntryState::Voided {
+                    by: id_of(&text("voided_by")?)?,
+                },
+                "resolved" => EntryState::Resolved,
+                "retired" => EntryState::Retired,
+                "parked" => EntryState::Parked,
+                other => return Err(wrong(&format!("an unknown state `{other}`"))),
+            };
+            let supersedes = match line.get("supersedes") {
+                None => None,
+                Some(Value::String(text)) => Some(id_of(text)?),
+                Some(_) => return Err(wrong("`supersedes` is not text")),
+            };
+            let Some(Value::Array(provenances)) = line.get("provenances") else {
+                return Err(wrong("`provenances` is not a list"));
+            };
+            let provenances = provenances
+                .iter()
+                .map(|provenance| provenance_of(provenance).map_err(|why| wrong(&why)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let refuted = match line.get("refuted") {
+                None => None,
+                Some(refuted) => Some(refutation_of(refuted).map_err(|why| wrong(&why))?),
+            };
+            match line.get("aliases") {
+                None => {}
+                Some(Value::Array(aliases)) => {
+                    for alias in aliases {
+                        let Value::String(alias) = alias else {
+                            return Err(wrong("an alias is not text"));
+                        };
+                        object.aliases.insert(id_of(alias)?, id.clone());
+                    }
+                }
+                Some(_) => return Err(wrong("`aliases` is not a list")),
+            }
+            let origin = origin_of(&line).map_err(|why| wrong(&why))?;
+            let confirms = match line.get("confirms") {
+                None => None,
+                Some(Value::String(text)) => Some(id_of(text)?),
+                Some(_) => return Err(wrong("`confirms` is not text")),
+            };
+            let content = text("content")?;
+            let key = normalise(&content);
+            let live = state.is_live();
+            let holder_live = object
+                .by_content
+                .get(&key)
+                .and_then(|held| object.entries.get(held))
+                .is_some_and(|held| held.state.is_live());
+            if live || !holder_live {
+                object.by_content.insert(key, id.clone());
+            }
+            object.entries.insert(
+                id.clone(),
+                Entry {
+                    id,
+                    content,
+                    state,
+                    supersedes,
+                    provenances,
+                    refuted,
+                    origin,
+                    confirms,
+                },
+            );
+        }
+        Ok(object)
+    }
+
     /// The object as JSONL, one entry per line, in id order.
     ///
     /// Rendered through the record's own value layer, so the object and the
@@ -980,6 +1306,34 @@ pub fn changed_between(
 }
 
 /// One entry as the record's value space.
+/// An entry's origin as the dump writes it (#1050): `kept_from` and its
+/// `tag`, a note's `authority`, `corrected`, `pinned`, or none of them.
+fn origin_of(line: &BTreeMap<String, Value>) -> Result<Option<Origin>, String> {
+    let optional = |key: &str| match line.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("`{key}` is not text")),
+    };
+    if line.get("corrected") == Some(&Value::Boolean(true)) {
+        return Ok(Some(Origin::Corrected));
+    }
+    if line.get("pinned") == Some(&Value::Boolean(true)) {
+        return Ok(Some(Origin::Pinned));
+    }
+    Ok(match (optional("kept_from")?, optional("authority")?) {
+        (Some(from), None) => Some(Origin::Kept {
+            from: KeptFrom::from_word(&from)
+                .ok_or_else(|| format!("an unknown `kept_from` `{from}`"))?,
+            tag: optional("tag")?,
+        }),
+        (None, Some(said)) => Some(Origin::Noted(
+            Vouched::from_word(&said).ok_or_else(|| format!("an unknown `authority` `{said}`"))?,
+        )),
+        (None, None) => None,
+        (Some(_), Some(_)) => return Err("both `kept_from` and `authority`".to_owned()),
+    })
+}
+
 fn entry_value(entry: &Entry, aliases: &[&EntryId]) -> Value {
     let mut members = BTreeMap::from([
         ("id".to_owned(), Value::String(entry.id.0.clone())),
@@ -998,6 +1352,53 @@ fn entry_value(entry: &Entry, aliases: &[&EntryId]) -> Value {
     }
     if let Some(superseded) = &entry.supersedes {
         members.insert("supersedes".to_owned(), Value::String(superseded.0.clone()));
+    }
+    if let Some(Refutation {
+        confidence,
+        because,
+        pointer,
+    }) = &entry.refuted
+    {
+        members.insert(
+            "refuted".to_owned(),
+            Value::Object(BTreeMap::from([
+                (
+                    "confidence".to_owned(),
+                    Value::Integer(i64::from(confidence.get())),
+                ),
+                ("because".to_owned(), Value::String(because.clone())),
+                ("pointer".to_owned(), Value::String(pointer.clone())),
+            ])),
+        );
+    }
+    // The entry it checks (#1050).
+    if let Some(checked) = &entry.confirms {
+        members.insert("confirms".to_owned(), Value::String(checked.0.clone()));
+    }
+    // Where its words came from (#1050).
+    match &entry.origin {
+        Some(Origin::Kept { from, tag }) => {
+            members.insert(
+                "kept_from".to_owned(),
+                Value::String(from.word().to_owned()),
+            );
+            if let Some(tag) = tag {
+                members.insert("tag".to_owned(), Value::String(tag.clone()));
+            }
+        }
+        Some(Origin::Noted(vouched)) => {
+            members.insert(
+                "authority".to_owned(),
+                Value::String(vouched.word().to_owned()),
+            );
+        }
+        Some(Origin::Corrected) => {
+            members.insert("corrected".to_owned(), Value::Boolean(true));
+        }
+        Some(Origin::Pinned) => {
+            members.insert("pinned".to_owned(), Value::Boolean(true));
+        }
+        None => {}
     }
     if !aliases.is_empty() {
         members.insert(
@@ -1037,10 +1438,84 @@ fn provenance_value(provenance: &Provenance) -> Value {
     Value::Object(members)
 }
 
+/// A provenance as [`provenance_value`] wrote it (#948).
+fn provenance_of(value: &Value) -> Result<Provenance, String> {
+    let Value::Object(fields) = value else {
+        return Err("a provenance is not an object".to_owned());
+    };
+    let count = |key: &str| match fields.get(key) {
+        Some(Value::Integer(n)) => {
+            u32::try_from(*n).map_err(|_| format!("a provenance's `{key}` is out of range"))
+        }
+        _ => Err(format!("a provenance's `{key}` is not a count")),
+    };
+    let maybe = |key: &str| match fields.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("a provenance's `{key}` is not text")),
+    };
+    Ok(Provenance {
+        turn: count("turn")?,
+        lane: match fields.get("lane") {
+            Some(Value::String(lane)) => lane.clone(),
+            _ => return Err("a provenance's `lane` is not text".to_owned()),
+        },
+        fork: maybe("fork")?,
+        tangent: maybe("tangent")?,
+        index: count("index")?,
+    })
+}
+
+/// A refutation as [`entry_value`] wrote it (#948).
+fn refutation_of(value: &Value) -> Result<Refutation, String> {
+    let Value::Object(fields) = value else {
+        return Err("`refuted` is not an object".to_owned());
+    };
+    let part = |key: &str| match fields.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(format!("a refutation's `{key}` is not text")),
+    };
+    let confidence = match fields.get("confidence") {
+        Some(Value::Integer(n)) => Confidence::new(*n)
+            .ok_or_else(|| "a refutation's confidence is not 1 to 10".to_owned())?,
+        _ => return Err("a refutation's confidence is not a count".to_owned()),
+    };
+    Ok(Refutation {
+        confidence,
+        because: part("because")?,
+        pointer: part("pointer")?,
+    })
+}
+
 /// Whitespace runs collapse to one space, and the ends are trimmed. Two forks
 /// wrapping the same sentence differently said the same thing.
 fn normalise(content: &str) -> String {
     content.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a patch writing `id` from `provenance` writes a row or the plan
+/// a meditation's interview keeps ([`crate::meditation::rows`]), or the
+/// operator's pin ([`crate::meditation::pins`]), which working memory keeps
+/// again when its words are those of an entry no longer live: a fresh entry
+/// under its fresh id, the inactive one left as it was.
+///
+/// Every other restatement of an inactive entry is refused, since a lane
+/// asserting a fact that was corrected away is a disagreement worth seeing.
+/// A row or a plan is the model's own record, asked for at each
+/// meditation: a row it dropped, or one the 12-row bound retired, that it
+/// writes again holds again, and a plan it changed and then changes back is
+/// the plan it last wrote. Refused, the older plan stayed shown, and the
+/// row was gone for every later answer. A pin is the operator's own word on
+/// what holds: one they retired and pin again holds again.
+fn written_again(id: &EntryId, provenance: &Provenance) -> bool {
+    use crate::meditation::pins::PIN_PREFIX;
+    use crate::meditation::rows::{PLAN_PREFIX, ROW_PREFIX};
+    let under = |prefix: &str| id.as_str().starts_with(prefix);
+    if provenance.lane == OPERATOR {
+        return under(PIN_PREFIX);
+    }
+    provenance.lane == crate::formats::log::Lane::Interview.tag()
+        && [ROW_PREFIX, PLAN_PREFIX].into_iter().any(under)
 }
 
 #[cfg(test)]
@@ -1105,6 +1580,71 @@ mod tests {
         }
     }
 
+    /// #948: a dump read back is the object that wrote it, on an object
+    /// with an alias, a supersede that refutes, a retired entry and one made
+    /// under a tangent; and the two take the next patches alike, the one
+    /// read back folding a restated fact into the entry the original does.
+    #[test]
+    fn a_dump_read_back_is_the_object_that_wrote_it() {
+        let mut object = object();
+        object
+            .apply(&add("e1", "a fact", from(1, "interview", Some("f1"))))
+            .expect("applies");
+        object
+            .apply(&add("e2", "a  fact", from(1, "interview", Some("f2"))))
+            .expect("an alias");
+        object
+            .apply(&add(
+                "e3",
+                "an old belief",
+                from(1, "interview", Some("f1")),
+            ))
+            .expect("applies");
+        object
+            .apply(&Patch::Supersede {
+                id: id("e4"),
+                content: "a corrected belief".to_owned(),
+                voids: id("e3"),
+                provenance: from(2, "refutation", Some("f3")),
+                refuted: Some(super::Refutation {
+                    confidence: super::Confidence::new(9).expect("1 to 10"),
+                    because: "the build failed".to_owned(),
+                    pointer: "call c7".to_owned(),
+                }),
+            })
+            .expect("applies");
+        object
+            .apply(&add("e5", "obsolete", from(2, "interview", Some("f4"))))
+            .expect("applies");
+        object
+            .apply(&Patch::Retire {
+                target: id("e5"),
+                provenance: from(3, "interview", Some("f5")),
+            })
+            .expect("applies");
+        object
+            .apply(&add(
+                "e6",
+                "a tangent's fact",
+                under("t1", from(3, "interview", Some("f6"))),
+            ))
+            .expect("applies");
+        let dumped = object.dump();
+        let mut read = WorkingObject::from_dump(regime(), &dumped).expect("it reads");
+        assert_eq!(read.dump(), dumped);
+        assert_eq!(read.version(), object.version());
+        assert_eq!(read.canonical(&id("e2")), object.canonical(&id("e2")));
+        for each in [&mut object, &mut read] {
+            each.apply(&add("e7", "a fact", from(4, "interview", Some("f7"))))
+                .expect("folds");
+            each.apply(&add("e8", "a new fact", from(4, "interview", Some("f7"))))
+                .expect("applies");
+        }
+        assert_eq!(read.dump(), object.dump(), "the next patches land alike");
+        assert!(WorkingObject::from_dump(regime(), "").is_err());
+        assert!(WorkingObject::from_dump(regime(), "{\"object\":\"record\"}\n").is_err());
+    }
+
     // Acceptance: the voided entry is retained, linked, and marked -- not
     // deleted. There is no method on the object that removes an entry, and
     // this is the test that says so out loud.
@@ -1120,6 +1660,7 @@ mod tests {
                 content: "the rate is 0.31 after the regrade".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             })
             .expect("a correction");
 
@@ -1197,6 +1738,121 @@ mod tests {
         );
     }
 
+    /// #878: a confidence is 1 to 10, both ends included; 0 and 11 are none.
+    #[test]
+    fn a_confidence_is_one_to_ten() {
+        for n in [0, 11, -1, 256] {
+            assert_eq!(super::Confidence::new(n), None, "{n}");
+        }
+        for n in [1, 9, 10] {
+            assert_eq!(
+                super::Confidence::new(n).map(super::Confidence::get),
+                u8::try_from(n).ok(),
+                "{n}"
+            );
+        }
+    }
+
+    /// #878: a refutation's supersede leaves on the voided entry how firmly
+    /// it was held, what showed it wrong and where, and the dump says so.
+    #[test]
+    fn a_refuted_entry_keeps_what_showed_it_wrong() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "e1",
+                "decision: the loader reads ./config.toml",
+                from(1, "interview", None),
+            ))
+            .expect("the claim");
+        let refuted = super::Refutation {
+            confidence: super::Confidence::new(9).expect("in range"),
+            because: "cat config.toml failed".to_owned(),
+            pointer: "call call-c".to_owned(),
+        };
+        assert_eq!(
+            object.apply(&Patch::Supersede {
+                id: id("e2"),
+                content: "decision: the settings path is not known yet".to_owned(),
+                voids: id("e1"),
+                provenance: from(2, "interview", Some("f/7")),
+                refuted: Some(refuted.clone()),
+            }),
+            Ok(Applied::Superseded {
+                added: id("e2"),
+                voided: id("e1"),
+            })
+        );
+        let old = object.entry(&id("e1")).expect("kept");
+        assert_eq!(old.refuted.as_ref(), Some(&refuted));
+        assert!(
+            object
+                .entry(&id("e2"))
+                .expect("the correction")
+                .refuted
+                .is_none()
+        );
+        assert!(
+            object.dump().contains(
+                r#""refuted":{"because":"cat config.toml failed","confidence":9,"pointer":"call call-c"}"#
+            ),
+            "{}",
+            object.dump()
+        );
+    }
+
+    /// #878: a correction is never put to the audit, which could retire it
+    /// as a duplicate of the claim it corrects; every other live entry is.
+    #[test]
+    fn a_correction_is_not_auditable() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "e1",
+                "decision: the loader reads ./config.toml",
+                from(1, "interview", None),
+            ))
+            .expect("the claim");
+        object
+            .apply(&add(
+                "e2",
+                "learned: the build is green",
+                from(1, "interview", None),
+            ))
+            .expect("another");
+        object
+            .apply(&add(
+                "e3",
+                "decision: tests run in CI",
+                from(1, "interview", None),
+            ))
+            .expect("a third");
+        object
+            .apply(&Patch::Supersede {
+                id: id("e4"),
+                content: "decision: the settings path is not known yet".to_owned(),
+                voids: id("e1"),
+                provenance: from(2, "interview", None),
+                refuted: Some(super::Refutation {
+                    confidence: super::Confidence::new(6).expect("in range"),
+                    because: "cat config.toml failed".to_owned(),
+                    pointer: "call call-c".to_owned(),
+                }),
+            })
+            .expect("a refutation");
+        object
+            .apply(&Patch::Supersede {
+                id: id("e5"),
+                content: "decision: tests run locally".to_owned(),
+                voids: id("e3"),
+                provenance: from(2, "interview", None),
+                refuted: None,
+            })
+            .expect("a plain supersede");
+        let ids: Vec<&str> = object.auditable().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, ["e2", "e5"]);
+    }
+
     #[test]
     fn the_same_provenance_twice_is_recorded_once() {
         let mut object = object();
@@ -1232,6 +1888,7 @@ mod tests {
                 content: "the rate is 0.31 after the regrade".to_owned(),
                 voids: id("e2"),
                 provenance: from(3, "interview", None),
+                refuted: None,
             },
             Patch::Resolve {
                 target: id("e1"),
@@ -1449,6 +2106,7 @@ mod tests {
                 content: "x".to_owned(),
                 voids: id("nope"),
                 provenance: from(1, "a", None),
+                refuted: None,
             },
         ] {
             assert_eq!(
@@ -1489,6 +2147,7 @@ mod tests {
                 content: "a fact".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "a", None),
+                refuted: None,
             }),
             Err(ObjectError::SelfSupersede(id("e1")))
         );
@@ -1498,6 +2157,7 @@ mod tests {
                 content: "a correction".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "a", None),
+                refuted: None,
             })
             .expect("the first correction");
         assert!(matches!(
@@ -1506,6 +2166,7 @@ mod tests {
                 content: "another correction".to_owned(),
                 voids: id("e1"),
                 provenance: from(3, "a", None),
+                refuted: None,
             }),
             Err(ObjectError::AlreadyVoided { .. })
         ));
@@ -1567,6 +2228,7 @@ mod tests {
             content: "the  parser   rejects\nempty input".to_owned(),
             voids: id("e1"),
             provenance: from(2, "interview", None),
+            refuted: None,
         });
         assert_eq!(
             refused,
@@ -1595,6 +2257,7 @@ mod tests {
                 content: "the rate is 0.31 after the regrade".to_owned(),
                 voids: id("e0"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             })
             .expect("a correction");
         // Correcting e1 with content that restates e3 would have to reuse e3
@@ -1604,6 +2267,7 @@ mod tests {
             content: "the rate is 0.31 after the regrade".to_owned(),
             voids: id("e1"),
             provenance: from(3, "interview", None),
+            refuted: None,
         });
         assert_eq!(
             refused,
@@ -1671,6 +2335,119 @@ mod tests {
         ));
     }
 
+    /// A row or the plan a meditation's interview keeps, written again on
+    /// the interview lane after it stopped being live, is a fresh entry --
+    /// and only that: another id on that lane, or a row's id on another
+    /// lane, stays refused.
+    #[test]
+    fn only_an_interviews_row_or_plan_is_kept_again() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "row-00000001",
+                "found = a",
+                from(1, "interview", None),
+            ))
+            .expect("the row");
+        object
+            .apply(&Patch::Retire {
+                target: id("row-00000001"),
+                provenance: from(1, "interview", None),
+            })
+            .expect("its drop");
+        object
+            .apply(&add("plan-00000001", "plan A", from(1, "interview", None)))
+            .expect("the plan");
+        object
+            .apply(&Patch::Supersede {
+                id: id("plan-00000002"),
+                content: "plan B".to_owned(),
+                voids: id("plan-00000001"),
+                provenance: from(2, "interview", None),
+                refuted: None,
+            })
+            .expect("the next plan");
+        assert!(matches!(
+            object.apply(&add("e9", "found = a", from(3, "interview", None))),
+            Err(ObjectError::RestatesInactive { .. })
+        ));
+        assert!(matches!(
+            object.apply(&add(
+                "row-00000009",
+                "found = a",
+                from(3, "self-capture", None)
+            )),
+            Err(ObjectError::RestatesInactive { .. })
+        ));
+        assert_eq!(
+            object.apply(&add(
+                "row-00000002",
+                "found = a",
+                from(3, "interview", None)
+            )),
+            Ok(Applied::Created(id("row-00000002")))
+        );
+        assert_eq!(
+            object.apply(&Patch::Supersede {
+                id: id("plan-00000003"),
+                content: "plan A".to_owned(),
+                voids: id("plan-00000002"),
+                provenance: from(3, "interview", None),
+                refuted: None,
+            }),
+            Ok(Applied::Superseded {
+                added: id("plan-00000003"),
+                voided: id("plan-00000002"),
+            })
+        );
+        assert_eq!(
+            object.entry(&id("row-00000001")).expect("held").state,
+            EntryState::Retired
+        );
+    }
+
+    /// The operator's pin of a text whose entry is no longer live is a
+    /// fresh entry -- and only that: another entry of theirs, or a pin's id
+    /// on a lane of the model's, stays refused.
+    #[test]
+    fn only_a_pin_of_the_operators_restates_what_no_longer_holds() {
+        let mut object = object();
+        object
+            .apply(&add(
+                "user-pin-1",
+                "use pnpm",
+                from(1, super::OPERATOR, None),
+            ))
+            .expect("the pin");
+        object
+            .apply(&Patch::Retire {
+                target: id("user-pin-1"),
+                provenance: from(1, super::OPERATOR, None),
+            })
+            .expect("its retire");
+        for refused in [
+            add("user-2", "use pnpm", from(2, super::OPERATOR, None)),
+            add("user-pin-2", "use pnpm", from(2, "self-capture", None)),
+        ] {
+            assert!(matches!(
+                object.apply(&refused),
+                Err(ObjectError::RestatesInactive { .. })
+            ));
+        }
+        assert_eq!(
+            object.apply(&add(
+                "user-pin-2",
+                "use pnpm",
+                from(2, super::OPERATOR, None)
+            )),
+            Ok(Applied::Created(id("user-pin-2")))
+        );
+        assert_eq!(
+            object.entry(&id("user-pin-1")).expect("held").state,
+            EntryState::Retired
+        );
+    }
+
     #[test]
     fn restating_a_fact_that_was_corrected_away_is_refused() {
         let mut object = object();
@@ -1683,6 +2460,7 @@ mod tests {
                 content: "the rate is 0.31".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             })
             .expect("a correction");
         // A later lane, not having seen the correction, asserts the old fact
@@ -1757,6 +2535,7 @@ mod tests {
                 content: "the resolver refuses a stale binary".to_owned(),
                 voids: id("a"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             })
             .expect_err("a correction that restates a held fact is refused");
         object
@@ -1765,6 +2544,7 @@ mod tests {
                 content: "the rate is 0.42".to_owned(),
                 voids: id("b"),
                 provenance: from(3, "interview", None),
+                refuted: None,
             })
             .expect_err("and so is its mirror image");
         assert_eq!(
@@ -1837,6 +2617,7 @@ mod tests {
                 content: "the rate is 0.31".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             })
             .expect("a correction");
         for patch in [
@@ -1906,6 +2687,7 @@ mod tests {
                     content: "the rate is 0.31".to_owned(),
                     voids: id("e1"),
                     provenance: from(3, "interview", None),
+                    refuted: None,
                 }),
                 Err(ObjectError::TargetNotLive {
                     id: id("e1"),
@@ -1960,6 +2742,7 @@ mod tests {
                 content: "a corrected fact".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             },
             Patch::Resolve {
                 target: id("e2"),
@@ -2058,6 +2841,7 @@ mod tests {
                 content: "the sampler is greedy with a seed".to_owned(),
                 voids: id("b1"),
                 provenance: at(7, "structuring", None, 0),
+                refuted: None,
             },
             Patch::Resolve {
                 target: id("a2"),
@@ -2207,6 +2991,7 @@ mod tests {
                 content: "the rate is 0.31".to_owned(),
                 voids: id("e1"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             }),
             Err(ObjectError::SelfSupersede(id("e1"))),
             "a correction of an entry by its own alias was not named as one"
@@ -2218,6 +3003,7 @@ mod tests {
                 content: "the rate is 0.31".to_owned(),
                 voids: id("e2"),
                 provenance: from(2, "interview", None),
+                refuted: None,
             }),
             Err(ObjectError::SelfSupersede(id("e1")))
         );

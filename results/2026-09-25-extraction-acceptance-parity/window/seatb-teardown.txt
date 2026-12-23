@@ -1,3 +1,0 @@
-seat-B server 105127 stopped
-8185 closed
-production pids: 102890 

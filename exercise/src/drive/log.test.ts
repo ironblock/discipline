@@ -69,18 +69,6 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(memory.find((entry) => entry.id === 'd1')?.state).toBe('superseded');
   });
 
-  it('carries a prune on the turn that made it (v7, #612)', () => {
-    const file = 'a-v7-prune-applied-at-the-turns-seam.jsonl';
-    const line = logOf(file).find((l) => l.kind === 'pruned');
-    const user = fold(logOf(file))
-      .eras.flatMap((era) => era.nodes)
-      .find((n) => n.kind === 'user');
-    expect(line?.kind).toBe('pruned');
-    expect(user?.kind === 'user' && user.pruned).toEqual(
-      line?.kind === 'pruned' ? [{ call: line.call, bytes: line.bytes, text: line.text }] : undefined,
-    );
-  });
-
   it("opens a second era at a served meditation (v6, #493): its system prompt is the head's and the render, and it says what it carried", () => {
     const file = 'a-v6-seam-the-operator-declared.jsonl';
     const line = logOf(file).find((l) => l.kind === 'meditation');
@@ -143,6 +131,26 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     ]);
     // A turn that failed on its first request ran nothing and keeps nothing: ask and answer both out, as before.
     expect(marks(logOf('a-turn-whose-connection-failed.jsonl'))).toEqual([['user', 'failed'], ['assistant', 'failed']]);
+  });
+
+  it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
+    // diet's own turn two, whose request the server refused as too long: the context was rebuilt, and the same step went again.
+    const log = logOf('a-question-asked-after-the-new-model-refused-the-length.jsonl');
+    const again = log.findLast((line) => line.kind === 'request' && line.lane === 'trunk')!;
+    const refused = (request: number, seq: number) => ({ kind: 'request.failed', reason: 'context_overflow', status: 400, message: 'too long', request, seq, t: again.t });
+    const marks = (reason: string, ...lines: object[]) => {
+      const turn = [...log.slice(0, again.seq + 1), ...lines, { kind: 'turn.settled', reason, seq: again.seq + lines.length + 1, t: again.t, turn: 2 }] as LogLine[];
+      return fold(turn).eras.flatMap((era) => era.nodes).flatMap((n) => (n.kind === 'user' && n.turn === 2 ? [n.outOfContext] : []));
+    };
+    expect(marks('failed', refused(again.seq, again.seq + 1))).toEqual(['failed']);
+    expect(marks('cancelled', { kind: 'cancelled', partial: '', request: again.seq, seq: again.seq + 1, t: again.t })).toEqual(['cancelled']);
+    // Once an answer came and a later request followed it, the turn keeps that step, and its ask.
+    const step = [
+      { kind: 'response', text: '', to_request: again.seq, seq: again.seq + 1, t: again.t },
+      { ...again, seq: again.seq + 2 },
+      refused(again.seq + 2, again.seq + 3),
+    ];
+    expect(marks('failed', ...step)).toEqual([undefined]);
   });
 
   it('folds a reasoning delta as reasoning, not answer', () => {
@@ -248,16 +256,13 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(fold(logOf('an-answered-turn.jsonl')).levers.table).toBeUndefined();
   });
 
-  it('folds an offboard fork’s seat onto its branch, with its prefill and wall time, and a warm fork’s as before (#570, #615)', () => {
-    // diet's v5 forks, the first one moved offboard -- WRITTEN HERE: no diet fixture has an offboard fork yet.
-    const file = 'a-v5-scoping-fork-that-patched-and-a-read-fork-that-declined.jsonl';
-    const log = logOf(file);
-    const first = log.find((l) => l.kind === 'fork')!;
-    const offboard = log.map((l) =>
-      l === first ? { ...l, substrate: 'mac-pro-llamacpp-qwen3-4b', model: 'qwen3-4b' } : l.kind === 'fork.settled' && l.fork === first.seq ? { ...l, prompt_tokens: 1820, wall_ms: 4300 } : l,
-    ) as LogLine[];
-    const branches = [...fold(offboard).branches.values()].flat();
-    expect(branches.map((b) => b.seat)).toEqual([{ substrate: 'mac-pro-llamacpp-qwen3-4b', model: 'qwen3-4b', promptTokens: 1820, wallMs: 4300 }, undefined]);
+  it('folds the imperative a v6 operator fork was sent with onto its branch, before its question (audit 9)', () => {
+    const file = 'a-v49-an-operator-fork-naming-its-imperative.jsonl';
+    const [branch] = [...fold(logOf(file)).branches.values()].flat();
+    expect(branch?.question).toBe('Why that file?');
+    expect(branch?.imperative).toBe('Answer from this turn alone. No tool can run here: answer in text, from what you have already read.');
+    const [plain] = [...fold(logOf('a-v48-a-queued-fork-logged-as-it-is-posted.jsonl')).branches.values()].flat();
+    expect(plain?.imperative).toBeUndefined();
   });
 
   it('draws the trunk’s own working-memory changes from their patch lines, each with its lane (#574, #627)', () => {
@@ -266,7 +271,56 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(session.memory.map((e) => [e.id, e.text, e.state, e.lane])).toEqual([['r3/call-1/fact', 'The parser drops blank lines before it tokenizes.', 'live', 'self-capture']]);
   });
 
-  it('folds an overflow with its sizes and who told it, a window meditation with its size, a pruned call’s replacement, and a fork refused for the pool (#628, #633, #630, #637)', () => {
+  it('folds what the operator said while a turn ran: waiting, then at its place in the turn, the next turn’s ask, or returned (v53)', () => {
+    const log = logOf('a-v53-messages-sent-while-a-turn-ran.jsonl');
+    const at = (seq: number) => fold(log.filter((line) => line.seq <= seq));
+    const waits = (seq: number) => at(seq).waiting.map((said) => said.text);
+    expect(waits(7)).toEqual(['Use pnpm.', 'Never mind that.']);
+    // One taken back, and the other joined after the call's result.
+    expect(at(8).returned).toEqual([{ steer: 7, text: 'Never mind that.' }]);
+    expect(waits(10)).toEqual(['Use pnpm.']);
+    const joined = at(13);
+    expect(joined.waiting).toEqual([]);
+    const nodes = joined.eras[0]!.nodes.map((n) => (n.kind === 'user' ? [n.kind, n.turn, n.text, n.steered, n.noticed] : [n.kind]));
+    expect(nodes).toEqual([
+      ['user', 1, 'Start the dev server.', undefined, undefined],
+      ['assistant'],
+      ['tool'],
+      ['user', 1, 'Use pnpm.', true, 'The user pinned a fact: The port is 5182.'],
+      ['assistant'],
+    ]);
+    // The turn over first: the oldest is the next turn's ask, and the rest stands after it.
+    expect(waits(19)).toEqual(['And be brief.', 'No emoji.']);
+    const session = fold(log);
+    expect([...session.unknown.keys()]).toEqual([]);
+    expect(session.waiting).toEqual([]);
+    const second = session.eras[0]!.nodes.flatMap((n) => (n.kind === 'user' && n.turn === 2 ? [[n.text, n.steered]] : []));
+    expect(second).toEqual([
+      ['And be brief.', undefined],
+      ['No emoji.', true],
+    ]);
+    expect(session.returned.map((back) => back.text)).toEqual(['Never mind that.', 'Stop there.']);
+  });
+
+  it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
+    const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
+    expect([...session.unknown.keys()]).toEqual([]);
+    expect(session.keepsMemory).toBe(true);
+    expect(session.memory.map((e) => [e.id, e.text, e.state, e.pinned])).toEqual([
+      ['user-pin-1', 'The port is 5182.\nNever 5173.', 'superseded', true],
+      ['user-pin-10', 'The port is 5183.', 'retired', true],
+    ]);
+    const noticed = session.eras[0]?.nodes.flatMap((n) => (n.kind === 'user' ? [n.noticed] : []));
+    expect(noticed).toEqual([
+      'The user pinned a fact: The port is 5182.\nNever 5173.',
+      'The user no longer pins this: The port is 5182.\nNever 5173.\n\nThe user pinned a fact: The port is 5183.',
+    ]);
+    // A keep is the operator's too, and no pin; and a session that forks nothing and records nothing keeps no memory.
+    expect(fold(logOf('a-v39-note-vouched-user-stated-and-a-keep-from-the-ask.jsonl')).memory.filter((e) => e.pinned)).toEqual([]);
+    expect(fold(logOf('an-answered-turn.jsonl')).keepsMemory).toBe(false);
+  });
+
+  it('folds an overflow with its sizes and who told it, a window meditation with its size, and a fork refused for the pool (#628, #633, #637)', () => {
     const answerOf = (file: string) => fold(logOf(file)).eras.flatMap((e) => e.nodes).find((n) => n.kind === 'assistant');
     const inferred = answerOf('a-v7-overflow-told-from-the-prompts-size.jsonl');
     expect(inferred?.kind === 'assistant' && inferred.failure?.overflow).toEqual({ promptTokens: 161840, window: 163840, inferred: true });
@@ -275,8 +329,6 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(reported?.kind === 'assistant' && reported.failure?.overflow).toBeUndefined();
     const windowed = fold(logOf('a-v7-window-seam-under-the-turn-it-makes-fit.jsonl'));
     expect(windowed.eras[1]?.meditation).toMatchObject({ reason: 'window', size: { promptTokens: 150000, window: 163840 } });
-    const pruned = fold(logOf('a-v7-prune-applied-at-the-turns-seam.jsonl')).eras[0]?.nodes.find((n) => n.kind === 'tool' && n.tool === 'bash');
-    expect(pruned?.kind === 'tool' && pruned.pruned).toEqual({ bytes: 14, replaced: true });
     const [refused] = [...fold(logOf('a-v7-fork-refused-for-the-pool-and-one-that-may-displace-the-trunk-cache.jsonl')).branches.values()].flat();
     expect([refused?.outcome, refused?.refused, refused?.hazard]).toEqual(['refused', 'pool', 'may-displace-trunk-cache']);
   });
@@ -396,5 +448,124 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
 
   it('takes the state from the log: an ended session is ended', () => {
     expect(fold(logOf('an-ended-session.jsonl')).state).toBe('ended');
+  });
+});
+
+describe('the operator\u2019s gestures, as the fold names their lines (#1021)', () => {
+  const session = fold(logOf('a-v32-operator-keep-fork-and-shadow.jsonl'));
+  const nodes = session.eras.flatMap((era) => era.nodes);
+
+  it('names each node\u2019s logged line exactly as serve matches a keep or a fork', () => {
+    const user = nodes.find((n) => n.kind === 'user');
+    expect(user?.kind === 'user' && user.logged).toEqual({ seq: 1, text: 'look around' });
+    const tool = nodes.find((n) => n.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.logged?.seq).toBe(6);
+    const answer = nodes.find((n) => n.kind === 'assistant' && n.id === '7');
+    expect(answer?.kind === 'assistant' && answer.logged).toEqual({ seq: 9, text: 'Read it. Next, the schema.' });
+    const branch = [...session.branches.values()].flat().find((b) => b.why === 'operator');
+    expect(branch?.logged).toEqual({ seq: 19, text: 'It holds a note.\n\nAlso: ports.' });
+  });
+
+  it('puts a shadow warrant\u2019s would-be fork on the step it would have fired at, quietly', () => {
+    const answer = nodes.find((n) => n.kind === 'assistant' && n.id === '7');
+    expect(answer?.kind === 'assistant' && answer.shadowed).toEqual([
+      { seq: 12, why: 'read', trigger: 'call:document-read:call-1', ask: 'finding', offered: false },
+    ]);
+  });
+});
+
+describe('the operator\u2019s wrap, as the fold names it (#1030)', () => {
+  const session = fold(logOf('a-v35-operator-wrap.jsonl'));
+  const nodes = session.eras.flatMap((era) => era.nodes);
+
+  it('puts the wrap on the call whose result it replaced', () => {
+    const tool = nodes.find((n) => n.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.wrapped).toEqual({ text: 'It holds a note.', turn: 2, bytesBefore: 7, bytesAfter: 16, tailTokens: 11 });
+  });
+
+  it('marks a wrap accepted and never applied as waiting', () => {
+    const waiting = fold(logOf('a-v35-wrap-accepted-never-applied.jsonl'))
+      .eras.flatMap((era) => era.nodes)
+      .find((n) => n.kind === 'tool');
+    expect(waiting?.kind === 'tool' && [waiting.wrapWaiting, waiting.wrapped]).toEqual([true, undefined]);
+  });
+
+  it('names the tool call the operator\u2019s fork was cut at, what a wrap from its answer wraps', () => {
+    const branch = [...session.branches.values()].flat().find((b) => b.why === 'operator');
+    expect(branch?.cut).toBe(6);
+  });
+});
+
+describe('the shadows offered as suggestions, as the fold names their answers (#1031)', () => {
+  const session = fold(logOf('a-v34-shadow-suggestions.jsonl'));
+  const nodes = session.eras.flatMap((era) => era.nodes);
+  const shadowsAt = (id: string) => {
+    const node = nodes.find((n) => n.kind === 'assistant' && n.id === id);
+    return node?.kind === 'assistant' ? node.shadowed : undefined;
+  };
+
+  it('puts each answer on the shadow it answers, with the question it would have asked', () => {
+    expect(shadowsAt('7')).toEqual([
+      { seq: 12, why: 'read', trigger: 'call:document-read:call-1', ask: 'finding', question: 'What did the read find?', offered: false, answer: 'accepted' },
+      { seq: 13, why: 'open', trigger: 'open:7', ask: 'open_next', question: 'What is open next?', offered: false, answer: 'rejected' },
+    ]);
+    expect(shadowsAt('3')).toEqual([{ seq: 14, why: 'trouble', trigger: 'trouble:3', ask: 'gotchas', question: 'What went wrong?', offered: false, answer: 'unanswered' }]);
+  });
+
+  it('offers them only where the start line says chips', () => {
+    const chips = logOf('a-v34-shadow-suggestions.jsonl').map((line) => (line.kind === 'session.start' ? { ...line, levers: { interview_shadow_offer: 'chips' } } : line));
+    const offered = fold(chips).eras.flatMap((era) => era.nodes).flatMap((n) => (n.kind === 'assistant' ? (n.shadowed ?? []) : []));
+    expect(offered.map((shadow) => shadow.offered)).toEqual([true, true, true]);
+  });
+});
+
+describe('a change of model, as the fold names it (#1182)', () => {
+  const log = logOf('a-change-of-model-and-back.jsonl');
+  const changes = log.flatMap((line, at) => (line.kind === 'model.changed' ? [at] : []));
+  /** The session as it stood after the line at AT. */
+  const after = (at: number) => fold(log.slice(0, at + 1));
+  const nodes = (at: number) => after(at).eras.flatMap((era) => era.nodes);
+
+  it('names the model and the window of the last change, and the start’s model before one', () => {
+    const named = [0, ...changes].map((at) => [after(at).model, after(at).window]);
+    expect(named).toEqual([
+      ['my-model', undefined],
+      ['small-model', 16_384],
+      ['my-model', 65_536],
+      ['my-model', 32_768],
+    ]);
+  });
+
+  it('says who gave the window, and that the model in use was taken again', () => {
+    const marks = nodes(changes.at(-1)!).filter((node) => node.kind === 'model');
+    expect(marks.map(({ windowBy, again }) => [windowBy, again])).toEqual([
+      ['reported', undefined],
+      ['flag', undefined],
+      ['reported', true],
+    ]);
+  });
+
+  it('stands where it was made, and says that the next message is read from the start until a request has gone', () => {
+    const [first] = changes as [number];
+    expect(nodes(first).at(-1)).toMatchObject({ kind: 'model', to: 'small-model', window: 16_384, unread: true });
+    // The question before a rebuild goes to the model that read the conversation, so the new one has read nothing yet.
+    const asked = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'interview');
+    expect(nodes(asked).find((node) => node.kind === 'model')).toMatchObject({ unread: true });
+    const sent = log.findIndex((line, at) => at > first && line.kind === 'request' && line.lane === 'trunk');
+    expect(nodes(sent).find((node) => node.kind === 'model')).not.toHaveProperty('unread');
+  });
+
+  it('has nothing to read again when nothing was said before it, or when the model read it last', () => {
+    const early = [log[0]!, { ...log[changes[0]!]!, seq: 1 }] as LogLine[];
+    expect(fold(early).eras[0]?.nodes[0]).not.toHaveProperty('unread');
+    const [first] = changes as [number];
+    const back = { ...log[changes[1]!]!, seq: first + 1 } as LogLine;
+    const there = fold([...log.slice(0, first + 1), back]).eras.flatMap((era) => era.nodes);
+    expect(there.filter((node) => node.kind === 'model').map((node) => node.unread)).toEqual([undefined, undefined]);
+  });
+
+  it('names the model that a side call asked, when it is not the session’s', () => {
+    const [branch] = [...fold(log).branches.values()].flat();
+    expect(branch?.model).toBe('my-model');
   });
 });

@@ -2,11 +2,13 @@ import { useState } from 'react';
 
 import type { BranchNode, Folded, PatchNode } from '../session/fold.ts';
 import { Block } from './Block.tsx';
+import { Prose } from './Prose.tsx';
+import { KeepAction, WrapAction } from './Gestures.tsx';
 import { barHeight, rowsOf } from './condensed.ts';
 import { edgeOf, readingOf, warmOf, writingOf } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { useNow } from './surface.tsx';
-import { took, tokens } from './format.ts';
+import { tokens } from './format.ts';
 import { alarmOf, failOf, hazardOf, opOf, outcomeOf } from './sets.ts';
 import './branch.css';
 
@@ -41,7 +43,6 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
         {...(writing ? { output: <Flowing flow={writing} title="tokens written" /> } : {})}
         alarm={outcome ? alarmOf(outcome.level) : undefined}
         stats={[
-          // An offboard seat (#615): where it ran, and what reading the trunk cold cost there. A warm fork names none.
           // What triggered it (#620): the turn's end, or a call that warranted it mid-turn.
           // A meditation's audit (#646): what it did to working memory -- kept, updated, removed.
           node.audit && {
@@ -49,16 +50,15 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
             title: [`kept: ${node.audit.kept.join(', ') || 'none'}`, `updated: ${node.audit.updated.join(', ') || 'none'}`, `removed: ${node.audit.removed.join(', ') || 'none'}`].join('\n'),
           },
           node.trigger !== undefined && { value: <span className="ex-branch__trigger">{node.trigger}</span>, title: 'what triggered this fork' },
+          // Asked of another model than the session's (#1182).
+          node.model !== undefined && { value: <span className="ex-branch__model">{`asked ${node.model}`}</span>, title: 'the model that read the conversation before the change, since the new one has no room for it' },
+          // One chunk of an audit run in several at once (#854): which, and whether another ran beside it.
+          node.chunk && {
+            value: <span className="ex-branch__chunk">{`chunk ${node.chunk.n} of ${node.chunk.of}${node.chunk.overlapped ? ' · overlapped' : ''}`}</span>,
+            title: node.chunk.overlapped ? 'one chunk of this meditation’s audit, run while another chunk of it was running' : 'one chunk of this meditation’s audit',
+          },
           // A hazard it was sent knowing (#637).
           node.hazard !== undefined && { value: <span className="ex-branch__hazard" data-level={hazardOf(node.hazard).level}>{hazardOf(node.hazard).label}</span>, title: `a hazard this fork was sent knowing: ${node.hazard}` },
-          node.seat && {
-            value: (
-              <span className="ex-branch__seat">
-                {[node.seat.substrate, ...(node.seat.promptTokens !== undefined ? [`${tokens(node.seat.promptTokens)} tok`] : []), ...(node.seat.wallMs !== undefined ? [took(node.seat.wallMs)] : [])].join(' · ')}
-              </span>
-            ),
-            title: `ran offboard on ${node.seat.substrate} (${node.seat.model}), reading the trunk cold`,
-          },
           node.patches.length > 0 && { value: <PatchSummary patches={node.patches} />, title: 'patches it landed in working memory, by op' },
           pending && {
             value: (
@@ -81,10 +81,33 @@ export function Branch({ node, open: initiallyOpen = false }: { readonly node: F
         ]}
         provenance={node}
         id={node.id}
+        // The operator's keep (#1021): a span of the answer as written, trailer and all.
+        {...(node.logged && (node.logged.text !== '' || (node.logged.reasoning ?? '') !== '')
+          ? {
+              actions: (
+                <>
+                  <KeepAction logged={node.logged} label={`fork ${node.id}`} />
+                  {/* The operator's fork cut at a tool result (#1030): a span of its answer may wrap that result. */}
+                  {node.why === 'operator' && node.cut !== undefined ? <WrapAction call={node.cut} from={node.logged} label={`fork ${node.id}`} /> : null}
+                </>
+              ),
+            }
+          : {})}
       >
         {open ? (
           <div className="ex-branch__exchange">
-            <p className="ex-branch__question">{node.question}</p>
+            {/* What it was sent (audit 9): the imperative a v6 operator fork carries, then the question. */}
+            <p className="ex-branch__question">
+              {node.imperative !== undefined ? (
+                <>
+                  {node.imperative}
+                  <br />
+                </>
+              ) : null}
+              {node.question}
+            </p>
+            {/* What it reasoned (the app audit, finding 3), as the trunk draws reasoning: a fork's answer may be only there. */}
+            {node.reasoning !== undefined && node.reasoning !== '' ? <BranchReasoning text={node.reasoning} /> : null}
             {node.text !== undefined && node.text !== '' ? <TaggedAnswer text={node.text} /> : null}
             {node.failure ? (
               // What failed is the footer's to name; here, what the server said, under what it had written.
@@ -186,12 +209,16 @@ function TaggedAnswer({ text }: { readonly text: string }) {
 
 /** How many patches of each op, in the op's glyph and colour: `+3 ↻1 −1`. */
 function PatchSummary({ patches }: { readonly patches: readonly Folded<PatchNode>[] }) {
-  const counts = new Map<string, number>();
-  for (const p of patches) counts.set(p.op, (counts.get(p.op) ?? 0) + 1);
+  const counts = new Map<string, { readonly drawn: ReturnType<typeof opOf>; n: number }>();
+  for (const p of patches) {
+    const drawn = opOf(p.op);
+    const count = counts.get(drawn.label) ?? { drawn, n: 0 };
+    count.n += 1;
+    counts.set(drawn.label, count);
+  }
   return (
     <span className="ex-patchsum">
-      {[...counts].map(([op, n]) => {
-        const drawn = opOf(op);
+      {[...counts].map(([op, { drawn, n }]) => {
         return (
           <span key={op} className="ex-patchsum__op" data-level={drawn.level} data-known={drawn.known ? '' : undefined} title={drawn.label}>
             {drawn.glyph}
@@ -225,5 +252,27 @@ function PatchLine({ patch }: { readonly patch: Folded<PatchNode> }) {
       {!op.known ? <span className="ex-patch__note">{op.label}</span> : null}
       {patch.supersedes ? <span className="ex-patch__note">replaces #{patch.supersedes}</span> : null}
     </li>
+  );
+}
+
+/** A branch's reasoning: italic, clipped past a few lines until asked for whole, as the trunk's is. */
+function BranchReasoning({ text }: { readonly text: string }) {
+  const [whole, setWhole] = useState(false);
+  const long = text.length > 280;
+  return (
+    <div className="ex-reasoning">
+      {whole || !long ? (
+        <Prose text={text} kind="reasoning" />
+      ) : (
+        <div className="ex-reasoning__clip">
+          <Prose text={text.slice(0, 200) + '…'} kind="reasoning" />
+        </div>
+      )}
+      {long ? (
+        <button type="button" className="ex-more" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+          {whole ? 'less' : 'all reasoning'}
+        </button>
+      ) : null}
+    </div>
   );
 }

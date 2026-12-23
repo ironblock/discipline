@@ -20,15 +20,19 @@ import { AssistantMessage, SystemMessage, UserMessage } from '../ui/Message.tsx'
 import { Meditation } from '../ui/Meditation.tsx';
 import { Segments } from '../ui/Segments.tsx';
 import { SessionHeader } from '../ui/SessionHeader.tsx';
+import { Titlebar } from '../ui/titlebar.ts';
 import { ms, rate, tokens, took } from '../ui/format.ts';
 import { laneStyle } from '../ui/sets.ts';
 import { ToolBlock } from '../ui/ToolCall.tsx';
+import { ClockContext } from '../ui/surface.tsx';
 import { PHASES } from '../App.tsx';
 import { apart, contrast } from './contrast.ts';
 import { UNCLOSED_FENCE, WHAT_MODELS_WRITE } from './markdown.ts';
 import type { Cursor } from '../drive/canned.ts';
 import { MOMENTS, branchAt, sessionAt, trunkNodeAt, variantAt } from './moments.ts';
 import { fold } from '../session/fold.ts';
+import { AUTHORED } from '../drive/examples.ts';
+import { placed } from '../drive/recorded.ts';
 import type { Session, SessionState } from '../session/fold.ts';
 import type { LogLine } from '../drive/log.ts';
 import { useIdleGap } from '../session/useIdleGap.ts';
@@ -330,6 +334,31 @@ export const AssistantPrefill: Story = {
     // Nothing is written yet: the bottom edge rests, and there is no footer.
     await expect(getComputedStyle(block, '::after').display).toBe('none');
     await expect(block.querySelector('.ex-block__foot')).toBeNull();
+  },
+};
+
+/** The server limits how fast it is asked: the request says when its retry goes out, and no more once it has (#555). */
+export const AssistantHeldBack: Story = {
+  name: 'Message · assistant, held back by a rate limit',
+  render: () => {
+    const unread = variantAt({ beat: 2, t: 5_000 }, (e) => (e['kind'] === 'progress' ? [] : e));
+    const node = unread.eras.flatMap((era) => era.nodes).find((n) => n.id === unread.idOf('q/3') && n.kind === 'assistant');
+    if (node?.kind !== 'assistant') throw new Error('no assistant q/3 in prefill');
+    const until = node.startedAt + 8_000;
+    return (
+      <>
+        {[until - 7_400, until].map((now) => (
+          <ClockContext.Provider key={now} value={now}>
+            <AssistantMessage node={{ ...node, heldBack: { status: 429, until, attempt: 2 } }} />
+          </ClockContext.Provider>
+        ))}
+      </>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const [waits, sent] = canvasElement.querySelectorAll('.ex-block');
+    await expect(waits?.querySelector('.ex-heldback')?.textContent).toBe('The model server limits how fast it is asked (HTTP 429). Retry 2 goes out in 8 s.');
+    await expect(sent?.querySelector('.ex-heldback')).toBeNull();
   },
 };
 
@@ -775,7 +804,7 @@ export const MemoryEmpty: Story = {
   render: () => lane(<Memory entries={sessionAt(MOMENTS.opened).memory} />),
   play: async ({ canvasElement }) => {
     await expect(entriesOf(canvasElement)).toEqual([]);
-    await expect(canvasElement.querySelector('.ex-memory__empty')).not.toBeNull();
+    await expect(canvasElement.querySelector('.ex-memory__empty')?.textContent).toBe('The facts here stay with the model when its context is rebuilt.');
   },
 };
 
@@ -828,6 +857,24 @@ export const MeditationRefill: Story = {
   },
 };
 
+/** The kitchen sink's every refill (the app audit's page walk, F13): a pre-warm whose timings carry no `prompt_ms` says no NaN. */
+export const MeditationKitchenSinkRefills: Story = {
+  name: 'Meditation · every kitchen-sink refill, timed or not',
+  render: () => (
+    <div>
+      {fold(placed(AUTHORED['kitchen-sink']))
+        .eras.flatMap((era) => (era.meditation ? [era.meditation] : []))
+        .map((node) => (
+          <Meditation key={node.id} node={node} />
+        ))}
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelectorAll('.ex-meditation').length).toBeGreaterThan(1);
+    await expect(canvasElement.textContent).not.toContain('NaN');
+  },
+};
+
 // ---------------------------------------------------------------- What this surface does not know
 
 /**
@@ -870,15 +917,15 @@ export const UnknownTool: Story = {
   name: 'Unknown · a tool',
   render: () => {
     const session = variantAt(MOMENTS.firstSettled, (e) =>
-      e['kind'] === 'tool.begin' && e['id'] === 't/1' ? { ...e, tool: 'read', args: { path: 'src/report.rs', lines: [40, 88] } } : e,
+      e['kind'] === 'tool.begin' && e['id'] === 't/1' ? { ...e, tool: 'fetch', args: { url: 'docs/report.md', lines: [40, 88] } } : e,
     );
     const node = session.eras[0]?.nodes.find((n) => n.id === session.idOf('t/1'));
     if (node?.kind !== 'tool') throw new Error('no tool t/1');
     return <ToolBlock node={node} first />;
   },
   play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('.ex-block--tool .ex-block__label')?.textContent).toBe('read');
-    await expect(canvasElement.textContent).toContain('read({"path":"src/report.rs","lines":[40,88]})');
+    await expect(canvasElement.querySelector('.ex-block--tool .ex-block__label')?.textContent).toBe('fetch');
+    await expect(canvasElement.textContent).toContain('fetch({"url":"docs/report.md","lines":[40,88]})');
     await expect(canvasElement.querySelector('.ex-tool__prompt')).toBeNull();
   },
 };
@@ -914,6 +961,41 @@ export const UnknownEvents: Story = {
     const chip = canvasElement.querySelector('.ex-header__unknown');
     await expect(chip?.textContent).toBe('1 unknown');
     await expect(chip?.getAttribute('title')).toContain('gate.verdict ×1');
+  },
+};
+
+/**
+ * The macOS shell's overlay title bar: the header is the window's drag region, inset past the traffic lights' edge the
+ * shell measured, and its controls stay controls; in a browser it is neither.
+ */
+export const HeaderUnderTheOverlayTitleBar: Story = {
+  name: 'Header · under the shell’s overlay title bar, a drag region clear of the traffic lights',
+  render: () => (
+    <>
+      <div data-view="shell">
+        <Titlebar.Provider value={78}>
+          <SessionHeader session={sessionAt(MOMENTS.opened)} surface={{ curtain: true, gaps: false }} />
+        </Titlebar.Provider>
+      </div>
+      <div data-view="browser">
+        <SessionHeader session={sessionAt(MOMENTS.opened)} surface={{ curtain: true, gaps: false }} />
+      </div>
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    const header = (view: string) => canvasElement.querySelector<HTMLElement>(`[data-view="${view}"] .ex-header`)!;
+    const shell = header('shell');
+    const browser = header('browser');
+    await expect(shell.hasAttribute('data-tauri-drag-region')).toBe(true);
+    await expect(browser.hasAttribute('data-tauri-drag-region')).toBe(false);
+    // The logo, the header's first thing, starts past the traffic lights' edge; in a browser it does not move.
+    const logoLeft = (h: HTMLElement) => h.querySelector('.ex-header__logo')!.getBoundingClientRect().left - h.getBoundingClientRect().left;
+    await expect(logoLeft(shell)).toBeGreaterThanOrEqual(78);
+    await expect(logoLeft(browser)).toBeLessThan(78);
+    // Its controls are not drag regions themselves, so a press on one is a press, not a drag.
+    const controls = [...shell.querySelectorAll('button, summary, select, a, input')];
+    await expect(controls.length).toBeGreaterThan(0);
+    await expect(controls.filter((c) => c.hasAttribute('data-tauri-drag-region'))).toEqual([]);
   },
 };
 
@@ -1322,5 +1404,39 @@ export const AttachWhileRunning: Story = {
     await waitFor(async () => expect(attachDrive.uploads).toHaveLength(1));
     attachDrive.uploads[0]!.release({ ok: true, sha256: 'c'.repeat(64), bytes: 4 });
     await waitFor(async () => expect(chips(canvasElement)).toEqual(['during.png']));
+  },
+};
+
+// ---------------------------------------------------------------- the app audit (finding 4)
+
+/** A composer the story can mount afresh, as a reload mounts it. */
+function RemountHarness() {
+  const [mount, setMount] = useState(0);
+  return (
+    <div>
+      <Composer key={mount} state="awaiting" link="lost" phase="spec" phases={PHASES} dispatch={async () => ({ ok: true })} />
+      <button type="button" data-probe="remount" onClick={() => setMount((n) => n + 1)}>
+        remount
+      </button>
+    </div>
+  );
+}
+
+/** Audit finding 4: "your draft is kept" holds across a reload, which is how a lost link used to end. */
+export const AuditDraftKeptAcrossAReload: Story = {
+  name: 'audit 4: the draft is kept across a reload',
+  render: () => <RemountHarness />,
+  play: async ({ canvasElement }) => {
+    // The test browser keeps session storage; a story that could not use it would say nothing, so it is not optional here.
+    sessionStorage.clear();
+    const ask = () => canvasElement.querySelector('textarea[aria-label="your ask"]') as HTMLTextAreaElement;
+    const first = ask();
+    await userEvent.type(first, 'half a thought');
+    await expect(first.value).toBe('half a thought');
+    (canvasElement.querySelector('[data-probe="remount"]') as HTMLButtonElement).click();
+    // A new composer, not the one typed into.
+    await waitFor(async () => expect(ask()).not.toBe(first));
+    await expect(ask().value).toBe('half a thought');
+    sessionStorage.clear();
   },
 };

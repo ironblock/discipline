@@ -1,4 +1,5 @@
 .ex-header {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -10,6 +11,11 @@
   backdrop-filter: var(--glass-backdrop);
   font: var(--size-chrome) / 1.4 var(--font-chrome);
   color: var(--ink-muted);
+}
+
+/* Under the macOS shell's overlay title bar: the header starts past the traffic lights' edge, which the shell measured. */
+.ex-header[data-titlebar] {
+  padding-left: calc(var(--ex-titlebar-inset) + 0.75rem);
 }
 
 /*
@@ -189,7 +195,7 @@
 
 .ex-header__levers > dl {
   position: absolute;
-  z-index: 10;
+  z-index: 30;
   top: calc(100% + 0.4rem);
   left: 0;
   display: grid;
@@ -201,8 +207,13 @@
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--glass-rim, var(--rule));
   border-radius: var(--radius);
-  background: var(--fill-memory);
+  /* Opaque, as settings is, and all of it reachable (the app audit's page walk, F7): it scrolls within the window, above the
+     composer that would otherwise cover its lower rows. */
+  background-color: var(--page);
+  background-image: var(--glass-overlay);
   box-shadow: var(--relief-panel);
+  max-height: calc(100vh - 8rem);
+  overflow: auto;
 }
 
 .ex-header__levers dl > div {
@@ -220,5 +231,130 @@
 }
 
 .ex-header__levers [data-undeclared] dd {
+  color: var(--ink-faint);
+}
+
+/* The two popovers below are placed against the header, not their trigger: the row wraps, and a trigger on its second line would put them off the page. */
+/* The context gauge (Gauge.tsx): a count and a bar, a tick where the context is rebuilt, one sentence on hover or focus. */
+.ex-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: default;
+}
+
+.ex-gauge:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--focus, var(--ink-interview)) 75%, transparent);
+  outline-offset: 2px;
+}
+
+.ex-gauge__bar {
+  position: relative;
+  width: 3.5rem;
+  height: 0.4rem;
+  border-radius: 0.2rem;
+  background: var(--chip);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.ex-gauge__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--ink-muted);
+}
+
+.ex-gauge[data-level='warn'] .ex-gauge__fill { background: var(--warn); }
+.ex-gauge[data-level='bad'] .ex-gauge__fill { background: var(--bad); }
+.ex-gauge[data-level='warn'] { color: var(--warn); }
+.ex-gauge[data-level='bad'] { color: var(--bad); }
+
+/* Where the context is rebuilt: a line through the bar, taller than it. */
+.ex-gauge__tick {
+  position: absolute;
+  top: -0.2rem;
+  bottom: -0.2rem;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.ex-gauge__why {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.4rem);
+  right: 1rem;
+  width: max-content;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--glass-rim, var(--rule));
+  border-radius: var(--radius);
+  background-color: var(--page);
+  background-image: var(--glass-overlay);
+  box-shadow: var(--relief-panel);
+  color: var(--ink);
+  white-space: normal;
+  /* Not shown, but read: a screen reader takes it as the gauge's description. */
+  visibility: hidden;
+}
+
+.ex-gauge:hover .ex-gauge__why,
+.ex-gauge:focus .ex-gauge__why {
+  visibility: visible;
+}
+
+/* The files the session changed (Changed.tsx), opened on asking, as the lever table is. */
+.ex-changed > summary {
+  cursor: pointer;
+  color: var(--ink-muted);
+}
+
+.ex-changed__panel {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.4rem);
+  right: 1rem;
+  min-width: min(22rem, calc(100vw - 2rem));
+  max-width: min(40rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 8rem);
+  overflow: auto;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--glass-rim, var(--rule));
+  border-radius: var(--radius);
+  background-color: var(--page);
+  background-image: var(--glass-overlay);
+  box-shadow: var(--relief-panel);
+}
+
+.ex-changed__list {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ex-changed__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  gap: 0.9rem;
+  align-items: baseline;
+}
+
+.ex-changed__path {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ex-changed__edits {
+  color: var(--ink-faint);
+}
+
+.ex-changed__lines {
+  text-align: right;
+}
+
+.ex-changed__note {
+  margin: 0.6rem 0 0;
   color: var(--ink-faint);
 }

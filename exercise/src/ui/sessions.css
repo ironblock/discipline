@@ -1,0 +1,116 @@
+/*
+ * The kept sessions: the list of them, in the shell's own panel (Sessions.tsx), and the bar over one that is open to
+ * read (OldSession.tsx). A session's first words are in the page's text face, and what is known of it under them.
+ */
+.ex-shell__panel[data-page='sessions'] {
+  width: min(52rem, 100%);
+}
+
+.ex-sessions {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.ex-sessions__count,
+.ex-sessions__facts {
+  color: var(--ink-muted);
+}
+
+/* The list scrolls inside the panel, so that the field and Cancel stay in view. */
+.ex-sessions__list {
+  display: grid;
+  max-height: calc(100vh - 24rem);
+  min-height: 9rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border-block: 1px solid var(--rule);
+}
+
+.ex-sessions__entry {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.25rem 0.35rem;
+}
+
+.ex-sessions__entry + .ex-sessions__entry {
+  border-top: 1px solid var(--rule);
+}
+
+/* The whole of an entry's words is what opens it. */
+.ex-shell .ex-sessions__open {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 0.1rem;
+  min-width: 0;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  font: var(--size-aside) / 1.45 var(--font-system);
+  text-align: start;
+}
+
+.ex-shell .ex-sessions__open:hover {
+  background: var(--chip);
+}
+
+.ex-sessions__ask {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ex-sessions__facts {
+  overflow-wrap: anywhere;
+}
+
+.ex-sessions__facts strong {
+  color: var(--ink-user);
+}
+
+/* The bar over an old session. It is the window's top edge, so it starts past the traffic lights. */
+.ex-old__bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.45rem 1rem 0.45rem calc(var(--ex-titlebar-inset, 0px) + 1rem);
+  border-bottom: 1px solid var(--rule);
+  background: var(--page);
+  color: var(--ink);
+  font: var(--size-aside) / 1.4 var(--font-system);
+}
+
+.ex-old__bar p {
+  margin: 0;
+}
+
+.ex-old__bar button {
+  flex: none;
+  min-height: 1.75rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: calc(var(--radius) / 2 + 1px);
+  background: var(--chip);
+  box-shadow: var(--relief-control);
+  color: var(--ink);
+  font: var(--size-tool) / 1.4 var(--font-tool);
+  cursor: pointer;
+}
+
+.ex-old__bar button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--focus, var(--ink-interview)) 75%, transparent);
+  outline-offset: 1px;
+}
+
+.ex-old__said {
+  margin: 3rem 1rem;
+  font: var(--size-aside) / 1.5 var(--font-system);
+  text-align: center;
+}

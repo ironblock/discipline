@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import type { CSSProperties } from 'react';
 import { expect, userEvent, waitFor } from 'storybook/test';
 
 import { PHASES } from '../App.tsx';
@@ -37,7 +38,7 @@ const meta = {
   parameters: { layout: 'fullscreen' },
   args: { t: Number.POSITIVE_INFINITY, curtain: true, gaps: false },
   render: ({ t, curtain, gaps, condensed = false, recording: name = 'first-drive' }) => (
-    <SessionView session={fold(recordedAt(RECORDINGS[name], t))} surface={{ curtain, gaps, condensed }} composer={{ phases: PHASES }} />
+    <SessionView trunkShown={Number.POSITIVE_INFINITY} session={fold(recordedAt(RECORDINGS[name], t))} surface={{ curtain, gaps, condensed }} composer={{ phases: PHASES }} />
   ),
 } satisfies Meta<RecordedArgs>;
 
@@ -181,7 +182,7 @@ function Following() {
       <button type="button" data-advance="" style={{ position: 'fixed', top: 0, left: 0, zIndex: 9, opacity: 0 }} onClick={() => setAt((i) => Math.min(i + 1, QUEUE.length - 1))}>
         later
       </button>
-      <SessionView session={fold(recordedAt(recording, QUEUE[at] ?? 0))} surface={{ curtain: true, gaps: false }} composer={{ phases: PHASES }} follow />
+      <SessionView trunkShown={Number.POSITIVE_INFINITY} session={fold(recordedAt(recording, QUEUE[at] ?? 0))} surface={{ curtain: true, gaps: false }} composer={{ phases: PHASES }} follow />
     </>
   );
 }
@@ -280,8 +281,91 @@ export const ItsReceipt: Story = {
     // The floor's mimicry is confounded (#25): unmeasured, the migration's count of 7 kept on hover.
     await expect(row('mimicry')).toBe('unmeasured (confounded)');
     await expect(receipt?.querySelector('[data-measure="mimicry"]')?.getAttribute('title')).toContain('7 typed so in this log');
-    await expect(row('idle-before-refill')).toBe('442 s · 637 s');
+    await expect(row('idle-before-refill')).toBe('2 · longest 637 s');
     await expect(row('side-call-time-in-gap')).toBe('≤ 100%');
+  },
+};
+
+/**
+ * The minimap is the column scaled down, one scale for both axes: at the drive's start, its one message -- the system
+ * prompt, collapsed in the trunk -- is a block as tall for its width on the map as in the trunk, not the whole rail.
+ */
+export const MinimapAtTheStart: Story = {
+  name: '5a · the minimap at the start: a block keeps its message’s shape',
+  args: { t: 0 },
+  play: async ({ canvasElement }) => {
+    const map = canvasElement.querySelector<HTMLElement>('.ex-minimap');
+    await expect(map).not.toBeNull();
+    const source = canvasElement.querySelector<HTMLElement>('.ex-trunk .ex-block[data-tone="system"]');
+    await expect(source).not.toBeNull();
+    const mark = await waitFor(() => {
+      const found = map!.querySelector<HTMLElement>('.ex-mm__trunk[data-tone="system"]');
+      if (!found) throw new Error('no system mark yet');
+      return found;
+    });
+    const aspect = (el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      return box.height / box.width;
+    };
+    await waitFor(() => expect(aspect(mark) / aspect(source!)).toBeCloseTo(1, 1));
+  },
+};
+
+/**
+ * On the whole drive -- far taller than the map at its one scale -- the map keeps each block's shape, as VS Code's
+ * proportional minimap does, and scrolls in step with the page: the lens sits over the very blocks the page shows.
+ */
+export const MinimapScrollsWithThePage: Story = {
+  name: '5c · the minimap on a long drive: no squash, and it scrolls with the page',
+  // A wider map, so the drive at its one scale is several times the map's height (at the rail's own width the two
+  // scales nearly agree on this viewport, and a squash would hide inside the tolerance).
+  render: ({ t, curtain, gaps, condensed = false }) => (
+    <div style={{ '--minimap-width': '120px' } as CSSProperties}>
+      <SessionView trunkShown={Number.POSITIVE_INFINITY} session={fold(recordedAt(RECORDINGS['first-drive'], t))} surface={{ curtain, gaps, condensed }} composer={{ phases: PHASES }} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const map = canvasElement.querySelector<HTMLElement>('.ex-minimap')!;
+    await expect(map).not.toBeNull();
+    const aspect = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return box.height / box.width;
+    };
+    const system = canvasElement.querySelector<HTMLElement>('.ex-trunk .ex-block[data-tone="system"]')!;
+    const systemMark = await waitFor(() => {
+      const found = map.querySelector<HTMLElement>('.ex-mm__trunk[data-tone="system"]');
+      if (!found) throw new Error('no system mark yet');
+      return found;
+    });
+    window.scrollTo({ top: 0 });
+    await waitFor(() => expect(aspect(systemMark) / aspect(system)).toBeCloseTo(1, 1));
+    // Halfway down the drive: the block at the middle of the view is drawn under the lens where the page shows it.
+    window.scrollTo({ top: (document.documentElement.scrollHeight - window.innerHeight) / 2 });
+    const band = canvasElement.querySelector('.ex-session__header')!.getBoundingClientRect().bottom;
+    const middle = (band + window.innerHeight) / 2;
+    const blocks = [...canvasElement.querySelectorAll<HTMLElement>('.ex-trunk .ex-block, .ex-trunk .ex-turnend')];
+    const at = blocks.findIndex((b) => b.getBoundingClientRect().top <= middle && b.getBoundingClientRect().bottom >= middle);
+    await expect(at).toBeGreaterThanOrEqual(0);
+    const block = blocks[at]!;
+    await waitFor(() => {
+      const mark = map.querySelectorAll<HTMLElement>('.ex-mm__trunk')[at]!;
+      const lensTop = map.querySelector('.ex-mm__lens')!.getBoundingClientRect().top;
+      const scale = mark.getBoundingClientRect().height / block.getBoundingClientRect().height;
+      const drawn = mark.getBoundingClientRect().top - lensTop;
+      const shown = (block.getBoundingClientRect().top - band) * scale;
+      expect(Math.abs(drawn - shown)).toBeLessThan(3);
+    });
+    // A drag on the lens scrolls the page down by the lens's ratio, many page pixels for each map pixel.
+    const before = window.scrollY;
+    const lensBox = map.querySelector('.ex-mm__lens')!.getBoundingClientRect();
+    const x = lensBox.left + lensBox.width / 2;
+    const y = lensBox.top + lensBox.height / 2;
+    await userEvent.pointer([
+      { keys: '[MouseLeft>]', target: map, coords: { clientX: x, clientY: y } },
+      { target: map, coords: { clientX: x, clientY: y + 20 } },
+      { keys: '[/MouseLeft]', target: map, coords: { clientX: x, clientY: y + 20 } },
+    ]);
+    await waitFor(() => expect(window.scrollY - before).toBeGreaterThan(20 * 4));
   },
 };
 

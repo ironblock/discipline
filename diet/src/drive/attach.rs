@@ -9,8 +9,8 @@
 //! # The path rule
 //!
 //! A candidate is a whitespace-separated token of the ask, trimmed of
-//! surrounding quotes and backticks and of trailing punctuation, that ends
-//! in `.png`, any case ([`candidates`]). Its `~` is the drive's `HOME`
+//! surrounding quotes, backticks and brackets and of trailing punctuation,
+//! that ends in `.png`, any case ([`candidates`]). Its `~` is the drive's `HOME`
 //! ([`home_expanded`], the policy's own expansion); a relative path is
 //! resolved against the worktree, and refused when there is none. The file
 //! must lie inside the regimen's read scope ([`readable`]) -- never a
@@ -80,8 +80,9 @@ const READ_PATIENCE: Duration = Duration::from_secs(10);
 /// The eight bytes every PNG begins with (the PNG specification, 5.2).
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// What surrounds a path in prose: trimmed from both ends of a token.
-const QUOTES: &[char] = &['"', '\'', '`'];
+/// What opens a path in prose: trimmed from the start of a token. The
+/// quotes close it too ([`TRAILING`]), and each bracket's mate is there.
+const LEADING: &[char] = &['"', '\'', '`', '(', '[', '{'];
 
 /// What follows a path in prose: trimmed from the end of a token.
 const TRAILING: &[char] = &['"', '\'', '`', '.', ',', ';', ':', '!', '?', ')', ']', '}'];
@@ -231,7 +232,7 @@ pub fn uploaded(bytes: Vec<u8>, recording: Option<&Path>) -> Result<Upload, (Che
 #[must_use]
 pub fn candidates(text: &str) -> Vec<&str> {
     text.split_whitespace()
-        .map(|token| token.trim_start_matches(QUOTES).trim_end_matches(TRAILING))
+        .map(|token| token.trim_start_matches(LEADING).trim_end_matches(TRAILING))
         .filter(|token| {
             token.len() > EXTENSION.len()
                 && token
@@ -945,6 +946,12 @@ pub(in crate::drive) mod tests {
             ["./shots/a.PNG", "b.png", "~/x.png", "z.png"]
         );
         assert!(candidates("no picture here.").is_empty());
+        // A path in brackets, as prose puts one: its opening bracket comes
+        // off as its closing one does.
+        assert_eq!(
+            candidates("the frame (~/shots/round2.png) and [b.png], {c.png}"),
+            ["~/shots/round2.png", "b.png", "c.png"]
+        );
     }
 
     #[test]
@@ -1360,7 +1367,10 @@ pub(in crate::drive) mod tests {
     /// A FIFO named `x.png` is refused, and the ask answered, rather than the
     /// read waiting for a writer forever (#461 F2): before the read, and,
     /// under the sandbox, by the read's patience when the path check never
-    /// saw it.
+    /// saw it. That second leg calls the confined read itself with the FIFO
+    /// already in place (#988): `read_through`'s metadata check refuses a
+    /// FIFO before any read starts, so through it the patience was never
+    /// what answered.
     #[test]
     fn a_fifo_named_png_is_refused_rather_than_waited_on() {
         let fixture = Fixture::new("fifo");
@@ -1390,13 +1400,23 @@ pub(in crate::drive) mod tests {
         }));
         assert_eq!(refused, Some(Check::Unreadable));
         if sandboxed(&attaching) {
-            // Past the path check, as a FIFO swapped in after it would be.
+            // Past the path check, as a FIFO swapped in after it would be:
+            // the confined `cat` opens it and waits for a writer, and only
+            // the read's patience ends it.
             let began = Instant::now();
             let read = within(Box::new(move || {
                 let policy = attaching.policy.clone().expect("a policy");
-                read_through(&attaching, &policy, &fifo, Duration::from_millis(300))
-                    .err()
-                    .map(|(check, _)| check)
+                let confinement = attaching.confinement.clone().expect("a confinement");
+                let tree = attaching.worktree.clone().expect("a worktree");
+                crate::drive::attach::confined(
+                    &confinement,
+                    &policy,
+                    &tree,
+                    &fifo,
+                    Duration::from_millis(300),
+                )
+                .err()
+                .map(|(check, _)| check)
             }));
             assert_eq!(read, Some(Check::Unreadable));
             assert!(began.elapsed() < Duration::from_secs(5));

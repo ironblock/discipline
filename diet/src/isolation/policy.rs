@@ -79,6 +79,9 @@ pub const DEFAULT_SECRETS: &[&str] = &[
     "~/.netrc",
     "~/.docker/config.json",
     "~/.gnupg",
+    // The desktop app's kept key, on macOS and on Linux.
+    "~/Library/Application Support/app.discipline.exercise/endpoint.key",
+    "~/.config/app.discipline.exercise/endpoint.key",
 ];
 
 /// The system layout [`Policy::merged_usr`] reads: the policy's built-in
@@ -90,35 +93,56 @@ pub const DEFAULT_READABLE: &[&str] = &["/usr", "/etc"];
 /// 5981606817).
 pub const DEFAULT_ENVIRONMENT: &[&str] = &["PATH", "HOME", "LANG", "TERM", "TMPDIR"];
 
-/// The keys a regimen carries for this module.
-pub const ISOLATION: &str = "isolation";
-/// Whether a confined command may reach the network.
-pub const NETWORK: &str = "network";
-/// The read-only paths the sandbox binds.
-pub const SANDBOX_READABLE: &str = "sandbox_readable";
-/// The symlinks the sandbox's root carries, as `name = "target"`. A Linux
-/// layout key: Seatbelt ignores it, because under it the command sees the
-/// host's own filesystem, symlinks and all.
-pub const SANDBOX_SYMLINKS: &str = "sandbox_symlinks";
-/// The loopback ports a command may use under `network = "none"`.
-///
-/// **On macOS a declared port is open on every address of this host, not only
-/// 127.0.0.1**: Seatbelt's grammar admits only `*` or `localhost` as a host,
-/// and its `localhost` is all of the host's addresses, so a bind of
-/// `0.0.0.0:<port>` is admitted and reachable from the LAN. Connects to other
-/// hosts on the port are refused. Recorded as `loopback_scope = "host"` on the
-/// equipment (#299, ruling 5977176035); a regimen that runs a server should
-/// bind it to `127.0.0.1` itself. On Linux the key refuses to start.
-pub const NETWORK_LOOPBACK: &str = "network_loopback";
-/// Whether a sandboxed command reads the listed paths or everything but the
-/// secrets: `"listed"` (the default) or `"all"`.
-pub const SANDBOX_READS: &str = "sandbox_reads";
-/// Paths ADDED to [`DEFAULT_SECRETS`]: absolute, or `~/`-relative.
-pub const SANDBOX_SECRETS: &str = "sandbox_secrets";
-/// Directories a sandboxed command may write besides the tree: absolute.
-pub const SANDBOX_WRITABLE: &str = "sandbox_writable";
-/// Environment variable names ADDED to [`DEFAULT_ENVIRONMENT`].
-pub const ENV_PASSTHROUGH: &str = "env_passthrough";
+levers! {
+    /// How a command is confined: `none`, `sandbox` or `vm`.
+    pub ISOLATION = "isolation";
+
+    /// Whether a confined command may reach the network.
+    pub NETWORK = "network";
+
+    /// The read-only paths the sandbox binds.
+    pub SANDBOX_READABLE = "sandbox_readable";
+
+    /// The symlinks the sandbox's root carries, as `name = "target"`. A Linux
+    /// layout key: Seatbelt ignores it, because under it the command sees the
+    /// host's own filesystem, symlinks and all.
+    pub SANDBOX_SYMLINKS = "sandbox_symlinks";
+
+    /// The loopback ports a command may use under `network = "none"`.
+    ///
+    /// **On macOS a declared port is open on every address of this host, not only
+    /// 127.0.0.1**: Seatbelt's grammar admits only `*` or `localhost` as a host,
+    /// and its `localhost` is all of the host's addresses, so a bind of
+    /// `0.0.0.0:<port>` is admitted and reachable from the LAN. Connects to other
+    /// hosts on the port are refused. Recorded as `loopback_scope = "host"` on the
+    /// equipment (#299, ruling 5977176035); a regimen that runs a server should
+    /// bind it to `127.0.0.1` itself. On Linux the key refuses to start.
+    pub NETWORK_LOOPBACK = "network_loopback";
+
+    /// Whether a sandboxed command reads the listed paths or everything but the
+    /// secrets: `"listed"` (the default) or `"all"`.
+    pub SANDBOX_READS = "sandbox_reads";
+
+    /// Paths ADDED to [`DEFAULT_SECRETS`]: absolute, or `~/`-relative.
+    pub SANDBOX_SECRETS = "sandbox_secrets";
+
+    /// Directories a sandboxed command may write besides the tree: absolute.
+    pub SANDBOX_WRITABLE = "sandbox_writable";
+
+    /// Environment variable names ADDED to [`DEFAULT_ENVIRONMENT`].
+    pub ENV_PASSTHROUGH = "env_passthrough";
+
+    /// The Unix sockets a sandboxed command may connect to: absolute paths, or
+    /// `~/`-relative, each a literal -- never a pattern, which matching every
+    /// daemon's socket would also admit other runs' daemons.
+    pub SANDBOX_UNIX_SOCKETS = "sandbox_unix_sockets";
+}
+
+/// The longest path a Unix socket's address holds, in bytes: macOS's
+/// `sun_path` is 104, its terminator included. A longer one fails to
+/// connect (`EINVAL`), so it is refused at the regimen rather than met at
+/// the first connect.
+pub const UNIX_SOCKET_PATH_MAX: usize = 103;
 
 /// What a session's commands run under.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,9 +173,51 @@ pub struct Policy {
     /// [`DEFAULT_ENVIRONMENT`] and then the regimen's additions. Every other
     /// variable is cleared, on every backend.
     pub environment: Vec<String>,
+    /// The session's own temporary directory, when it has one
+    /// ([`Policy::session_tmpdir`]): a command's `TMPDIR`, and writable.
+    pub tmpdir: Option<String>,
+    /// The Unix sockets a sandboxed command may connect to, as declared
+    /// ([`SANDBOX_UNIX_SOCKETS`]).
+    pub unix_sockets: Vec<String>,
+    /// The secrets a run adds of its own (`serve --sandbox-secret`, #942),
+    /// also in `secrets`: what the receipt counts and digests, never names.
+    pub run_secrets: Vec<String>,
 }
 
 impl Policy {
+    /// A temporary directory of the session's own, made and named as its
+    /// commands' `TMPDIR`, and added to what they may write.
+    ///
+    /// The drive's own `TMPDIR` -- passed through by [`DEFAULT_ENVIRONMENT`]
+    /// -- is outside every writable path, so `mktemp`, and any tool that
+    /// writes where `TMPDIR` says, failed in the sandbox, and a model made
+    /// scratch directories in whatever it could write instead. Never the
+    /// shared `/tmp`: a directory under the drive's own temporary directory,
+    /// named for this process and the moment, so concurrent sessions cannot
+    /// see each other's files. Made owner-only. Returns its canonical path.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be made.
+    pub fn session_tmpdir(&mut self) -> std::io::Result<std::path::PathBuf> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let dir = std::env::temp_dir().join(format!("diet-session-{}-{nanos}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        let dir = std::fs::canonicalize(&dir)?;
+        let named = dir.to_string_lossy().into_owned();
+        self.writable.push(named.clone());
+        self.tmpdir = Some(named);
+        Ok(dir)
+    }
+
     /// The default for a live drive on a merged-`/usr` host.
     ///
     /// **This is a layout, not a fact about every Linux.** Debian, Ubuntu,
@@ -195,6 +261,9 @@ impl Policy {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
+            tmpdir: None,
+            unix_sockets: Vec::new(),
+            run_secrets: Vec::new(),
         }
     }
 
@@ -217,6 +286,9 @@ impl Policy {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
+            tmpdir: None,
+            unix_sockets: Vec::new(),
+            run_secrets: Vec::new(),
         }
     }
 
@@ -331,6 +403,7 @@ impl Policy {
             }
             policy.writable.push(path);
         }
+        policy.unix_sockets = unix_sockets(regimen)?;
         for name in paths(regimen, ENV_PASSTHROUGH)? {
             let mut chars = name.chars();
             let named_well = chars
@@ -347,6 +420,52 @@ impl Policy {
 
         Ok(policy)
     }
+}
+
+/// The Unix sockets `regimen` names ([`SANDBOX_UNIX_SOCKETS`]): each
+/// absolute, and short enough resolved for a socket's address.
+fn unix_sockets(regimen: &Regimen) -> Result<Vec<String>, PolicyError> {
+    paths(regimen, SANDBOX_UNIX_SOCKETS)?
+        .into_iter()
+        .map(unix_socket)
+        .collect()
+}
+
+/// Deny `path` to every command, reads and writes alike, as a run's own
+/// secret (`serve --sandbox-secret`, #942): absolute.
+///
+/// # Errors
+///
+/// When it is not absolute.
+pub fn add_run_secret(policy: &mut Policy, path: String) -> Result<(), PolicyError> {
+    if !std::path::Path::new(&path).is_absolute() {
+        return Err(PolicyError::NotAbsolute(path));
+    }
+    if !policy.secrets.contains(&path) {
+        policy.secrets.push(path.clone());
+    }
+    if !policy.run_secrets.contains(&path) {
+        policy.run_secrets.push(path);
+    }
+    Ok(())
+}
+
+/// `path` as a Unix socket a command may connect to: absolute, and short
+/// enough resolved for a socket's address. A regimen's, or a run's own
+/// (`serve --sandbox-unix-socket`, #942).
+///
+/// # Errors
+///
+/// When it is not absolute, or too long.
+pub fn unix_socket(path: String) -> Result<String, PolicyError> {
+    if !is_rooted(&path) {
+        return Err(PolicyError::NotAbsolute(path));
+    }
+    let bytes = canonical_prefix(&home_expanded(&path)).as_os_str().len();
+    if bytes > UNIX_SOCKET_PATH_MAX {
+        return Err(PolicyError::SocketPathTooLong { path, bytes });
+    }
+    Ok(path)
 }
 
 /// Why a regimen does not describe an isolation policy.
@@ -387,6 +506,14 @@ pub enum PolicyError {
     LoopbackWithoutNone {
         /// The network it was declared under.
         network: Network,
+    },
+    /// A `sandbox_unix_sockets` path longer, resolved, than a socket's
+    /// address holds ([`UNIX_SOCKET_PATH_MAX`]).
+    SocketPathTooLong {
+        /// The path as written.
+        path: String,
+        /// Its resolved length in bytes.
+        bytes: usize,
     },
 }
 
@@ -439,6 +566,12 @@ impl fmt::Display for PolicyError {
                  `{NETWORK} = \"{}\"` every port is already reachable, and a record \
                  carrying both would name an allowance that allowed nothing",
                 network.tag()
+            ),
+            Self::SocketPathTooLong { path, bytes } => write!(
+                f,
+                "`{SANDBOX_UNIX_SOCKETS}` names {path}, which resolves to {bytes} bytes: a Unix \
+                 socket's address holds at most {UNIX_SOCKET_PATH_MAX}, so nothing could connect \
+                 to it (EINVAL). Give the daemon a shorter path"
             ),
         }
     }

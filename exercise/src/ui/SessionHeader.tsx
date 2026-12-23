@@ -1,10 +1,19 @@
+import { useContext } from 'react';
+import type { CSSProperties } from 'react';
+
 import logoDark from '../../../logo/logo-dark.svg?url';
 import logoLight from '../../../logo/logo-light.svg?url';
 import type { Link } from '../drive/transport.ts';
 import type { Levers, Session } from '../session/fold.ts';
+import { ChangedFiles } from './Changed.tsx';
+import { ContextGauge } from './Gauge.tsx';
+import { ModelName } from './Models.tsx';
+import type { Picking } from './Models.tsx';
 import { Settings } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { laneStyle } from './sets.ts';
+import { capturingOf, stateWord } from './stateWords.ts';
+import { Titlebar } from './titlebar.ts';
 import type { Room, Surface } from './surface.tsx';
 import './header.css';
 
@@ -13,10 +22,14 @@ export interface SessionHeaderProps {
   readonly link?: Link;
   /** Why the link is not live, when the transport says. */
   readonly linkWhy?: string;
+  /** The operator's own retry of a lost link (the app audit, finding 4). Absent: none is offered. */
+  readonly onReconnect?: () => void;
   readonly surface: Surface;
   /** What the row has room for beside the trunk (SessionView): the curtain can draw no more than that. */
   readonly room?: Room;
   readonly onSurface?: (next: Surface) => void;
+  /** How the operator changes to another of the server's models (#1182). Absent: the model is only a name. */
+  readonly picking?: Picking;
 }
 
 /** How far behind the curtain to look: not at all, each side call as a bar, or every side call whole. */
@@ -41,11 +54,14 @@ const LEVERS: readonly { readonly lever: Exclude<keyof Levers, 'table'>; readonl
 ];
 
 /** One quiet line: what is running this session, where it is, and the switches for seeing more. */
-export function SessionHeader({ session, link = 'live', linkWhy, surface, room = 'whole', onSurface }: SessionHeaderProps) {
+export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, surface, room = 'whole', onSurface, picking }: SessionHeaderProps) {
   const unavailable = CURTAIN.filter((c) => (room === 'bars' && c === 'open') || (room === 'none' && c !== 'closed'));
   const drawn = !surface.curtain || room === 'none' ? 'closed' : surface.condensed === true || room === 'bars' ? 'condensed' : 'open';
+  // Under the macOS shell's overlay title bar the header is the window's drag region, clear of the traffic lights.
+  const titlebar = useContext(Titlebar);
+  const overlay = titlebar === undefined ? {} : { 'data-tauri-drag-region': '', 'data-titlebar': '', style: { '--ex-titlebar-inset': `${titlebar}px` } as CSSProperties };
   return (
-    <header className="ex-header">
+    <header className="ex-header" {...overlay}>
       {/* The repository's logo (logo/), as it ships: one file per mode, the one the surface's own mode asks for shown. */}
       <span className="ex-header__logo">
         <img className="ex-header__logo-img" data-for="dark" src={logoDark} alt="Discipline" />
@@ -57,7 +73,7 @@ export function SessionHeader({ session, link = 'live', linkWhy, surface, room =
           <span className="ex-header__k">arm</span> {session.arm}
         </span>
       ) : null}
-      <span className="ex-header__item ex-header__model">{session.model}</span>
+      <ModelName session={session} {...(picking ? { picking } : {})} />
       {/* Every lever's state, as the session's first line declares the table (#623): the whole of it, on asking. */}
       {session.levers.table ? (
         <details className="ex-header__item ex-header__levers">
@@ -65,7 +81,8 @@ export function SessionHeader({ session, link = 'live', linkWhy, surface, room =
           <dl>
             {Object.entries(session.levers.table).map(([lever, state]) => (
               <div key={lever} data-lever-row={lever} data-undeclared={state === 'undeclared' ? '' : undefined}>
-                <dt>{lever.replaceAll('_', ' ')}</dt>
+                {/* As the start row spells it, which is what an operator checks against (the app audit's page walk, F7). */}
+                <dt>{lever}</dt>
                 <dd>{state}</dd>
               </div>
             ))}
@@ -101,6 +118,9 @@ export function SessionHeader({ session, link = 'live', linkWhy, surface, room =
         ))}
       </span>
       <span className="ex-header__spacer" />
+      {/* How full the context is, and the files the model changed with edit and write: nothing for a session that has neither. */}
+      <ContextGauge session={session} />
+      <ChangedFiles session={session} />
       {surface.curtain && session.unknown.size > 0 ? (
         <span
           className="ex-header__unknown"
@@ -112,11 +132,16 @@ export function SessionHeader({ session, link = 'live', linkWhy, surface, room =
       {link !== 'live' ? (
         <span className="ex-header__link" data-link={link} role="status" title={linkWhy}>
           {link === 'reconnecting' ? 'reconnecting…' : 'connection lost'}
-          {link === 'lost' && linkWhy ? `: ${linkWhy}` : ''}
+          {linkWhy ? `: ${linkWhy}` : ''}
         </span>
       ) : null}
+      {link === 'lost' && onReconnect ? (
+        <button type="button" className="ex-header__reconnect" onClick={onReconnect}>
+          reconnect
+        </button>
+      ) : null}
       <span className="ex-header__state" data-state={session.state}>
-        {session.state}
+        {stateWord(session.state, capturingOf(session))}
       </span>
       {onSurface ? (
         <>

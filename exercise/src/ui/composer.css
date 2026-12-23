@@ -1,4 +1,6 @@
 .ex-composer {
+  /* The list at the box is placed against it. */
+  position: relative;
   display: grid;
   gap: 0.5rem;
   padding: 0.75rem 0.9rem 0.6rem;
@@ -15,6 +17,7 @@
   width: 100%;
   resize: vertical;
   min-height: 3rem;
+  max-height: 60vh;
   padding: 0;
   border: 0;
   background: none;
@@ -31,6 +34,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  /* What wraps to a second row stays at the right end, where the actions are. */
+  justify-content: flex-end;
   gap: 0.5rem 0.9rem;
 }
 
@@ -88,6 +93,12 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+}
+
+/* "stay in <phase>" is the move select's first option: no wider than a phase's name needs (the app audit, finding 1). */
+.ex-composer__meditation select {
+  max-width: 9rem;
+  text-overflow: ellipsis;
 }
 
 .ex-composer select,

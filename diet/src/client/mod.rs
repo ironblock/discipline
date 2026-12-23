@@ -82,9 +82,11 @@
 
 pub mod anthropic;
 pub mod cache;
+pub mod compatible;
 pub mod echo;
 pub mod head;
 pub mod journal;
+pub mod proxy;
 pub mod shape;
 pub mod stream;
 pub mod stub;
@@ -834,6 +836,7 @@ mod tests {
     fn shaped(sampler: SamplerCard, attempt_ms: u64, call_ms: u64, retries: u8) -> RequestShape {
         RequestShape {
             model: "a-model".to_owned(),
+            cache_prefix: None,
             messages: vec![
                 Message::new(Role::System, "the regimen"),
                 Message::new(Role::User, "the turn"),

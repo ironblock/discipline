@@ -10,7 +10,7 @@
 
 import type { CSSProperties } from 'react';
 
-import type { ApprovalScope, FailReason, ForkLane, ForkOutcome, PatchOp, MeditationReason, SettleReason, Tool, ToolOutcome, ToolRefusal } from '../drive/log.ts';
+import type { ApprovalScope, Authority, FailReason, ForkLane, ForkOutcome, PatchOp, MeditationReason, SettleReason, Tool, ToolOutcome, ToolRefusal } from '../drive/log.ts';
 import type { Stop } from '../session/fold.ts';
 import type { Refusal } from '../drive/transport.ts';
 
@@ -63,8 +63,47 @@ export interface Call {
   readonly known: boolean;
 }
 
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
+const whole = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
+
+/** Which lines of a file a `read` asked for: `offset` is the first, 1-based, and `limit` how many. */
+function span(args: Readonly<Record<string, unknown>>): string {
+  const from = whole(args['offset']);
+  const many = whole(args['limit']);
+  if (from !== undefined && many !== undefined) return ` · lines ${from}–${from + many - 1}`;
+  if (from !== undefined) return ` · from line ${from}`;
+  if (many !== undefined) return ` · the first ${many} lines`;
+  return '';
+}
+
+/**
+ * The standard tools read as one line each: what was read, or searched for and where. `edit` and `write` are drawn
+ * as the file work they are (`FileWork.tsx`); their line here is what copies and what a call with odd arguments falls back on.
+ */
 const TOOLS: Readonly<Record<string, (args: Readonly<Record<string, unknown>>) => Omit<Call, 'known'> | undefined>> = {
   bash: (args) => (typeof args['command'] === 'string' ? { label: 'bash', prompt: '$', text: args['command'] } : undefined),
+  read: (args) => {
+    const path = text(args['path']);
+    return path === undefined ? undefined : { label: 'read', prompt: '', text: `${path}${span(args)}` };
+  },
+  write: (args) => {
+    const path = text(args['path']);
+    return path === undefined || typeof args['content'] !== 'string' ? undefined : { label: 'write', prompt: '', text: path };
+  },
+  edit: (args) => {
+    const path = text(args['file_path']) ?? text(args['path']);
+    return path === undefined || typeof args['old_string'] !== 'string' || typeof args['new_string'] !== 'string' ? undefined : { label: 'edit', prompt: '', text: path };
+  },
+  grep: (args) => {
+    const pattern = text(args['pattern']);
+    if (pattern === undefined) return undefined;
+    const glob = text(args['glob']);
+    return { label: 'grep', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${glob !== undefined ? ` · ${glob}` : ''}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+  },
+  glob: (args) => {
+    const pattern = text(args['pattern']);
+    return pattern === undefined ? undefined : { label: 'glob', prompt: '', text: `${pattern} in ${text(args['path']) ?? '.'}${whole(args['limit']) !== undefined ? ` · at most ${whole(args['limit'])}` : ''}` };
+  },
 };
 
 /** How a tool call reads. A tool this surface does not know -- or a known one called oddly -- reads as `name(args)`. */
@@ -79,6 +118,8 @@ export const callOutcomeOf = registry<ToolOutcome>({
   refused: { label: 'refused', level: 'warn' },
   command_failed: { label: 'failed under policy', level: 'bad' },
   cancelled: { label: 'cancelled', level: 'quiet' },
+  // An old session's log says nothing of its end: the program stopped first.
+  cut: { label: 'the session stopped', level: 'quiet' },
   // A result over the cap (#94): a file too large to carry is this outcome too, its sibling (#372 5983588781).
   output_too_large: { label: 'output too large', level: 'warn' },
 });
@@ -130,6 +171,7 @@ export const outcomeOf = registry<ForkOutcome>({
   mimicry: { label: 'mimicry', level: 'bad' },
   unparseable: { label: 'unparseable', level: 'bad' },
   rejected: { label: 'rejected', level: 'bad' },
+  cut: { label: 'the session stopped', level: 'quiet' },
 });
 
 // ------------------------------------------------------------------ patch ops
@@ -152,6 +194,22 @@ export function opOf(op: PatchOp): Op {
   return entry ? { ...entry, known: true } : { glyph: '·', label: op, level: 'quiet', known: false };
 }
 
+// ------------------------------------------------------------------ authorities
+
+/**
+ * Who vouches for an entry (the app audit, finding 7): diet's words (`V0.AUTHORITIES`), and the surface's older
+ * shape's (#117 naming 5), which placed recordings still carry.
+ */
+export const authorityOf = registry<Authority>({
+  observed: { label: 'seen in tool output', level: 'ok' },
+  'self-stated': { label: "the model's own claim", level: 'quiet' },
+  'user-stated': { label: 'from your words', level: 'ok' },
+  operator: { label: 'kept by you', level: 'ok' },
+  stated: { label: 'stated', level: 'quiet' },
+  extracted: { label: 'extracted', level: 'quiet' },
+  arm: { label: 'arm', level: 'quiet' },
+});
+
 // ------------------------------------------------------------------ meditations, stops, settlements
 
 export const meditationReasonOf = registry<MeditationReason>({
@@ -160,7 +218,6 @@ export const meditationReasonOf = registry<MeditationReason>({
   cadence: { label: 'cadence', level: 'quiet' },
   budget: { label: 'over budget', level: 'warn' },
   window: { label: 'the window', level: 'warn' },
-  prune: { label: 'the model pruned output', level: 'quiet' },
 });
 
 /** A hazard a fork was sent knowing (#637). */
@@ -174,6 +231,7 @@ export const stopOf = registry<Stop>({
   tool_calls: { label: 'tool call', level: 'ok' },
   length: { label: 'hit max tokens', level: 'warn' },
   cancelled: { label: 'cancelled', level: 'quiet' },
+  cut: { label: 'the session stopped', level: 'quiet' },
 });
 
 export const settleOf = registry<SettleReason>({
@@ -208,7 +266,7 @@ export const refusalOf = registry<Refusal>({
   'in-flight': { label: 'not taken: something is still running', level: 'warn' },
   'nothing-in-flight': { label: 'nothing is running', level: 'quiet' },
   'meditation-not-built': { label: 'not taken: the drive cannot refill yet', level: 'quiet' },
-  stale: { label: 'not taken: that turn is over', level: 'quiet' },
+  stale: { label: 'not taken: that turn or prompt is over', level: 'quiet' },
   unreachable: { label: 'not taken: the drive cannot be reached', level: 'bad' },
   // An attachment's (`POST /files`), and an ask naming one the drive was never sent.
   'not-a-png': { label: 'not attached: the file is not a PNG', level: 'warn' },
@@ -236,4 +294,28 @@ export const refusalOf = registry<Refusal>({
   'not-unilateral': { label: 'not taken: this regimen lets the operator only propose a move, not take it alone', level: 'warn' },
   'already-asked': { label: 'not taken: the session has asked, so its starting phase is settled', level: 'quiet' },
   'proposal-pending': { label: 'not taken: the model’s own proposal waits on your ruling first', level: 'warn' },
+  // The operator's keep and fork (#1021).
+  'not-a-source': { label: 'not taken: that line holds no text to keep or fork at', level: 'warn' },
+  'not-in-source': { label: 'not taken: the span is not in that line exactly as logged', level: 'warn' },
+  'no-working-memory': { label: 'not taken: this session keeps no working memory', level: 'quiet' },
+  'not-on-the-trunk': { label: 'not taken: a meditation has replaced that part of the trunk', level: 'quiet' },
+  'not-a-pinned-ask': { label: 'not taken: no pinned fork ask has that name', level: 'warn' },
+  restates: { label: 'not taken: working memory already holds that text', level: 'quiet' },
+  // A shadow's suggestion (#1031).
+  'not-a-suggestion': { label: 'not taken: no chip was offered there', level: 'warn' },
+  'answered-already': { label: 'not taken: that chip was already answered, or has expired', level: 'quiet' },
+  // The operator's wrap (#1030).
+  'wrapped-already': { label: 'not taken: that result is wrapped already, or waits for the next request', level: 'quiet' },
+  // The operator's retire of their own entry (#1050).
+  'not-the-operators': { label: 'not taken: only an entry of yours can be retired here', level: 'warn' },
+  'anchor-not-unique': { label: 'not taken: an anchor is in that line more than once', level: 'warn' },
+  // A change of model (#1182).
+  'model-fixed': { label: 'not taken: this session keeps the model it started with', level: 'quiet' },
+  'no-such-model': { label: 'not taken: the server no longer lists that model', level: 'warn' },
+  'too-long': { label: 'not taken: the conversation is longer than that model can take -- refill first, or take a larger one', level: 'warn' },
+  // An image for a model served without vision (#815), and the session's request cap reached (#555).
+  'no-vision': { label: 'not taken: the model is served without vision -- remove the attachment', level: 'warn' },
+  'api-cap': { label: 'not taken: the session has sent all the requests it may', level: 'bad' },
+  // An answer to a prompt when none waits (`POST /approve`'s 409, #389).
+  'nothing-waiting': { label: 'not taken: nothing is waiting on your answer', level: 'quiet' },
 });

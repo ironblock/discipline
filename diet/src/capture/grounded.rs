@@ -48,6 +48,14 @@ pub struct ContractInput<'a> {
     pub source: &'a str,
     /// What the lane could see but was not told to work from.
     pub session_prefix: &'a str,
+    /// Of `source`, the turn's tool output (#1016): what grounds an
+    /// `update_record`'s `evidence` quote as `observed` under a contract that
+    /// asks for one. The model's own prose is left out, and since #1050 the
+    /// user's ask is apart, in `user_words`.
+    pub observed: &'a str,
+    /// Of `source`, the user's ask that turn (#1050): a quote found here
+    /// and not in `observed` is `user-stated`.
+    pub user_words: &'a str,
 }
 
 /// How an entry relates to the contract input.
@@ -465,6 +473,15 @@ pub fn check(
     }
 }
 
+/// Whether `quote` is present in `source` as the gate reads presence: a
+/// contiguous run of whole tokens on one line, case and punctuation exact
+/// (#1016: a c3 note's evidence quote). An empty quote is present nowhere.
+#[must_use]
+pub fn present(source: &str, quote: &str) -> bool {
+    let needle = tokens(quote);
+    !needle.is_empty() && present_in(&segments(source), &needle)
+}
+
 /// A line's whitespace-separated tokens.
 fn tokens(text: &str) -> Vec<&str> {
     text.split_whitespace().collect()
@@ -626,6 +643,8 @@ mod tests {
         ContractInput {
             source: SOURCE,
             session_prefix: PREFIX,
+            observed: SOURCE,
+            user_words: "",
         }
     }
 

@@ -14,8 +14,17 @@
 //!   `grep`'s too: `pattern`, `glob`, `path`, `limit`. `glob` takes
 //!   `pattern`, `path` and `limit`, as both do.
 //! * **rules** -- neither requires a read before an edit or an absolute
-//!   path, so neither does this; a relative path resolves against the
-//!   worktree. Both cap a read at 2000 lines or 50 KiB. Where they differ,
+//!   path, so neither does this by default; a relative path resolves
+//!   against the worktree. A read before an edit is a lever, off by default
+//!   ([`super::edit_requires_shown`], #1150): on, `edit` refuses a file whose text
+//!   the context does not show, as Qwen Code's prior-read check refuses one
+//!   unread (`qc:packages/core/src/tools/priorReadEnforcement.ts`, 296-316
+//!   at `c0c697c8`). Its scope is narrower than Qwen Code's: `write` over an
+//!   existing file is not checked, though Qwen Code checks it
+//!   (`write-file.ts`, "overwriting"); a directory or a special file gets
+//!   the same refusal, where Qwen Code gives each its own words; and a file
+//!   read by a symlinked path and edited by its real one is refused, since a
+//!   file's key resolves the worktree's own symlink alone. Both cap a read at 2000 lines or 50 KiB. Where they differ,
 //!   Qwen Code's: a search always case-insensitive, capped at 1000 lines or
 //!   25,000 characters; file names newest first, at most 100.
 //! * **descriptions and results** -- they differ, so Qwen Code's
@@ -31,15 +40,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::client::shape::ToolDefinition;
+use crate::client::vocabulary;
 use crate::formats::record::json::Value;
 
 /// A call's arguments: the model's output, a foreign format, read with
 /// `serde_json` (a `null` for an optional parameter is omitted).
 type Args = serde_json::Map<String, serde_json::Value>;
 
+use super::paths::Listed;
 use super::tool_loop::Tools;
 
 /// The read tool's name.
@@ -360,11 +372,87 @@ fn ripgrep() -> Option<&'static Path> {
         .as_deref()
 }
 
+vocabulary! {
+    /// Each way a standard tool reports a failure of its own (#894): every
+    /// [`Done::Failed`] names one, so the surface's reading of its own
+    /// results ([`shows_file`]) and that reading's test take each in turn
+    /// (#1149).
+    Failure {
+        /// The arguments are not a JSON object.
+        NotAnObject => "not-an-object",
+        /// A required argument is missing.
+        Missing => "missing",
+        /// An argument that names text is not text.
+        NotText => "not-text",
+        /// A count (`offset`, `limit`) is not a positive integer.
+        NotACount => "not-a-count",
+        /// `edit`'s `replace_all` is not a boolean.
+        NotABoolean => "not-a-boolean",
+        /// `edit`'s `file_path` and `path` name different files.
+        TwoFiles => "two-files",
+        /// A path begins with `~` (#734).
+        Tilde => "tilde",
+        /// `read`'s file could not be read.
+        Unreadable => "unreadable",
+        /// `read`'s image is past the attachment bound.
+        ImageTooLarge => "image-too-large",
+        /// `read`'s file is not text.
+        Binary => "binary",
+        /// `read`'s `offset` is past the file's end.
+        BeyondEnd => "beyond-end",
+        /// `write`'s file could not be written.
+        Unwritable => "unwritable",
+        /// `edit`'s `old_string` is empty.
+        EmptyOldString => "empty-old-string",
+        /// `edit`'s `old_string` is not in the file.
+        NotFound => "not-found",
+        /// `edit`'s `old_string` is in the file more than once, and
+        /// `replace_all` is off.
+        Ambiguous => "ambiguous",
+        /// `edit`'s `old_string` and `new_string` are the same.
+        Unchanged => "unchanged",
+        /// `edit`'s file could not be read.
+        EditUnreadable => "edit-unreadable",
+        /// `edit`'s file could not be written.
+        EditUnwritable => "edit-unwritable",
+        /// `edit`'s file is one whose text the context does not show, under
+        /// `edit_requires_shown` (#1150): refused before it runs.
+        NotShown => "not-shown",
+        /// The tool named is no standard tool.
+        Unknown => "unknown",
+        /// A search could not run, or did not finish.
+        Search => "search",
+    }
+}
+
+impl Failure {
+    /// This failure, reported in `text`.
+    fn with(self, text: impl Into<String>) -> Failed {
+        Failed {
+            kind: self,
+            text: text.into(),
+        }
+    }
+}
+
+/// A standard tool's own failure (#894): its kind, and what it reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    /// Its kind.
+    pub kind: Failure,
+    /// What the model is shown.
+    pub text: String,
+}
+
 /// How a standard tool's call ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
-    /// It returned this result, an error's text included.
+    /// It returned this result.
     Shown(String),
+    /// It failed, and reported this, the error and its kind (#894): the
+    /// model is shown it as any result, and the step warrants read it as a
+    /// failure, where content a result quotes never is one.
+    Failed(Failed),
     /// `read` returned an image (#557): its bytes, delivered to the model as
     /// an image part of the tool's result, as Pi and `OpenCode` 2 deliver it.
     Image {
@@ -378,32 +466,36 @@ pub enum Done {
 }
 
 /// A call's arguments, as an object.
-fn arguments(raw: &str) -> Result<Args, String> {
+fn arguments(raw: &str) -> Result<Args, Failed> {
     match serde_json::from_str::<serde_json::Value>(raw.trim()) {
         Ok(serde_json::Value::Object(args)) => Ok(args),
-        Ok(_) => Err("the arguments are not a JSON object".to_owned()),
-        Err(why) => Err(format!("the arguments are not a JSON object: {why}")),
+        Ok(_) => Err(Failure::NotAnObject.with("the arguments are not a JSON object")),
+        Err(why) => {
+            Err(Failure::NotAnObject.with(format!("the arguments are not a JSON object: {why}")))
+        }
     }
 }
 
-fn required<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
+fn required<'a>(args: &'a Args, key: &str) -> Result<&'a str, Failed> {
     match args.get(key) {
         Some(serde_json::Value::String(value)) => Ok(value),
         Some(serde_json::Value::Null) | None => {
-            Err(format!("params must have required property '{key}'"))
+            Err(Failure::Missing.with(format!("params must have required property '{key}'")))
         }
-        Some(_) => Err(format!("params/{key} must be string")),
+        Some(_) => Err(Failure::NotText.with(format!("params/{key} must be string"))),
     }
 }
 
-fn optional_count(args: &Args, key: &str) -> Result<Option<usize>, String> {
+fn optional_count(args: &Args, key: &str) -> Result<Option<usize>, Failed> {
     match args.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(value) => value
             .as_u64()
             .filter(|n| *n >= 1)
             .map(|n| Some(usize::try_from(n).unwrap_or(usize::MAX)))
-            .ok_or_else(|| format!("params/{key} must be a positive integer")),
+            .ok_or_else(|| {
+                Failure::NotACount.with(format!("params/{key} must be a positive integer"))
+            }),
     }
 }
 
@@ -533,19 +625,19 @@ pub fn run(name: &str, raw: &str, tools: &Tools, stop: &dyn Fn() -> bool) -> Don
         EDIT => Ok(edit(&args, tools, stop)),
         GREP => Ok(grep(&args, tools, stop)),
         GLOB => Ok(glob(&args, tools, stop)),
-        _ => Err(format!("`{name}` is not a standard tool")),
+        _ => Err(Failure::Unknown.with(format!("`{name}` is not a standard tool"))),
     });
     match result {
         Ok(done) => done,
-        Err(why) => Done::Shown(why),
+        Err(why) => Done::Failed(why),
     }
 }
 
-/// A helper's failure as the call's result, or the cancel.
-fn failed(why: Option<String>, describe: impl FnOnce(String) -> String) -> Done {
+/// A helper's failure as the call's result, of `kind`, or the cancel.
+fn failed(why: Option<String>, kind: Failure, describe: impl FnOnce(String) -> String) -> Done {
     why.map_or_else(
         || Done::Cancelled(String::new()),
-        |why| Done::Shown(describe(why)),
+        |why| Done::Failed(kind.with(describe(why))),
     )
 }
 
@@ -556,35 +648,31 @@ fn read(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         optional_count(args, "limit"),
     ) {
         (Ok(path), Ok(offset), Ok(limit)) => (path, offset, limit),
-        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Done::Shown(why),
+        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Done::Failed(why),
     };
     if let Some(refused) = refused_tilde(path) {
-        return Done::Shown(refused);
+        return Done::Failed(Failure::Tilde.with(refused));
     }
     let bytes = match read_bytes(tools, &located(tools, path), stop) {
         Ok(bytes) => bytes,
-        Err(why) => return failed(why, |why| format!("Error reading file {path}: {why}")),
+        Err(why) => return failed(why, Failure::Unreadable, |why| read_error(path, &why)),
     };
     if let Some(media_type) = image_type(&bytes) {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > super::attach::MAX_BYTES {
-            return Done::Shown(format!(
-                "Cannot read image file {path}: it is larger than {} bytes",
-                super::attach::MAX_BYTES
-            ));
+            return Done::Failed(Failure::ImageTooLarge.with(image_too_large(path)));
         }
         return Done::Image { media_type, bytes };
     }
     let Ok(content) = String::from_utf8(bytes) else {
-        return Done::Shown(format!("Cannot read binary file: {path}"));
+        return Done::Failed(Failure::Binary.with(binary_file(path)));
     };
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     let total = lines.len();
     let start = offset.unwrap_or(1) - 1;
     if start >= total && total > 0 {
-        return Done::Shown(format!(
-            "Offset {} is beyond end of file ({total} lines total)",
-            start + 1
-        ));
+        return Done::Failed(
+            Failure::BeyondEnd.with(format!("{}{total} lines total)", beyond_end(start + 1))),
+        );
     }
     let wanted = limit.unwrap_or(READ_MAX_LINES).min(READ_MAX_LINES);
     let mut shown = String::new();
@@ -609,71 +697,209 @@ fn read(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
 fn write(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let (path, content) = match (required(args, "path"), required(args, "content")) {
         (Ok(path), Ok(content)) => (path, content),
-        (Err(why), _) | (_, Err(why)) => return Done::Shown(why),
+        (Err(why), _) | (_, Err(why)) => return Done::Failed(why),
     };
     let at = match refused_tilde(path) {
-        Some(refused) => return Done::Shown(refused),
+        Some(refused) => return Done::Failed(Failure::Tilde.with(refused)),
         None => located(tools, path),
     };
     match write_text(tools, &at, content.as_bytes(), stop) {
-        Ok(true) => Done::Shown(format!("Successfully overwrote file: {path}.")),
-        Ok(false) => Done::Shown(format!(
-            "Successfully created and wrote to new file: {path}."
-        )),
-        Err(why) => failed(why, |why| format!("Error writing to file: {why}")),
+        Ok(existed) => Done::Shown(wrote(path, existed)),
+        Err(why) => failed(why, Failure::Unwritable, |why| {
+            format!("Error writing to file: {why}")
+        }),
+    }
+}
+
+/// A read's failure to read `path`, for `why` (Qwen Code's words).
+fn read_error(path: &str, why: &str) -> String {
+    format!("Error reading file {path}: {why}")
+}
+
+/// A read's refusal of an image past the attachment bound.
+fn image_too_large(path: &str) -> String {
+    format!(
+        "Cannot read image file {path}: it is larger than {} bytes",
+        super::attach::MAX_BYTES
+    )
+}
+
+/// A read's refusal of a file that is not text.
+fn binary_file(path: &str) -> String {
+    format!("Cannot read binary file: {path}")
+}
+
+/// How a read's refusal of an `offset` past the file's end begins; the
+/// file's line count and `)` follow.
+fn beyond_end(offset: usize) -> String {
+    format!("Offset {offset} is beyond end of file (")
+}
+
+/// A write's success: over a file that `existed`, or a new one.
+fn wrote(path: &str, existed: bool) -> String {
+    if existed {
+        format!("Successfully overwrote file: {path}.")
+    } else {
+        format!("Successfully created and wrote to new file: {path}.")
+    }
+}
+
+/// An `edit` of `path` refused before it runs, under `edit_requires_shown`
+/// (#1150): the context shows none of the file's text. Qwen Code's words for
+/// a file never read (`qc:packages/core/src/tools/priorReadEnforcement.ts`,
+/// 305-310 at `c0c697c8`), its session the context and its read tool this
+/// surface's: the maintainer's wording, approved on 2026-11-22.
+#[must_use]
+pub fn unshown(path: &str) -> Done {
+    Done::Failed(Failure::NotShown.with(format!(
+        "File {path} has not been read in this context. Use the {READ} tool first to load the \
+         current content (a partial read with offset / limit is fine \u{2014} you only need to \
+         have seen the bytes you intend to edit) before editing it."
+    )))
+}
+
+/// How an edit's success begins; its snippet may follow.
+fn edited(path: &str) -> String {
+    format!("The file: {path} has been updated.")
+}
+
+/// The file a `read`, `write` or `edit` result `shown` shows the model the
+/// text of (#1149, #1150), by this surface's own reading of what it wrote:
+/// a read that is not one of its own failures, a write's or an edit's
+/// success. `shown` is the result as the tool wrote it, `rewrite` what its
+/// paths went through since ([`super::shown::ShownRoots::text`]); a capped
+/// one is read from its head. A failure that its arguments make (a missing
+/// path, an offset of 0, a `~`) is read off the arguments; one met at run
+/// time, off the words above, each naming the call's own path. `None` for
+/// any other tool or result, and arguments that name no file.
+#[must_use]
+pub fn shows_file(
+    name: &str,
+    raw: &str,
+    shown: &str,
+    rewrite: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let shown = super::output::from_the_head(shown);
+    let args = arguments(raw).ok()?;
+    let (path, succeeded) = match name {
+        READ => {
+            let path = required(&args, "path").ok()?;
+            let offset = optional_count(&args, "offset").ok()?;
+            optional_count(&args, "limit").ok()?;
+            let failed = shown.starts_with(&rewrite(&read_error(path, "")))
+                || shown == rewrite(&image_too_large(path))
+                || shown == rewrite(&binary_file(path))
+                || offset.is_some_and(|offset| shown.starts_with(&beyond_end(offset)));
+            (path, !failed)
+        }
+        WRITE => {
+            let path = required(&args, "path").ok()?;
+            required(&args, "content").ok()?;
+            (
+                path,
+                shown == rewrite(&wrote(path, true)) || shown == rewrite(&wrote(path, false)),
+            )
+        }
+        EDIT => {
+            let path = edit_path(&args).ok()?;
+            (path, shown.starts_with(&rewrite(&edited(path))))
+        }
+        _ => return None,
+    };
+    (succeeded && refused_tilde(path).is_none()).then(|| path.to_owned())
+}
+
+/// The file a `read`, `write` or `edit` call names, as its arguments name it
+/// (#1149, #1150): what a successful one shows the model the text of. `None`
+/// for any other tool, or arguments that name no file.
+#[must_use]
+pub fn shown_file(name: &str, raw: &str) -> Option<String> {
+    let args = arguments(raw).ok()?;
+    match name {
+        READ | WRITE => required(&args, "path").ok().map(str::to_owned),
+        EDIT => edit_path(&args).ok().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// `edit`'s file (N8): its `file_path`, or `path`, the name `read` and
+/// `write` take it under; both, when they name the same file. Two different
+/// files are refused, and neither is refused as a missing `file_path`.
+fn edit_path(args: &Args) -> Result<&str, Failed> {
+    let given = |key: &str| match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(Failure::NotText.with(format!("params/{key} must be string"))),
+    };
+    match (given("file_path")?, given("path")?) {
+        (Some(file_path), Some(path)) if file_path != path => Err(Failure::TwoFiles.with(format!(
+            "params/file_path and params/path name different files: '{file_path}' and \
+                 '{path}'"
+        ))),
+        (Some(file), _) | (None, Some(file)) => Ok(file),
+        (None, None) => {
+            Err(Failure::Missing.with("params must have required property 'file_path'"))
+        }
     }
 }
 
 fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let (path, old, new) = match (
-        required(args, "file_path"),
+        edit_path(args),
         required(args, "old_string"),
         required(args, "new_string"),
     ) {
         (Ok(path), Ok(old), Ok(new)) => (path, old, new),
-        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Done::Shown(why),
+        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => return Done::Failed(why),
     };
     let replace_all = match args.get("replace_all") {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(all)) => *all,
-        Some(_) => return Done::Shown("params/replace_all must be boolean".to_owned()),
+        Some(_) => {
+            return Done::Failed(Failure::NotABoolean.with("params/replace_all must be boolean"));
+        }
     };
     // Pi and `OpenCode` 2 both refuse an empty `old_string` (Qwen Code would
     // create a file); the refusal's words are `OpenCode` 2's.
     if old.is_empty() {
-        return Done::Shown(
-            "old_string must not be empty. Use write to create or overwrite a file.".to_owned(),
+        return Done::Failed(
+            Failure::EmptyOldString
+                .with("old_string must not be empty. Use write to create or overwrite a file."),
         );
     }
     if let Some(refused) = refused_tilde(path) {
-        return Done::Shown(refused);
+        return Done::Failed(Failure::Tilde.with(refused));
     }
     let at = located(tools, path);
     // The file's bytes, edited as bytes (#734): nothing outside a match
     // changes, though the file is not UTF-8 everywhere.
     let current = match read_bytes(tools, &at, stop) {
         Ok(current) => current,
-        Err(why) => return failed(why, |why| format!("Error executing edit: {why}")),
+        Err(why) => {
+            return failed(why, Failure::EditUnreadable, |why| {
+                format!("Error executing edit: {why}")
+            });
+        }
     };
     let occurrences = found_at(&current, old.as_bytes()).len();
     if occurrences == 0 {
-        return Done::Shown(format!(
+        return Done::Failed(Failure::NotFound.with(format!(
             "Failed to edit, 0 occurrences found for old_string in {path}. No edits made. The \
              exact text in old_string was not found. Ensure you're not escaping content \
              incorrectly and check whitespace, indentation, and context. Use {READ} tool to \
              verify."
-        ));
+        )));
     }
     if !replace_all && occurrences > 1 {
-        return Done::Shown(format!(
+        return Done::Failed(Failure::Ambiguous.with(format!(
             "Failed to edit. Found {occurrences} occurrences for old_string in {path} but \
              replace_all was not enabled."
-        ));
+        )));
     }
     if old == new {
-        return Done::Shown(format!(
+        return Done::Failed(Failure::Unchanged.with(format!(
             "No changes to apply. The old_string and new_string are identical in file: {path}"
-        ));
+        )));
     }
     let updated = replaced(
         &current,
@@ -682,9 +908,11 @@ fn edit(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         if replace_all { usize::MAX } else { 1 },
     );
     if let Err(why) = write_text(tools, &at, &updated, stop) {
-        return failed(why, |why| format!("Error executing edit: {why}"));
+        return failed(why, Failure::EditUnwritable, |why| {
+            format!("Error executing edit: {why}")
+        });
     }
-    let mut message = format!("The file: {path} has been updated.");
+    let mut message = edited(path);
     if let Some(snippet) = snippet(
         &String::from_utf8_lossy(&current),
         &String::from_utf8_lossy(&updated),
@@ -799,11 +1027,11 @@ fn searched_in(path: Option<&str>, word: &str) -> String {
     )
 }
 
-fn optional_text<'a>(args: &'a Args, key: &str) -> Result<Option<&'a str>, String> {
+fn optional_text<'a>(args: &'a Args, key: &str) -> Result<Option<&'a str>, Failed> {
     match args.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(value)) => Ok(Some(value)),
-        Some(_) => Err(format!("params/{key} must be string")),
+        Some(_) => Err(Failure::NotText.with(format!("params/{key} must be string"))),
     }
 }
 
@@ -859,7 +1087,7 @@ fn grep(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     ) {
         (Ok(pattern), Ok(filter), Ok(path), Ok(limit)) => (pattern, filter, path, limit),
         (Err(why), ..) | (_, Err(why), ..) | (_, _, Err(why), _) | (.., Err(why)) => {
-            return Done::Shown(why);
+            return Done::Failed(why);
         }
     };
     let target = path.map_or_else(
@@ -872,7 +1100,7 @@ fn grep(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let ran = match ran {
         Ok(ran) => ran,
         Err(why) => {
-            return failed(why, |why| {
+            return failed(why, Failure::Search, |why| {
                 format!("Error during grep search operation: {why}")
             });
         }
@@ -881,7 +1109,11 @@ fn grep(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let filtered = filter.map_or_else(String::new, |filter| format!(" (filter: \"{filter}\")"));
     let stdout = match whole_text(&ran) {
         Ok(stdout) => stdout,
-        Err(why) => return Done::Shown(format!("Error during grep search operation: {why}")),
+        Err(why) => {
+            return Done::Failed(
+                Failure::Search.with(format!("Error during grep search operation: {why}")),
+            );
+        }
     };
     // Exit 2 with matches is a search that could not finish -- an entry it
     // could not read (#734): Pi and `OpenCode` 2 differ, so Qwen Code's,
@@ -892,11 +1124,11 @@ fn grep(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         Some(0) => {}
         Some(2) if !stdout.trim().is_empty() => {}
         Some(2) => {
-            return Done::Shown(format!(
+            return Done::Failed(Failure::Search.with(format!(
                 "Search did not complete for pattern \"{pattern}\" {location}{filtered}. No \
                  valid matches were returned; do not treat this as no matches. Error: {}",
                 said(&ran)
-            ));
+            )));
         }
         Some(1) => {
             return Done::Shown(format!(
@@ -904,10 +1136,10 @@ fn grep(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
             ));
         }
         _ => {
-            return Done::Shown(format!(
+            return Done::Failed(Failure::Search.with(format!(
                 "Error during grep search operation: {}",
                 said(&ran)
-            ));
+            )));
         }
     }
     // `grep -r .` names files `./a`; ripgrep names them `a`.
@@ -958,6 +1190,92 @@ fn newest_first(found: &mut [(PathBuf, Option<std::time::SystemTime>)]) {
     });
 }
 
+/// How a command that lists files begins: ripgrep's, or the system `find`'s
+/// under `root`. Hidden files are listed (#734): Pi and `OpenCode` 2 differ,
+/// so Qwen Code's `dot: true`. `.git` is left out, as `OpenCode` 2 leaves it.
+fn files_command(rg: Option<&Path>, root: &str) -> Vec<String> {
+    match rg {
+        Some(rg) => vec![
+            rg.to_string_lossy().into_owned(),
+            "--files".to_owned(),
+            "--hidden".to_owned(),
+            "--glob".to_owned(),
+            "!**/.git/**".to_owned(),
+        ],
+        None => [
+            "/usr/bin/find",
+            root,
+            "-type",
+            "f",
+            "-not",
+            "-path",
+            "*/.git/*",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    }
+}
+
+/// The most of a listing that is kept, in bytes: about a million paths, more
+/// than a project holds and less than a whole disk.
+const LISTED_MOST: u64 = 64 * 1024 * 1024;
+
+/// The files of the session's project, each by its path from the project's
+/// folder, as [`GLOB`] finds them: with ripgrep, all but those the project's
+/// own ignore rules name. A `stop` ends the reading, and what it had listed
+/// by then is the answer, which says that it is cut.
+///
+/// # Errors
+///
+/// Why the files could not be listed.
+pub fn project_files(tools: &Tools, stop: &dyn Fn() -> bool) -> Result<Listed, String> {
+    listed(tools, ripgrep(), LISTED_MOST, stop)
+}
+
+/// [`project_files`], by ripgrep at `rg` or by `find`, of whose listing the
+/// first `most` bytes are kept.
+fn listed(
+    tools: &Tools,
+    rg: Option<&Path>,
+    most: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Listed, String> {
+    let mut command = files_command(rg, ".");
+    // Each path ends in a NUL, since a line break may stand within one.
+    if rg.is_some() {
+        command.extend(["--null", "--", "."].map(str::to_owned));
+    } else {
+        command.push("-print0".to_owned());
+    }
+    let ran = tools
+        .confinement
+        .run_with_input(&tools.policy, &tools.worktree, &command, None, stop)
+        .map_err(|why| why.to_string())?;
+    let mut kept = Vec::new();
+    match &ran.stdout_spill {
+        Some(spill) => std::fs::File::open(&spill.path)
+            .and_then(|whole| whole.take(most).read_to_end(&mut kept)),
+        None => ran.raw_stdout.as_slice().take(most).read_to_end(&mut kept),
+    }
+    .map_err(|why| why.to_string())?;
+    // A folder it may not read ends it with a failure, beside every file it
+    // did list (#734).
+    if kept.is_empty() && !ran.cancelled && ran.exit.is_none_or(|code| code > 1) {
+        return Err(said(&ran));
+    }
+    // A stop, or the most that is kept, may leave half a path at the end.
+    let whole = kept.iter().rposition(|byte| *byte == 0).unwrap_or(0);
+    let files = String::from_utf8_lossy(&kept[..whole]);
+    Ok(Listed {
+        files: files
+            .split('\0')
+            .filter(|file| !file.is_empty())
+            .map(|file| file.strip_prefix("./").unwrap_or(file).to_owned())
+            .collect(),
+        cut: ran.cancelled || ran.stdout_bytes > most,
+    })
+}
+
 fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     let (pattern, path, limit) = match (
         required(args, "pattern"),
@@ -965,7 +1283,7 @@ fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         optional_count(args, "limit"),
     ) {
         (Ok(pattern), Ok(path), Ok(limit)) => (pattern, path, limit),
-        (Err(why), ..) | (_, Err(why), _) | (.., Err(why)) => return Done::Shown(why),
+        (Err(why), ..) | (_, Err(why), _) | (.., Err(why)) => return Done::Failed(why),
     };
     let root = path.map_or_else(|| tools.worktree.clone(), |path| searched_path(tools, path));
     let root_text = root.to_string_lossy().into_owned();
@@ -981,47 +1299,18 @@ fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
         Ok(under) => (under.to_string_lossy().into_owned(), pattern.to_owned()),
         Err(_) => (root_text.clone(), pattern.to_owned()),
     };
-    let ran = match ripgrep() {
-        Some(rg) => confined(
-            tools,
-            &[
-                &rg.to_string_lossy(),
-                "--files",
-                // Hidden files listed (#734): Pi and `OpenCode` 2 differ, so
-                // Qwen Code's `dot: true`; `.git` left out, as `OpenCode` 2
-                // leaves it.
-                "--hidden",
-                "--glob",
-                "!**/.git/**",
-                "--glob",
-                &anchored,
-                "--",
-                &searched,
-            ],
-            None,
-            stop,
-        ),
-        None => confined(
-            tools,
-            &[
-                "/usr/bin/find",
-                &root_text,
-                "-type",
-                "f",
-                "-not",
-                "-path",
-                "*/.git/*",
-                "-path",
-                &format!("*{pattern}"),
-            ],
-            None,
-            stop,
-        ),
-    };
-    let ran = match ran {
+    let rg = ripgrep();
+    let mut command = files_command(rg, &root_text);
+    if rg.is_some() {
+        command.extend(["--glob", &anchored, "--", &searched].map(str::to_owned));
+    } else {
+        command.extend(["-path".to_owned(), format!("*{pattern}")]);
+    }
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let ran = match confined(tools, &command, None, stop) {
         Ok(ran) => ran,
         Err(why) => {
-            return failed(why, |why| {
+            return failed(why, Failure::Search, |why| {
                 format!("Error during glob search operation: {why}")
             });
         }
@@ -1032,15 +1321,19 @@ fn glob(args: &Args, tools: &Tools, stop: &dyn Fn() -> bool) -> Done {
     );
     let stdout = match whole_text(&ran) {
         Ok(stdout) => stdout,
-        Err(why) => return Done::Shown(format!("Error during glob search operation: {why}")),
+        Err(why) => {
+            return Done::Failed(
+                Failure::Search.with(format!("Error during glob search operation: {why}")),
+            );
+        }
     };
     // Exit 2 with files listed keeps them (#734), as `grep` keeps its
     // matches.
     if ran.exit.is_some_and(|code| code > 2) || (ran.exit == Some(2) && stdout.trim().is_empty()) {
-        return Done::Shown(format!(
+        return Done::Failed(Failure::Search.with(format!(
             "Error during glob search operation: {}",
             said(&ran)
-        ));
+        )));
     }
     let mut found: Vec<(PathBuf, Option<std::time::SystemTime>)> = stdout
         .lines()
@@ -1106,7 +1399,7 @@ mod tests {
 
     fn shown(done: Done) -> String {
         match done {
-            Done::Shown(text) => text,
+            Done::Shown(text) | Done::Failed(Failed { text, .. }) => text,
             Done::Cancelled(_) => panic!("cancelled"),
             Done::Image { media_type, .. } => panic!("an image: {media_type}"),
         }
@@ -1114,6 +1407,56 @@ mod tests {
 
     fn call(name: &str, args: &serde_json::Value, tools: &Tools) -> String {
         shown(run(name, &args.to_string(), tools, &|| false))
+    }
+
+    /// #1150: the refusal of an unshown edit, as the model reads it, its kind
+    /// the edit lever's own.
+    #[test]
+    fn an_unshown_edit_is_refused_in_qwen_codes_words() {
+        let Done::Failed(failed) = unshown("src/app.py") else {
+            panic!("a refusal");
+        };
+        assert_eq!(failed.kind, Failure::NotShown);
+        assert_eq!(
+            failed.text,
+            "File src/app.py has not been read in this context. Use the read tool first to load \
+             the current content (a partial read with offset / limit is fine \u{2014} you only \
+             need to have seen the bytes you intend to edit) before editing it."
+        );
+    }
+
+    /// #894: a tool's own failure is `Failed`; what it returns on success
+    /// is `Shown`, error-shaped content and no matches included.
+    #[test]
+    fn a_tools_own_failure_is_failed_and_its_results_are_shown() {
+        let tree = scratch("std-failed");
+        let tools = unconfined(&tree);
+        std::fs::write(tree.join("a.py"), "print(f'error: x')\n").expect("the file");
+        let kind = |name: &str, args: serde_json::Value| match run(
+            name,
+            &args.to_string(),
+            &tools,
+            &|| false,
+        ) {
+            Done::Shown(_) => "shown",
+            Done::Failed(_) => "failed",
+            Done::Image { .. } => "image",
+            Done::Cancelled(_) => "cancelled",
+        };
+        let edit = |old: &str| serde_json::json!({"file_path": "a.py", "old_string": old, "new_string": "y"});
+        assert_eq!(kind(EDIT, edit("nowhere")), "failed");
+        assert_eq!(
+            kind(EDIT, serde_json::json!({"file_path": "a.py"})),
+            "failed"
+        );
+        assert_eq!(
+            kind(READ, serde_json::json!({"path": "missing.py"})),
+            "failed"
+        );
+        assert_eq!(kind(READ, serde_json::json!({"path": "a.py"})), "shown");
+        assert_eq!(kind(EDIT, edit("x")), "shown");
+        assert_eq!(kind(GLOB, serde_json::json!({"pattern": "*.rs"})), "shown");
+        std::fs::remove_dir_all(&tree).ok();
     }
 
     /// `write` creates a file and its parent directories, then overwrites
@@ -1245,6 +1588,49 @@ mod tests {
             &shown[..80]
         );
         assert!(shown.ends_with("\n2000\n"));
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// N8 (the maintainer, 2026-11-11): `edit` takes its file as `path`, the
+    /// name `read` and `write` use, as well as `file_path` (drive g: `params
+    /// must have required property 'file_path'`); the same file under both
+    /// is that file, and two different files are still refused.
+    #[test]
+    fn edit_takes_its_file_as_path_too_but_not_two_different_files() {
+        let tree = scratch("std-edit-path");
+        let tools = unconfined(&tree);
+        std::fs::write(tree.join("f.txt"), "one\n").expect("written");
+        std::fs::write(tree.join("g.txt"), "one\n").expect("written");
+        let edit = |args: serde_json::Value| call(EDIT, &args, &tools);
+        let done =
+            edit(serde_json::json!({"path": "f.txt", "old_string": "one", "new_string": "two"}));
+        assert!(
+            done.starts_with("The file: f.txt has been updated."),
+            "{done}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.join("f.txt")).expect("read"),
+            "two\n"
+        );
+        let both = edit(serde_json::json!({
+            "path": "f.txt", "file_path": "f.txt", "old_string": "two", "new_string": "three"
+        }));
+        assert!(
+            both.starts_with("The file: f.txt has been updated."),
+            "{both}"
+        );
+        let two = edit(serde_json::json!({
+            "path": "f.txt", "file_path": "g.txt", "old_string": "one", "new_string": "x"
+        }));
+        assert!(!two.contains("has been updated"), "{two}");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("g.txt")).expect("read"),
+            "one\n"
+        );
+        assert_eq!(
+            edit(serde_json::json!({"old_string": "one", "new_string": "x"})),
+            "params must have required property 'file_path'"
+        );
         let _ = std::fs::remove_dir_all(&tree);
     }
 
@@ -1511,6 +1897,80 @@ mod tests {
             "{grepped}"
         );
         assert!(!grepped.contains(".git/config"), "{grepped}");
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// The project's files are the ones `glob` finds: a hidden file, never
+    /// `.git`'s, and with ripgrep none that the project's ignore rules name.
+    /// One whose name holds a line break is one file.
+    #[test]
+    fn the_projects_files_are_the_ones_glob_finds() {
+        let tree = scratch("project-files");
+        let tools = unconfined(&tree);
+        for (file, text) in [
+            (".git/config", ""),
+            (".github/ci.yml", "on: push\n"),
+            (".gitignore", "dist/\n"),
+            ("dist/out.js", ""),
+            ("my notes/a\nb.md", ""),
+            ("src/main.rs", ""),
+        ] {
+            let at = tree.join(file);
+            std::fs::create_dir_all(at.parent().expect("a folder")).expect("a dir");
+            std::fs::write(at, text).expect("written");
+        }
+        let sorted = |rg| {
+            let listed = listed(&tools, rg, LISTED_MOST, &|| false);
+            let mut listed = listed.expect("the files are listed");
+            assert!(!listed.cut);
+            listed.files.sort();
+            listed.files
+        };
+        let ignored = "dist/out.js";
+        let every = [
+            ".github/ci.yml",
+            ".gitignore",
+            ignored,
+            "my notes/a\nb.md",
+            "src/main.rs",
+        ];
+        assert_eq!(sorted(None), every);
+        if let Some(rg) = ripgrep() {
+            assert_eq!(
+                sorted(Some(rg)),
+                every
+                    .map(str::to_owned)
+                    .into_iter()
+                    .filter(|file| file != ignored)
+                    .collect::<Vec<_>>()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A reading that is stopped answers with the paths it had listed, says
+    /// that it was cut, and leaves out the one it was in the middle of.
+    #[test]
+    fn a_reading_that_is_stopped_answers_with_the_paths_it_had() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = scratch("project-files-stopped");
+        let tools = unconfined(&tree);
+        let slow = tree.join("slow");
+        std::fs::write(
+            &slow,
+            "#!/bin/sh\nprintf 'src/main.rs\\0src/hal'\ntouch listed\nexec sleep 60\n",
+        )
+        .expect("written");
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let listing = tree.join("listed");
+        let read = listed(&tools, Some(&slow), LISTED_MOST, &|| listing.exists());
+        let files = vec!["src/main.rs".to_owned()];
+        assert_eq!(read, Ok(Listed { files, cut: true }));
+        // So does one that lists more than is kept.
+        std::fs::write(tree.join("src.md"), "").expect("written");
+        let read = listed(&tools, None, 12, &|| false).expect("listed");
+        assert!(read.cut);
+        assert_eq!(read.files.len(), 1, "{:?}", read.files);
         let _ = std::fs::remove_dir_all(&tree);
     }
 

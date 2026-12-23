@@ -15,14 +15,19 @@
 //! | --- | --- |
 //! | `status`, `wait` | `GET /state`, `GET /wait` (#756) |
 //! | `ask` | `POST /commands` `ask` |
+//! | `steer` | `POST /commands` `steer` |
 //! | `attach` | `POST /files` |
 //! | `approve` | `POST /approve` |
 //! | `cancel`, `end` | `POST /commands` |
 //! | `memory` | `GET /memory` (#756) |
 //! | `edit`, `flag` | `POST /commands` `edit-entry`, `flag-entry` |
+//! | `fork`, `keep` | `POST /commands` `fork`, `keep` (#1021) |
+//! | `pin` | `POST /commands` `pin` |
+//! | `wrap` | `POST /commands` `wrap` (#1030) |
 //! | `declare_meditation`, `refill_anyway`, `ratify_phase` | `POST /commands` |
 //! | `open_tangent`, `close_tangent` | `POST /commands` |
 //! | `events` | `GET /events`, the log lines after a seq |
+//! | `line`, `refill_preview` | `GET /line/<seq>`, `GET /refill-preview` (#1038) |
 
 use std::fmt::Write as _;
 use std::io::{BufRead, Read as _, Write};
@@ -172,7 +177,12 @@ impl Serve {
     /// than the quiet spell this once waited for, so `events` read the head
     /// alone and answered nothing, after an early seq only -- a late one has
     /// little to render.
-    fn events(&self, after: Option<u64>, kinds: &[String], limit: u64) -> Result<Value, String> {
+    fn events(
+        &self,
+        after: Option<u64>,
+        (kinds, elide): (&[String], bool),
+        limit: u64,
+    ) -> Result<Value, String> {
         let from = after.map_or(0, |after| after + 1);
         let state = self.get("/state")?;
         let Some(last) = state.body.get("last_seq").and_then(Value::as_u64) else {
@@ -182,7 +192,13 @@ impl Serve {
             return Ok(json!({"status": 200, "events": [], "more": false}));
         }
         let mut stream = self.connect()?;
-        self.send(&mut stream, "GET", &format!("/events?from={from}"), None)?;
+        let elided = if elide { "&elide=confined" } else { "" };
+        self.send(
+            &mut stream,
+            "GET",
+            &format!("/events?from={from}{elided}"),
+            None,
+        )?;
         stream
             .set_read_timeout(Some(QUIET))
             .map_err(|why| why.to_string())?;
@@ -228,7 +244,8 @@ impl Serve {
                 head = Some(status);
             }
             // Each complete event, ended by a blank line; a named event
-            // (`waiting`, `answered`) carries no `id:` and is not a log line.
+            // (`waiting`, `answered`) carries no `id:` and is not a log line,
+            // nor is `skipped`, which has one.
             while let Some(end) = pending.windows(2).position(|window| window == b"\n\n") {
                 let event: Vec<u8> = pending.drain(..end + 2).collect();
                 let event = String::from_utf8_lossy(&event);
@@ -245,8 +262,11 @@ impl Serve {
                 if line.get("seq").and_then(Value::as_u64) >= Some(last) {
                     reached = true;
                 }
+                // A seq serve declares and leaves out (a hidden shadow, #1114):
+                // no log line, so none is handed back, though it may end the read.
+                let skipped = event.lines().any(|line| line == "event: skipped");
                 let kind = line.get("kind").and_then(Value::as_str).unwrap_or_default();
-                if kinds.is_empty() || kinds.iter().any(|wanted| wanted == kind) {
+                if !skipped && (kinds.is_empty() || kinds.iter().any(|wanted| wanted == kind)) {
                     if lines.len() as u64 >= limit {
                         more = true;
                         break;
@@ -342,8 +362,62 @@ pub fn tools() -> Value {
     all.extend(first_tools());
     all.extend(later_tools());
     all.extend(phase_tools());
+    all.extend(correction_tools());
     all.extend(last_tools());
+    // The operator's reason (#1037), on every gesture serve takes one on.
+    for tool in &mut all {
+        if tool["name"]
+            .as_str()
+            .is_some_and(|name| NOTED.contains(&name))
+        {
+            tool["inputSchema"]["properties"]["note"] = string(NOTE);
+        }
+    }
     Value::Array(all)
+}
+
+/// The tools whose command serve takes the operator's `note` on (#1037).
+/// `flag`'s own text is its note already.
+const NOTED: &[&str] = &[
+    "edit",
+    "retire_entry",
+    "correction",
+    "fork",
+    "keep",
+    "wrap",
+    "propose_phase",
+    "move_phase",
+    "rule_phase",
+];
+
+/// What a gesture's `note` is.
+const NOTE: &str = "Your reason for the gesture, optional: logged as an `operator.note` line \
+                    immediately before its outcome (#1037).";
+
+/// The operator's `note` on the gesture `name` names, if it takes one.
+fn note_of<'a>(name: &str, args: &'a Args<'_>) -> Result<Option<&'a str>, String> {
+    if NOTED.contains(&name) {
+        args.optional_string("note")
+    } else {
+        Ok(None)
+    }
+}
+
+/// The `edit-entry` command's body (#150).
+fn edit_body(args: &Args<'_>) -> Result<Value, String> {
+    Ok(json!({
+        "kind": "edit-entry",
+        "id": args.string("id")?,
+        "content": args.string("content")?
+    }))
+}
+
+/// `body` with the operator's `note`, when one was given.
+fn noted(mut body: Value, note: Option<&str>) -> Value {
+    if let Some(note) = note {
+        body["note"] = json!(note);
+    }
+    body
 }
 
 /// The state, the ask, and the turn's commands.
@@ -395,6 +469,25 @@ fn first_tools() -> Vec<Value> {
             ),
         ),
         tool(
+            "steer",
+            "Say something to the model while a turn runs (the `steer` command), without \
+             stopping it: the message joins the conversation after the step in flight, before \
+             the turn's next request. Returns at once with its line's seq. When the turn ends \
+             first, the message is the next turn's ask. When the turn is cancelled or fails, it \
+             is not sent. With no turn running it is an ask, and returns its seq and turn.",
+            object(
+                json!({
+                    "text": string("The message."),
+                    "files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "The sha256 of each file `attach` uploaded, in order."
+                    }
+                }),
+                &["text"],
+            ),
+        ),
+        tool(
             "attach",
             "Upload a local PNG to serve (POST /files) for a later ask. Returns its sha256 and \
              size.",
@@ -428,6 +521,7 @@ fn first_tools() -> Vec<Value> {
 }
 
 /// Working memory, its meditations and tangents, and the log.
+#[allow(clippy::too_many_lines)] // one tool after another
 fn later_tools() -> Vec<Value> {
     vec![
         tool(
@@ -454,6 +548,72 @@ fn later_tools() -> Vec<Value> {
             ),
         ),
         tool(
+            "fork",
+            "Fork off the trunk as the operator (the `fork` command, #1021): at the step, tool \
+             result or trunk answer the line `at` names, or at the trunk's end; asking a pinned \
+             fork ask by its template's name (`ask`, e.g. GOTCHAS) or your own words (`text`), \
+             one of the two. Its answer is logged and shown; it writes nothing to working \
+             memory. Answers the fork's seq; posted while a turn runs with no `at`, it is \
+             queued (one at a time) and fires at the turn's next request boundary, or at the \
+             gap if the turn ends first, and answers `queued`.",
+            object(
+                json!({
+                    "at": integer("The seq of the line to fork at; the trunk's end when omitted."),
+                    "ask": string("A pinned fork ask, by its template's name."),
+                    "text": string("Your own words to ask.")
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "keep",
+            "Keep an exact span of a logged line as the operator's entry (the `keep` command, \
+             #1021): an ask, an answer (the trunk's or a fork's, as written), a step's text or a \
+             tool result as shown, named by its seq; the span must appear in it character for \
+             character. Or, in place of `span`, a `start` and an `end` anchor, each found once \
+             in the line: the span runs from the one through the other (#1038). Answers the \
+             entry's id, and a span kept by anchors.",
+            object(
+                json!({
+                    "from": integer("The seq of the line to keep from."),
+                    "span": string("The exact text to keep."),
+                    "start": string("Instead of `span`: where the span starts, found once in the line."),
+                    "end": string("With `start`: where the span ends, found once in the line."),
+                    "tag": string("An optional tag for the entry.")
+                }),
+                &["from"],
+            ),
+        ),
+        tool(
+            "pin",
+            "Pin a fact in the operator's own words (the `pin` command): an entry of theirs that \
+             holds the text as written. The next ask tells the model of it, and every rebuild of \
+             the context carries it word for word until the operator edits or retires it. \
+             Answers the entry's id.",
+            object(json!({"text": string("The fact to pin.")}), &["text"]),
+        ),
+        tool(
+            "wrap",
+            "Wrap a tool result on the trunk (the `wrap` command, #1030): an exact span of the \
+             result as shown, or of the answer to the operator's fork cut at it, takes the \
+             result's place from the next trunk request on, and is kept as the operator's entry. \
+             The request in flight stands as sent; everything after the result is prefilled \
+             again. Answers the entry's id. With no span, the result is cleared: Qwen Code's \
+             `[Old tool result content cleared]` takes its place and nothing is kept.",
+            object(
+                json!({
+                    "call": integer("The seq of the `tool_call` line whose result to wrap."),
+                    "from": integer(
+                        "The seq of the line the span comes from: that `tool_call`, or the \
+                         answer to the operator's fork cut at it."
+                    ),
+                    "span": string("The exact text to keep in the result's place.")
+                }),
+                // `from` and `span` together, or neither (#1050).
+                &["call"],
+            ),
+        ),
+        tool(
             "declare_meditation",
             "Declare a meditation (the `declare-meditation` command), optionally moving to a \
              phase.",
@@ -463,6 +623,34 @@ fn later_tools() -> Vec<Value> {
             "refill_anyway",
             "Refill from a held meditation as it stands (the `refill-anyway` command).",
             none(),
+        ),
+    ]
+}
+
+/// The operator's answer to a model's refused change, and their retire of
+/// their own entry (#1050).
+fn correction_tools() -> Vec<Value> {
+    vec![
+        tool(
+            "retire_entry",
+            "Retire one of the operator's own live entries (the `retire-entry` command, #1050): \
+             it stops mattering, and is kept.",
+            object(json!({"id": string("The entry's id.")}), &["id"]),
+        ),
+        tool(
+            "correction",
+            "Answer a correction (the `correction` command, #1050): a model's change to the \
+             operator's entry that the guard refused, offered as a chip by its `patch.refused` \
+             line. Accepted, the change applies as the operator's ruling and answers the entry \
+             it wrote or ruled on; rejected, nothing changes. One left open is logged \
+             unanswered at the next ask.",
+            object(
+                json!({
+                    "refused": integer("The seq of the `patch.refused` line."),
+                    "answer": {"type": "string", "enum": ["accept", "reject"]}
+                }),
+                &["refused", "answer"],
+            ),
         ),
     ]
 }
@@ -545,12 +733,59 @@ fn last_tools() -> Vec<Value> {
                 json!({
                     "after": integer("Only lines after this seq."),
                     "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds."},
-                    "limit": integer("At most this many lines; 200 when omitted.")
+                    "limit": integer("At most this many lines; 200 when omitted."),
+                    "elide": string("`confined`: drop each call's confinement argv (#1037).")
                 }),
                 &[],
             ),
         ),
+        tool(
+            "line",
+            "One logged line whole, by its seq (GET /line/<seq>, #1038).",
+            object(json!({"seq": integer("The line's seq.")}), &["seq"]),
+        ),
+        tool(
+            "refill_preview",
+            "What the next refill would carry (GET /refill-preview, #1038): the render as it \
+             is sent (working memory, then the changed-files line and \
+             the working-directory line), the tool `outputs` and \
+             user `asks` sections after it, any `background` commands still running, the whole \
+             `refill` message the model is sent and its `refill_tokens`; the render's own \
+             tokens, and the live entries by id -- each whole in the render, or shortened or \
+             elided to its id when `reduced` counts it -- before ruling on a meditation.",
+            none(),
+        ),
     ]
+}
+
+/// The `wrap` command's body (#1030): with a span, its call, source and
+/// span; with none (#1050), its call alone -- the result cleared.
+fn wrap_body(args: &Args<'_>) -> Result<Value, String> {
+    let call = args
+        .optional_count("call")?
+        .ok_or_else(|| "`call` is required".to_owned())?;
+    Ok(match args.optional_string("span")? {
+        Some(span) => json!({
+            "kind": "wrap",
+            "call": call,
+            "from": args.optional_count("from")?.ok_or_else(|| "`from` is required".to_owned())?,
+            "span": span
+        }),
+        None => json!({"kind": "wrap", "call": call}),
+    })
+}
+
+/// The `retire-entry` and `correction` commands' bodies (#1050).
+fn correction_body(name: &str, args: &Args<'_>) -> Result<Value, String> {
+    Ok(if name == "retire_entry" {
+        json!({"kind": "retire-entry", "id": args.string("id")?})
+    } else {
+        json!({
+            "kind": "correction",
+            "refused": args.optional_count("refused")?.ok_or_else(|| "`refused` is required".to_owned())?,
+            "answer": args.string("answer")?
+        })
+    })
 }
 
 /// A tool's arguments, read.
@@ -607,9 +842,9 @@ impl Args<'_> {
     }
 }
 
-/// The `ask` command `args` describe.
-fn ask_body(args: &Args<'_>) -> Result<Value, String> {
-    let mut body = json!({"kind": "ask", "text": args.string("text")?});
+/// The `ask` or `steer` command `args` describe, as `kind` names it.
+fn ask_body(kind: &str, args: &Args<'_>) -> Result<Value, String> {
+    let mut body = json!({"kind": kind, "text": args.string("text")?});
     if let Some(scoping) = args.optional_bool("scoping")? {
         body["scoping"] = Value::Bool(scoping);
     }
@@ -671,7 +906,7 @@ fn phase_of(lines: &[Value]) -> Value {
 fn status(serve: &Serve) -> Result<Value, String> {
     let state = serve.get("/state")?;
     let kinds: Vec<String> = PHASE_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
-    let lines = serve.events(None, &kinds, u64::MAX)?;
+    let lines = serve.events(None, (&kinds, false), u64::MAX)?;
     let lines = lines["events"].as_array().cloned().unwrap_or_default();
     let mut answered = state.json();
     answered["phase"] = phase_of(&lines);
@@ -681,7 +916,12 @@ fn status(serve: &Serve) -> Result<Value, String> {
 /// `propose_phase`, `move_phase` or `rule_phase` (#790): the operator's
 /// proposal, the operator's move alone, or a ruling on the model's -- the
 /// pending one when no call is named.
-fn phase_command(serve: &Serve, name: &str, args: &Args<'_>) -> Result<Answer, String> {
+fn phase_command(
+    serve: &Serve,
+    name: &str,
+    args: &Args<'_>,
+    note: Option<&str>,
+) -> Result<Answer, String> {
     if name == "propose_phase" || name == "move_phase" {
         let kind = if name == "move_phase" {
             "move-phase"
@@ -692,7 +932,7 @@ fn phase_command(serve: &Serve, name: &str, args: &Args<'_>) -> Result<Answer, S
         if let Some(meditate) = args.optional_bool("meditate")? {
             body["meditate"] = Value::Bool(meditate);
         }
-        return serve.command(&body);
+        return serve.command(&noted(body, note));
     }
     let call = match args.optional_string("call")? {
         Some(call) => call.to_owned(),
@@ -700,17 +940,20 @@ fn phase_command(serve: &Serve, name: &str, args: &Args<'_>) -> Result<Answer, S
             pending_model_proposal(serve)?.ok_or("no proposal of the model's awaits a ruling")?
         }
     };
-    serve.command(&json!({
-        "kind": "ratify-phase",
-        "call": call,
-        "choice": args.string("choice")?
-    }))
+    serve.command(&noted(
+        json!({
+            "kind": "ratify-phase",
+            "call": call,
+            "choice": args.string("choice")?
+        }),
+        note,
+    ))
 }
 
 /// The call of the model's proposal awaiting the operator's ruling.
 fn pending_model_proposal(serve: &Serve) -> Result<Option<String>, String> {
     let kinds: Vec<String> = PHASE_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
-    let lines = serve.events(None, &kinds, u64::MAX)?;
+    let lines = serve.events(None, (&kinds, false), u64::MAX)?;
     let lines = lines["events"].as_array().cloned().unwrap_or_default();
     let pending = &phase_of(&lines)["pending"];
     Ok((pending.get("by").and_then(Value::as_str) == Some("model"))
@@ -723,6 +966,43 @@ fn pending_model_proposal(serve: &Serve) -> Result<Option<String>, String> {
         .flatten())
 }
 
+/// The body of the operator's `fork` or `keep` (#1021), from the tool's
+/// arguments.
+fn gesture(name: &str, args: &Args<'_>) -> Result<Value, String> {
+    let mut body = json!({ "kind": name });
+    if name == "keep" {
+        body["from"] = json!(
+            args.optional_count("from")?
+                .ok_or_else(|| "`from` is required".to_owned())?
+        );
+        match (
+            args.optional_string("span")?,
+            args.optional_string("start")?,
+            args.optional_string("end")?,
+        ) {
+            (Some(span), None, None) => body["span"] = json!(span),
+            (None, Some(start), Some(end)) => {
+                body["start"] = json!(start);
+                body["end"] = json!(end);
+            }
+            _ => return Err("`span`, or `start` and `end`, is required".to_owned()),
+        }
+        if let Some(tag) = args.optional_string("tag")? {
+            body["tag"] = json!(tag);
+        }
+        return Ok(body);
+    }
+    if let Some(at) = args.optional_count("at")? {
+        body["at"] = json!(at);
+    }
+    for key in ["ask", "text"] {
+        if let Some(value) = args.optional_string(key)? {
+            body[key] = json!(value);
+        }
+    }
+    Ok(body)
+}
+
 /// Tool `name` called with `arguments` against `serve`: its result as JSON
 /// text, or why it could not be called.
 ///
@@ -731,6 +1011,7 @@ fn pending_model_proposal(serve: &Serve) -> Result<Option<String>, String> {
 /// An unknown tool, an argument of the wrong shape, or serve unreachable.
 pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
     let args = Args(arguments);
+    let note = note_of(name, &args)?;
     let answer = match name {
         "status" => return status(serve),
         "wait" => {
@@ -743,7 +1024,7 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             }
             serve.get(&path)?
         }
-        "ask" => serve.command(&ask_body(&args)?)?,
+        "ask" | "steer" => serve.command(&ask_body(name, &args)?)?,
         "attach" => {
             let path = args.string("path")?;
             let bytes =
@@ -772,16 +1053,18 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
         } else {
             "/memory"
         })?,
-        "edit" => serve.command(&json!({
-            "kind": "edit-entry",
-            "id": args.string("id")?,
-            "content": args.string("content")?
-        }))?,
+        "edit" => serve.command(&noted(edit_body(&args)?, note))?,
+        "retire_entry" | "correction" => {
+            serve.command(&noted(correction_body(name, &args)?, note))?
+        }
         "flag" => serve.command(&json!({
             "kind": "flag-entry",
             "id": args.string("id")?,
             "note": args.string("note")?
         }))?,
+        "fork" | "keep" => serve.command(&noted(gesture(name, &args)?, note))?,
+        "pin" => serve.command(&json!({"kind": "pin", "text": args.string("text")?}))?,
+        "wrap" => serve.command(&noted(wrap_body(&args)?, note))?,
         "declare_meditation" => {
             let mut body = json!({"kind": "declare-meditation"});
             if let Some(phase) = args.optional_string("phase")? {
@@ -790,7 +1073,7 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             serve.command(&body)?
         }
         "refill_anyway" => serve.command(&json!({"kind": "refill-anyway"}))?,
-        "propose_phase" | "move_phase" | "rule_phase" => phase_command(serve, name, &args)?,
+        "propose_phase" | "move_phase" | "rule_phase" => phase_command(serve, name, &args, note)?,
         "open_tangent" => {
             serve.command(&json!({"kind": "open-tangent", "id": args.string("id")?}))?
         }
@@ -802,12 +1085,23 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
             serve.command(&json!({"kind": "close-tangent", "dispositions": dispositions}))?
         }
         "events" => {
+            let elide = match args.optional_string("elide")? {
+                None => false,
+                Some("confined") => true,
+                Some(word) => return Err(format!("`elide` is `confined`, not `{word}`")),
+            };
             return serve.events(
                 args.optional_count("after")?,
-                &args.optional_strings("kinds")?.unwrap_or_default(),
+                (&args.optional_strings("kinds")?.unwrap_or_default(), elide),
                 args.optional_count("limit")?.unwrap_or(EVENTS_LIMIT),
             );
         }
+        "line" => serve.get(&format!(
+            "/line/{}",
+            args.optional_count("seq")?
+                .ok_or_else(|| "`seq` is required".to_owned())?
+        ))?,
+        "refill_preview" => serve.get("/refill-preview")?,
         other => return Err(format!("no tool is named `{other}`")),
     };
     Ok(answer.json())
@@ -817,7 +1111,9 @@ pub fn call(serve: &Serve, name: &str, arguments: &Map<String, Value>) -> Result
 /// warmup come before it.
 const START_PATIENCE: Duration = Duration::from_secs(120);
 
-/// How long `stop` waits for a serve it started to exit after `end`.
+/// How long `stop` waits for a serve it started to log `ended` after `end`:
+/// one that has not by then is killed. One that has is writing its record,
+/// and is waited for however long that takes (#879).
 const STOP_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long `ask` waits for its turn unless told (#772): 30 minutes.
@@ -992,7 +1288,7 @@ fn ask_and_wait(
             .unwrap_or("running");
         progress(round, &format!("turn {}: {turn}", asked.body["turn"]));
     };
-    let lines = serve.events(Some(seq.saturating_sub(1)), &[], u64::MAX)?;
+    let lines = serve.events(Some(seq.saturating_sub(1)), (&[], false), u64::MAX)?;
     let lines = lines["events"].as_array().cloned().unwrap_or_default();
     let digest = digest(&lines);
     // The model proposed a phase move, which ends its turn (#788): the turn
@@ -1029,6 +1325,8 @@ pub struct Driver {
     config: Option<std::path::PathBuf>,
     /// Where a profile's `~` points.
     home: Option<std::path::PathBuf>,
+    /// How long `stop` waits for a serve it started: [`STOP_PATIENCE`].
+    stop_patience: Duration,
 }
 
 /// A credential file's `user:password`, one trailing newline taken off.
@@ -1060,6 +1358,7 @@ impl Driver {
             exe,
             config,
             home,
+            stop_patience: STOP_PATIENCE,
         }
     }
 
@@ -1133,8 +1432,11 @@ impl Driver {
     }
 
     /// `stop` (#717): the session ended, and a serve this server started
-    /// waited for -- killed if it has not exited in [`STOP_PATIENCE`] -- so
-    /// nothing is left behind; the server is then attached to nothing.
+    /// waited for, so nothing is left behind; the server is then attached to
+    /// nothing. Once serve has logged `ended` it is writing its record --
+    /// projected from the whole log, which on a long session takes minutes
+    /// -- and it is waited for with no limit (#879); one that has neither
+    /// exited nor logged `ended` in [`STOP_PATIENCE`] is killed.
     fn stop(&mut self) -> Result<Value, String> {
         let Some(serve) = self.serve.take() else {
             return Err("not driving a serve: `start` a profile, or attach with --url".to_owned());
@@ -1145,13 +1447,24 @@ impl Driver {
             stopped = ended.json();
         }
         if let Some(Started { mut child }) = self.started.take() {
-            let until = Instant::now() + STOP_PATIENCE;
+            let until = Instant::now() + self.stop_patience;
+            let mut ended = false;
+            let mut asked = Instant::now();
             let exited = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {
                         break status.code().map_or(json!("by signal"), |code| json!(code));
                     }
-                    Ok(None) if Instant::now() < until => {
+                    Ok(None) if ended || Instant::now() < until => {
+                        // Whether it has logged `ended`, asked twice a second.
+                        if !ended && asked.elapsed() >= Duration::from_millis(500) {
+                            asked = Instant::now();
+                            if serve.get("/state").is_ok_and(|state| {
+                                state.body.get("session").and_then(Value::as_str) == Some("ended")
+                            }) {
+                                ended = true;
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     _ => {
@@ -1195,7 +1508,7 @@ impl Driver {
             "ask" if args.optional_bool("wait")? != Some(false) => match &self.serve {
                 Some(serve) => ask_and_wait(
                     serve,
-                    &ask_body(&args)?,
+                    &ask_body("ask", &args)?,
                     args.optional_count("timeout")?.unwrap_or(ASK_PATIENCE),
                     progress,
                 ),
@@ -1240,7 +1553,9 @@ fn lifecycle_tools() -> Vec<Value> {
         ),
         tool(
             "stop",
-            "End the session, and the serve process `start` launched: nothing is left running.",
+            "End the session, and the serve process `start` launched: nothing is left running. \
+             Once serve has logged `ended` it is writing its record, and this waits for it to \
+             exit however long that takes.",
             none(),
         ),
     ]
@@ -1417,6 +1732,7 @@ mod tests {
                 "status",
                 "wait",
                 "ask",
+                "steer",
                 "attach",
                 "approve",
                 "cancel",
@@ -1424,14 +1740,22 @@ mod tests {
                 "memory",
                 "edit",
                 "flag",
+                "fork",
+                "keep",
+                "pin",
+                "wrap",
                 "declare_meditation",
                 "refill_anyway",
                 "propose_phase",
                 "move_phase",
                 "rule_phase",
+                "retire_entry",
+                "correction",
                 "open_tangent",
                 "close_tangent",
-                "events"
+                "events",
+                "line",
+                "refill_preview"
             ]
         );
         assert_eq!(listed["id"], "x");
@@ -1460,7 +1784,293 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status"}}"#,
         )
         .expect("an answer");
+        assert_eq!(reply["result"]["isError"], true); // #1030: a wrap names its call, the line its span comes from, and the span.
+        let reply = answer_quietly(
+            &mut serve,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"wrap","arguments":{"from":6,"span":"x"}}}"#,
+        )
+        .expect("an answer");
         assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(reply["result"]["content"][0]["text"], "`call` is required");
+        // #1038: a line is named by its seq.
+        let reply = answer_quietly(
+            &mut serve,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"line","arguments":{}}}"#,
+        )
+        .expect("an answer");
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(reply["result"]["content"][0]["text"], "`seq` is required");
+    }
+
+    /// A serve that answers `end` with 200 and `/state` with `session`, on
+    /// a thread for as long as the test runs.
+    fn ending_serve(session: &'static str) -> Serve {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = std::net::TcpListener::local_addr(&listener).expect("its address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|n| n.trim().parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0_u8; length];
+                let _ = stream.read_exact(&mut body);
+                let answer = if head.starts_with("GET /state") {
+                    json!({"session": session}).to_string()
+                } else {
+                    "{}".to_owned()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        Serve::new(&format!("http://{address}"), None).expect("an address")
+    }
+
+    /// A serve whose `/state` names `last` as its last seq and whose
+    /// `/events` streams `sse` and closes, on a thread for as long as the
+    /// test runs.
+    fn streaming_serve(last: u64, sse: &'static str) -> Serve {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = std::net::TcpListener::local_addr(&listener).expect("its address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                if head.starts_with(b"GET /events") {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse}"
+                    );
+                } else {
+                    let answer = json!({"last_seq": last}).to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                }
+            }
+        });
+        Serve::new(&format!("http://{address}"), None).expect("an address")
+    }
+
+    /// Audit 10: serve declares a hidden shadow's seq as `event: skipped`
+    /// (#1114), which is no log line: `events` leaves it out, kinds or none,
+    /// and it counts against no limit -- and a skipped last seq still ends
+    /// the read.
+    #[test]
+    fn events_leave_out_a_skipped_seq() {
+        const SSE: &str = "id: 1-0\ndata: {\"kind\":\"ask\",\"seq\":0}\n\n\
+             event: skipped\nid: 1-1\ndata: {\"seq\":1}\n\n\
+             id: 1-2\ndata: {\"kind\":\"turn.settled\",\"seq\":2}\n\n\
+             event: skipped\nid: 1-3\ndata: {\"seq\":3}\n\n";
+        let serve = streaming_serve(3, SSE);
+        let read = serve.events(None, (&[], false), 200).expect("read");
+        let seqs: Vec<&Value> = read["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .map(|line| &line["seq"])
+            .collect();
+        assert_eq!(seqs, [&json!(0), &json!(2)], "{read}");
+        assert_eq!(read["more"], false, "{read}");
+        let limited = serve.events(None, (&[], false), 2).expect("read");
+        assert_eq!(
+            limited["events"].as_array().map(Vec::len),
+            Some(2),
+            "{limited}"
+        );
+        assert_eq!(
+            limited["more"], false,
+            "a skipped seq is no line: {limited}"
+        );
+    }
+
+    /// A serve that answers every request 200 `{}` and keeps each POST's
+    /// body, on a thread for as long as the test runs.
+    fn recording_serve() -> (Serve, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = std::net::TcpListener::local_addr(&listener).expect("its address");
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|n| n.trim().parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0_u8; length];
+                let _ = stream.read_exact(&mut body);
+                if head.starts_with("POST")
+                    && let Ok(body) = serde_json::from_slice::<Value>(&body)
+                {
+                    kept.lock().expect("the bodies").push(body);
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            }
+        });
+        (
+            Serve::new(&format!("http://{address}"), None).expect("an address"),
+            bodies,
+        )
+    }
+
+    /// Audit 12: every gesture serve takes the operator's `note` on (#1037)
+    /// takes one through MCP too -- its schema lists it, and the command
+    /// posted carries it.
+    #[test]
+    fn a_gesture_carries_the_operators_note() {
+        let gestures: [(&str, Value); 9] = [
+            ("edit", json!({"id": "operator-1", "content": "new"})),
+            ("retire_entry", json!({"id": "operator-1"})),
+            ("correction", json!({"refused": 4, "answer": "reject"})),
+            ("fork", json!({"text": "why?"})),
+            ("keep", json!({"from": 3, "span": "x"})),
+            ("wrap", json!({"call": 6})),
+            ("propose_phase", json!({"to": "build"})),
+            ("move_phase", json!({"to": "build"})),
+            ("rule_phase", json!({"choice": "keep", "call": "call-p"})),
+        ];
+        let listed = tools();
+        for (name, _) in &gestures {
+            let tool = listed
+                .as_array()
+                .expect("tools")
+                .iter()
+                .find(|tool| tool["name"] == *name)
+                .expect("the tool");
+            assert!(
+                tool["inputSchema"]["properties"]["note"].is_object(),
+                "`{name}` lists no `note`: {tool}"
+            );
+        }
+        let (serve, bodies) = recording_serve();
+        for (name, arguments) in gestures {
+            let mut arguments = arguments.as_object().expect("an object").clone();
+            arguments.insert("note".to_owned(), json!("because"));
+            call(&serve, name, &arguments).expect("called");
+            let posted = bodies.lock().expect("the bodies").last().cloned();
+            assert_eq!(
+                posted.as_ref().map(|body| &body["note"]),
+                Some(&json!("because")),
+                "`{name}` posted {posted:?}"
+            );
+        }
+    }
+
+    /// The operator's pin through MCP is the `pin` command, its text as it
+    /// was given, line breaks and all.
+    #[test]
+    fn a_pin_posts_its_text_as_written() {
+        let (serve, bodies) = recording_serve();
+        let arguments = json!({"text": "The port is 5182.\nNever 5173."});
+        call(&serve, "pin", arguments.as_object().expect("an object")).expect("called");
+        assert_eq!(
+            bodies.lock().expect("the bodies").last(),
+            Some(&json!({"kind": "pin", "text": "The port is 5182.\nNever 5173."}))
+        );
+        assert!(
+            call(&serve, "pin", &Map::new()).is_err(),
+            "a text is required"
+        );
+    }
+
+    /// What the operator says while a turn runs, through MCP, is the `steer`
+    /// command: its text as written, and the files it names.
+    #[test]
+    fn a_message_said_while_a_turn_runs_posts_as_a_steer() {
+        let (serve, bodies) = recording_serve();
+        for (arguments, posted) in [
+            (
+                json!({"text": "Use pnpm."}),
+                json!({"kind": "steer", "text": "Use pnpm."}),
+            ),
+            (
+                json!({"text": "As here.", "files": ["ab"]}),
+                json!({"kind": "steer", "text": "As here.", "files": ["ab"]}),
+            ),
+        ] {
+            call(&serve, "steer", arguments.as_object().expect("an object")).expect("called");
+            assert_eq!(bodies.lock().expect("the bodies").last(), Some(&posted));
+        }
+        assert!(
+            call(&serve, "steer", &Map::new()).is_err(),
+            "a text is required"
+        );
+    }
+
+    /// A driver attached to `serve`, having started `child` as it, waiting
+    /// `patience` for it.
+    fn started(serve: Serve, child: std::process::Child, patience: Duration) -> Driver {
+        let mut driver = Driver::new(
+            Some(serve),
+            std::path::PathBuf::from("/nowhere/diet-drive"),
+            None,
+            None,
+        );
+        driver.started = Some(Started { child });
+        driver.stop_patience = patience;
+        driver
+    }
+
+    /// #879: a serve that has logged `ended` is writing its record, which on
+    /// a long session takes longer than any fixed wait; `stop` waits for it
+    /// to exit, however long that takes, and never kills it mid-write.
+    #[test]
+    fn stop_waits_out_a_serve_writing_its_record() {
+        let writing = std::process::Command::new("/bin/sleep")
+            .arg("3")
+            .spawn()
+            .expect("a slow writer");
+        let mut driver = started(ending_serve("ended"), writing, Duration::from_secs(1));
+        let stopped = driver.stop().expect("stopped");
+        assert_eq!(stopped["exited"], 0, "{stopped}");
+    }
+
+    /// And a serve that never logged `ended` is killed once `stop` has
+    /// waited its patience.
+    #[test]
+    fn stop_kills_a_serve_that_never_logged_ended() {
+        let stuck = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("a stuck serve");
+        let begun = Instant::now();
+        let mut driver = started(ending_serve("running"), stuck, Duration::from_secs(1));
+        let stopped = driver.stop().expect("stopped");
+        assert_eq!(stopped["exited"], "killed", "{stopped}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            begun.elapsed()
+        );
     }
 
     #[test]

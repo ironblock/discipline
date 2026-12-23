@@ -327,6 +327,16 @@ measured_by = "computed as check-fingerprints.py's digest_of over the hosted-api
 provider = "Anthropic"
 api_host = "api.anthropic.com"
 
+[equipment.own-server]
+display_name = "the operator's own server"
+entry_type = "hosted-api"
+hardware_fingerprint = "3242207fe94660bd766b6a717aee187dcd3ad3b041c258fe9519ab176b50cda3"
+role = "a server that whoever runs a session names at start (`serve --endpoint`) and that nobody registered. This registry has seen nothing of it, so the entry says who names it and that its address is not kept. The fingerprint identifies no machine: it is the same for every server driven this way"
+measured = "2026-12-21"
+measured_by = "computed as check-fingerprints.py's digest_of over the hosted-api type's fields; nothing of a server was measured"
+provider = "the operator"
+api_host = "named at start, never recorded"
+
 [equipment.canned-loopback]
 display_name = "the canned loopback server"
 entry_type = "canned-server"
@@ -478,6 +488,34 @@ engine_libraries_read = "process"
 engine_libraries_is = "read from the running production process on 2026-10-01T05:12Z, minutes after its restore (started 05:05:20Z): the same 29 files and fingerprint as the directory read from disk, and all of them equal to the members of the pinned release tarball (engine_release_tarball_sha256; measurements/2026-10-01-engine-libraries/tie.py). The process maps 9 of the 29 (ggml loads its backends by dlopen; libggml-cpu-haswell.so is this CPU's variant), each the same inode it hashed; measurements/2026-10-01-engine-libraries/beellama-floor-process.json"
 engine_fingerprint = "8973ae1c11282f4c9ffc81f6e7821b0dcf14599a630ffe3812d6d7e24ba528a4"
 engine_fingerprint_is = "sha256 of the exe digest and every library digest, canonically serialised (check-fingerprints.py, engine_fingerprint)"
+recommended_is = "the base model's card, Qwen/Qwen3.6-27B at revision 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 (https://huggingface.co/Qwen/Qwen3.6-27B/blob/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9/README.md, \"We recommend using the following set of sampling parameters\", read 2026-10-14): thinking for general tasks, thinking for precise coding, and instruct; these weights quantize that model"
+
+[[substrate.accel24-beellama-qwen27b-q4kxl.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.accel24-beellama-qwen27b-q4kxl.recommended]]
+mode = "thinking"
+temperature = "0.6"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.accel24-beellama-qwen27b-q4kxl.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.accel24-beellama-qwen27b-q4kxl.engine_libraries]
 "libggml-base.so.0.14.0" = "8afbf3aad3719a82b0bba029720cef5845e6a2c75afe00cc878804940c9f2851"
@@ -710,6 +748,25 @@ engine_libraries_read = "disk"
 engine_libraries_is = "read from disk, not from a process, on 2026-10-01T05:12Z: nothing serves this substrate between windows. Tied to the instance by its own read: the exe and the 8 libraries the 2026-09-29 engine manifest hashed (engine_identity_is) are equal on disk (measurements/2026-10-01-engine-libraries/tie.py); the other 7 are the build's tool libraries, which the server does not load and the manifest did not hash; measurements/2026-10-01-engine-libraries/accel24-llamacpp-candidate-disk.json"
 engine_fingerprint = "2c2bbdfd05dd5d3224b4ec8546c3fbe942de769e01527f08bb891e4b99bcaf99"
 engine_fingerprint_is = "sha256 of the exe digest and every library digest, canonically serialised (check-fingerprints.py, engine_fingerprint)"
+recommended_is = "the base model's card, Qwen/Qwen3.8-27B at revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 (https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0/README.md, \"We recommend using the following sets of sampling parameters\", read 2026-10-14): thinking and instruct. These GSQ-RCO weights plainly quantize that model: their own card, ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF at revision d562806dbafae37109975e970aae91b43e73b440 (read 2026-10-14), declares base_model Qwen/Qwen3.8-27B with base_model_relation quantized, describes GSQ as post-training scalar quantization of each tensor and RCO as a per-tensor type allocation under a size budget (no fine-tuning or pruning; the -mtp build adds the base model's own MTP head), and says the weights inherit the base model's license; it states no sampling of its own"
+
+[[substrate.accel24-llamacpp-qwen38-27b-iq3s.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.accel24-llamacpp-qwen38-27b-iq3s.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.accel24-llamacpp-qwen38-27b-iq3s.engine_libraries]
 "libggml-base.so.0.24.0" = "76fccaca96c6b39ef6a70b77923929501a5f54966c007f73cf253f80ddb68dcd"
@@ -766,6 +823,23 @@ engine_libraries_read = "disk"
 engine_libraries_is = "read from disk: the same release directory as accel24-beellama-qwen27b-q4kxl, whose process read it equals, tied to the pinned release tarball (tie.py); the seat-B server ran this executable on the CPU and is not running between fires; measurements/2026-10-01-engine-libraries/beellama-preview-v0.3.2-disk.json"
 engine_fingerprint = "8973ae1c11282f4c9ffc81f6e7821b0dcf14599a630ffe3812d6d7e24ba528a4"
 engine_fingerprint_is = "sha256 of the exe digest and every library digest, canonically serialised (check-fingerprints.py, engine_fingerprint)"
+recommended_is = "the base model's card, Qwen/Qwen3-1.7B at revision 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e (https://huggingface.co/Qwen/Qwen3-1.7B/blob/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e/README.md, Best Practices, read 2026-10-14): thinking and instruct, and presence_penalty \"between 0 and 2\" for frameworks that take it; these weights quantize that model"
+
+[[substrate.cpu-beellama-qwen3-1p7b-q4km.recommended]]
+mode = "thinking"
+temperature = "0.6"
+top_p = "0.95"
+top_k = "20"
+min_p = "0"
+presence_penalty = ["0", "2"]
+
+[[substrate.cpu-beellama-qwen3-1p7b-q4km.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.8"
+top_k = "20"
+min_p = "0"
+presence_penalty = ["0", "2"]
 
 [substrate.cpu-beellama-qwen3-1p7b-q4km.engine_libraries]
 "libggml-base.so.0.14.0" = "8afbf3aad3719a82b0bba029720cef5845e6a2c75afe00cc878804940c9f2851"
@@ -842,6 +916,25 @@ engine_libraries_read = "process"
 engine_libraries_is = "read from the reverted production process, 2026-10-03, by the inference seat with check-fingerprints.py from main (--read-engine-pid): the process maps exactly the eight shared objects in its directory (substrates/measurements/2026-10-03-ada48-concurrency/revert-process-read.json, sha256 09b72e684c75e7997dad70c759ac8ec7702f0d382156e1a78ae97d2ce1fffc1a)"
 engine_fingerprint = "a08e5511390e70f9b92401284a5587a20163a9528a14982ecf8589d88290dea4"
 engine_fingerprint_is = "sha256 of the exe digest and every library digest, canonically serialised (check-fingerprints.py, engine_fingerprint)"
+recommended_is = "the base model's card, Qwen/Qwen3.8-Flash-Next at revision de4b8e4d43b917e7706784d8bb445c9af86a3540 (https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/de4b8e4d43b917e7706784d8bb445c9af86a3540/README.md, \"We recommend using the following sets of sampling parameters\", read 2026-10-14): thinking and instruct. These GSQ-RCO weights plainly quantize that model: their own card, ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF at revision ed59f92082b1e93c0e96d60a8b11aab089b52f09 (read 2026-10-14), declares base_model Qwen/Qwen3.8-Flash-Next with base_model_relation quantized, describes GSQ as post-training scalar quantization of each tensor and RCO as a per-tensor type allocation under a size budget, keeps all 512 routed experts (the expert-pruned Coder variant is a separate repository, not these weights), and says the weights inherit the base model's license; it states no sampling of its own"
+
+[[substrate.ada48-llamacpp-qwen38flashnext-q20.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.ada48-llamacpp-qwen38flashnext-q20.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.ada48-llamacpp-qwen38flashnext-q20.engine_libraries]
 "libggml-base.so.0.24.0" = "2002376d7915eb8dc201babcbfc6f9c44687080fd19483da8a538cc6126e421c"
@@ -908,11 +1001,11 @@ current_note = "retired as the serving line 2026-10-03T16:22:13Z, when productio
 # components in the python-torch-exllamav3 form (#337, ruled 5975255706). New and unadmitted (#143).
 [substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05]
 equipment = "rtx6000ada-host"
-description = "Qwen3.8-Flash-Next as EXL3 at 2.05 bpw (turboderp/Qwen3.8-Flash-Next-exl3, branch 2.05bpw_h4_ng4) with its 2-bit MTP head, served by TabbyAPI + ExLlamaV3 (1.5.2 from 2026-10-03T16:22Z, 1.5.4 from 2026-10-04T21:36Z, with YaRN x2 from 2026-10-04T22:46Z) on the 48 GiB accelerator; the interactive drive's endpoint; a new substrate, not admitted (#143: admission is the three results)"
+description = "Qwen3.8-Flash-Next as EXL3 at 2.05 bpw (turboderp/Qwen3.8-Flash-Next-exl3, branch 2.05bpw_h4_ng4) with its 2-bit MTP head, served by TabbyAPI + ExLlamaV3 (1.5.2 from 2026-10-03T16:22Z, 1.5.4 from 2026-10-04T21:36Z, with YaRN x2 from 2026-10-04T22:46Z, and vision with the tower offloaded to system RAM from 2026-10-12T19:10Z) on the 48 GiB accelerator; the interactive drive's endpoint; a new substrate, not admitted (#143: admission is the three results)"
 pinned = true
 engine_name = "TabbyAPI + ExLlamaV3 (Python, torch)"
-engine_identity = "9d3b1761d85a40e0ee9958320991c1ad28905bd005df7f9174e0f812b9629652"
-engine_identity_is = "the composite over engine_components in the python-torch-exllamav3 form's order (#337, ruled 5975255706): a Python/torch engine has no executable and no library directory to hash, so its identity is its serving code's commit, its kernel library's wheel and compiled extension, the torch, CUDA runtime, driver and interpreter versions, the frozen package set and the redacted config with its redaction diff"
+engine_identity = "6c51e914267e4e32df352267e6f0a7481d9f820cbe7562457d403d36dd9244bc"
+engine_identity_is = "the composite over engine_components in the python-torch-exllamav3 form's order (#337, ruled 5975255706): a Python/torch engine has no executable and no library directory to hash, so its identity is its serving code's commit, its kernel library's wheel and compiled extension, the torch, CUDA runtime, driver and interpreter versions, the frozen package set and the redacted config with its redaction diff; this value is instance 2026-10-23's, re-read on the host by tabby_identity.py (substrates/measurements/2026-10-23-ada48-sysmem-tier/identity.json), and 2026-10-12b's was 158b4cd7... with driver 615.71.09 and config f8a6cb30..."
 engine_component_form = "python-torch-exllamav3"
 engine_commit = "be74bf0a00bcb3a518e6feb7606f150c189be637"
 engine_commit_is = "TabbyAPI's git HEAD, clean apart from the local config.yml and api_tokens.yml (the inference seat, substrates/measurements/2026-10-03-ada48-tabbyapi/versions.txt)"
@@ -922,16 +1015,16 @@ dialect = "tabbyapi"
 server_kind = "local"
 served_model = "Qwen3.8-Flash-Next-exl3-2.05bpw-yarn2"
 served_max_seq_len = "524288"
-served_cache_size = "606208"
+served_cache_size = "524288"
 served_cache_mode = "8,8"
 served_max_batch_size = "4"
 served_chunk_size = "2048"
-served_use_vision = "false"
+served_use_vision = "true"
 served_draft = "true"
 served_prompt_template = "chat_template"
 served_chat_template_sha256 = "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
 chat_template_provenance = "the model directory's own chat_template.jinja, read on the host 2026-10-11; byte-identical to the floor's (accel24-tabbyapi-exl3-qwen38-27b-3p00's served_chat_template_sha256)"
-declared_served_is = "the served configuration serve confirms at start (#509), read off the host's live config.yml on 2026-10-11 (model_name qwen3.8-flash-next, a link to the 2.05bpw-yarn2 directory; max_seq_len 524288, cache_size 606208, cache_mode 8,8, max_batch_size 4, chunk_size 2048, draft_mode mtp with 3 draft tokens, sampling override_preset qwen38_thinking); TabbyAPI reports the model and the first five at GET /v1/model, the draft by draft_n in a response's timings, and the chat template by its name and digest"
+declared_served_is = "the served configuration serve confirms at start (#509), read off the host's live config.yml on 2026-10-12 after the second restart (substrates/measurements/2026-10-12-ada48-vision/configs/config-redacted.yml: model_name qwen3.8-flash-next, a link to the 2.05bpw-yarn2 directory; max_seq_len 524288, cache_size 524288, cache_mode 8,8, max_batch_size 4, chunk_size 2048, vision true with vision_offload true, draft_mode mtp with 3 draft tokens, sampling override_preset qwen38_thinking); TabbyAPI reports the model, the first five and vision at GET /v1/model, the draft by draft_n in a response's timings, and the chat template by its name and digest"
 dialect_is = "the client dialect serve speaks to this line: the llama.cpp paths, read from TabbyAPI's source at be74bf0, under its own name so session.start.serving says which server answered (#496)"
 template_preserve_thinking = "true"
 template_preserve_thinking_is = "the model's own convention, the same template as the floor's: earlier turns' reasoning renders when preserve_thinking is true or undefined; serve sends it on every request so it is declared, not inherited"
@@ -939,19 +1032,39 @@ template_default_effort = "xhigh"
 template_default_effort_is = "the level the chat template renders when a request names no reasoning_effort (reasoning_effort|default('xhigh')); its levels are xhigh, medium and low"
 weights_main = ["eba2be88e5afdc31cab98e2642a40e70044bce7896b0e643d6a48ad5e5715029", "55a60a6b08ae7098cd4a0c024c4f0736ff7607f54e6941e8f4dc394ac7def7ae", "7ece0208075139aae7f2eb8cf96a3ec2e0b43679dcfdbade887661eca99f3475", "9ecfe20e4fa114679d3040e5abc6800e4d3ae5708a33dde022d69e7d17d8a4f5", "92646b6fbf566c4d95aca40dbc0a0a3857568584c5645e40d46e23afc862e3b1"]
 weights_main_file = "model-0000N-of-00005.safetensors, the five shards; every file of the branch, the MTP mixer patch and the PLE table included, is in substrates/measurements/2026-10-03-ada48-tabbyapi/exl3-205bpw-sha256.txt (sha256 4a84bfae...)"
-sampler_card = "TabbyAPI's safe_defaults (temperature 0.8, top_k 40, top_p 0.95, min_p 0.05) unless a request sets its own"
+sampler_card = "temperature 1.0, top_k 20, top_p 0.95, min_p 0.0"
+sampler_card_is = "the config's sampling.override_preset qwen38_thinking (substrates/measurements/2026-10-12-ada48-vision/configs/qwen38_thinking.yml, sha256 8da141159fa4a52a7442ede17783c80827748a2a72202e3529bb02bf98fcbc2d): fallbacks only, applied when a request does not set its own; the preset also sets presence_penalty 0.0 and repetition_penalty 1.0, every value force: false. Live since the process start of 2026-10-05T15:04Z (#487); before it the config had no sampling section, so a request that set nothing ran untruncated (temperature 1.0, top_k 0, top_p 1.0, min_p 0), not safe_defaults as this field read until 2026-10-12"
 serving_context = 524288
 serving_slots = 4
-serving_context_is = "max_seq_len 524,288 (YaRN x2 over the native 262,144) over one paged KV pool of 606,208 tokens (cache_size) shared by up to four concurrent requests (max_batch_size), the analogue of --kv-unified; read off the config (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-post-yarn.yml, #401)"
+serving_context_is = "max_seq_len 524,288 (YaRN x2 over the native 262,144) over one paged KV pool of 524,288 tokens (cache_size, equal to max_seq_len) shared by up to four concurrent requests (max_batch_size), the analogue of --kv-unified; read off the config (substrates/measurements/2026-10-12-ada48-vision/configs/config-redacted.yml). The pool was 606,208 from 2026-10-04 (#401), 573,440 for instance 2026-10-12a, and 524,288 from 2026-10-12b, the maintainer's choice for the most headroom; a full fill of 499,535 text tokens with a 16,461-token 16.8 MP image in it left 1,164 MiB free (substrates/measurements/2026-10-12-ada48-vision/results.txt)"
 served_prefix_shared = "true"
 served_prefix_shared_is = "measured 2026-10-12 over the endpoint (substrates/measurements/2026-10-12-ada48-prefix-sharing/): two concurrent requests on one ~320k-token prefix each ran from 320,000 cached tokens and prefilled only their ~51 new ones, where two copies of that prefix cannot fit the 606,208-token pool; so a fork cut from the trunk reserves only its tokens beyond the trunk's prefix (#797). TabbyAPI reports nothing of it, so serve records it declared"
-under_pressure = "400-upfront"
-under_pressure_is = "TabbyAPI refuses up front only a job whose first-round reservation (prompt plus one chunk, or the whole completion when max_tokens is at most chunk_size) exceeds the whole cache_size, with HTTP 400 context_length_exceeded (an SSE error event when streaming); every smaller job goes into the one paged pool, where ExLlamaV3 refuses a job that cannot reserve its pages rather than queueing or evicting for it (observed on the floor in T1 run 3: \"Job requires 641 pages (only 640 available) and cannot be enqueued\", a 161,282-token prompt with max_tokens 32,768 against 640 pages of 256, read off its server log, #406); any other exception mid-stream is the catch-all \"Chat completion aborted. Please check the server console.\" (tabbyAPI common/errors.py:48-79, endpoints/OAI/utils/chat_completion.py:953-955 at be74bf0)"
-under_pressure_source = "read from source, unconfirmed (#406, 2026-10-10): no measurement on this host; the inference seat confirms it"
-serving_flags = "config.yml: backend exllamav3, max_seq_len 524288, cache_size 606208, cache_mode 8,8, max_batch_size 4, chunk_size 2048, ngram_ram true, reasoning true, draft_mode mtp with 3 draft tokens, auth required (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-post-yarn.yml; the live file sha256 b5db18d5..., three non-serving values redacted per substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-redaction.diff; the 2026-10-03 instance served from substrates/measurements/2026-10-03-ada48-tabbyapi/config-redacted.yml)"
+under_pressure = "400-upfront-or-fatal"
+under_pressure_is = "TabbyAPI admits a job when its first round, the prompt plus one 2,048-token output chunk aligned to the recurrent checkpoint interval (or the whole completion when max_tokens is at most chunk_size), fits cache_size, and refuses it otherwise with HTTP 400 context_length_exceeded (an SSE error event when streaming; tabbyAPI common/errors.py validate_context_requirements at be74bf0). ExLlamaV3 reserves that round plus num_draft_tokens more (rq_headroom, generator/job.py prepare_for_queue at 1.5.4), so a round whose aligned end lands exactly on cache_size passes TabbyAPI and fails ExLlamaV3 by one page. At admission that refuses the one request (T1 run 3 on the floor: \"Job requires 641 pages (only 640 available) and cannot be enqueued\", a 161,282-token prompt, #406). On a later round, requeued inside the generator unchecked, it is fatal: TabbyAPI logs \"FATAL ERROR with generation. Attempting to recreate the generator\" and \"Immediately terminating all jobs\", and every in-flight request is cancelled, the trunk's with the fork's (the floor, 2026-10-12, a fork at 130,140 + 32,768 tokens about 31k tokens in, substrates/measurements/2026-10-12-accel24-r3-window/pilots/box/pilot4-crash-tabby-1-A-r2-f32768.log). A round starting above cache_size - 2,048 - (2,048 - num_draft_tokens) triggers it; keeping prompt + max_tokens at or under cache_size - 2 x 2,048 avoids it. Pages are otherwise freed by eviction, unreferenced pages tail-first, and a job that needs more pages than are unreferenced waits in the queue (generator/generator.py iterate_start_jobs at 1.5.4); any other exception mid-stream is the catch-all \"Chat completion aborted. Please check the server console.\" (tabbyAPI common/errors.py, endpoints/OAI/utils/chat_completion.py at be74bf0)"
+under_pressure_source = "read from source (#406, 2026-10-10) and observed on the floor 2026-10-12 (substrates/measurements/2026-10-12-accel24-r3-window/README.md, \"The pool-edge crash\"): the generator-fatal case reproduced once with its log lines, the one-page arithmetic read from both sources; the failing job's page counts are not yet logged (a diagnostic is staged, substrates/measurements/2026-10-12-accel24-r3-window/harness/tabby_crashdiag.py)"
+serving_flags = "config.yml: backend exllamav3, max_seq_len 524288, cache_size 524288, cache_mode 8,8, max_batch_size 4, chunk_size 2048, recurrent_checkpoint_interval_pp 8192 and memory.sysmem_kv_cache 32768 / memory.sysmem_recurrent_cache 16384 since instance 2026-10-23 (substrates/measurements/2026-10-23-ada48-sysmem-tier/config-redacted.yml), ngram_ram true, reasoning true, vision true with vision_offload true (the tower's linear weights in pinned system RAM, read by the GPU in place; it still computes on the GPU), draft_mode mtp with 3 draft tokens, sampling override_preset qwen38_thinking, auth required; images at the model's own preprocessor limits (longest_edge 16,777,216 pixels, so a 16.8 MP image is 16,461 prompt tokens) (substrates/measurements/2026-10-12-ada48-vision/configs/config-redacted.yml; the live file sha256 a41e8ab7..., three non-serving values redacted per substrates/measurements/2026-10-12-ada48-vision/configs/config-redaction.diff; earlier instances served from substrates/measurements/2026-10-12-ada48-vision/configs/instance-2026-10-12a/, substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/ and substrates/measurements/2026-10-03-ada48-tabbyapi/config-redacted.yml)"
 admission = "no admission word: parity is not a bar on the 3.8 line (the maintainer, #393 6000878147; the redesign is #491); the r2 window's parity word was inconclusive as measured, and its fire ran clean (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/); the ratified config's window was void, the engine OOM in seat A (substrates/admission/accel24-tabbyapi-exl3-qwen38-27b-3p00/6a96d5696231/parity-void-2026-10-05/)"
 preflight = "the box preflight re-reads every live component of engine_components and compares, refusing on any difference and naming the component that drifted, as llama.cpp's binary hash refuses (#337, 5975255706); the re-read is the inference seat's, on the host"
 hazards = "a different client surface from the llama.cpp line: reasoning_effort 'high' is a 400 (the template knows low, medium and xhigh) and content may open with a blank line after the reasoning (substrates/measurements/2026-10-03-ada48-tabbyapi/apicheck-results.jsonl); no slot erase and a different /props shape (the inference seat, as relayed on #143 5971023545, not in the committed checks). Quantization: mean KLD against the Q8_0 reference 0.086 (code) and 0.230 (prose), about half of the Q2_0 build's (substrates/measurements/2026-10-03-ada48-tabbyapi/kld-results.txt; the Q2_0 figures, substrates/measurements/2026-10-03-characterization/). Concurrency: the four-passage check stayed in its own passages after the switch (substrates/measurements/2026-10-03-ada48-tabbyapi/switch.txt). Nothing may be gated on token identity"
+recommended_is = "the base model's card, Qwen/Qwen3.8-Flash-Next at revision de4b8e4d43b917e7706784d8bb445c9af86a3540 (https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/de4b8e4d43b917e7706784d8bb445c9af86a3540/README.md, \"We recommend using the following sets of sampling parameters\", read 2026-10-14): thinking and instruct; these weights quantize that model"
+
+[[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.engine_components]
 serving_commit = "be74bf0a00bcb3a518e6feb7606f150c189be637"
@@ -964,16 +1077,16 @@ torch = "2.11.0+cu130"
 torch_is = "torch's version string in the serving venv (versions.txt)"
 cuda_runtime = "13.0"
 cuda_runtime_is = "the CUDA runtime torch bundles (versions.txt)"
-nvidia_driver = "615.71.09"
-nvidia_driver_is = "the NVIDIA driver version read on the host with the engine (versions.txt); it changes the numerics and is not in the frozen set"
+nvidia_driver = "615.71.10"
+nvidia_driver_is = "the NVIDIA driver version read on the host with the engine (versions.txt; 615.71.10 since the host's package upgrade of 2026-10-22, read by tabby_identity.py for instance 2026-10-23); it changes the numerics and is not in the frozen set"
 python = "3.12.14"
 python_is = "the serving venv's interpreter version (versions.txt); it changes the numerics and is not in the frozen set"
 package_set_sha256 = "b5ad92d13e847b3cbe01adc4102839b4ed83dc4ab458d63a95086c6d554dc802"
 package_set_sha256_is = "sha256 of the 1.5.4 serving venv's frozen package set, 90 packages, a copy of the 1.5.2 venv with only exllamav3 replaced (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/tabby154-freeze.txt)"
-config_redacted_sha256 = "fe3f9b8c73f56072d67ceaa404ea37d364ffceebaa4fc5df93de596e372bddea"
-config_redacted_sha256_is = "sha256 of the live config.yml of the YaRN x2 switch with the rollback comment's path, the port and the home prefix redacted (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-post-yarn.yml; the live file is b5db18d5...); max_seq_len 524288, cache_size 606208, and the served name now resolves to the YaRN overlay directory (config.json 47807d66..., configs/yarn2-config.json)"
-config_redaction_diff_sha256 = "d22c1524da9056bdf25d9b399d0866872f6334f70e76bc5f11eb6836f2a5a76d"
-config_redaction_diff_sha256_is = "sha256 of the note on what the redacted configs differ in, a reconstructed note: the rollback comment's path, the port and the home prefix (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-redaction.diff)"
+config_redacted_sha256 = "985f6c09921b4c38a3d0f913ccfb21c4463e7f134844dfa7cb0bb9e2b2d314d3"
+config_redacted_sha256_is = "sha256 of the live config.yml of instance 2026-10-23 (substrates/measurements/2026-10-23-ada48-sysmem-tier/config-redacted.yml; the live file is 32b09d54...): 2026-10-12b's plus recurrent_checkpoint_interval_pp 8192 and the host-memory KV tier (memory.sysmem_kv_cache 32768, memory.sysmem_recurrent_cache 16384); 2026-10-12b's was f8a6cb30..., that of the live config.yml of instance 2026-10-12b with the comment's host nickname and rollback path, the port and the home prefix redacted (substrates/measurements/2026-10-12-ada48-vision/configs/config-redacted.yml; the live file is a41e8ab7...): cache_size 524288, vision and vision_offload true, sampling override_preset qwen38_thinking; instance 2026-10-12a's was c4d7ddeb... (substrates/measurements/2026-10-12-ada48-vision/configs/instance-2026-10-12a/), 2026-10-04b's fe3f9b8c... (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/configs/config-post-yarn.yml)"
+config_redaction_diff_sha256 = "574323e74749c93d3839274ed41aad3cf8833420f2c7e68b543be29d56a02702"
+config_redaction_diff_sha256_is = "sha256 of instance 2026-10-23's redaction note (substrates/measurements/2026-10-23-ada48-sysmem-tier/config-redaction.diff), the same four replacements; 2026-10-12b's was 840db33c..., sha256 of the note on what the redacted configs of instances 2026-10-12a and 2026-10-12b differ in: the comment's host nickname and rollback path, the port and the home prefix (substrates/measurements/2026-10-12-ada48-vision/configs/config-redaction.diff); instance 2026-10-04b's note was d22c1524..."
 
 [[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.instance]]
 id = "2026-10-03"
@@ -1010,16 +1123,91 @@ config_redacted_sha256 = "fe3f9b8c73f56072d67ceaa404ea37d364ffceebaa4fc5df93de59
 serving_from = "2026-10-04T22:46:21Z"
 serving_from_is = "the end of the downtime window, not the process start (health answered at 22:46:00Z); the YaRN x2 production, the endpoint down 22:45:39-22:46:21Z (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/yarn-prod/); /v1/model reports max_seq_len 524288 and the model id of the overlay directory"
 pinned_by = "the inference seat's YaRN trial and switch on 2026-10-04 and its receipts (substrates/measurements/2026-10-04-ada48-exllamav3-1.5.4-yarn2/; #401 5984938409, 5985333953)"
+current = false
+current_note = "retired as the serving line 2026-10-12T19:10:27Z, when vision was enabled (instance 2026-10-12). The process that served it from 2026-10-05T15:04Z had the sampler fallback added (live config 4192f0b8..., not registered as an instance; #487); engine identity 9d3b1761... is this instance's config, not that process's"
+
+[[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.instance]]
+id = "2026-10-12a"
+exllamav3_wheel_sha256 = "c810dc4ad13e105cc62da2354405ae3d967c143359d683f323149a45c25fc702"
+exllamav3_extension_sha256 = "9157a0af8dc1135ffccdf99c86fc981f55fbbfe7f9ee659d93deced887f8a89d"
+python = "3.12.14"
+accelerator_driver_read = "615.71.09"
+config_redacted_sha256 = "c4d7ddeb5f389ae9ae9380b056eda3fcd9d0764777adaa08b38a7118c454c2e4"
+serving_from = "2026-10-12T19:10:57Z"
+serving_from_is = "health's first 200 after the restart; the endpoint down 19:10:27-19:10:57Z, model loaded in 17.5 s; /v1/model reported the overlay's model id, max_seq_len 524288 and cache_size 573440 (substrates/measurements/2026-10-12-ada48-vision/results.txt)"
+pinned_by = "the inference seat's vision bring-up on 2026-10-12, approved by the maintainer, and its receipts (substrates/measurements/2026-10-12-ada48-vision/: configs/instance-2026-10-12a/ with the overlay's capped preprocessor_config.json, the image proof and the fill)"
+current = false
+current_note = "retired 2026-10-12T19:36:08Z after 25 minutes: cache_size 573,440 and an image cap (the YaRN overlay's preprocessor longest_edge 4,194,304 pixels) were the seat's proposal, and the maintainer had asked for 524,288 and no cap (instance 2026-10-12b); vision and vision_offload were the same"
+
+[[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.instance]]
+id = "2026-10-12b"
+exllamav3_wheel_sha256 = "c810dc4ad13e105cc62da2354405ae3d967c143359d683f323149a45c25fc702"
+exllamav3_extension_sha256 = "9157a0af8dc1135ffccdf99c86fc981f55fbbfe7f9ee659d93deced887f8a89d"
+python = "3.12.14"
+accelerator_driver_read = "615.71.09"
+config_redacted_sha256 = "f8a6cb30599e7768c18053aabe8890163f7eb16f1326e80330b1346a0346089f"
+serving_from = "2026-10-12T19:36:36Z"
+serving_from_is = "health's first 200 after the restart; the endpoint down 19:36:08-19:36:36Z, model loaded in 16.2 s; /v1/model reports the overlay's model id, max_seq_len 524288 and cache_size 524288; the overlay's preprocessor_config.json is again a link to the native directory's (substrates/measurements/2026-10-12-ada48-vision/results.txt)"
+pinned_by = "the inference seat's second restart on 2026-10-12, approved by the maintainer, and its receipts (substrates/measurements/2026-10-12-ada48-vision/: the redacted config, the 16.8 MP image proof, the fill, and identity.json from substrates/admission/depth-probe/tabby_identity.py)"
+current = false
+current_note = "retired 2026-10-23T18:42:03Z, when the host-memory KV tier was enabled (instance 2026-10-23); the same engine, weights and served values, a different config and driver"
+
+[[substrate.ada48-tabbyapi-exl3-qwen38flashnext-2p05.instance]]
+id = "2026-10-23"
+exllamav3_wheel_sha256 = "c810dc4ad13e105cc62da2354405ae3d967c143359d683f323149a45c25fc702"
+exllamav3_extension_sha256 = "9157a0af8dc1135ffccdf99c86fc981f55fbbfe7f9ee659d93deced887f8a89d"
+python = "3.12.14"
+accelerator_driver_read = "615.71.10"
+config_redacted_sha256 = "985f6c09921b4c38a3d0f913ccfb21c4463e7f134844dfa7cb0bb9e2b2d314d3"
+config_redaction_diff_sha256 = "574323e74749c93d3839274ed41aad3cf8833420f2c7e68b543be29d56a02702"
+engine_identity_measured = true
+engine_identity_measured_on = "2026-10-23"
+engine_identity_measured_how = "tabby_identity.py on the host with the serving venv re-read every component and computed the composite 6c51e914... (substrates/measurements/2026-10-23-ada48-sysmem-tier/identity.json); against 2026-10-12b only the driver (615.71.09 to 615.71.10, the host's package upgrade of 2026-10-22), the config and its redaction note differ"
+serving_from = "2026-10-23T18:42:27Z"
+serving_from_is = "the server's 'Serving OAI API' line after the stock launcher brought the tier config up; the endpoint was down from 18:42:03Z; /v1/model reports the overlay's model id, max_seq_len 524288, cache_size 524288, cache_mode 8,8 and max_batch_size 4"
+pinned_by = "the grading-serving sweep of 2026-10-23, the maintainer's condition 'on unless it's broken' relayed by Dispatch, and its receipts (substrates/measurements/2026-10-23-ada48-sysmem-tier/)"
 current = true
+current_note = "the host-memory KV tier on: a 278,500-token prefix pushed out of the VRAM pool by two disjoint prompts came back with 278,272 cached tokens and 228 new (prefill 0.15 s against 98 s recomputed), its 64 greedy tokens identical to the recompute's; cold prefill 4-7% slower with this config (two runs against one); the pool and chunk are unchanged, so diet's pool-edge clamp (prompt + max_tokens at or under cache_size - 2 x chunk_size) holds as before"
 
 # linux-pc's TabbyAPI + ExLlamaV3 candidate for the interactive drive's 27B line (#393): the floor's weights on the Python/torch engine, identified by the
 # python-torch-exllamav3 form (#337, ruled 5975255706). New and unadmitted: admission is the window's three results (#143, #393 rulings 5986337117).
+
+[substrate.ada48-vllm-inkling2mini-nvfp4]
+equipment = "rtx6000ada-host"
+description = "Inkling 2 Mini (thinkingmachines/Inkling-2-Mini) as its repository ships it: one safetensors file, NVFP4 by modelopt per its config.json, with its MTP head as the draft; served by vLLM on the 48 GiB accelerator. Read on the host 2026-12-10, from a server started 2026-12-04."
+engine_name = "vLLM (Python, torch)"
+engine_identity = "0df52828a6134edc4a0be8d0acb92948894212ddf151b7f9aa96fea3c1afbb6a"
+engine_identity_is = "the sha256 of the serving environment's frozen package list (`uv pip freeze`, 200 lines, local paths written as file://<path>), read 2026-12-10: vllm 0.35.0rc1.dev278+ga43558787, torch 2.14.0 (CUDA 13.0), transformers 5.25.1, tokenizers 0.23.3, flashinfer-python 0.7.6.post1, triton 3.8.0, on Python 3.12.14 and driver 615.71.10"
+engine_single_digest_suffices = "the digest is not of an executable: it is of the environment's frozen package list, which names every package of this Python server and its version (engine_identity_is)"
+engine_check = "declared"
+engine_check_is = "vLLM reports its version at GET /version and on every reply's system_fingerprint (vllm-0.35.0rc1.dev278+ga43558787-7910572e), and serve reads neither: the engine stands as this entry declares it"
+dialect = "vllm"
+dialect_is = "vLLM's chat endpoint, read from this server's replies 2026-12-10: reasoning under `reasoning`, no `timings`"
+server_kind = "local"
+served_model = "Inkling-2-Mini"
+served_max_model_len = "524288"
+declared_served_is = "GET /v1/models reports both, and serve corroborates them at start"
+weights_main = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+weights_main_file = "model-00001-of-00001.safetensors, 18,622 MiB"
+weights_draft = "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
+weights_draft_file = "mtp.safetensors, 607 MiB: the head the `dspark` speculative method drafts with"
+chat_template_provenance = "the model directory's own chat_template.jinja, sha256 53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc; vLLM does not report the template it renders with, so the digest is not a field serve checks"
+template_default_effort = "high"
+template_default_effort_is = "the template writes `Thinking effort level: 0.9` when a request names no reasoning_effort, and 0.9 is its `high`; its levels are none, minimal, low, medium, high, xhigh and max, and any other is a 400. It reads no enable_thinking: the level `none` still reasoned in the one reply read"
+sampler_card = "temperature 1.0"
+sampler_card_is = "the model's generation_config.json (do_sample true, temperature 1.0), which vLLM applies when a request sets none; its log says so at start"
+serving_context = 524288
+serving_slots = 4
+serving_context_is = "--max-model-len 524288 per request and --max-num-seqs 4. The accelerator's KV cache holds 908,872 tokens at fp8, 1.73 requests of that length (the server's log at start); a 64 GiB host-memory tier and a disk tier sit behind it. The model's card gives its window as up to 1M tokens. Whether concurrent requests share a prefix's blocks is not measured, so served_prefix_shared is not declared"
+serving_flags = "vllm serve <model directory> --served-model-name Inkling-2-Mini --max-model-len 524288 --max-num-seqs 4 --gpu-memory-utilization 0.95 --kv-cache-dtype fp8 --speculative-config {method dspark, num_speculative_tokens 7, draft_sample_method probabilistic} --kv-transfer-config {OffloadingConnector, kv_both, TieringOffloadingSpec, cpu_bytes_to_use 68719476736, one fs secondary tier} --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling"
+hazards = "the server was not started with --enable-prompt-tokens-details, so no reply says how much of a prompt came from cache; a request that pins `repeat_penalty` pins nothing, since vLLM's name for it is `repetition_penalty`; the server runs from a shell session, under no service"
+
 [substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00]
 equipment = "linux-pc"
 description = "Qwen3.8 27B as EXL3 at 3.00 bpw (turboderp/Qwen3.8-27B-exl3, branch 3.00bpw) with the DFlash2 EXL3 4.00 bpw drafter (igor255/Qwen3.8-27B-DFlash2-EXL3-4.00bpw), served by TabbyAPI + ExLlamaV3 1.5.4 on the 24 GiB accelerator with the vision tower offloaded to system RAM; a candidate for the floor line, a new substrate, not admitted (#143: admission is the three results)"
 pinned = true
 engine_name = "TabbyAPI + ExLlamaV3 (Python, torch)"
-engine_identity = "61b380f214eefea2bd731a027e5341081ff49369dec8695e997acfcf98c10b52"
+engine_identity = "6d5aa37993783b734f1306c4de65f6bec9429c553abeb829a9cd77d2e65f8a10"
 engine_identity_is = "the composite over engine_components in the python-torch-exllamav3 form's order (#337, ruled 5975255706), for config r2 (#393 5998974930): the same engine, venv and weights as the ratified baseline line (#393 5985519740, 5985596031), whose composite with the ratified config was b6c2bdf3...; the host re-read every component at the r2 window's start and before and after its fire, and each read recomputed this value (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/window/identity.json)"
 engine_component_form = "python-torch-exllamav3"
 engine_commit = "be74bf0a00bcb3a518e6feb7606f150c189be637"
@@ -1040,7 +1228,7 @@ served_draft = "true"
 served_prompt_template = "chat_template"
 served_chat_template_sha256 = "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
 chat_template_provenance = "stock: the model's own chat_template.jinja, byte-identical to Qwen/Qwen3.8-27B at 1d4bf0f2 and to turboderp/Qwen3.8-27B-exl3 at 6fe61ad6 (branch 3.00bpw); TabbyAPI at be74bf0 renders with the model directory's chat_template.jinja (no tabby_template.jinja override, no prompt_template in the config), and reports its name, chat_template, and its text at GET /v1/model. Digest read 2026-10-09 from the file on the host, the live /v1/model and /props, and the r2 window's model.json, all agreeing. A community template would differ in the digest and, set by name, in served_prompt_template"
-declared_served_is = "the served configuration serve confirms at start (#509), read off config r2 (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml): model_name, max_seq_len, cache_size, cache_mode, max_batch_size, chunk_size, vision, warmup, and draft_mode model with the DFlash2 drafter; TabbyAPI reports the first seven at GET /v1/model, the draft by draft_n in a response's timings, and warmup not at all; and the chat template, by its name and the digest of its text at GET /v1/model (chat_template_provenance)"
+declared_served_is = "the served configuration serve confirms at start (#509), read off config r2 (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml), unchanged in r3 (substrates/measurements/2026-10-13-accel24-r3/config-redacted.yml, whose three added keys TabbyAPI does not report): model_name, max_seq_len, cache_size, cache_mode, max_batch_size, chunk_size, vision, warmup, and draft_mode model with the DFlash2 drafter; TabbyAPI reports the first seven at GET /v1/model, the draft by draft_n in a response's timings, and warmup not at all; and the chat template, by its name and the digest of its text at GET /v1/model (chat_template_provenance)"
 dialect_is = "the client dialect serve speaks to this line: the llama.cpp paths, read from TabbyAPI's source at be74bf0, under its own name so session.start.serving says which server answered (#496)"
 template_preserve_thinking = "true"
 template_preserve_thinking_is = "the model's own convention: Qwen keeps its reasoning in history, and without it the model loops (re-deciding after a tool result what it had already done); the chat template renders earlier turns' reasoning when preserve_thinking is true or undefined (the template served at /v1/model), and config r2 also sets template_vars_default preserve_thinking true -- serve sends it on every request so it is declared, not inherited"
@@ -1055,13 +1243,32 @@ serving_slots = 2
 serving_context_is = "one paged KV pool of 163,840 tokens (cache_size, equal to max_seq_len) shared by up to two concurrent requests (max_batch_size), read off the r2 config"
 served_prefix_shared = "true"
 served_prefix_shared_is = "measured 2026-10-11 over the endpoint on config r2 (substrates/measurements/2026-10-11-accel24-prefix-sharing/, #796): two concurrent requests on one ~100k-token prefix each ran from 99,840 cached tokens and prefilled only their ~210 new ones, where two copies of that prefix cannot fit the pool; so a fork cut from the trunk reserves only its tokens beyond the trunk's prefix (#797). TabbyAPI reports nothing of it, so serve records it declared"
-under_pressure = "400-upfront"
-under_pressure_is = "TabbyAPI refuses up front only a job whose first-round reservation (prompt plus one chunk, or the whole completion when max_tokens is at most chunk_size) exceeds the whole cache_size, with HTTP 400 context_length_exceeded (an SSE error event when streaming); every smaller job goes into the one paged pool, where ExLlamaV3 refuses a job that cannot reserve its pages rather than queueing or evicting for it (observed on the floor in T1 run 3: \"Job requires 641 pages (only 640 available) and cannot be enqueued\", a 161,282-token prompt with max_tokens 32,768 against 640 pages of 256, read off its server log, #406); any other exception mid-stream is the catch-all \"Chat completion aborted. Please check the server console.\" (tabbyAPI common/errors.py:48-79, endpoints/OAI/utils/chat_completion.py:953-955 at be74bf0)"
-under_pressure_source = "read from source, unconfirmed (#406, 2026-10-10): no measurement on this host; the inference seat confirms it"
-serving_flags = "config-floor.yml (retune r2): backend exllamav3, max_seq_len 163840, cache_size 163840, cache_mode 8,8, max_batch_size 2, chunk_size 2048, warmup true, sampling override_preset qwen38_thinking, reasoning true, vision true with the tower offloaded, template_vars_default preserve_thinking true, draft_mode model with draft_cache_mode 8,8, auth disabled (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml; the live file sha256 1e17c49d..., three non-serving lines redacted per config-redaction.diff)"
+under_pressure = "400-upfront-or-fatal"
+under_pressure_is = "TabbyAPI admits a job when its first round, the prompt plus one 2,048-token output chunk aligned to the recurrent checkpoint interval (or the whole completion when max_tokens is at most chunk_size), fits cache_size, and refuses it otherwise with HTTP 400 context_length_exceeded (an SSE error event when streaming; tabbyAPI common/errors.py validate_context_requirements at be74bf0). ExLlamaV3 reserves that round plus num_draft_tokens more (rq_headroom, generator/job.py prepare_for_queue at 1.5.4), so a round whose aligned end lands exactly on cache_size passes TabbyAPI and fails ExLlamaV3 by one page. At admission that refuses the one request (T1 run 3 on the floor: \"Job requires 641 pages (only 640 available) and cannot be enqueued\", a 161,282-token prompt, #406). On a later round, requeued inside the generator unchecked, it is fatal: TabbyAPI logs \"FATAL ERROR with generation. Attempting to recreate the generator\" and \"Immediately terminating all jobs\", and every in-flight request is cancelled, the trunk's with the fork's (the floor, 2026-10-12, a fork at 130,140 + 32,768 tokens about 31k tokens in, substrates/measurements/2026-10-12-accel24-r3-window/pilots/box/pilot4-crash-tabby-1-A-r2-f32768.log). A round starting above cache_size - 2,048 - (2,048 - num_draft_tokens) triggers it; keeping prompt + max_tokens at or under cache_size - 2 x 2,048 avoids it. Pages are otherwise freed by eviction, unreferenced pages tail-first, and a job that needs more pages than are unreferenced waits in the queue (generator/generator.py iterate_start_jobs at 1.5.4); any other exception mid-stream is the catch-all \"Chat completion aborted. Please check the server console.\" (tabbyAPI common/errors.py, endpoints/OAI/utils/chat_completion.py at be74bf0)"
+under_pressure_source = "read from source (#406, 2026-10-10) and observed on the floor 2026-10-12 (substrates/measurements/2026-10-12-accel24-r3-window/README.md, \"The pool-edge crash\"): the generator-fatal case reproduced once with its log lines, the one-page arithmetic read from both sources; the failing job's page counts are not yet logged (a diagnostic is staged, substrates/measurements/2026-10-12-accel24-r3-window/harness/tabby_crashdiag.py)"
+serving_flags = "config-floor.yml (r3 since 2026-10-13: retune r2 plus recurrent_checkpoint_interval_pp 8192, memory.sysmem_recurrent_cache 6144 and memory.sysmem_kv_cache 6144, substrates/measurements/2026-10-13-accel24-r3/config-redacted.yml): backend exllamav3, max_seq_len 163840, cache_size 163840, cache_mode 8,8, max_batch_size 2, chunk_size 2048, warmup true, sampling override_preset qwen38_thinking, reasoning true, vision true with the tower offloaded, template_vars_default preserve_thinking true, draft_mode model with draft_cache_mode 8,8, auth disabled (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml; the live file sha256 1e17c49d..., three non-serving lines redacted per config-redaction.diff)"
 admission = "unadmitted: no admission cell has run on this line; admission is the three results on #143 (the behavioural fingerprint, the canary from its own baseline draw, the parity fire), unchanged by the component identity (#337, 5975255706); the window's rulings are #393 5986337117"
 preflight = "the box preflight re-reads every live component of engine_components and compares, refusing on any difference and naming the component that drifted (#337, 5975255706); the re-read is the inference seat's, on the host"
 hazards = "the fastest engine, and its knowledge is built here (the maintainer, #393 5986337117): reasoning_effort 'high' is a 400; TabbyAPI at be74bf0a serves /props in llama-server's shape (total_slots, model_path, chat_template, default_generation_settings, modalities) but with no build_info, so the engine check cannot read a build from it, and serves no /slots, so there is no checkpoint-restore report (that word is n/a on this engine) (endpoints/core/router.py:138, endpoints/core/types/model.py:183); a response's timings carry draft_n and draft_n_accepted when the draft model produced draft tokens and leave both keys out otherwise (endpoints/OAI/utils/common_.py:77-81), and the live tool-call turn on config r2 carried both (#526); the parity window's routing check was instance identity plus the /v1/model id at every request (#393 5986337117); output invariance is n/a under this line (ruled #393 5986337117); the chat template's digest and its rendered effort levels come from the model directory, a capability fact"
+recommended_is = "the base model's card, Qwen/Qwen3.8-27B at revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 (https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0/README.md, \"We recommend using the following sets of sampling parameters\", read 2026-10-14): thinking and instruct; these weights quantize that model"
+
+[[substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00.engine_components]
 serving_commit = "be74bf0a00bcb3a518e6feb7606f150c189be637"
@@ -1080,10 +1287,10 @@ python = "3.12.13"
 python_is = "the serving venv's interpreter version (#393 5985519740); it changes the numerics and is not in the frozen set"
 package_set_sha256 = "d968851205a1c7dd13af62e2dc7ba2004ddeb9eeb17843b235b434c55c0c9b95"
 package_set_sha256_is = "sha256 of the serving venv's frozen package set, 83 packages, TabbyAPI's editable install recorded by commit (#393 5985519740)"
-config_redacted_sha256 = "dd2816548c3e17c6ce3ee01afa686756f34694782f6c4f13a0115ce5ae45c25d"
-config_redacted_sha256_is = "sha256 of the live config-floor.yml (retune r2, sha256 1e17c49d...) with three non-serving lines redacted (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml, byte-identical to the copy in #393 5998974930); r2 replaces the ratified 37f389b7... file, whose redacted digest was 9440e0c2..."
-config_redaction_diff_sha256 = "40d232d09f570fcfb595a175727b3fb05c7d4e79745934b06600074d0656df24"
-config_redaction_diff_sha256_is = "sha256 of the diff from the live config to the redacted copy, the three lines (network.port, model.model_dir, draft_model.draft_model_dir) and nothing else (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redaction.diff); the ratified file's diff digest was 344a839a..."
+config_redacted_sha256 = "9fc754ec6c638d60dd6f68f813b427fee3426038b9a5be4491653aed8401a694"
+config_redacted_sha256_is = "sha256 of the live config-floor.yml of instance r3-2026-10-13 (sha256 612743fc...) with three non-serving lines redacted (substrates/measurements/2026-10-13-accel24-r3/config-redacted.yml); r2's was dd281654... (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/config-redacted.yml)"
+config_redaction_diff_sha256 = "ce2301e42b4b6a01e026e1772abd9d5c43629540fc09332d081605c026032982"
+config_redaction_diff_sha256_is = "sha256 of the note on what the redacted r3 config differs in, the three lines (network.port, model.model_dir, draft_model.draft_model_dir) and nothing else (substrates/measurements/2026-10-13-accel24-r3/config-redaction.diff); r2's was 40d232d0..."
 
 [[substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00.instance]]
 id = "baseline-2026-10-04"
@@ -1107,8 +1314,26 @@ engine_identity_measured = true
 engine_identity_measured_on = "2026-10-05"
 engine_identity_measured_how = "tabby_identity.py on the host re-read every component and recomputed the composite 61b380f2... at the window's start and before and after the parity fire, each read byte-identical (substrates/measurements/2026-10-05-accel24-tabbyapi-exl3-27b-r2/window/)"
 pinned_by = "Track 6's retune r2 (#393 5997532008, 5998974930, 5999149551): the baseline instance's engine, venv and weights with the r2 config; the baseline instance's config digests were 9440e0c2... and 344a839a... (composite b6c2bdf3...)"
+current = false
+current_note = "retired 2026-10-13T00:59:59Z for the r3 follow-up window and succeeded by instance r3-2026-10-13; before that, linux-pc's floor, approved by the maintainer on 2026-10-09 (\"3.6 is done, we're moving ahead to 3.8\", #497). The evidence: the r2 parity fire's mix ran clean with no OOM, in the window and in four side-run passes (peak 22,804 MiB, 1,772 MiB free); the r2 start fill peaked with 2,134 MiB free against the 300 MiB bar; vision was accepted x3 on these weights under the earlier config (substrates/measurements/2026-10-04-qwen38-27b-tabbyapi-vision/). Not measured on r2: the after-load headroom cell (#480) and vision"
+
+[[substrate.accel24-tabbyapi-exl3-qwen38-27b-3p00.instance]]
+id = "r3-2026-10-13"
+exllamav3_wheel_sha256 = "e95ed89809435d6463c3c51f86b3af4266f6bb35bd4ca65c0c0113d4a1f6c0be"
+exllamav3_extension_sha256 = "ab4fb94e60772ec98beb6ee9d70273a0b162ae91415a34e20bef2334f287e8dd"
+python = "3.12.13"
+accelerator_driver_read = "615.71.09"
+config_redacted_sha256 = "9fc754ec6c638d60dd6f68f813b427fee3426038b9a5be4491653aed8401a694"
+config_redaction_diff_sha256 = "ce2301e42b4b6a01e026e1772abd9d5c43629540fc09332d081605c026032982"
+engine_identity_measured = true
+engine_identity_measured_on = "2026-10-13"
+engine_identity_measured_how = "tabby_identity.py on the host re-read every component and computed the composite 6d5aa379... (substrates/measurements/2026-10-13-accel24-r3/identity.json); every component but the config and its redaction note equals r2's"
+serving_from = "2026-10-13T01:56:22Z"
+serving_from_is = "the server's 'Serving OAI API' line after the stock launcher (provision-exl3-27b.sh) brought config-floor.yml up with r3's bytes; the endpoint was down from 00:59:59Z for the follow-up window"
+pinned_by = "Track 6's follow-up window of 2026-10-13, approved by the maintainer (relayed by Dispatch) and confirmed in the engine seat's session, and its receipts (substrates/measurements/2026-10-13-accel24-r3/)"
 current = true
-current_note = "linux-pc's floor, approved by the maintainer on 2026-10-09 (\"3.6 is done, we're moving ahead to 3.8\", #497). The evidence: the r2 parity fire's mix ran clean with no OOM, in the window and in four side-run passes (peak 22,804 MiB, 1,772 MiB free); the r2 start fill peaked with 2,134 MiB free against the 300 MiB bar; vision was accepted x3 on these weights under the earlier config (substrates/measurements/2026-10-04-qwen38-27b-tabbyapi-vision/). Not measured on r2: the after-load headroom cell (#480) and vision"
+current_note = "linux-pc's floor by the window's end-state rule: r3 stays when the canary is unchanged and every pass criterion holds. Canary 36/36 PASS (r2's baseline 36/36); trunk hit min 0.973 with long trunk outputs and 0.985 on 2026-10-12, against the 0.97 bar; cold prefill +1.1% at 118k and +0.4% at 130k against +3%; MemAvailable at least 9.5 GiB against 4; VRAM peak 22,606 MiB, 1,970 free against 300 (substrates/measurements/2026-10-13-accel24-r3/README.md, substrates/measurements/2026-10-12-accel24-r3-window/README.md)"
+
 
 [substrate.canned]
 equipment = "canned-loopback"
@@ -1124,6 +1349,7 @@ reproducible_because = "replay the acts and the same bytes play again; exact mat
 engine_single_digest_suffices = "the digest is of the acts, not of an executable: the server is this repository's own code, and the acts are the whole of what it plays"
 engine_build_info = "canned-8947e69543df56300d85ed571a6799d66b25a51c18c6d456193918864d7f5e9d"
 engine_build_info_is = "derived, not read from a server: canned::build_info(), \"canned-\" + the entry's acts digest (weights_acts_sha256, equal to engine_identity); its acts as first registered; no server in the crate plays them now, so a serve under a regimen naming this substrate is refused (track three discloses it)"
+recommended_absent = "canned acts replayed on loopback: every reply is committed, nothing is sampled"
 
 [substrate.canned-cache-n]
 equipment = "canned-loopback-cache-n"
@@ -1139,6 +1365,7 @@ reproducible_because = "as for `canned`: replay the acts and the same bytes play
 engine_single_digest_suffices = "the digest is of the acts, not of an executable: the server is this repository's own code, and the acts are the whole of what it plays"
 engine_build_info = "canned-188c4004c8e620086962a29773f89bce58a3cdd2df502032291cb90736979b90"
 engine_build_info_is = "derived, not read from a server: canned::build_info(), \"canned-\" + the entry's acts digest (weights_acts_sha256, equal to engine_identity); the acts the crate plays now, so the canned server reports this literal at GET /props"
+recommended_absent = "canned acts replayed on loopback: every reply is committed, nothing is sampled"
 
 [substrate.canned-replay]
 equipment = "canned-loopback-replay"
@@ -1154,6 +1381,7 @@ reproducible_because = "replay the capture and the same bytes play again; exact 
 engine_single_digest_suffices = "the digest is of the acts, not of an executable: the server is this repository's own code, and the capture is the whole of what it plays"
 engine_build_info = "canned-2087aa015ae2a2a05b36adedc25902d605ac2b2c461ef9139747a25ca1e566f8"
 engine_build_info_is = "derived, not read from a server: canned::replay_build_info(), \"canned-\" + the acts digest; what `diet-drive replay` reports at GET /props"
+recommended_absent = "canned acts replayed on loopback: every reply is committed, nothing is sampled"
 
 [substrate.canned-replay-tools]
 equipment = "canned-loopback-replay-tools"
@@ -1169,6 +1397,7 @@ reproducible_because = "replay the captures and the same bytes play again; exact
 engine_single_digest_suffices = "the digest is of the acts, not of an executable: the server is this repository's own code, and the captures are the whole of what it plays"
 engine_build_info = "canned-7336cc7fed1f2e64c6095c49f73317c9b30be3ba8d22d7cf3bf8fc2bc62c6966"
 engine_build_info_is = "derived, not read from a server: canned::replay_tools_build_info(), \"canned-\" + the acts digest; what `diet-drive replay` reports at GET /props"
+recommended_absent = "canned acts replayed on loopback: every reply is committed, nothing is sampled"
 
 [substrate.canned-scenario]
 equipment = "canned-loopback-scenario"
@@ -1186,6 +1415,7 @@ reproducible_because = "run the same scenario file and the same replies play aga
 engine_single_digest_suffices = "the server is this repository's own code, and the scenario's replies, digested per run, are the whole of what it plays"
 engine_build_info = "canned-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 engine_build_info_is = "derived, not read from a server: canned::scenario_build_info(), \"canned-\" + the digest of no acts; what `diet-drive scenario` reports at GET /props"
+recommended_absent = "a scenario's own replies, routed on loopback: every answer is one the scenario wrote, nothing is sampled"
 
 
 [substrate.canned-scenario-windowed]
@@ -1196,8 +1426,8 @@ engine_name = "diet-drive scenario"
 serving_slots = 2
 served_vision = "true"
 served_vision_is = "declared, not a server's: the routed stub takes an image in a request and answers as the scenario wrote, so the kitchen sink's attached picture goes; `canned-scenario` declares none and takes none (#815)"
-serving_context = 24000
-serving_context_is = "declared, not a server's: small enough that one large tool result crosses the window's line (24000 less the 20000-token reserve), so the kitchen sink's window meditation fires inside a turn; canned weights take it as the API path does (#798)"
+serving_context = 37615
+serving_context_is = "declared, not a server's: small enough that one large tool result crosses the window's line (37615 less the 33000-token native reserve and the kitchen sink's 615-token fork room, #931: 4000, as 24000 less the old 20000-token reserve was), so the kitchen sink's window meditation fires inside a turn; canned weights take it as the API path does (#798)"
 serving_slots_is = "the routed stub answers each request on its own thread (#782), so a fork's call beside the trunk's is answered at once; 2, the floor's count, so a scenario runs forks during the turn as the floor would"
 engine_identity = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 engine_identity_is = "the digest of no acts: the routed server is fixed and plays nothing of its own; what a run played is its scenario's replies, whose digest the run names on its output line and in its README"
@@ -1208,6 +1438,31 @@ reproducible_because = "run the same scenario file and the same replies play aga
 engine_single_digest_suffices = "the server is this repository's own code, and the scenario's replies, digested per run, are the whole of what it plays"
 engine_build_info = "canned-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 engine_build_info_is = "derived, not read from a server: canned::scenario_build_info(), \"canned-\" + the digest of no acts; what `diet-drive scenario` reports at GET /props"
+recommended_absent = "a scenario's own replies, routed on loopback: every answer is one the scenario wrote, nothing is sampled"
+[substrate.canned-scenario-hosted]
+equipment = "canned-loopback-scenario"
+description = "the scenario substrate on the hosted path (#555): `diet-drive scenario` serves a scenario's own replies on loopback as Anthropic's Messages API streams them -- thinking with a constructed signature, text, tool_use, usage with cache counts, or an error status with its retry-after -- so a hosted session's wiring is rehearsed end to end with no live call. An `api` entry on canned weights: serve speaks the Messages wire, sends the runner's rehearsal key and never the operator's, and probes no engine. Rehearsal-only, never a claim substrate; every answer is one the scenario wrote"
+pinned = true
+server_kind = "api"
+dialect = "anthropic-messages"
+engine_name = "diet-drive scenario"
+serving_slots = 2
+serving_slots_is = "the routed stub answers each request on its own thread (#782), as on `canned-scenario`"
+engine_identity = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+engine_identity_is = "the digest of no acts, as on `canned-scenario`: the routed server is fixed and plays nothing of its own; the `anthropic-version` it is spoken to at is the client's constant"
+engine_betas = "interleaved-thinking-2025-05-14"
+thinking = "adaptive"
+weights_model_id = "scenario"
+weights_model_id_is = "the model `diet-drive scenario` sends its requests as (`--model`, \"scenario\" unless a re-fire names one): an `api` entry names the model its requests are sent as (#555), and this one bills nothing"
+weights_kind = "canned"
+weights_acts_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+reproducible_by_config = true
+reproducible_because = "run the same scenario file and the same replies play again; exact match, no band"
+engine_single_digest_suffices = "the server is this repository's own code, and the scenario's replies, digested per run, are the whole of what it plays"
+engine_build_info = "canned-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+engine_build_info_is = "derived, not read from a server: canned::scenario_build_info(), as on `canned-scenario`; an `api` entry is never asked it"
+recommended_absent = "a scenario's own replies, routed on loopback as Messages events: every answer is one the scenario wrote, nothing is sampled"
+
 [substrate.stub-hosted-api]
 equipment = "stub-hosted-api"
 description = "the hosted-API rehearsal substrate (#555): this crate's loopback stub playing constructed Anthropic Messages events, never a provider's model; a rehearsal substrate for a hosted session's wiring when no live call is allowed, and never a claim substrate: every answer is a constructed one"
@@ -1223,10 +1478,11 @@ weights_kind = "hosted"
 weights_provider = "diet-drive stub"
 weights_model_id = "a-hosted-model"
 weights_version_or_date_observed = "constructed"
+recommended_absent = "this crate's stub playing constructed events, never a provider's model: nothing is sampled"
 
 [substrate.anthropic-claude-haiku-5-5]
 equipment = "anthropic-api"
-description = "Claude Haiku 5.5 over Anthropic's Messages API (#555): the hosted rung nearest the 27B floor, the maintainer's choice. Its thinking is adaptive, as Pi (42a3497d, packages/ai/scripts/generate-models.ts:622-641, forceAdaptiveThinking for sonnet-5/haiku-5 ids) and OpenCode 2 (055d95bb, packages/opencode/src/provider/transform.ts:657-684, adaptive for claude ids at 4.7 and after) both declare it; no budget_tokens. No live call has been made against it"
+description = "Claude Haiku 5.5 over Anthropic's Messages API (#555): the hosted rung nearest the 27B floor, the maintainer's choice. Its thinking is adaptive, as Pi (42a3497d, packages/ai/scripts/generate-models.ts:622-641, forceAdaptiveThinking for sonnet-5/haiku-5 ids) and OpenCode 2 (v2.0.32, packages/core/src/variant.ts:68-82,325-355, adaptive for claude ids but 3.7 and 4.0 to 4.5) both declare it; no budget_tokens. Its window, output cap, effort levels and sampler are declared from Anthropic's docs, each value's `_is` citing the page it was read from (2026-10-19), and never probed. No live call has been made against it"
 pinned = true
 server_kind = "api"
 dialect = "anthropic-messages"
@@ -1239,10 +1495,24 @@ weights_kind = "hosted"
 weights_provider = "Anthropic"
 weights_model_id = "claude-haiku-5-5"
 weights_version_or_date_observed = "2026-10-10"
+serving_context = 1000000
+serving_context_is = "the provider's declared context window, \"1M tokens\" for Claude Haiku 5.5 (https://platform.claude.com/docs/en/models/overview, the Context window row; https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model, read 2026-10-19), read as 1,000,000: the docs give no exact figure, and if the window is 2^20 this undercounts it, refusing early rather than late. Input, cache reads and writes, tools and the output all count toward it; an input over it is a 400 `invalid_request_error`, \"prompt is too long\" (https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-overflow-behavior). Declared from the docs, never probed: no API call, not the Models API"
+max_output_tokens = 128000
+max_output_tokens_is = "the provider's synchronous Messages API limit on `max_tokens`, \"128K tokens\" for Claude Haiku 5.5 (https://platform.claude.com/docs/en/models/overview, the Max output row), \"up to 128k output tokens (`max_tokens`)\" (https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model, read 2026-10-19); the Batches API's 300k beta does not apply to a streamed session"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+efforts_is = "the `output_config.effort` levels Claude Haiku 5.5 takes (https://platform.claude.com/docs/en/build-with-claude/effort#effort-levels, the levels table and its Claude Haiku 5.5 section, read 2026-10-19): all five"
+api_temperature = "1"
+api_top_p = "0.99"
+api_top_k = "none"
+api_temperature_with_top_p = "refused"
+api_sampler_is = "the only sampler values the API accepts on Claude Haiku 5.5: \"If a request includes temperature, it must be 1. If it includes top_p, it must be 0.99, its default. Any other temperature or top_p value returns a 400 error, including a top_p of 1. So does any top_k value, and so does a request that includes both temperature and top_p\" (https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide#remove-sampling-parameters, read 2026-10-19). `api_temperature` and `api_top_p` name the one value each accepts, `api_top_k = \"none\"` that no value is, and `api_temperature_with_top_p` that the two together are a 400"
+served_vision = "true"
+served_vision_is = "declared from the provider's docs, not a server's: \"All current models support text and image input, text output, multilingual capabilities, vision, and tool use\" (https://platform.claude.com/docs/en/models/overview, the Compare models section, read 2026-10-21), Claude Haiku 5.5 among them; so an ask's image goes (#815), and a rehearsal for this rung takes one (#926)"
+recommended_absent = "the provider publishes no recommended sampling for Claude Haiku 5.5, and its API fixes the sampler: \"If a request includes temperature, it must be 1. If it includes top_p, it must be 0.99, its default. Any other temperature or top_p value returns a 400 error, including a top_p of 1. So does any top_k value\" (https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide#remove-sampling-parameters, read 2026-10-14). A run on it samples at the provider's defaults whatever a regimen intends, so a sampler range cannot be read against a card; a regimen that sets a non-default value is refused by the API (HTTP 400) rather than run. Read a result on it as sampled at the provider's fixed defaults, never as a characterisation; whether this key, written for substrates that sample nothing, is the right home for a provider-fixed sampler is flagged to Dispatch for a ruling"
 
 [substrate.anthropic-claude-sonnet-5-5]
 equipment = "anthropic-api"
-description = "Claude Sonnet 5.5 over Anthropic's Messages API (#555): the hosted rung near Qwen3.8-Flash-Next, the maintainer's choice over Sonnet 5, which sits closer and costs more. Its thinking is adaptive, as Pi (42a3497d, packages/ai/scripts/generate-models.ts:622-641, forceAdaptiveThinking for sonnet-5/haiku-5 ids) and OpenCode 2 (055d95bb, packages/opencode/src/provider/transform.ts:657-684, adaptive for claude ids at 4.7 and after) both declare it; no budget_tokens. No live call has been made against it"
+description = "Claude Sonnet 5.5 over Anthropic's Messages API (#555): the hosted rung near Qwen3.8-Flash-Next, the maintainer's choice over Sonnet 5, which sits closer and costs more. Its thinking is adaptive, as Pi (42a3497d, packages/ai/scripts/generate-models.ts:622-641, forceAdaptiveThinking for sonnet-5/haiku-5 ids) and OpenCode 2 (v2.0.32, packages/core/src/variant.ts:68-82,325-355, adaptive for claude ids but 3.7 and 4.0 to 4.5) both declare it; no budget_tokens. Its window, output cap, effort levels and sampler are declared from Anthropic's docs, each value's `_is` citing the page it was read from (2026-10-19), and never probed. No live call has been made against it"
 pinned = true
 server_kind = "api"
 dialect = "anthropic-messages"
@@ -1255,6 +1525,36 @@ weights_kind = "hosted"
 weights_provider = "Anthropic"
 weights_model_id = "claude-sonnet-5-5"
 weights_version_or_date_observed = "2026-10-10"
+serving_context = 1000000
+serving_context_is = "the provider's declared context window, \"1M tokens\" for Claude Sonnet 5.5 (https://platform.claude.com/docs/en/models/overview, the Context window row; https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model, read 2026-10-19), read as 1,000,000: the docs give no exact figure, and if the window is 2^20 this undercounts it, refusing early rather than late. Input, cache reads and writes, tools and the output all count toward it; an input over it is a 400 `invalid_request_error`, \"prompt is too long\" (https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-overflow-behavior). Declared from the docs, never probed: no API call, not the Models API"
+max_output_tokens = 128000
+max_output_tokens_is = "the provider's synchronous Messages API limit on `max_tokens`, \"128K tokens\" for Claude Sonnet 5.5 (https://platform.claude.com/docs/en/models/overview, the Max output row), \"up to 128k output tokens (`max_tokens`)\" (https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model, read 2026-10-19); the Batches API's 300k beta does not apply to a streamed session"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+efforts_is = "the `output_config.effort` levels Claude Sonnet 5.5 takes (https://platform.claude.com/docs/en/build-with-claude/effort#effort-levels, the levels table and its Claude Sonnet 5.5 section, read 2026-10-19): all five"
+api_temperature = "none"
+api_top_p = "none"
+api_top_k = "none"
+api_sampler_is = "Claude Sonnet 5.5's sampler: \"On Claude Sonnet 5.5, a non-default value returns a 400 error. Remove them\" for temperature, top_p and top_k (https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide#sonnet-46-breaking-changes, read 2026-10-19). The page publishes no default, so no value is known to pass and each is declared `none`: omitting them is the only request the docs say is accepted. A value equal to the unpublished default would pass the API and is refused here; that is this declaration's cost, said so"
+served_vision = "true"
+served_vision_is = "declared from the provider's docs, not a server's: \"All current models support text and image input, text output, multilingual capabilities, vision, and tool use\" (https://platform.claude.com/docs/en/models/overview, the Compare models section, read 2026-10-21), Claude Sonnet 5.5 among them; so an ask's image goes (#815), and a rehearsal for this rung takes one (#926)"
+recommended_absent = "the provider publishes no recommended sampling for Claude Sonnet 5.5, and its API fixes the sampler: \"On Claude Sonnet 5.5, a non-default value returns a 400 error\" for temperature, top_p and top_k (https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide, read 2026-10-14). A run on it samples at the provider's defaults whatever a regimen intends, so a sampler range cannot be read against a card; a regimen that sets a non-default value is refused by the API (HTTP 400) rather than run. Read a result on it as sampled at the provider's fixed defaults, never as a characterisation; whether this key, written for substrates that sample nothing, is the right home for a provider-fixed sampler is flagged to Dispatch for a ruling"
+
+[substrate.own-server]
+equipment = "own-server"
+description = "the operator's own server, nothing measured: what a session names when it drives any OpenAI-compatible endpoint under the regimen built into `diet-drive` (diet/drive/own-server.toml). Every fact about the server is whatever the operator's server does; this entry declares none of them. Never a claim substrate: its weights are of the `hosted` kind, which can be observed and never re-fired, and two sessions that name this entry may have run on different models"
+server_kind = "own"
+server_kind_is = "a server this registry describes nothing of. serve reaches it over http or https, asks it for nothing but its model list, sends it no warm-up, no sampler setting the regimen does not pin and no optional request field it refuses, and says on its first line that the server's facts are undeclared"
+dialect = "openai-compatible"
+dialect_is = "the published chat-completions surface: thinking under `reasoning_content` or `reasoning`, token counts under `usage`, no `timings`"
+engine_name = "undeclared"
+engine_identity = "undeclared"
+engine_identity_is = "a statement, not a digest: nobody said which engine answers, and serve does not ask"
+weights_kind = "hosted"
+weights_provider = "the operator"
+weights_model_id = "undeclared"
+weights_model_id_is = "a session's record names the model its requests asked for (`serve --model`) in place of this word"
+weights_version_or_date_observed = "undeclared"
+recommended_absent = "the model is whatever the operator's server serves, so there is no card to read a recommendation from; the built-in regimen pins no sampler setting and the server's own defaults apply"
 
 # The drive endpoint's engine commit and weights on this host's CPU, served for #29's I0
 # captures (a streamed tool call and its turn 2); not a claim substrate.
@@ -1284,6 +1584,25 @@ engine_libraries_read = "disk"
 engine_libraries_is = "read from disk after the build by check-fingerprints.py --read-engine with the .dylib recipe added in the same change (substrates/measurements/2026-10-02-i0-tool-call-captures/engine-read.json); the captures ran from this build, unmodified"
 engine_fingerprint = "30053225c3ffeeaa9a95b9f0df78b5e8755093d83e9f74c7339a4679b1d037d7"
 engine_fingerprint_is = "sha256 of the exe digest and every library digest, canonically serialised (check-fingerprints.py, engine_fingerprint)"
+recommended_is = "the base model's card, Qwen/Qwen3.8-Flash-Next at revision de4b8e4d43b917e7706784d8bb445c9af86a3540 (https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/de4b8e4d43b917e7706784d8bb445c9af86a3540/README.md, \"We recommend using the following sets of sampling parameters\", read 2026-10-14): thinking and instruct. These GSQ-RCO weights plainly quantize that model: their own card, ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF at revision ed59f92082b1e93c0e96d60a8b11aab089b52f09 (read 2026-10-14), declares base_model Qwen/Qwen3.8-Flash-Next with base_model_relation quantized, describes GSQ as post-training scalar quantization of each tensor and RCO as a per-tensor type allocation under a size budget, keeps all 512 routed experts (the expert-pruned Coder variant is a separate repository, not these weights), and says the weights inherit the base model's license; it states no sampling of its own"
+
+[[substrate.macpro-llamacpp-qwen38flashnext-q20-cpu.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "0.0"
+repetition_penalty = "1.0"
+
+[[substrate.macpro-llamacpp-qwen38flashnext-q20-cpu.recommended]]
+mode = "instruct"
+temperature = "0.7"
+top_p = "0.80"
+top_k = "20"
+min_p = "0.0"
+presence_penalty = "1.5"
+repetition_penalty = "1.0"
 
 [substrate.macpro-llamacpp-qwen38flashnext-q20-cpu.engine_libraries]
 "libggml-base.0.24.0.dylib" = "6361a3f3e2a41e7682aeb2b7cf3ad735ab5b98075d3865346641ab2528cface6"
@@ -1325,6 +1644,7 @@ sampler_card = "none: counting only, each fragment tokenized alone without speci
 # served paths of one converted artifact, one daemon run each, and the fp32 PyTorch
 # forward the parity is measured against. A substrate here is a classification
 # run: no sampler, one forward per request.
+recommended_absent = "a tokenizer counting text: nothing is generated"
 [substrate.apple32-sidekick-laya-typed-ane]
 equipment = "macbook-pro-2021"
 pinned = true
@@ -1348,6 +1668,7 @@ current = false
 current_note = "served on demand for #165's pass A only; the daemon was started and stopped by the Sidekick program"
 served = "2026-10-04T00:10:51Z/2026-10-04T00:17:27Z"
 served_is = "the daemon log's `sidekickd starting` line and the run record's stop (SIGTERM), from the Sidekick program's files (results/2026-10-03-laya-calibration-bound/sidekick/pass-a.daemon.log, pass-a.record.txt); the run record's start, 00:10:54Z, is when it was written down"
+recommended_absent = "a classifier: one forward per request, its softmax read whole, nothing sampled"
 
 [substrate.apple32-sidekick-laya-typed-gpu]
 equipment = "macbook-pro-2021"
@@ -1371,6 +1692,7 @@ current = false
 current_note = "served on demand for #165's pass B only; the daemon was started and stopped by the Sidekick program"
 served = "2026-10-04T00:17:27Z/2026-10-04T00:19:55Z"
 served_is = "the daemon log's `sidekickd starting` line and the run record's stop (SIGTERM), from the Sidekick program's files (results/2026-10-03-laya-calibration-bound/sidekick/pass-b.daemon.log, pass-b.record.txt); the run record's start, 00:17:30Z, is when it was written down"
+recommended_absent = "a classifier: one forward per request, its softmax read whole, nothing sampled"
 
 [substrate.apple32-torch-laya-typed-fp32]
 equipment = "macbook-pro-2021"
@@ -1395,6 +1717,7 @@ sampler_card = "none: fp32 logits per request, with sidekick's ideal-fp16 oracle
 # the caches were committed to the research archive from it on 2026-09-04.
 # Each cell is pinned the way its cache meta pins it: hub revision, the digest
 # of the weights file that was loaded, pooling, prefixes, and the library.
+recommended_absent = "a classifier: fp32 logits per request, nothing sampled"
 [substrate.all-MiniLM-L6-v2]
 equipment = "mac-pro-2019"
 description = "sentence-transformers/all-MiniLM-L6-v2, the bakeoff's declared floor, run on the host's CPU by sentence-transformers 3.0.1"
@@ -1411,6 +1734,7 @@ prefix_rows = ""
 prefix_senses = ""
 batch_size = 32
 role = "the declared floor: a symmetric-pair objective, the wrong one for asymmetric description-to-instance matching, kept as the control every reader knows"
+recommended_absent = "an embedder: one forward per input, nothing sampled"
 
 [substrate."bge-small-en-v1.5"]
 equipment = "mac-pro-2019"
@@ -1427,6 +1751,7 @@ pooling = "the CLS token, then L2-normalise (the model's shipped modules)"
 prefix_rows = ""
 prefix_senses = ""
 batch_size = 32
+recommended_absent = "an embedder: one forward per input, nothing sampled"
 
 [substrate.embeddinggemma-300m]
 equipment = "mac-pro-2019"
@@ -1445,6 +1770,7 @@ pooling = "the graph's own sentence_embedding output, then L2-normalise"
 prefix_rows = "title: none | text: "
 prefix_senses = "task: search result | query: "
 batch_size = 1
+recommended_absent = "an embedder: one forward per input, nothing sampled"
 
 [substrate."Qwen3-Embedding-0.6B"]
 equipment = "mac-pro-2019"
@@ -1462,6 +1788,7 @@ prefix_rows = ""
 prefix_senses = "Instruct: Given a description of a kind of statement made in a coding session, retrieve statements of that kind\nQuery: "
 prefix_senses_note = "the ruling's byte form of 2026-09-04, with a space after `Query:`; the model card's form has none, and changing the byte would be a new cell under a new ruling"
 batch_size = 1
+recommended_absent = "an embedder: one forward per input, nothing sampled"
 
 [substrate.apple32-omlx-gemma12b]
 equipment = "macbook-pro-2021"
@@ -1498,3 +1825,17 @@ An earlier version of this entry said "nothing about it has been measured... a \
 name with a machine behind it and nothing else". That was false in three of its \
 four particulars, and the manifest it should have been read against was \
 committed before the fixtures that reference this substrate were written."""
+recommended_is = "the card of the checkpoint these weights quantize, google/gemma-4-12B-it-qat-q4_0-unquantized at revision b6ed86275a6a5735884e208bfed95b445a684ca2 (https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-unquantized/blob/b6ed86275a6a5735884e208bfed95b445a684ca2/README.md, \"1. Sampling Parameters\": \"Use the following standardized sampling configuration across all use cases\", temperature=1.0, top_p=0.95, top_k=64, read 2026-10-14), the same set as the instruction-tuned base google/gemma-4-12B-it at revision 707f0a3b8a3c7ad586ed01e27eafbad8a27dd0f7. One set for all use cases, so it stands for both modes; the card names no min_p or penalties, so none is recorded. The served weights, gemma-4-12B-it-qat-OptiQ-4bit, are an mlx-optiq mixed 4/8-bit quant whose card (mlx-community/gemma-4-12B-it-qat-OptiQ-4bit at revision 625223a54b2ecae941d727df319b91dbcc4ba603; an identical card at npario/gemma-4-12B-it-qat-OptiQ-4bit) names that checkpoint as its base and ships a generation_config.json with the same three values. Which mirror the manifest pulled is unrecorded (this substrate is unpinned), and both name the same base"
+
+[[substrate.apple32-omlx-gemma12b.recommended]]
+mode = "thinking"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "64"
+
+[[substrate.apple32-omlx-gemma12b.recommended]]
+mode = "instruct"
+temperature = "1.0"
+top_p = "0.95"
+top_k = "64"
+

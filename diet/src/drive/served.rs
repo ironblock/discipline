@@ -43,7 +43,9 @@
 //!
 //! **The server's kind** is explicit: `local`, a server we run, is the one
 //! built. An `api` -- a server we neither control nor see into -- is to
-//! come; under it every field stands declared and nothing is probed.
+//! come; under it every field stands declared and nothing is probed. `own`
+//! is the operator's own server, which no entry describes: nothing of it is
+//! declared, and [`super::own_server`] holds what a session on it does.
 
 use std::time::Instant;
 
@@ -61,6 +63,8 @@ pub enum Engine {
     LlamaCpp,
     /// `TabbyAPI`.
     TabbyApi,
+    /// vLLM.
+    Vllm,
 }
 
 impl Engine {
@@ -69,6 +73,7 @@ impl Engine {
     pub fn of(identity: &Identity) -> Self {
         match identity.dialect.as_deref() {
             Some("tabbyapi") => Self::TabbyApi,
+            Some("vllm") => Self::Vllm,
             _ => Self::LlamaCpp,
         }
     }
@@ -79,6 +84,7 @@ impl Engine {
         match self {
             Self::LlamaCpp => "/props",
             Self::TabbyApi => "/v1/model",
+            Self::Vllm => "/v1/models",
         }
     }
 }
@@ -91,6 +97,9 @@ pub enum ServerKind {
     /// One we neither control nor see into: every field declared, nothing
     /// probed. Not built beyond that.
     Api,
+    /// The operator's own, which the registry describes nothing of
+    /// ([`super::own_server`]).
+    Own,
 }
 
 impl ServerKind {
@@ -98,14 +107,15 @@ impl ServerKind {
     ///
     /// # Errors
     ///
-    /// A value other than `local` or `api`.
+    /// A value other than `local`, `api` or `own`.
     pub fn of(id: &str, identity: &Identity) -> Result<Self, String> {
         match identity.server_kind.as_deref() {
             None | Some("local") => Ok(Self::Local),
             Some("api") => Ok(Self::Api),
+            Some("own") => Ok(Self::Own),
             Some(other) => Err(format!(
-                "the registry's `server_kind` for `{id}` is \"{other}\"; it takes \"local\" or \
-                 \"api\": the entry is malformed"
+                "the registry's `server_kind` for `{id}` is \"{other}\"; it takes \"local\", \
+                 \"api\" or \"own\": the entry is malformed"
             )),
         }
     }
@@ -120,8 +130,9 @@ const DRAFT: &str = "draft";
 /// The server's context window per request, in tokens, and where it was
 /// read (#588): `reported` from the engine's own report -- llama.cpp's
 /// `default_generation_settings.n_ctx` (per slot), `TabbyAPI`'s
-/// `parameters.max_seq_len` -- else `declared`, the registry's
-/// `served_n_ctx` or `served_max_seq_len`, else its `serving_context`. `None`
+/// `parameters.max_seq_len`, vLLM's `max_model_len` -- else `declared`, the
+/// registry's `served_n_ctx`, `served_max_seq_len` or `served_max_model_len`,
+/// else its `serving_context`. `None`
 /// when nothing names one, and then nothing is clamped.
 #[must_use]
 pub fn window(
@@ -133,6 +144,7 @@ pub fn window(
     let field = match engine {
         Engine::LlamaCpp => "n_ctx",
         Engine::TabbyApi => "max_seq_len",
+        Engine::Vllm => "max_model_len",
     };
     let count = |text: &str| text.parse::<u64>().ok().filter(|n| *n > 0);
     report
@@ -149,20 +161,72 @@ pub fn window(
         })
 }
 
-/// The chat template `engine` reports rendering with (#599): llama.cpp's
-/// `/props` `chat_template`, `TabbyAPI`'s `/v1/model`
-/// `parameters.prompt_template_content`.
+levers! {
+    /// The regimen key declaring the session's context window, in tokens
+    /// (#1008): the harness's budget, never the engine's allocation. Its name and
+    /// sense are Pi's `contextWindow` (`models.json`; compaction at
+    /// `contextTokens > contextWindow - reserveTokens`): `OpenCode` 2 names it
+    /// `limit.context`, and Qwen Code's `contextWindowSize` breaks the tie
+    /// toward Pi's. All three trust the declared value; here it never exceeds a
+    /// window the server reports ([`in_force`]).
+    pub CONTEXT_WINDOW = "context_window";
+}
+
+/// The window a regimen declares under [`CONTEXT_WINDOW`], or `None`.
+///
+/// # Errors
+///
+/// A value that is not a whole number of tokens above 0.
+pub fn declared_window(regimen: &crate::formats::regimen::Regimen) -> Result<Option<u64>, String> {
+    use crate::formats::regimen::Value;
+    match regimen.get(CONTEXT_WINDOW) {
+        None => Ok(None),
+        Some(Value::Integer(tokens)) if *tokens > 0 => Ok(Some(tokens.unsigned_abs())),
+        Some(_) => Err(format!(
+            "`{CONTEXT_WINDOW}` is a whole number of tokens above 0"
+        )),
+    }
+}
+
+/// The window in force (#1008), and the start line's word for how: the
+/// smaller of the window declared -- by the regimen, or by serve's
+/// `--context-window`, `declared` saying which -- and the one the server's
+/// report or its registry entry gives (`served`, from [`window`]); a
+/// declared window above it is clamped to it, and the word says so. With no
+/// served window the declared one is in force, unclamped, and the word says
+/// it was declared. With nothing declared, `served` as it was, and no word.
 #[must_use]
-pub fn template_of(engine: Engine, report: &serde_json::Value) -> Option<String> {
-    let at = match engine {
-        Engine::LlamaCpp => report.get("chat_template"),
-        Engine::TabbyApi => report
-            .get("parameters")
-            .and_then(|parameters| parameters.get("prompt_template_content")),
+pub fn in_force(
+    declared: Option<(u64, &'static str)>,
+    served: Option<(u64, &'static str)>,
+) -> (Option<(u64, &'static str)>, Option<String>) {
+    let Some((declared, by)) = declared else {
+        return (served, None);
     };
-    at.and_then(serde_json::Value::as_str)
-        .filter(|template| !template.is_empty())
-        .map(str::to_owned)
+    // The registry's value is `declared` in `window`'s words; here it is
+    // the registry's, beside the operator's own declaration.
+    let named = |from: &'static str| if from == "declared" { "registry" } else { from };
+    match served {
+        None => (
+            Some((declared, by)),
+            Some(format!("{declared}:in_force:{declared}:{by};served:none")),
+        ),
+        Some((tokens, from)) if declared <= tokens => (
+            Some((declared, by)),
+            Some(format!(
+                "{declared}:in_force:{declared}:{by};{}:{tokens}",
+                named(from)
+            )),
+        ),
+        Some((tokens, from)) => (
+            Some((tokens, from)),
+            Some(format!(
+                "{declared}:in_force:{tokens}:{};{}:{tokens}:clamped",
+                named(from),
+                named(from)
+            )),
+        ),
+    }
 }
 
 /// The engine's report on `field`, as text, when it makes one.
@@ -195,6 +259,10 @@ fn reported(engine: Engine, field: &str, report: &serde_json::Value) -> Option<S
         ) => report
             .get("parameters")
             .and_then(|parameters| parameters.get(field)),
+        // vLLM lists what it serves at `/v1/models`: the first entry's `id`
+        // is the served name, and `max_model_len` its window per request.
+        (Engine::Vllm, "model") => report.pointer("/data/0/id"),
+        (Engine::Vllm, "max_model_len") => report.pointer("/data/0/max_model_len"),
         _ => None,
     }?;
     match at {
@@ -227,7 +295,8 @@ fn compared(
         }),
         Some(reported) => Err(format!(
             "the server contradicts `{id}`'s `{key}`: the registry declares \"{declared}\", the \
-             server reports \"{reported}\""
+             server reports \"{reported}\". {}",
+            super::engine::REGISTERED_SERVER_ONLY
         )),
     }
 }
@@ -376,6 +445,81 @@ pub fn report_of(
 #[cfg(test)]
 mod tests {
 
+    /// #1008: a declared window below the served one is in force; one above
+    /// it is clamped to it, and the word says so; with no served window the
+    /// declared one is in force, unclamped, declared; with none declared,
+    /// nothing changes.
+    #[test]
+    fn the_window_in_force_is_the_smaller_and_says_where_it_came_from() {
+        use super::in_force;
+        assert_eq!(
+            in_force(Some((32_768, "regimen")), Some((163_840, "reported"))),
+            (
+                Some((32_768, "regimen")),
+                Some("32768:in_force:32768:regimen;reported:163840".to_owned())
+            )
+        );
+        assert_eq!(
+            in_force(Some((200_000, "regimen")), Some((163_840, "reported"))),
+            (
+                Some((163_840, "reported")),
+                Some("200000:in_force:163840:reported;reported:163840:clamped".to_owned())
+            )
+        );
+        assert_eq!(
+            in_force(Some((50_000, "regimen")), Some((37_615, "declared"))),
+            (
+                Some((37_615, "declared")),
+                Some("50000:in_force:37615:registry;registry:37615:clamped".to_owned())
+            ),
+            "the registry's window clamps as a report does, named as the registry's"
+        );
+        assert_eq!(
+            in_force(Some((131_072, "regimen")), None),
+            (
+                Some((131_072, "regimen")),
+                Some("131072:in_force:131072:regimen;served:none".to_owned())
+            ),
+            "no served window: the declared one, unclamped, declared"
+        );
+        assert_eq!(
+            in_force(None, Some((163_840, "reported"))),
+            (Some((163_840, "reported")), None)
+        );
+        assert_eq!(in_force(None, None), (None, None));
+        // `--context-window` is named as the flag it is.
+        assert_eq!(
+            in_force(Some((32_768, "flag")), Some((163_840, "reported"))),
+            (
+                Some((32_768, "flag")),
+                Some("32768:in_force:32768:flag;reported:163840".to_owned())
+            )
+        );
+        // Equal: the regimen's, and nothing clamped.
+        assert_eq!(
+            in_force(Some((4096, "regimen")), Some((4096, "reported"))).0,
+            Some((4096, "regimen"))
+        );
+    }
+
+    /// #1008: the key is a whole number of tokens above 0, or absent.
+    #[test]
+    fn a_declared_window_is_a_positive_whole_number() {
+        let read = |text: &str| {
+            super::declared_window(&crate::formats::regimen::parse(text).expect("a regimen"))
+        };
+        assert_eq!(read("arm = \"a\"\n"), Ok(None));
+        assert_eq!(read("context_window = 32768\n"), Ok(Some(32_768)));
+        for bad in [
+            "context_window = 0\n",
+            "context_window = -1\n",
+            "context_window = \"32k\"\n",
+            "context_window = 1.5\n",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+
     /// #815: whether a substrate takes images is what its registry entry
     /// declares as served -- `TabbyAPI`'s `use_vision`, llama-server's
     /// `vision` -- and one that declares nothing takes none.
@@ -392,7 +536,11 @@ mod tests {
             "the floor's T1 run takes images"
         );
         assert!(
-            !takes("ada48-tabbyapi-exl3-qwen38flashnext-2p05"),
+            takes("ada48-tabbyapi-exl3-qwen38flashnext-2p05"),
+            "Flash-Next serves vision from instance 2026-10-12"
+        );
+        assert!(
+            !super::takes_images(&identity("served_use_vision = \"false\"\n")),
             "served with use_vision false"
         );
         assert!(!takes("canned-scenario"), "declares nothing");
@@ -463,6 +611,44 @@ mod tests {
             window(&tabby, Some(&card), None),
             Some((65_536, "reported"))
         );
+        let vllm = identity("dialect = \"vllm\"\n");
+        assert_eq!(
+            window(&vllm, Some(&vllm_models()), None),
+            Some((524_288, "reported"))
+        );
+    }
+
+    /// vLLM's `GET /v1/models`, as `0.35.0rc1.dev278+ga43558787` answered it
+    /// on 2026-12-10, without its `permission` list and with the model's
+    /// directory, which it reports as `root`, left out.
+    fn vllm_models() -> serde_json::Value {
+        serde_json::json!({"object": "list", "data": [{
+            "id": "Inkling-2-Mini", "object": "model", "owned_by": "vllm",
+            "parent": null, "max_model_len": 524_288,
+        }]})
+    }
+
+    #[test]
+    fn vllm_models_corroborate_the_served_name_and_window_and_refuse_another() {
+        let declared = identity(
+            "dialect = \"vllm\"\nserved_model = \"Inkling-2-Mini\"\n\
+             served_max_model_len = \"524288\"\nserved_max_num_seqs = \"4\"\n",
+        );
+        let fields = corroborated("s", &declared, Some(&vllm_models())).expect("agrees");
+        assert_eq!(
+            provenance(&fields),
+            [
+                ("served_max_model_len", FieldProvenance::Corroborated),
+                ("served_max_num_seqs", FieldProvenance::Declared),
+                ("served_model", FieldProvenance::Corroborated),
+            ]
+        );
+        let other = identity("dialect = \"vllm\"\nserved_model = \"another\"\n");
+        let refused = corroborated("s", &other, Some(&vllm_models())).expect_err("contradicted");
+        assert!(
+            refused.contains("served_model") && refused.contains("Inkling-2-Mini"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -507,7 +693,9 @@ mod tests {
             let refused = corroborated("s", &identity(&format!("{line}\n")), Some(&props("t")))
                 .expect_err(line);
             assert!(
-                refused.contains(&format!("`{field}`")) && refused.contains(reported),
+                refused.contains(&format!("`{field}`"))
+                    && refused.contains(reported)
+                    && refused.ends_with(crate::drive::engine::REGISTERED_SERVER_ONLY),
                 "{refused}"
             );
         }

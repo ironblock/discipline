@@ -67,8 +67,11 @@ export interface Timings {
   readonly predicted_ms: number;
 }
 
-/** The tools a model may call: the function name as the server spelled it. Only `bash` is drawn by name; any other as `name(args)`. */
-export type Tool = Open<'bash'>;
+/** A call's token counts as a hosted server reports them: `prompt_tokens` is the whole prompt, cached or not. */
+export type Usage = V0.Usage;
+
+/** The tools a model may call: the function name as the server spelled it. `bash` and the standard six are drawn by name; any other as `name(args)`. */
+export type Tool = Open<'bash' | 'read' | 'write' | 'edit' | 'grep' | 'glob'>;
 
 /**
  * What became of a call (v3, #297, ruled 5973541934): it ran; the drive
@@ -111,8 +114,11 @@ export type ForkOutcome = Open<'value' | 'decline' | 'mimicry' | 'unparseable' |
 /** A change to working memory: `diet`'s ops, ruled on #117 (naming 4). */
 export type PatchOp = Open<'add' | 'supersede' | 'resolve' | 'retire' | 'park' | 'edit'>;
 
-/** How an entry was known -- `authority`, ruled on #117 (naming 5). */
-export type Authority = Open<'stated' | 'extracted' | 'observed' | 'arm'>;
+/**
+ * How an entry was known: diet's `entry.authority` (log v31, v39; `V0.AUTHORITIES`), or, in a recording placed in the
+ * surface's older shape (#374, `projection.ts`'s `shapes`), the patch's own `authority`, ruled on #117 (naming 5).
+ */
+export type Authority = Open<V0.Authority | 'stated' | 'extracted' | 'arm'>;
 
 /** Why a meditation fired: the format's words (log v6, #493), open. A served session writes only `operator`. */
 export type MeditationReason = Open<V0.MeditationReason>;
@@ -243,13 +249,20 @@ export interface Fork extends At {
   readonly question: string;
   /** AHEAD (`forks`): prefix tokens shared with the trunk, the warm tail it forked from. `diet`'s fork line does not say. */
   readonly prefix_tokens?: number;
-  /** An offboard seat's registry id, when the fork ran off the warm trunk (log v7, #615); with the model it served. */
-  readonly substrate?: string;
-  readonly model?: string;
   /** What triggered it (log v7, #620): `turn_end`, or `call:<class>:<id>` for a call that warranted it mid-turn. */
   readonly trigger?: string;
   /** A hazard it was sent knowing (log v7, #637): `may-displace-trunk-cache` when its slot may evict the trunk's cache. */
   readonly hazard?: string;
+  /** Which chunk of a meditation's audit it is (#854), when the audit runs in several at once; absent when it is whole. */
+  readonly chunk?: number;
+  /** The `tool_call` line it was cut at (log v32, #1021), when the operator forked at a tool result. */
+  readonly cut?: number;
+  /** When the operator posted it, on the session's clock (log v46, N4): a fork queued while a turn ran. */
+  readonly queued_at?: number;
+  /** The line sent before its question (log v49, audit 9): an operator's fork under v6. */
+  readonly imperative?: string;
+  /** The model it asked (#1182), when that is not the session's: the one that read the conversation before a change. */
+  readonly model?: string;
 }
 
 /** How a fork ended. */
@@ -258,38 +271,32 @@ export interface ForkSettled extends At {
   /** The `seq` of the `fork`. */
   readonly fork: number;
   readonly outcome: ForkOutcome;
-  /** An offboard fork's prompt as it read it cold (#615): its prefill, in tokens. */
-  readonly prompt_tokens?: number;
-  /** An offboard fork's wall time, from its request to its settle (#615). */
-  readonly wall_ms?: number;
   /** Why it was never sent, when its outcome is `refused` (log v7, #637): `pool` when the slots had no room for it. */
   readonly refused?: string;
   /** What its answer wrote after its last field, past a blank line (log v7): read as no entry. */
   readonly trailer?: string;
+  /** Each region of its fields-route answer that wrote no entry, as written (log v33, #1022). */
+  readonly passed_over?: readonly V0.PassedOverRegion[];
 }
 
-export interface Entry {
-  /** Working memory's own id for the entry. */
-  readonly id: string;
-  readonly category?: string;
-  readonly text: string;
-}
+/** A union's members each without `K`: `Omit` over a union keeps only the keys every member has. */
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-/** A change to working memory, from the fork that produced it. */
-export interface Patch extends At {
-  readonly kind: 'patch';
-  /** The `seq` of the `fork` that produced it; absent for the trunk's own change, which names its `lane` (#627). */
-  readonly fork?: number;
-  /** The trunk's lane that made it, when no fork did (log v7, #627): today always `self-capture`. */
-  readonly lane?: string;
+/** A working-memory entry, as a `patch` carries it: diet's (generated, so a rename fails `tsc`), its sets open. */
+export type Entry = Readonly<Omit<V0.PatchEntry, 'authority' | 'kept_from'>> & {
+  /** Who vouches for it (log v31, v39): `observed`, `self-stated` or `user-stated` for a note; `operator` for a keep. */
+  readonly authority?: Open<V0.Authority>;
+  /** What an operator's keep kept from (log v39, #1050). */
+  readonly kept_from?: Open<V0.KeptFrom>;
+};
+
+/** A change to working memory: diet's line (generated, so a rename fails `tsc`), from the fork or the trunk's lane that made it. */
+export type Patch = Readonly<OmitEach<V0.PatchLine, 'op' | 'entry'>> & {
   readonly op: PatchOp;
   readonly entry: Entry;
-  /** For `supersede`: the entry this one replaces. */
-  readonly supersedes?: string;
+  /** How the entry was known, in a recording placed in the surface's older shape (#374): diet writes it on the entry. */
   readonly authority?: Authority;
-  /** The tangent open when it was made (log v7, #608): the entry is that tangent's, to be ruled on at its close. */
-  readonly tangent?: string;
-}
+};
 
 /** The operator opened a tangent (log v7, #608): the trunk as it stood is the point a close rolls back to. */
 export type TangentOpen = V0.TangentOpenLine;
@@ -343,8 +350,42 @@ export type Notice = V0.NoticeLine;
 export type TimeoutNear = V0.TimeoutNearLine;
 /** A fork the turn's own self-capture already recorded, screened out of its gap (v7, #611). Folded, not yet drawn. */
 export type ForkSkipped = V0.ForkSkippedLine;
-/** A tool result the model pruned, replaced at a later meditation (v7, `prune_output`, #612). */
-export type Pruned = V0.PrunedLine;
+/** A fork a shadow warrant would have cut, never sent (v32, #1021). Folded, not yet drawn. */
+export type ForkShadowed = V0.ForkShadowedLine;
+/** The operator's answer to a shadow offered as a suggestion (v34, #1031): accepted, rejected, or let go. */
+export type Suggestion = V0.SuggestionLine;
+/** A tool result the operator wrapped, replaced on the trunk from the next trunk request (v35, #1030). */
+export type Wrapped = V0.WrappedLine;
+/** The operator's wrap, accepted (v35, #1030): applied at the next trunk request, or never if the session ends first. */
+export type WrapAccepted = V0.WrapAcceptedLine;
+/** The operator's note on a gesture, before its outcome (v36, #1037). Folded, not yet drawn. */
+export type OperatorNote = V0.OperatorNoteLine;
+/** The operator's fork posted while a turn runs, queued for its next step (v48, audit 7): until its `fork` names it. */
+export type ForkQueued = V0.ForkQueuedLine;
+/** What the operator said while a turn ran, held until a later line says what became of it (v53). */
+export type Steer = V0.SteerLine;
+/** It joined the turn, and the next trunk request carries it (v53). */
+export type Steered = V0.SteeredLine;
+/** It came back unsent: taken back, or its turn was cancelled or failed (v53). */
+export type SteerReturned = V0.SteerReturnedLine;
+/** The operator changed the model (#1182): every later request asks `to`, in the window it names. */
+export type ModelChanged = V0.ModelChangedLine;
+/** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
+ * drawn: the page draws the chips next. */
+export type Correction = V0.CorrectionLine;
+/** A server's 429 or 529, retried before its next attempt (v13, #555). */
+export type RequestRetried = V0.RequestRetriedLine;
+/** A trunk request held until the forks in flight settled, its prompt and the clamp's floor not fitting beside them
+ * (v8, #782). Folded, not yet drawn: the kitchen sink writes one since its window grew (#931). */
+export type TrunkWaited = V0.TrunkWaitedLine;
+/** A trunk request's output cap clamped to fit beside the forks in flight (v8, #782). Folded, not yet drawn. */
+export type TrunkClamped = V0.TrunkClampedLine;
+/** A scenario runner's grade of an attempt, at the operator's word and never sent to the model (v18, #942). Folded,
+ * not yet drawn. */
+export type Grade = V0.GradeLine;
+/** A meditation a session under compaction depth `none` was asked for and did not make (v21, #932). Folded, not yet
+ * drawn. */
+export type MeditationSkipped = V0.MeditationSkippedLine;
 
 export type LogLine =
   | SessionStart
@@ -371,11 +412,26 @@ export type LogLine =
   | Capture
   | TangentOpen
   | TangentClose
-  | Pruned
   | BackgroundEnded
   | Notice
   | TimeoutNear
   | ForkSkipped
+  | ForkShadowed
+  | Suggestion
+  | Wrapped
+  | WrapAccepted
+  | OperatorNote
+  | ForkQueued
+  | ModelChanged
+  | Steer
+  | Steered
+  | SteerReturned
+  | Correction
+  | RequestRetried
+  | Grade
+  | MeditationSkipped
+  | TrunkWaited
+  | TrunkClamped
   | Flag
   | PatchRefused
   | MeditationHeld
@@ -389,6 +445,10 @@ export type LogLine =
 export type PhaseRuled = V0.PhaseRuledLine;
 
 export type Kind = LogLine['kind'];
+
+/** A kind diet's bindings name that is no line here (the app audit, finding 8): `tsc` fails while there is one. */
+type Unread = Exclude<V0.Kind, Kind>;
+export const EVERY_KIND_READ: [Unread] extends [never] ? true : Unread = true;
 
 /** The line of one kind. */
 export type LineOf<K extends Kind> = Extract<LogLine, { readonly kind: K }>;

@@ -25,7 +25,7 @@
 //!
 //! A profile's keys are `serve`'s flags without their dashes, `_` for `-`;
 //! its `endpoint` names an `[endpoints]` table -- whose `url`, and whose
-//! `key_file` unless the profile names one -- or is itself a URL. A key or
+//! `key_file` and `header_file` unless the profile names one -- or is itself a URL. A key or
 //! credential is named by its file's path, never written in: there is no
 //! key that holds one. A path's leading `~` is the home directory. A flag on
 //! the command line beats the profile's, and an `--allow-origin` given there
@@ -58,6 +58,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("model", Shape::Text),
     ("head", Shape::Path),
     ("key_file", Shape::Path),
+    ("header_file", Shape::Path),
     ("auth_file", Shape::Path),
     ("regimen", Shape::Path),
     ("log", Shape::Path),
@@ -66,10 +67,8 @@ const KEYS: &[(&str, Shape)] = &[
     ("port", Shape::Count),
     ("allow_origin", Shape::List),
     ("max_output_tokens", Shape::Count),
+    ("context_window", Shape::Count),
     ("worktree", Shape::Path),
-    ("seat_endpoint", Shape::Text),
-    ("seat_model", Shape::Text),
-    ("seat_key_file", Shape::Path),
     ("ui", Shape::Path),
 ];
 
@@ -85,7 +84,7 @@ pub fn default_path(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
 }
 
 /// `path` with a leading `~` or `~/` as `home`.
-fn expanded(path: &str, home: Option<&Path>) -> String {
+pub(super) fn expanded(path: &str, home: Option<&Path>) -> String {
     match (path, home) {
         ("~", Some(home)) => home.to_string_lossy().into_owned(),
         (path, Some(home)) if path.starts_with("~/") => {
@@ -136,13 +135,13 @@ pub fn flags(text: &str, name: &str, home: Option<&Path>) -> Result<Vec<String>,
         let Some((known, _)) = KEYS.iter().find(|(known, _)| known == key) else {
             return Err(format!(
                 "profile `{name}`'s `{key}` is not one of serve's flags; a key or credential is \
-                 named by its file (`key_file`, `auth_file`), never written in"
+                 named by its file (`key_file`, `header_file`, `auth_file`), never written in"
             ));
         };
         values.insert(known, value.clone());
     }
-    // An endpoint named by its table: its URL, and its key file unless the
-    // profile names its own.
+    // An endpoint named by its table: its URL, and its key and header files
+    // unless the profile names its own.
     if let Some(Value::String(endpoint)) = values.get("endpoint").cloned()
         && let Some(table) = table_of(&document, "endpoints", &endpoint)?
     {
@@ -154,10 +153,13 @@ pub fn flags(text: &str, name: &str, home: Option<&Path>) -> Result<Vec<String>,
                 ("key_file", Value::String(_)) => {
                     values.entry("key_file").or_insert_with(|| value.clone());
                 }
+                ("header_file", Value::String(_)) => {
+                    values.entry("header_file").or_insert_with(|| value.clone());
+                }
                 _ => {
                     return Err(format!(
-                        "endpoint `{endpoint}`'s `{key}` is neither its `url` nor its `key_file`, \
-                         each a string"
+                        "endpoint `{endpoint}`'s `{key}` is none of its `url`, its `key_file` \
+                         and its `header_file`, each a string"
                     ));
                 }
             }
@@ -257,7 +259,13 @@ mod tests {
         [profiles.direct]\n\
         endpoint = \"http://127.0.0.1:7901\"\n\
         model = \"m\"\n\
-        head = \"/h.txt\"\n";
+        head = \"/h.txt\"\n\
+        \n\
+        [profiles.own]\n\
+        endpoint = \"http://127.0.0.1:8000/v1\"\n\
+        model = \"m\"\n\
+        worktree = \"~/projects/my-app\"\n\
+        context_window = 32768\n";
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -296,6 +304,20 @@ mod tests {
                 "/h.txt"
             ])
         );
+        // A server of the operator's own: no regimen, no head.
+        assert_eq!(
+            flags(CONFIG, "own", Some(home)).expect("flags"),
+            strings(&[
+                "--endpoint",
+                "http://127.0.0.1:8000/v1",
+                "--model",
+                "m",
+                "--context-window",
+                "32768",
+                "--worktree",
+                "/the-home/projects/my-app",
+            ])
+        );
     }
 
     #[test]
@@ -311,6 +333,18 @@ mod tests {
             "it names no profile `nope`"
         );
         assert!(flags("[other]\nx = 1\n", "p", None).is_err());
+        // An endpoint's header file is its profile's, unless that names one.
+        let gated = "[endpoints.e]\nurl = \"http://x:1\"\nheader_file = \"/e.headers\"\n\
+                     [profiles.p]\nendpoint = \"e\"\n\
+                     [profiles.q]\nendpoint = \"e\"\nheader_file = \"/q.headers\"\n";
+        for (profile, file) in [("p", "/e.headers"), ("q", "/q.headers")] {
+            assert!(
+                flags(gated, profile, None)
+                    .expect("flags")
+                    .ends_with(&strings(&["--header-file", file])),
+                "{profile}"
+            );
+        }
         assert!(flags("[profiles.p]\nport = \"7801\"\n", "p", None).is_err());
     }
 

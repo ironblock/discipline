@@ -10,6 +10,8 @@
  * `cwd` and `files`, and `projections.ts` hands it to `diet check-log`.
  */
 
+import { T1_CWD } from './approval.ts';
+import type { FileRef } from './log.ts';
 import { png } from './png.ts';
 import type { ScriptedFile, Timings } from './script.ts';
 import type { Beat } from './specimen.ts';
@@ -33,6 +35,9 @@ export const SCENE_PNG = png(160, 96, (x, y) => {
 export const SCENE_SHA256 = '181894c2119af02298cc86a30ed1f490cf95c79c8567022e1f102511d010bf77';
 
 export const SCENE: ScriptedFile = { path: 'shots/scene.png', media_type: 'image/png', sha256: SCENE_SHA256, bytes: SCENE_PNG };
+
+/** The scene as the log names it (#479): by reference, its bytes counted -- one source for tests and stories. */
+export const SCENE_REF: FileRef = { path: SCENE.path, sha256: SCENE.sha256, media_type: SCENE.media_type, bytes: SCENE_PNG.length };
 
 export const SCREENSHOT: readonly Beat[] = [
   {
@@ -66,7 +71,7 @@ export const SCREENSHOT: readonly Beat[] = [
         stop: 'tool',
         timings: timings(680, 0, 400, 36, 880),
       },
-      { kind: 'tool.begin', t: 1320, id: 't/1', turn: 1, after: 'q/1#response', tool: 'bash', args: { command: 'node shot.mjs --out shots/scene.png' }, cwd: '~/git/experiments/t1' },
+      { kind: 'tool.begin', t: 1320, id: 't/1', turn: 1, after: 'q/1#response', tool: 'bash', args: { command: 'node shot.mjs --out shots/scene.png' }, cwd: T1_CWD },
       { kind: 'tool.end', t: 4100, id: 't/1', exit: 0, output: 'wrote shots/scene.png (160x96)\n', files: [SCENE] },
       { kind: 'request', t: 4120, id: 'q/2', lane: 'trunk', slot: 0, turn: 1 },
       {

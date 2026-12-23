@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { LogLine } from '../drive/log.ts';
 import { fold } from './fold.ts';
 
-/** Two turns whose calls carry the same id, as a model may write (#733): a ruling and a prune name only one of them. */
+/** Two turns whose calls carry the same id, as a model may write (#733): a ruling names only one of them. */
 const turn = (n: number, at: number): LogLine[] =>
   [
     { seq: at, t: at, kind: 'ask', turn: n, text: `ask ${n}` },
@@ -20,7 +20,6 @@ const LOG: LogLine[] = [
   ...turn(1, 1),
   ...turn(2, 8),
   { seq: 15, t: 15, kind: 'phase.ruled', call: 'call_0', choice: 'stay', from: 'plan', to: 'build' },
-  { seq: 16, t: 16, kind: 'pruned', turn: 1, call: 'call_0', sha256: 'a'.repeat(64), bytes: 10, text: 'cut' },
 ] as LogLine[];
 
 describe('a call id reused across turns (#733)', () => {
@@ -28,9 +27,5 @@ describe('a call id reused across turns (#733)', () => {
 
   it('rules only the latest call with that id before the ruling', () => {
     expect(tools.map((t) => (t.kind === 'tool' ? (t.ruled?.choice ?? null) : null))).toEqual([null, 'stay']);
-  });
-
-  it('prunes only the call with that id in the prune’s own turn', () => {
-    expect(tools.map((t) => (t.kind === 'tool' ? (t.pruned?.bytes ?? null) : null))).toEqual([10, null]);
   });
 });
