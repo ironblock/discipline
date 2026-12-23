@@ -89,6 +89,18 @@ export interface Deed {
   readonly failed: boolean;
 }
 
+/**
+ * Whether a call that was stopped had begun, as far as the log says. The log says how a command was confined only if it had
+ * (`outcome_keys`, diet/src/formats/log.rs), and a script that is played says `unrecorded` of one that it stops while it
+ * runs. The other tools here do all of their work or none. Nothing says it of a tool that this page does not know, or of a
+ * call that the session ended over.
+ */
+export function hadBegun(node: Pick<ToolNode, 'tool' | 'outcome' | 'confinement'>): boolean | undefined {
+  if (node.outcome !== 'cancelled') return undefined;
+  if (node.confinement?.confined || node.confinement?.isolation === 'unrecorded') return true;
+  return Object.hasOwn(WORDS, node.tool) ? false : undefined;
+}
+
 /** What NODE's line says. ASKS: it waits for the person's yes. */
 export function deedOf(node: ToolNode, asks = false): Deed {
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : undefined;
@@ -121,11 +133,11 @@ export function deedOf(node: ToolNode, asks = false): Deed {
       return { did: never, what, ended: node.refusal === undefined ? 'it was refused' : (NOT_RUN[node.refusal] ?? callRefusalOf(node.refusal).label), failed: true };
     case 'capped':
       return { did: never, what, ended: 'the answer was cut off before it could run', failed: true };
-    case 'cancelled':
-      // The log says how a command was confined only if it had begun (`outcome_keys`, diet/src/formats/log.rs). A script that
-      // is played says `unrecorded` of one that it stops while it runs. The other tools here do all of their work or none.
-      if (node.confinement?.confined || node.confinement?.isolation === 'unrecorded') return { did: done, what, ended: 'it was stopped', failed: false };
-      return { did: known ? never : unsure, what, ended: 'the turn was stopped', failed: false };
+    case 'cancelled': {
+      const begun = hadBegun(node);
+      if (begun) return { did: done, what, ended: 'it was stopped', failed: false };
+      return { did: begun === false ? never : unsure, what, ended: 'the turn was stopped', failed: false };
+    }
     case 'cut':
       return { did: unsure, what, ended: 'the session stopped first', failed: false };
     case 'command_failed':
