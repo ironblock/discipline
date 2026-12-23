@@ -4740,6 +4740,55 @@ fn a_hosted_session_retries_a_529_and_logs_and_counts_each_attempt() {
     assert_eq!(settled, [Some("final"), Some("api_cap")]);
 }
 
+/// A registered server of our own that limits its requests is waited for as
+/// its regimen says (#555), as a hosted API is and a server nobody registered.
+/// The start row names the policy, and each try is a line. With neither key,
+/// the refusal ends the turn.
+#[test]
+fn a_registered_servers_429_is_waited_out_where_its_regimen_says_so() {
+    let run = |keys: &str| {
+        let refused = diet::drive::canned::refused(false, (429, Some(0)), "one at a time");
+        let stub = Stub::serving_with_props(
+            vec![Act::Raw(refused), saying("Hello.")],
+            &diet::drive::canned::build_info(),
+        )
+        .expect("loopback");
+        let regimen = dev_loop_sampling(keys, "seed = 7\n");
+        let path = regimen.0.to_string_lossy().into_owned();
+        let log_file = file_holding("log", "");
+        let logged = log_file.0.to_string_lossy().into_owned();
+        let served = start(&stub.url(), &["--regimen", &path, "--log", &logged]);
+        let address = served.listening.clone();
+        let reply = post(&address, &address, r#"{"kind":"ask","text":"hello?"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        exchange(
+            &address,
+            &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+            |read| read.contains("turn.settled"),
+        );
+        let reply = post(&address, &address, r#"{"kind":"end"}"#);
+        assert_eq!(status(&reply), 200, "{reply}");
+        std::fs::read_to_string(&log_file.0)
+            .expect("the log")
+            .lines()
+            .map(log_line_object)
+            .collect::<Vec<_>>()
+    };
+    let last = |lines: &[serde_json::Value], kind: &str| {
+        lines.iter().rfind(|line| line["kind"] == kind).cloned()
+    };
+    let waited = run("api_retries = 1\napi_retry_after_max_seconds = 5\n");
+    assert_eq!(waited[0]["api_retries"], 1, "{}", waited[0]);
+    let retried = last(&waited, "request.retried").expect("a line for the try");
+    assert_eq!(retried["status"], 429, "{retried}");
+    let settled = last(&waited, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "final", "{settled}");
+    let ended = run("");
+    assert!(last(&ended, "request.retried").is_none(), "{ended:?}");
+    let settled = last(&ended, "turn.settled").expect("the turn's end");
+    assert_eq!(settled["reason"], "failed", "{settled}");
+}
+
 /// #555: `pins = "none"` is a hosted API's word, and the `[sampler]`
 /// table's only key: a server we run would sample at defaults nobody
 /// recorded, and a pin beside it would contradict it.
