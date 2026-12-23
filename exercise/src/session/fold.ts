@@ -1465,9 +1465,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       /**
        * Whether a turn's ask, or the answer of its request REQUEST, left the model's context (#289). A failed or
        * timed-out one keeps its ask and every step a later request followed, as `diet` does since #541 -- only its last
-       * request, the failing step, leaves; one that failed on its first request keeps nothing. A cancelled one keeps its
-       * ask, every step, and what it had said when the cancel came, as `diet` does since #575: only a generation the
-       * cancel cut before it said anything leaves, and the ask with it when that was the turn's only request.
+       * request, the failing step, leaves, and each answer that its output cap ended, of which nothing ran (#1205). One
+       * with no step left keeps nothing. A cancelled one keeps its ask, every step, and what it had said when the cancel
+       * came, as `diet` does since #575: only a generation the cancel cut before it said anything leaves, and the ask
+       * with it when that was the turn's only request.
        */
       const outOf = (turn: number | undefined, request?: number): OffTrunk | undefined => {
         // A tangent's close rolled the trunk back over every turn asked inside it (#608): ask and answers alike.
@@ -1482,8 +1483,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           if (request === undefined) return !stepped && silent(steps.at(-1)) ? why : undefined;
           return request === steps.at(-1) && silent(request) ? why : undefined;
         }
-        if (request === undefined) return stepped ? undefined : why;
-        return request === steps.at(-1) ? why : undefined;
+        const cutOff = (seq: number) => generations.get(seq)?.response?.capped === true;
+        const left = steps.slice(0, -1).some((seq) => generations.get(seq)?.response !== undefined && !cutOff(seq));
+        if (request === undefined) return left ? undefined : why;
+        return request === steps.at(-1) || cutOff(request) ? why : undefined;
       };
       switch (slot.kind) {
         case 'user': {

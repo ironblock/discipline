@@ -535,10 +535,11 @@ const HALF: &str = r#"{"path":"long.txt","content":"half"#;
 /// The same for a turn of calls that came with no id, or with one that a call
 /// has already, and of answers that the output cap ended inside their calls.
 /// A call that was running where the log stops goes on under the id that the
-/// drive had given it. The turn goes on from the first cut answer, and with it
-/// the next session (#1205): its calls have their results, but for one that
-/// was cut off before its name, which goes back to no server. A step that ran
-/// starts the count again, and nothing goes on of the third in a row.
+/// drive had given it. The turn goes on from the first cut answers (#1205):
+/// their calls have their results, but for one that was cut off before its
+/// name, which goes back to no server. A step that ran starts the count again.
+/// The third in a row ends the turn, which leaves all of them out, and so does
+/// a log that stops in it.
 #[test]
 fn calls_with_no_id_and_an_answer_that_was_cut_off_go_on_from_anywhere() {
     let (tree, dir) = (scratch("cut-off-tree"), scratch("cut-off-recording"));
@@ -568,13 +569,16 @@ fn calls_with_no_id_and_an_answer_that_was_cut_off_go_on_from_anywhere() {
     let log = wait_until(&session, "the turn", settled);
     reads_whole(&session);
     projects(&log, &dir);
-    let trunk = session.trunk();
-    is_whole(&trunk);
-    let made = calls_in(&trunk);
-    assert_eq!(made.len(), 4 + 2 + 1 + 1 + 2, "{made:?}");
+    let sent = session.shared.transport.sent();
+    let last = &sent.last().expect("a request").messages;
+    is_whole(last);
+    let all = calls_in(last);
+    assert_eq!(all.len(), 4 + 2 + 1 + 1 + 2, "{all:?}");
     let told = tool_loop::cut_off_text(&session.shared.template.tools);
-    let not_run = trunk.iter().filter(|message| message.content == told);
+    let not_run = last.iter().filter(|message| message.content == told);
     assert_eq!(not_run.count(), 2 + 1 + 2);
+    let made = calls_in(&session.trunk());
+    assert_eq!(made, [&all[..4], &all[7..8]].concat(), "what ran");
     let lines = log.iter().filter_map(|logged| match &logged.event {
         Event::ToolCalled(line) => Some((line.outcome, line.shown.is_some())),
         _ => None,
@@ -591,9 +595,8 @@ fn calls_with_no_id_and_an_answer_that_was_cut_off_go_on_from_anywhere() {
 }
 
 /// A turn whose answers the output cap ended inside their calls, all of them:
-/// no call ran. Where the log stops before the turn is over, nothing of it
-/// stands in the conversation, and the message comes back. After three in a row
-/// the turn is over, and it goes on with the first two.
+/// no call ran. So nothing of it stands in the conversation, whether the log
+/// stops in the turn or after it, and the message comes back.
 #[test]
 fn a_message_whose_answers_were_all_cut_off_inside_a_call_comes_back() {
     let (tree, dir) = (scratch("first-cut-tree"), scratch("first-cut-recording"));
@@ -609,16 +612,65 @@ fn a_message_whose_answers_were_all_cut_off_inside_a_call_comes_back() {
         let lines: Vec<Logged> = log.iter().filter(|l| l.seq <= stop).cloned().collect();
         let read = read_as(&text_of(&lines), &dir).expect("it goes on");
         let standing = &read.standing;
+        assert_eq!((standing.gone, standing.cut_short), (Some(1), false));
+        assert_eq!(standing.messages, []);
         let back: Vec<&str> = read.returned.iter().map(|said| &*said.text).collect();
-        if stop < over {
-            assert_eq!((standing.gone, standing.cut_short), (Some(1), false));
-            assert_eq!(back, ["write it"], "at {stop}");
-        } else {
-            assert_eq!((standing.gone, standing.cut_short), (None, true));
-            assert_eq!(back, Vec::<&str>::new());
-            assert_eq!(calls_in(&standing.messages), ["a", "b"]);
-        }
+        assert_eq!(back, ["write it"], "at {stop}");
     }
+    tidy(&[&tree, &dir]);
+}
+
+/// What the operator said while a cut answer came stays in the conversation,
+/// after the last step that ran, where the turn fails and leaves the answer
+/// out.
+#[test]
+fn what_was_said_after_a_cut_answer_stays_when_the_turn_fails() {
+    let (tree, dir) = (scratch("cut-said-tree"), scratch("cut-said-recording"));
+    let gate = Gate::new();
+    let first = vec![echoes(0, Some("ran"), "one"), measured(1_000)];
+    let mut second = cut_off("a");
+    second.insert(0, Step::Hold(gate.clone()));
+    second.push(measured(20_000));
+    let gone = Step::Fail(TransportFailure::Connect("nobody answered".to_owned()));
+    let acts = vec![first, second, vec![gone]];
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("write it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    session.steer(Attached::plain("in parts")).expect("held");
+    gate.open();
+    let log = wait_until(&session, "the turn", settled);
+    let said: Vec<String> = session.trunk()[1..]
+        .iter()
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(said, ["write it", "", "one\n", "in parts"]);
+    let tokens = session.shared.lock().trunk_tokens;
+    assert_eq!(tokens, None, "they were counted with the cut answer");
+    reads_whole(&session);
+    projects(&log, &dir);
+    tidy(&[&tree, &dir]);
+}
+
+/// A rebuild may drop a cut answer, and the id of its call may then come again,
+/// on one that runs. That one stays in the conversation where the turn fails.
+#[test]
+fn a_call_that_ran_under_the_id_of_a_cut_one_stays_when_the_turn_fails() {
+    let (tree, dir) = (scratch("cut-again-tree"), scratch("cut-again-recording"));
+    let mut acts = vec![cut_off("a")];
+    acts.extend((1..=10).map(|n| reads(&tree, n, 1_000)));
+    acts.push(vec![bash("call-made", "touch made.txt"), measured(90_000)]);
+    acts.push(deltas(&[ROWS]));
+    acts.push(vec![echoes(0, Some("a"), "again"), measured(5_000)]);
+    let gone = TransportFailure::Connect("nobody answered".to_owned());
+    acts.push(vec![Step::Fail(gone)]);
+    let session = at_work(&tree, &dir, acts, None);
+    session.ask("write it", None).expect("accepted");
+    let log = wait_until(&session, "the turn", settled);
+    assert_eq!(rebuilds(&log).len(), 1);
+    let calls = calls_in(&session.trunk());
+    assert_eq!(calls.last().map(String::as_str), Some("a"), "{calls:?}");
+    reads_whole(&session);
+    projects(&log, &dir);
     tidy(&[&tree, &dir]);
 }
 

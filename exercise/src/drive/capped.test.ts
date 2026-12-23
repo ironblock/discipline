@@ -104,6 +104,25 @@ describe('a capped turn (#290)', () => {
     expect(nodes.filter((n) => 'outOfContext' in n || n.kind === 'settled')).toEqual([]);
   });
 
+  it('keeps the cut answers of a turn that fails out of the model’s context, and what ran in it (#1205)', () => {
+    const log = read('formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl');
+    // The turn as it is up to its request REQUEST, which the server then refuses as too long.
+    const refusedAt = (request: number) =>
+      [
+        ...log.slice(0, request + 1),
+        { kind: 'request.failed', message: 'too long', partial: '', reason: 'context_overflow', request, seq: request + 1, t: 100 },
+        { kind: 'turn.settled', reason: 'failed', seq: request + 2, t: 100, turn: 1 },
+      ] as LogLine[];
+    const marks = (lines: readonly LogLine[]) =>
+      fold(lines)
+        .eras.flatMap((era) => era.nodes)
+        .filter((n) => n.kind === 'user' || n.kind === 'assistant')
+        .map((n) => ('outOfContext' in n ? n.outOfContext : undefined));
+    // The ask, the cut answer, the one whose `write` ran, and the refused request.
+    expect(marks(refusedAt(13))).toEqual([undefined, 'failed', undefined, 'failed']);
+    expect(marks(refusedAt(9))).toEqual(['failed', 'failed', 'failed']);
+  });
+
   it('draws a call once that came with no id, under the one that the drive gave it (#431)', () => {
     const log = read('formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl');
     const calls = (lines: readonly LogLine[]) => fold(lines).eras.flatMap((era) => era.nodes).filter((n) => n.kind === 'tool');

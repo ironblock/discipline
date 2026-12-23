@@ -1251,6 +1251,8 @@ struct Walk<'a> {
     /// The requests with a call that was given a result. The turn went on
     /// from their answers, one that its output cap ended among them (#1205).
     given: BTreeSet<u64>,
+    /// The requests whose answer their output cap ended: no call of it ran.
+    capped: BTreeSet<u64>,
     /// What each turn cancelled while generating had said, from its
     /// `cancelled` line (#575).
     cancelled_text: BTreeMap<u32, String>,
@@ -1503,7 +1505,7 @@ impl<'a> Walk<'a> {
         let mut outcome = BTreeMap::new();
         let mut trunk_of = BTreeMap::new();
         let mut stepped = BTreeSet::new();
-        let mut given = BTreeSet::new();
+        let (mut given, mut capped) = (BTreeSet::new(), BTreeSet::new());
         for line in lines {
             if let Line::ToolCall {
                 request,
@@ -1521,8 +1523,15 @@ impl<'a> Walk<'a> {
                 } => {
                     trunk_of.entry(*turn).or_insert(line.seq);
                 }
-                Line::Response { to_request, .. } => {
+                Line::Response {
+                    to_request,
+                    capped: at,
+                    ..
+                } => {
                     outcome.insert(*to_request, &line.event);
+                    if *at == Some(true) {
+                        capped.insert(*to_request);
+                    }
                 }
                 // A step's first call may still run where the log stops: its
                 // response then has its streamed fragments alone.
@@ -1571,6 +1580,7 @@ impl<'a> Walk<'a> {
             template_kwargs: BTreeMap::new(),
             stepped,
             given,
+            capped,
             cancelled_text: BTreeMap::new(),
             steps: BTreeMap::new(),
             said_meanwhile: BTreeMap::new(),
@@ -1779,13 +1789,12 @@ impl<'a> Walk<'a> {
                 redacted,
                 timings,
                 usage,
-                capped,
                 ..
             } => {
                 // A capped call is not an answer (#290, ruled 5969297103): no
                 // row, its text named, and nothing put on the rebuilt trunk,
                 // unless the turn went on from its calls (#1205).
-                let capped = *capped == Some(true);
+                let capped = self.capped.contains(to_request);
                 if capped {
                     let why = "a capped call: its output cap ended it before an answer".to_owned();
                     self.name(line.seq, "response", why, Some(text.clone()));
@@ -2919,8 +2928,6 @@ impl<'a> Walk<'a> {
         };
         let (mut settled, mut unanswered, mut ran) = (false, false, false);
         let mut ran_at_once = false;
-        // The answers that their output cap ended: none of their calls ran.
-        let mut capped = BTreeSet::new();
         for line in lines {
             match line.event {
                 Line::TurnSettled { turn: of, reason } if of == turn => {
@@ -2932,16 +2939,9 @@ impl<'a> Walk<'a> {
                 }
                 // The conversation went back to before the turn.
                 Line::TangentClose { .. } => unanswered = false,
-                Line::Response {
-                    to_request,
-                    capped: Some(true),
-                    ..
-                } => {
-                    capped.insert(to_request);
-                }
                 Line::ToolCall {
                     turn: of, request, ..
-                } => ran |= of == turn && !capped.contains(&request),
+                } => ran |= of == turn && !self.capped.contains(&request),
                 Line::SessionStart { approvals_off, .. } => {
                     ran_at_once = approvals_off == Some(true);
                 }
@@ -2951,7 +2951,7 @@ impl<'a> Walk<'a> {
         // No call of its waited for the operator: each ran as soon as the
         // answer that made it was there.
         let mut steps = self.steps.get(&turn).into_iter().flatten();
-        ran |= ran_at_once && steps.any(|step| !capped.contains(&step.request));
+        ran |= ran_at_once && steps.any(|step| !self.capped.contains(&step.request));
         if self.kept.contains(&turn) {
             return (None, unanswered);
         }
@@ -2978,8 +2978,33 @@ impl<'a> Walk<'a> {
                 });
             }
         }
+        self.leave_cut_off_out(turn);
         self.onto_the_trunk(turn, usize::MAX);
         (None, true)
+    }
+
+    /// The steps of turn `turn` without the answers that their output cap ended
+    /// (#1205), as the session leaves them out of a turn that failed
+    /// (`State::keep_ran_steps`). What the operator said after one stays.
+    fn leave_cut_off_out(&mut self, turn: u32) {
+        let steps = self.steps.remove(&turn).unwrap_or_default();
+        let mut kept: Vec<Step> = Vec::new();
+        for step in steps {
+            if !self.capped.contains(&step.request) {
+                kept.push(step);
+                continue;
+            }
+            let (said, unrebuilt) = step.after;
+            let before = match kept.last_mut() {
+                Some(step) => &mut step.after,
+                None => self.joined_the_ask.entry(turn).or_default(),
+            };
+            before.0.extend(said);
+            before.1 = before.1.take().or(unrebuilt);
+        }
+        if !kept.is_empty() {
+            self.steps.insert(turn, kept);
+        }
     }
 
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
@@ -3059,9 +3084,9 @@ impl<'a> Walk<'a> {
     }
 
     /// A turn settled `failed` or `timeout`: the steps the turn went on from
-    /// -- every step but one whose request was the turn's last -- join the
-    /// trunk with its ask, as the session puts them there. None completed,
-    /// and nothing joins it.
+    /// -- every step but one whose request was the turn's last, and none that
+    /// the output cap ended -- join the trunk with its ask, as the session puts
+    /// them there. None completed, and nothing joins it.
     fn failed_after_steps(&mut self, turn: u32) {
         let last_request = self
             .turn_of
@@ -3069,6 +3094,7 @@ impl<'a> Walk<'a> {
             .filter(|(_, of)| **of == turn)
             .map(|(request, _)| *request)
             .max();
+        self.leave_cut_off_out(turn);
         let steps = self.steps.get(&turn).map_or(0, Vec::len);
         let unfinished = self
             .steps

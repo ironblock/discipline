@@ -3064,9 +3064,9 @@ fn a_drive_servers_answer_with_no_call_that_ends_at_the_limit_is_cut_off() {
 }
 
 /// Three answers in a row that the output limit ended in their calls end the
-/// turn, as one did before (#431): it fails, and nothing of the third stands
-/// in the conversation. Each of its calls leaves its line, so the log says what
-/// became of it. Another session goes on from there, with the steps before.
+/// turn, as one did before (#431): it fails, and nothing of them stands in the
+/// conversation. Each of their calls leaves its line, so the log says what
+/// became of it. Another session goes on from there, with the step before.
 #[test]
 fn a_drive_servers_third_answer_in_a_row_that_is_cut_off_ends_the_turn() {
     if !sandboxed() {
@@ -3123,19 +3123,80 @@ fn a_drive_servers_third_answer_in_a_row_that_is_cut_off_ends_the_turn() {
     session.ask("go on", &second);
     let sent = messages(server.chats().last().expect("a request"));
     let roles: Vec<&str> = sent.iter().filter_map(|m| m["role"].as_str()).collect();
-    let step = ["assistant", "tool"];
-    let cut_step = ["assistant", "tool", "tool"];
-    let whole = [
-        &["system", "user"][..],
-        &step,
-        &cut_step,
-        &cut_step,
-        &["user"],
-    ]
-    .concat();
-    assert_eq!(roles, whole);
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
+    assert_eq!(sent[2]["tool_calls"][0]["id"], "call-1");
     let last = sent.last().expect("a message").to_string();
     assert!(last.contains("whose last turn was cut short"), "{last}");
+}
+
+/// The limit may be the context window of a server that reports none. The
+/// answer fills the window, and the server refuses the next request, which
+/// holds it, as too long. The turn ends there, and leaves the answer out of the
+/// conversation, or the server would refuse every later message as well. What
+/// ran before the cut stays, and another session goes on from the same.
+#[test]
+fn a_drive_server_goes_on_after_a_cut_that_filled_its_window() {
+    if !sandboxed() {
+        return;
+    }
+    let room = 60_000;
+    for ran in [true, false] {
+        let answered = AtomicUsize::new(usize::from(!ran));
+        let server = StandIn::answering(move |asked| {
+            if !asked.head.starts_with("POST ") {
+                let models = json!({"object": "list", "data": [{"id": "my-model"}]});
+                return answer_json(200, &models);
+            }
+            let sent = Value::from(messages(&asked.json())).to_string();
+            if sent.len() > room {
+                let message = "This model's maximum context length is 32768 tokens. \
+                               However, your messages resulted in 32801 tokens.";
+                return answer_json(400, &json!({"error": {"message": message, "code": 400}}));
+            }
+            let half = format!(
+                r#"{{"path":"long.txt","content":"{}"#,
+                "half ".repeat(room / 5)
+            );
+            let (delta, stopped) = match answered.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    let echo = r#"{"command":"echo one"}"#;
+                    (a_call(0, Some("call-1"), "bash", echo), "tool_calls")
+                }
+                1 => (a_call(0, Some("call-2"), "write", &half), "length"),
+                _ => (json!({"content": "ok"}), "stop"),
+            };
+            streamed(&[
+                json!({"choices": [{"index": 0, "delta": delta, "finish_reason": null}]}),
+                json!({"choices": [{"index": 0, "delta": {}, "finish_reason": stopped}]}),
+            ])
+        });
+        let endpoint = format!("http://{}/v1", server.address);
+        let desk = Desk::new();
+        let ((log, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+        let session = Served::start(&desk, &endpoint, &["--log", &log, "--record", &record]);
+        let settled = |lines: &[Value]| {
+            let over = lines.iter().rfind(|line| line["kind"] == "turn.settled");
+            over.expect("the turn")["reason"].clone()
+        };
+        let lines = session.ask("write the page", &log);
+        assert_eq!(settled(&lines), "failed");
+        let refused = lines.iter().rfind(|line| line["kind"] == "request.failed");
+        let refused = refused.expect("the refusal");
+        assert_eq!(refused["reason"], "context_overflow", "{refused}");
+        let lines = session.ask("what now?", &log);
+        assert_eq!(settled(&lines), "final");
+        assert_eq!(session.end(), Some(0));
+        let sent = messages(server.chats().last().expect("a request"));
+        let roles: Vec<&str> = sent.iter().filter_map(|m| m["role"].as_str()).collect();
+        let step = ["system", "user", "assistant", "tool", "user"];
+        assert_eq!(roles, if ran { &step[..] } else { &step[..2] });
+        can_be_gone_on_from(&desk, (&log, &record));
+
+        let session = Served::start(&desk, &endpoint, &["--resume", &log, "--log", &second]);
+        session.ask("go on", &second);
+        let next = messages(server.chats().last().expect("a request"));
+        assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+    }
 }
 
 /// A model may run something after each cut, and then write the same long file
