@@ -118,6 +118,7 @@ pub mod profile;
 pub mod projection;
 pub mod regimen;
 pub mod registry;
+pub mod resume;
 pub mod scenario;
 pub mod script;
 pub mod serve;
@@ -865,6 +866,7 @@ pub fn run<T: Transport>(script: &Script, gym: &Gym<'_, T>) -> Result<Drive, Hal
         run: None,
         rehearsing_as: None,
         carried_from: None,
+        resumed_from: None,
     }];
     let mut unspellable: Vec<Unspellable> = Vec::new();
     let mut uncaptured: Vec<Uncaptured> = Vec::new();

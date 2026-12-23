@@ -380,23 +380,27 @@ fn named_window(words: &str) -> Option<u64> {
     })
 }
 
+/// How a person makes the conversation shorter themselves. A declared
+/// meditation is refused while nothing is held, so a line is kept first. It
+/// does not bring back the message that was refused (#1200).
+const SHORTER: &str = "keep a line of the conversation, declare a meditation (`refill` on the \
+     page), then send your message again";
+
 /// The sentence for a prompt that is longer than the server takes, sized to
 /// `window`. The session rebuilds its context by itself when it holds
 /// something to rebuild it from, and what a person can do is said for when
-/// it does not. A declared meditation is refused while nothing is held, so a
-/// line is kept first.
+/// it does not.
 fn too_long(words: &str, window: Option<u64>) -> String {
-    let keep = "keep a line of the conversation, then declare a meditation (`refill` on the page)";
     match named_window(words).filter(|named| window.is_none_or(|sized_to| *named < sized_to)) {
         Some(tokens) => format!(
             "The conversation is longer than the {tokens} tokens that the model server accepts. \
              If the session does not go on by itself, start it again with a context window of \
              {tokens} (--context-window {tokens}, or Settings… in the app). To go on in this one, \
-             {keep}."
+             {SHORTER}."
         ),
         None => format!(
             "The conversation is longer than the model server accepts. If the session does not go \
-             on by itself, {keep}. If this comes back, start again with a smaller context window \
+             on by itself, {SHORTER}. If this comes back, start again with a smaller context window \
              (--context-window, or Settings… in the app)."
         ),
     }
@@ -501,6 +505,15 @@ pub fn refusal(
             402 => "The model server asks for payment (HTTP 402). Check the account that the key \
                     belongs to."
                 .to_owned(),
+            // As a gateway says it of a request's bytes. The session does not
+            // rebuild its context for it, as it does for a prompt that is too
+            // long: that rebuild keeps none of the conversation, and one large
+            // message would be refused after it all the same.
+            413 => format!(
+                "The model server takes no request as large as this one (HTTP 413). If your last \
+                 message is long or holds a picture, send a smaller one. If the conversation is \
+                 long, {SHORTER}."
+            ),
             429 => match retry_after {
                 Some(seconds) => format!(
                     "The model server is limiting how fast it is asked (HTTP 429). Wait \
@@ -1146,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_a_server_does_not_number_are_told_apart_by_their_ids() {
+    fn calls_a_server_does_not_number_are_told_apart_by_their_ids_or_names() {
         let calls = "{\"tool_calls\":[\
             {\"id\":\"a\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
             {\"function\":{\"arguments\":\"}\"}},\
@@ -1172,6 +1185,26 @@ mod tests {
                 "1 Some(\"\") }"
             ]
         );
+        // One that sends no id either: a call begins where it is named.
+        let calls = "{\"tool_calls\":[\
+            {\"id\":\"\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
+            {\"function\":{\"name\":\"\",\"arguments\":\"}\"}},\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(delivered, ["0 Some(\"\") {", "0 None }", "1 None {}"]);
+        // One that sends an empty id first, and the name after it.
+        let calls = "{\"tool_calls\":[\
+            {\"id\":\"\",\"function\":{\"arguments\":\"\"}},\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}},\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(delivered, ["0 Some(\"\") ", "0 None {}", "1 None {}"]);
+        // One that sends a call's id after its name.
+        let calls = "{\"tool_calls\":[\
+            {\"function\":{\"name\":\"bash\",\"arguments\":\"{\"}},\
+            {\"id\":\"a\",\"function\":{\"arguments\":\"}\"}}]}";
+        let (_, delivered, _) = sent(vec![streamed(calls)], &[asking(false)]);
+        assert_eq!(delivered, ["0 None {", "0 Some(\"a\") }"]);
     }
 
     #[test]
@@ -1351,6 +1384,27 @@ mod tests {
                 .contains("a smaller context window (--context-window, or Settings… in the app)"),
             "{sentence}"
         );
+    }
+
+    /// #1200: a request that is too large for a gateway is no overflow, whose
+    /// rebuild would drop the conversation for one large message. The sentence
+    /// says how to send less.
+    #[test]
+    fn a_request_refused_by_the_server_as_too_large_says_how_to_send_less() {
+        let (sentence, class) = read(413, "Request Entity Too Large");
+        assert_eq!(class, None);
+        for said in [
+            "(HTTP 413)",
+            "send a smaller one",
+            "keep a line",
+            "(`refill` on the page), then send your message again",
+            "The server said: Request Entity Too Large",
+        ] {
+            assert!(sentence.contains(said), "{sentence}");
+        }
+        // One that says so of the prompt's length is one.
+        let (_, class) = read(413, "{\"error\":{\"message\":\"prompt is too long\"}}");
+        assert_eq!(class, Some(Rejection::ContextOverflow));
     }
 
     #[test]

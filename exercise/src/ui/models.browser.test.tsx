@@ -196,6 +196,7 @@ test('the mark of a change says who gave the window, and states no guess', async
   };
   expect(await said('reported')).toBe('it can take 128,000 tokens');
   expect(await said('kept')).toBe('the server does not say how much it can take, so the session goes on with 128,000 tokens');
+  expect(await said('default')).toBe('this session sends it 128,000 tokens at most, which is the default, and the server offers more');
   for (const bound of ['flag', 'regimen']) expect(await said(bound)).toBe('this session sends it 128,000 tokens at most');
 });
 

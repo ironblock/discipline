@@ -15,13 +15,16 @@ use crate::formats::log;
 /// How many characters of the first ask a line carries.
 const ASK_CHARS: usize = 200;
 
-/// How much of a log's beginning is read for the folder its session worked
-/// in. A log names it beside its first ask, and an older one on the first
-/// command that ran.
+/// How much of a log's beginning is read for its first ask, and for the
+/// folder its session worked in. A log names that where it begins, and an
+/// older one beside its first ask, or on the first command that ran.
 const BEGINNING: u64 = 4 * 1024 * 1024;
 
-/// How much of a log's end is read at first for its latest turn. A line can
-/// be longer, and then twice as much is read, and so on.
+/// How much of a log's end is read at first for its latest turn, and for a
+/// change of model since. A line can be longer, and then twice as much is
+/// read, and so on. A change that stands further from the end is not seen: no
+/// line after it names the model, and to look for it would be to read on
+/// through the whole of a long log.
 const END: u64 = 64 * 1024;
 
 /// What one log says of its session.
@@ -36,11 +39,14 @@ pub struct Kept {
     /// The folder its commands ran in, absolute; `None` when it ran none, or
     /// its log does not say.
     pub worktree: Option<String>,
-    /// The model it asked for.
+    /// The model it asked for: the last one that its operator changed to
+    /// (#1182), where what is read of the log's end shows the change, and else
+    /// the one that it began with.
     pub model: String,
     /// The first words of its first ask.
     pub ask: Option<String>,
-    /// How many turns it has had.
+    /// How many turns its conversation has had, with those of the sessions
+    /// it goes on from.
     pub turns: u64,
     /// Why no session can go on from it, when that shows at its ends.
     pub why_not: Option<String>,
@@ -120,16 +126,25 @@ fn facts(
     let Some(start) = of_kind(&first, "session.start") else {
         return Ok(None);
     };
-    let (ask, worktree) = beginning(reader);
-    let turns = latest_turn(&mut file)?;
-    let why_not = unreadable(first.trim_end(), &start)
-        .or_else(|| (turns == 0).then(|| "Nothing was asked in this session.".to_owned()));
+    let (ask, worktree) = beginning(reader, start["cwd"].as_str().map(str::to_owned));
+    // Before its first ask, a session that goes on from another has that
+    // one's turns.
+    let (latest, changed_to) = ending(&mut file)?;
+    let turns = match latest {
+        0 => start["resumed_from"]["turns"].as_u64().unwrap_or(0),
+        turns => turns,
+    };
+    let empty = turns == 0 && start["carried_from"].is_null();
+    let why_not = unreadable(first.trim_end())
+        .or_else(|| empty.then(|| "Nothing was asked in this session.".to_owned()));
     Ok(Some(Kept {
         log,
         opened: start["opened"].as_u64().unwrap_or(0),
-        from: start["carried_from"]["log_opened"].as_u64(),
+        from: start["resumed_from"]["opened"]
+            .as_u64()
+            .or_else(|| start["carried_from"]["log_opened"].as_u64()),
         worktree: worktree.map(|label| super::profile::expanded(&label, home)),
-        model: start["model"].as_str().unwrap_or_default().to_owned(),
+        model: changed_to.unwrap_or_else(|| start["model"].as_str().unwrap_or_default().to_owned()),
         ask,
         turns,
         why_not,
@@ -143,10 +158,11 @@ fn of_kind(line: &str, kind: &str) -> Option<Value> {
         .filter(|line| line["kind"] == kind)
 }
 
-/// Why this build cannot read a log that begins with the line `first`, read
-/// as `start`; `None` when it can.
-fn unreadable(first: &str, start: &Value) -> Option<String> {
-    if start["version"].as_i64() > Some(log::VERSION) {
+/// Why this build cannot read a log that begins with the line `first`, as a
+/// sentence; `None` when it can.
+pub(super) fn unreadable(first: &str) -> Option<String> {
+    let version = serde_json::from_str::<Value>(first).ok()?["version"].as_i64();
+    if version > Some(log::VERSION) {
         return Some("A newer version of the program wrote this session.".to_owned());
     }
     log::line(first)
@@ -155,9 +171,13 @@ fn unreadable(first: &str, start: &Value) -> Option<String> {
 }
 
 /// The first words of a session's first ask, and the folder it worked in, as
-/// its log writes a path; from the lines after its first.
-fn beginning(lines: impl BufRead) -> (Option<String>, Option<String>) {
-    let (mut ask, mut worktree) = (None, None::<String>);
+/// its log writes a path: `worktree`, when its first line names it, else from
+/// the lines after that.
+fn beginning(
+    lines: impl BufRead,
+    mut worktree: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let mut ask = None;
     for line in lines.lines().map_while(Result::ok) {
         // A streamed piece names neither, and is told without reading it.
         if !["\"ask\"", "\"notice\"", "\"cwd\""]
@@ -204,8 +224,9 @@ fn first_words(text: &str) -> String {
 
 /// The number of the latest turn a log names, read back from its end: its
 /// last line of an ask, of a request on the trunk, or of a turn's end. 0 when
-/// nothing was asked.
-fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
+/// nothing was asked. And the model that its operator last changed to, where
+/// what was read shows it.
+fn ending(file: &mut (impl Read + Seek)) -> std::io::Result<(u64, Option<String>)> {
     let length = file.seek(SeekFrom::End(0))?;
     let mut read = END;
     loop {
@@ -213,7 +234,8 @@ fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
         file.by_ref().take(length - from).read_to_end(&mut bytes)?;
-        let turn = String::from_utf8_lossy(&bytes)
+        let text = String::from_utf8_lossy(&bytes);
+        let turn = text
             .rsplit('\n')
             .filter(|line| line.contains("\"turn\":"))
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -223,11 +245,13 @@ fn latest_turn(file: &mut (impl Read + Seek)) -> std::io::Result<u64> {
                 _ => false,
             })
             .find_map(|line| line["turn"].as_u64());
-        if let Some(turn) = turn {
-            return Ok(turn);
-        }
-        if from == 0 {
-            return Ok(0);
+        if turn.is_some() || from == 0 {
+            let changed = text
+                .rsplit('\n')
+                .filter(|line| line.contains("\"model.changed\""))
+                .find_map(|line| of_kind(line, "model.changed"))
+                .and_then(|line| line["to"].as_str().map(str::to_owned));
+            return Ok((turn.unwrap_or(0), changed));
         }
         read *= 2;
     }
@@ -370,6 +394,52 @@ mod tests {
         let ask = kept.ask.expect("an ask");
         assert_eq!(ask.chars().count(), ASK_CHARS);
         assert!(ask.starts_with("word word "), "{ask}");
+    }
+
+    /// The model is the last one that the operator changed to, where the
+    /// change stands in what is read of the end. A log that is no longer than
+    /// that shows each.
+    #[test]
+    fn the_model_is_the_last_one_that_the_logs_end_shows() {
+        let changed = |to: &str| {
+            json!({"seq": 9, "t": 9, "kind": "model.changed", "from": "a", "to": to,
+                   "window": 65536, "window_by": "reported"})
+            .to_string()
+        };
+        let mut lines = vec![start(log::VERSION, 7)];
+        lines.extend(asked("Build it."));
+        let model = |lines: &[String]| read(&text(lines)).expect("a session").model;
+        assert_eq!(model(&lines), "my-model");
+        lines.extend([changed("small"), changed("large")]);
+        lines.extend(asked("And test it."));
+        assert_eq!(model(&lines), "large");
+        // Far from the end, it is not seen.
+        let piece = json!({"seq": 9, "t": 9, "kind": "delta", "request": 4, "text": "a word "});
+        lines.extend(vec![piece.to_string(); 2_000]);
+        lines.extend(asked("Again."));
+        assert_eq!(model(&lines), "my-model");
+    }
+
+    /// A session that goes on from another says when that one began. It has
+    /// that one's turns before its own first ask, and can be gone on from
+    /// then too. Its folder stands on its first line.
+    #[test]
+    fn a_session_that_goes_on_lists_with_the_turns_before_it() {
+        let sha256 = "c".repeat(64);
+        let mut first: Value = serde_json::from_str(&start(log::VERSION, 7)).expect("JSON");
+        first["cwd"] = json!("~/projects/other");
+        first["resumed_from"] = json!({
+            "log_sha256": sha256, "opened": 5, "last_seq": 90, "turns": 12,
+            "trunk_sha256": sha256, "beside_sha256": sha256,
+        });
+        let kept = read(&text(&[first.to_string()])).expect("a session");
+        assert_eq!((kept.from, kept.turns), (Some(5), 12));
+        assert_eq!((kept.ask, kept.why_not), (None, None));
+        assert_eq!(kept.worktree.as_deref(), Some("/a-home/projects/other"));
+        let mut lines = vec![first.to_string()];
+        lines.push(asked("Go on.")[0].replace("\"turn\":1", "\"turn\":13"));
+        let kept = read(&text(&lines)).expect("a session");
+        assert_eq!((kept.turns, kept.ask.as_deref()), (13, Some("Go on.")));
     }
 
     /// The streamed pieces between a log's two ends are not read, so a log of

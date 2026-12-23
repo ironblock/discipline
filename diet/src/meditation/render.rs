@@ -496,6 +496,13 @@ pub fn refill_message(render: &str) -> Message {
     Message::new(Role::User, format!("<summary>\n{render}\n</summary>"))
 }
 
+/// Whether `message` is one that [`refill_message`] wrote: what tells that a
+/// carried conversation starts from a refill, where nothing else says it.
+#[must_use]
+pub fn is_refill(message: &Message) -> bool {
+    message.role == Role::User && message.content.starts_with("<summary>\n")
+}
+
 /// The trunk after a meditation logged before #597: `render` appended to the
 /// head's system message after a blank line, or a system message of its
 /// own when the head has none. What those logs' heads were sent, so they

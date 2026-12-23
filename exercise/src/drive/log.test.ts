@@ -133,6 +133,26 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(marks(logOf('a-turn-whose-connection-failed.jsonl'))).toEqual([['user', 'failed'], ['assistant', 'failed']]);
   });
 
+  it('marks the ask of a turn that finished no step, though its request went twice: refused as too long, and sent again (#1200)', () => {
+    // diet's own turn two, whose request the server refused as too long: the context was rebuilt, and the same step went again.
+    const log = logOf('a-question-asked-after-the-new-model-refused-the-length.jsonl');
+    const again = log.findLast((line) => line.kind === 'request' && line.lane === 'trunk')!;
+    const refused = (request: number, seq: number) => ({ kind: 'request.failed', reason: 'context_overflow', status: 400, message: 'too long', request, seq, t: again.t });
+    const marks = (reason: string, ...lines: object[]) => {
+      const turn = [...log.slice(0, again.seq + 1), ...lines, { kind: 'turn.settled', reason, seq: again.seq + lines.length + 1, t: again.t, turn: 2 }] as LogLine[];
+      return fold(turn).eras.flatMap((era) => era.nodes).flatMap((n) => (n.kind === 'user' && n.turn === 2 ? [n.outOfContext] : []));
+    };
+    expect(marks('failed', refused(again.seq, again.seq + 1))).toEqual(['failed']);
+    expect(marks('cancelled', { kind: 'cancelled', partial: '', request: again.seq, seq: again.seq + 1, t: again.t })).toEqual(['cancelled']);
+    // Once an answer came and a later request followed it, the turn keeps that step, and its ask.
+    const step = [
+      { kind: 'response', text: '', to_request: again.seq, seq: again.seq + 1, t: again.t },
+      { ...again, seq: again.seq + 2 },
+      refused(again.seq + 2, again.seq + 3),
+    ];
+    expect(marks('failed', ...step)).toEqual([undefined]);
+  });
+
   it('folds a reasoning delta as reasoning, not answer', () => {
     const log = logOf('a-reasoning-delta.jsonl');
     const answer = fold(log).eras[0]?.nodes.find((n) => n.kind === 'assistant');
@@ -280,6 +300,44 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
       ['No emoji.', true],
     ]);
     expect(session.returned.map((back) => back.text)).toEqual(['Never mind that.', 'Stop there.']);
+  });
+
+  it('counts the turns of a session that goes on from an earlier one on from there, in the trunk and in the receipt (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl');
+    const session = fold(log);
+    expect([...session.unknown.keys()]).toEqual([]);
+    const nodes = session.eras.flatMap((era) => era.nodes).map((n) => (n.kind === 'user' ? [n.kind, n.turn] : [n.kind]));
+    expect(nodes).toEqual([['user', 13], ['assistant']]);
+    // What came along with the conversation is no patch of this session's.
+    expect(session.receipt).toMatchObject({ asks: 1, patches: 0, liveEntries: 2, gapsTotal: 1 });
+    expect(fold(log.filter((line) => line.seq <= 6))).toMatchObject({ state: 'turn', openTurn: 13 });
+  });
+
+  it('folds what came along from the earlier session: its entries as nothing new, and the tangent still open (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl').filter((line) => line.seq < 5);
+    const session = fold(log);
+    expect(session.state).toBe('awaiting');
+    expect(session.memory.map((e) => [e.id, e.state, e.fresh, e.pinned])).toEqual([
+      ['user-pin-9', 'live', false, true],
+      ['row-00000001', 'live', false, undefined],
+    ]);
+    expect(session).toMatchObject({ tangentsOpened: 2, tangent: { id: 't/2', entries: ['row-00000001'] } });
+    // The conversation is there before the first ask, so another model reads it from the start.
+    const changed = { seq: 5, t: 25, kind: 'model.changed', from: 'a-model', to: 'another', window: 65_536, window_by: 'reported' } as LogLine;
+    expect(fold([...log, changed]).eras[0]?.nodes).toMatchObject([{ kind: 'model', unread: true }]);
+    // An entry that this session changes is new.
+    const parked = { seq: 5, t: 25, kind: 'patch', lane: 'operator', op: 'park', entry: { id: 'row-00000001', text: '' } } as unknown as LogLine;
+    expect(fold([...log, parked]).memory.filter((e) => e.fresh).map((e) => e.id)).toEqual(['row-00000001']);
+  });
+
+  it('gives back what the earlier session never sent, with its pictures, until something is said here (v55)', () => {
+    const log = logOf('a-session-that-goes-on-from-anothers-end.jsonl');
+    const { returned } = fold(log.filter((line) => line.seq < 5));
+    expect(returned.map(({ text, given }) => [text, given?.session, given?.files.length])).toEqual([
+      ['Now make it look like this.', 1790000000000, 1],
+      ['And use pnpm.', 1790000000000, 0],
+    ]);
+    expect(fold(log.filter((line) => line.seq <= 5)).returned).toEqual([]);
   });
 
   it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {

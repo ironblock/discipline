@@ -5,6 +5,10 @@
 //! only read does not. The files are the ones a call's changes are counted
 //! over, so a path the project's git ignores is not named.
 //!
+//! A session that goes on from another's end has two such lines. The files
+//! that changed before it began are said apart, and not as the model's: the
+//! person may have changed them since the earlier session, or anybody else.
+//!
 //! The line's wording is proposed for the maintainer: "you", as the render's
 //! own second person.
 
@@ -16,6 +20,9 @@ pub const MAX_NAMED: usize = 20;
 
 /// What the line says before the files.
 pub const SENTENCE: &str = "You changed these files since the session started:";
+
+/// What it says before the ones that changed before the session began.
+pub const EARLIER: &str = "These files had changed before the session started:";
 
 /// One entry on the line: a file, or a directory that was not there before
 /// (or is gone) with how many files under it.
@@ -73,12 +80,17 @@ pub(crate) fn new_dir<'a>(path: &'a str, known: &BTreeSet<&str>) -> Option<&'a s
         .find(|dir| !known.contains(dir))
 }
 
-/// The line naming what changed between `before` and `after` -- each a
-/// worktree's files by relative path to their digest -- or `None` when
-/// nothing did. A directory that was not there before, or is gone, is one
-/// entry with its count, so a dependency install is not a thousand names.
+/// The line that names, after `sentence`, what changed between `before` and
+/// `after` -- each a worktree's files by relative path to their digest -- or
+/// `None` when nothing did. A directory that was not there before, or is gone,
+/// is one entry with its count, so a dependency install is not a thousand
+/// names.
 #[must_use]
-pub fn line(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Option<String> {
+pub fn line(
+    sentence: &str,
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Option<String> {
     let (known_before, known_after) = (dirs(before.keys()), dirs(after.keys()));
     let mut entries = BTreeSet::new();
     let mut created_dirs: BTreeMap<&str, usize> = BTreeMap::new();
@@ -121,7 +133,7 @@ pub fn line(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>)
     let mut entries: Vec<Entry> = entries.into_iter().collect();
     entries.sort_by(|a, b| a.path().cmp(b.path()).then_with(|| a.cmp(b)));
     let named: Vec<String> = entries.iter().take(MAX_NAMED).map(Entry::text).collect();
-    let mut text = format!("{SENTENCE} {}", named.join(", "));
+    let mut text = format!("{sentence} {}", named.join(", "));
     if entries.len() > MAX_NAMED {
         let _ = write!(text, ", and {} more", entries.len() - MAX_NAMED);
     }
@@ -143,7 +155,7 @@ mod tests {
     #[test]
     fn nothing_changed_is_no_line() {
         let tree = files(&[("a.rs", "1"), ("src/b.rs", "2")]);
-        assert_eq!(line(&tree, &tree), None);
+        assert_eq!(line(SENTENCE, &tree, &tree), None);
     }
 
     #[test]
@@ -163,7 +175,7 @@ mod tests {
             ("src/c.rs", "8"),
         ]);
         assert_eq!(
-            line(&before, &after).as_deref(),
+            line(SENTENCE, &before, &after).as_deref(),
             Some(
                 "You changed these files since the session started: a.rs, gone.txt (deleted), \
                  node_modules/ (2 new files), old/ (2 files deleted), src/c.rs (new)."
@@ -176,7 +188,7 @@ mod tests {
         let after: BTreeMap<String, String> = (0..MAX_NAMED + 3)
             .map(|n| (format!("f{n:02}"), "x".to_owned()))
             .collect();
-        let text = line(&BTreeMap::new(), &after).expect("a line");
+        let text = line(SENTENCE, &BTreeMap::new(), &after).expect("a line");
         assert!(text.ends_with("f19 (new), and 3 more."), "{text}");
     }
 }
