@@ -108,6 +108,14 @@
       "t": 50
     },
     {
+      "files": [
+        {
+          "bytes": 48213,
+          "media_type": "image/png",
+          "path": "files/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
       "kind": "earlier.left_out",
       "outputs": 1,
       "said": [

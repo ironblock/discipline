@@ -185,6 +185,16 @@
   position: relative;
 }
 
+/* A picture that came back by name alone, since its file is gone. */
+.ex-composer__unshown {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--warn);
+  font: var(--size-chrome) / 1.4 var(--font-chrome);
+  overflow-wrap: anywhere;
+}
+
 .ex-composer__file img {
   display: block;
   max-width: 6rem;

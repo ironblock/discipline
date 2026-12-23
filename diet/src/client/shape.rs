@@ -175,6 +175,12 @@ impl Image {
         &self.base64
     }
 
+    /// Its bytes: the ones that were attached, or that these were scaled down to.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        crate::drive::serve::unbase64(&self.base64)
+    }
+
     /// Its width and height in pixels, when its header was read.
     #[must_use]
     pub fn pixels(&self) -> Option<(u32, u32)> {
