@@ -1813,7 +1813,7 @@ export const ServedEarlierEndRefused: Story = {
     await waitFor(async () => expect(canvasElement.querySelector('.ex-composer textarea')).toHaveValue('see that?'));
     // The picture that was sent with it is named, since its file is gone.
     const named = () => canvasElement.querySelector<HTMLElement>('.ex-composer__unshown li')!;
-    await waitFor(async () => expect(named()).toHaveTextContent(`there was a picture here, and its file is missing: ${'f'.repeat(64)}`));
+    await waitFor(async () => expect(named()).toHaveTextContent('A picture is missing here, because its file is gone. Attach it again if the model needs it.'));
     await expect(contrast(named())).toBeGreaterThanOrEqual(4.5);
   },
 };

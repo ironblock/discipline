@@ -151,11 +151,11 @@ export class HttpTransport implements DriveTransport {
   }
 
   /** A tool call's file by its digest: unchecked bytes, or why there are none. */
-  readonly file = async (sha256: string): Promise<FileAnswer> => {
+  readonly file = async (sha256: string, signal?: AbortSignal): Promise<FileAnswer> => {
     if (!/^[0-9a-f]{64}$/.test(sha256)) return { kind: 'not-found' };
     let reply: Response;
     try {
-      reply = await this.#web.fetch(`${this.#base}files/${sha256}`);
+      reply = await this.#web.fetch(`${this.#base}files/${sha256}`, signal ? { signal } : undefined);
     } catch {
       return { kind: 'unreachable', why: whyClosed(undefined) };
     }

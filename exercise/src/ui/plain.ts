@@ -339,8 +339,11 @@ export function leftOut(why: OffTrunk): string {
 export const picturesGiven = (count: number): string =>
   count === 1 ? 'The picture is from the earlier session, and the model does not have it.' : 'The pictures are from the earlier session, and the model does not have them.';
 
-/** Why a picture is not in the box again with the message that it was sent with: its file is GONE, or cannot be read. */
-export const noPicture = (gone: boolean): string => `A picture is missing here, because its file ${gone ? 'is gone' : 'cannot be read'}. Attach it again if the model needs it.`;
+/** Why a picture is not in the box again: its file is gone, another session has it, or nothing came of reading it. NAME is what its file was called, where the person attached it from this tab. */
+export function noPicture(why: 'gone' | 'elsewhere' | 'unread', name?: string): string {
+  const because = { gone: 'its file is gone', elsewhere: 'this session does not have it', unread: 'its file cannot be read' }[why];
+  return `${name === undefined ? 'A picture' : `The picture “${name}”`} is missing here, because ${because}. Attach it again if the model needs it.`;
+}
 
 /** What the model knows of a command of the person's own, where a person must know that. OVER: the session has ended. */
 export function toldOf(node: ShellNode, over: boolean): { readonly says: string; readonly lost: boolean } | undefined {
