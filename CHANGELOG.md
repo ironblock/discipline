@@ -34,6 +34,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - When you stop a command on a Mac, what the command was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running.
 - The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
 - A command that prints without end does not fill your disk any more. The session keeps the first 256 MB of an output, and the command runs on. In the background, a command is stopped once it has printed 1 GB. The page and the model say so.
+- An edit of a large file no longer loses the middle of it when the disk is full. Before, a file of more than 3 MB could lose a part, and the model was told that the edit had worked. Now such an edit is refused.
 
 ## [0.4.0] - 2026-12-22
 

@@ -558,16 +558,21 @@ impl Ran {
     ///
     /// # Errors
     ///
-    /// When the spill cannot be read, or holds the beginning alone
-    /// ([`SPILLED`]). An `edit` would write that back as the whole file.
+    /// When it is not here whole: its spill cannot be read, holds the beginning
+    /// alone ([`SPILLED`]), or could not be made. An `edit` would write what
+    /// there is back as the whole file.
     pub fn whole_stdout(&self) -> std::io::Result<Vec<u8>> {
-        match &self.stdout_spill {
-            Some(spill) if spill.holds < self.stdout_bytes => {
+        let held = u64::try_from(self.raw_stdout.len()).unwrap_or(u64::MAX);
+        let holds = self.stdout_spill.as_ref().map_or(held, |spill| spill.holds);
+        if holds < self.stdout_bytes {
+            return Err(std::io::Error::other(if self.stdout_bytes > SPILLED {
                 let most = crate::drive::output::size(SPILLED);
-                Err(std::io::Error::other(format!(
-                    "it is longer than {most}, the most that is read here at once"
-                )))
-            }
+                format!("it is longer than {most}, the most that is read here at once")
+            } else {
+                "there was no room for a copy of it".to_owned()
+            }));
+        }
+        match &self.stdout_spill {
             Some(spill) => std::fs::read(&spill.path),
             None => Ok(self.raw_stdout.clone()),
         }

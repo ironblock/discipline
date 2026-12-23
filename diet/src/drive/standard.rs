@@ -566,15 +566,14 @@ fn read_bytes(
     })
 }
 
-/// A helper's standard output whole, as text (#734): from its spill when
-/// it passed what a call holds.
+/// What a search found, whole, as text (#734): from its spill when it passed
+/// what a call holds.
 fn whole_text(ran: &crate::isolation::Ran) -> Result<String, String> {
-    if ran.stdout_spill.is_none() {
-        return Ok(ran.stdout.clone());
-    }
     ran.whole_stdout()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .map_err(|why| why.to_string())
+        .map_err(|why| {
+            format!("what it found was not read, because {why}. Use a narrower pattern or path.")
+        })
 }
 
 /// The image formats Pi and `OpenCode` 2 both read (JPEG, PNG, GIF, WebP),
@@ -1592,6 +1591,30 @@ mod tests {
             &shown[..80]
         );
         assert!(shown.ends_with("\n2000\n"));
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// What a search found is not shown in part as if it were all, and the model
+    /// is told what helps.
+    #[test]
+    fn a_search_that_finds_too_much_says_so() {
+        let tree = scratch("found-much");
+        let found = ["/bin/echo", "src/a.rs:1:x"];
+        let mut ran = confined(&unconfined(&tree), &found, None, &|| false).expect("it ran");
+        assert_eq!(whole_text(&ran), Ok("src/a.rs:1:x\n".to_owned()));
+        for (bytes, why) in [
+            (5_000_000, "there was no room for a copy of it"),
+            (
+                3 << 30,
+                "it is longer than 256 MB, the most that is read here at once",
+            ),
+        ] {
+            ran.stdout_bytes = bytes;
+            let said = format!(
+                "what it found was not read, because {why}. Use a narrower pattern or path."
+            );
+            assert_eq!(whole_text(&ran), Err(said));
+        }
         let _ = std::fs::remove_dir_all(&tree);
     }
 
