@@ -27,7 +27,7 @@ import { ToolBlock } from '../ui/ToolCall.tsx';
 import { ClockContext } from '../ui/surface.tsx';
 import { PHASES } from '../App.tsx';
 import { apart, contrast } from './contrast.ts';
-import { Day } from './day.ts';
+import { Day, muchPrinted } from './day.ts';
 import { UNCLOSED_FENCE, WHAT_MODELS_WRITE } from './markdown.ts';
 import type { Cursor } from '../drive/canned.ts';
 import { MOMENTS, branchAt, sessionAt, trunkNodeAt, variantAt } from './moments.ts';
@@ -634,6 +634,21 @@ export const ToolRunning: Story = {
     await expect(block.classList.contains('ex-block--live')).toBe(true);
     await expect(block.querySelector('.ex-block__foot')?.textContent).toMatch(/^running · /);
     await expect(block.querySelector('.ex-tool__output')).toBeNull();
+  },
+};
+
+export const ToolKeptInPart: Story = {
+  name: 'Tool · it printed more than is kept, and one was stopped for it',
+  render: () => (
+    <>
+      {muchPrinted()
+        .session()
+        .eras[0]!.nodes.flatMap((node) => (node.kind === 'tool' ? [<ToolBlock key={node.id} node={node} />] : []))}
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('.ex-pruned')?.textContent).toBe('it printed 3.1 GB · the file holds the beginning of that, 256.0 MB');
+    await expect(canvasElement.querySelector('.ex-background')?.textContent).toBe('background bg_0123abcd · cancelled · stopped, since it had printed more than 1 GB');
   },
 };
 

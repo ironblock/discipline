@@ -112,6 +112,8 @@ describe('what a call did, in one line', () => {
     expect(deedOf(at({ job: 'b1' }))).toMatchObject({ did: 'Started', ended: 'runs in the background', failed: false });
     expect(deedOf(at({ job: 'b1', status: 'completed', exit: 0 }))).toMatchObject({ ended: 'ended in the background', failed: false });
     expect(deedOf(at({ job: 'b1', status: 'completed', exit: 1 }))).toMatchObject({ ended: 'ended in the background, exit 1', failed: true });
+    expect(deedOf(at({ job: 'b1', status: 'cancelled' }))).toMatchObject({ ended: 'was stopped in the background', failed: false });
+    expect(deedOf(at({ job: 'b1', status: 'cancelled', outgrown: true }))).toMatchObject({ ended: 'was stopped in the background, because it had printed more than 1 GB' });
     const session = (background: NonNullable<ToolNode['background']>) => ({ eras: [{ nodes: [at(background)] }] }) as unknown as Session;
     expect(inTheBackground(session({ job: 'b1' }))).toHaveLength(1);
     expect(inTheBackground(session({ job: 'b1', status: 'completed', exit: 0 }))).toEqual([]);

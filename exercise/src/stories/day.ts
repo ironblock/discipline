@@ -3,6 +3,7 @@
  * the plain page stop it where they need it. Every node still comes out of `fold()`.
  */
 
+import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST } from '../drive/log.ts';
 import type { LogLine } from '../drive/log.ts';
 import { fold } from '../session/fold.ts';
 import type { Session } from '../session/fold.ts';
@@ -126,6 +127,20 @@ export class Day {
   session(): Session {
     return fold(this.log);
   }
+}
+
+/** A command that printed more than the session keeps, and one in the background that was stopped for how much it printed. */
+export function muchPrinted(): Day {
+  const kept = (bytes: number) => ({ files: [{ path: `files/${'c'.repeat(64)}`, sha256: 'c'.repeat(64), media_type: 'text/plain', bytes }] });
+  const day = new Day().asks('Count to the end, and watch the folder.').step({
+    calls: [
+      { name: 'bash', args: { command: './count --all' }, gave: { exit: 0, stdout: '1\n2\n3\n', stdout_bytes: Math.round(3.1 * 1024 ** 3), stderr: '', stderr_bytes: 0, shown: '1\n2\n3\n', ...kept(OUTPUT_FILE_MOST + 120) }, ms: 9_000 },
+      { name: 'bash', args: { command: './watch', is_background: true }, gave: { stdout: '', stdout_bytes: 0, stderr: '', stderr_bytes: 0, shown: 'Background shell started.', background: 'bg_0123abcd' } },
+    ],
+  });
+  day.step({ says: 'It has counted, and it watches.' }).ends();
+  day.put({ kind: 'background.ended', job: 'bg_0123abcd', status: 'cancelled', ...kept(BACKGROUND_OUTPUT_MOST + 5_000) }, 60_000);
+  return day;
 }
 
 const REPORT = { file_path: 'src/report.rs', old_string: '    pub fn print(&self, args: &Args) -> io::Result<()> {\n        let mut out = io::stdout().lock();', new_string: '    pub fn print(&self, args: &Args) -> io::Result<()> {\n        let mut out = io::stdout().lock();\n        if args.json {\n            return self.print_json(&mut out);\n        }' };

@@ -13,7 +13,7 @@
  */
 
 import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
-import { needsOf } from '../drive/log.ts';
+import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST, needsOf } from '../drive/log.ts';
 import { receiptOf } from './receipt.ts';
 import type { Receipt } from './receipt.ts';
 import { respelled } from '../drive/spelling.ts';
@@ -270,6 +270,8 @@ export interface ToolNode extends Provenance {
   readonly approval?: Approval;
   /** The files its result is, by reference (log v4's `files`, #372): read by digest, never by path. */
   readonly files?: readonly FileRef[];
+  /** It printed more than a file of the recording holds: how many bytes it printed, and how many its file has, the beginning. */
+  readonly keptInPart?: { readonly printed: number; readonly kept: number };
   /** What ran, under which mechanism and network: absent where the log does not say. */
   readonly confinement?: { readonly confined?: readonly string[]; readonly isolation?: IsolationWord; readonly network?: NetworkWord };
   readonly exit?: number;
@@ -281,9 +283,9 @@ export interface ToolNode extends Provenance {
   readonly capture?: { readonly outcome: string; readonly entries: readonly string[]; readonly why?: string };
   /**
    * The background job it started (the call's `background`, #614), and how the job ended once it has (`background.ended`):
-   * `cut` when a log which is over says nothing of its end.
+   * `cut` when a log which is over says nothing of its end. `outgrown` when the drive stopped it for the size of its output.
    */
-  readonly background?: { readonly job: string; readonly status?: string; readonly exit?: number };
+  readonly background?: { readonly job: string; readonly status?: string; readonly exit?: number; readonly outgrown?: true };
   /**
    * The operator wrapped it (log v35, #1030): the span the trunk carries in its place from the turn named on, the bytes
    * before and after, and the tokens from it to the trunk's end, prefilled again.
@@ -1719,6 +1721,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(line.cwd !== undefined ? { cwd: line.cwd } : {}),
                   ...(line.approval ? { approval: line.approval } : {}),
                   ...(line.files && line.files.length > 0 ? { files: line.files } : {}),
+                  ...(() => {
+                    const printed = (line.stdout_bytes ?? 0) + (line.stderr_bytes ?? 0);
+                    const kept = line.files?.[0]?.bytes ?? 0;
+                    return kept >= OUTPUT_FILE_MOST && printed > kept ? { keptInPart: { printed, kept } } : {};
+                  })(),
                   ...(confinement ? { confinement } : {}),
                   ...(line.exit !== undefined ? { exit: line.exit } : {}),
                   ...(line.timeout_ms !== undefined ? { timedOutMs: line.timeout_ms } : {}),
@@ -1739,7 +1746,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                     ? (() => {
                         const ended = backgroundEnds.get(line.background);
                         const status = ended?.status ?? (overAt !== undefined ? 'cut' : undefined);
-                        return { background: { job: line.background, ...(status !== undefined ? { status } : {}), ...(ended?.exit !== undefined ? { exit: ended.exit } : {}) } };
+                        const outgrown = status === 'cancelled' && (ended?.files?.[0]?.bytes ?? 0) > BACKGROUND_OUTPUT_MOST;
+                        return { background: { job: line.background, ...(status !== undefined ? { status } : {}), ...(ended?.exit !== undefined ? { exit: ended.exit } : {}), ...(outgrown ? { outgrown } : {}) } };
                       })()
                     : {}),
                   ...(captures.has(`${c.request}/${line.id}`)
