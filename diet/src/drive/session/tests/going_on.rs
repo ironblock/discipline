@@ -769,6 +769,90 @@ fn what_a_tangent_had_answered_after_a_cut_answer_stays_when_the_server_refuses(
     tidy(&[&tree, &dir]);
 }
 
+/// A turn that the operator cancels leaves its cut answers out as well: before
+/// the next answer has begun, where nothing of the turn is left, in the middle
+/// of it, or while its call runs.
+#[test]
+fn a_cancelled_turn_leaves_out_its_answers_that_were_cut_off() {
+    let (tree, dir) = (
+        scratch("cut-stopped-tree"),
+        scratch("cut-stopped-recording"),
+    );
+    let waits = || Step::Hold(Gate::new());
+    let stopped = [CANCELLED_CALL, "All right."];
+    for (then, stays) in [
+        (vec![waits()], vec![]),
+        (
+            vec![Step::Delta("Well".to_owned()), waits()],
+            vec!["write it", "Well"],
+        ),
+        (
+            vec![bash("ran", "touch begun; sleep 600")],
+            vec!["write it", "", stopped[0]],
+        ),
+    ] {
+        let _ = std::fs::remove_file(tree.join("begun"));
+        let runs = matches!(then[0], Step::ToolCall { .. });
+        let acts = vec![cut_off("a"), then, deltas(&[stopped[1]])];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("write it", None).expect("accepted");
+        wait_until(&session, "the second answer", |log| {
+            let requested = |logged: &&Logged| matches!(logged.event, Event::Requested { .. });
+            let begun =
+                matches!(log.last(), Some(last) if matches!(last.event, Event::Delta { .. }));
+            log.iter().filter(requested).count() == 2
+                && (stays.is_empty() || begun || runs && tree.join("begun").exists())
+        });
+        session.cancel(1, None).expect("it is cancelled");
+        wait_until(&session, "the turn", settled);
+        session.ask("go on", None).expect("accepted");
+        wait_until(&session, "the next turn", |log| {
+            turns_settled(log) == 2 && settled(log)
+        });
+        let trunk = session.trunk();
+        let holds: Vec<&str> = trunk[1..].iter().map(|said| &*said.content).collect();
+        assert_eq!(holds, [stays, vec!["go on", stopped[1]]].concat());
+        reads_whole(&session);
+        projects(&session.events_from(0), &dir);
+    }
+    tidy(&[&tree, &dir]);
+}
+
+/// Where a cut answer has filled the window, the summary for the rebuild may be
+/// refused as well. The turn then settles `summary_failed`, and leaves that
+/// answer out too: the next message goes without it.
+#[test]
+fn a_cut_answer_leaves_a_turn_whose_summary_failed() {
+    let tree = scratch("cut-summary-failed");
+    let too_long = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    let acts = vec![
+        deltas(&["One."]),
+        cut_off("a"),
+        vec![Step::Reject(400, too_long.to_owned())],
+        vec![Step::Reject(400, too_long.to_owned())],
+        deltas(&["Three."]),
+    ];
+    let served = crate::meditation::policy::Served {
+        carry: log::MeditationCarry::NativeSummary,
+        ..crate::meditation::policy::Served::default()
+    };
+    let session = windowed_tools(&tree, acts, served);
+    for (turn, text) in (1..).zip(["one", "write it", "go on"]) {
+        session.ask(text, None).expect("accepted");
+        let log = wait_until(&session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+        let failed = settled_as(&log) == Some(SettleReason::SummaryFailed);
+        assert_eq!(failed, turn == 2, "{text}");
+    }
+    let trunk = session.trunk();
+    let holds: Vec<&str> = trunk[1..].iter().map(|said| &*said.content).collect();
+    assert_eq!(holds, ["one", "One.", "go on", "Three."]);
+    reads_whole(&session);
+    projects(&session.events_from(0), &tree);
+    tidy(&[&tree]);
+}
+
 /// A rebuild may drop a cut answer, and the id of its call may then come again,
 /// on one that runs. That one stays in the conversation where the turn fails.
 #[test]

@@ -2056,6 +2056,7 @@ impl<'a> Walk<'a> {
                     | log::SettleReason::Stopped
                     | log::SettleReason::SummaryFailed,
             } => {
+                self.leave_cut_off_out(*turn);
                 if self.steps.contains_key(turn) || self.compacted.contains_key(turn) {
                     self.onto_the_trunk(*turn, usize::MAX);
                 }
@@ -3094,8 +3095,8 @@ impl<'a> Walk<'a> {
     }
 
     /// The steps of turn `turn` without the answers that their output cap ended
-    /// (#1205), as the session leaves them out of a turn that failed
-    /// (`State::keep_ran_steps`). What the operator said after one stays.
+    /// (#1205), as the session leaves them out of a turn that is over without an
+    /// answer (`State::keep_ran_steps`). What the operator said after one stays.
     fn leave_cut_off_out(&mut self, turn: u32) {
         let steps = self.steps.remove(&turn).unwrap_or_default();
         let mut kept: Vec<Step> = Vec::new();
@@ -3282,6 +3283,7 @@ impl<'a> Walk<'a> {
     /// the text it had said. Nothing taken and nothing said, and nothing
     /// joins it.
     fn cancelled_turn(&mut self, turn: u32) {
+        self.leave_cut_off_out(turn);
         let steps = self.steps.get(&turn).map_or(0, Vec::len);
         let said = self
             .cancelled_text

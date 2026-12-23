@@ -3757,8 +3757,8 @@ impl State {
 
     /// The turn is over: back to `awaiting`, and on to `ended` when an
     /// `end` was admitted while it waited on a prompt.
-    /// A turn that settled `failed` or `timeout` after at least one step
-    /// keeps those steps on the trunk -- the ask, each call and its results
+    /// A turn that is over without an answer, and that finished at least one
+    /// step, keeps those steps on the trunk -- the ask, each call and its results
     /// -- as a `max_steps` settle does (#29): the commands it ran are not
     /// lost. A turn that failed on its first request keeps nothing. When the
     /// server would not take the last request, what may be why goes
@@ -3767,22 +3767,22 @@ impl State {
     /// Nor does it keep an answer that its output cap ended, of which nothing
     /// ran (#1205). It may have filled the server's window, and then the server
     /// would refuse every later message with it as too long.
-    fn keep_ran_steps(&mut self, reason: SettleReason) {
+    fn keep_ran_steps(&mut self) {
         let mut ran = std::mem::take(&mut self.ran);
-        let steps = steps_in(&ran);
-        if matches!(reason, SettleReason::Failed | SettleReason::Timeout) {
-            let cut_off = cut_off_calls(&self.log);
-            ran.retain(|message| {
-                let made = message.tool_calls.first().map(|call| &call.id);
-                let of = message.tool_call_id.as_ref().or(made);
-                of.is_none_or(|call| !cut_off.contains(call.as_str()))
-            });
+        let messages = ran.len();
+        let cut_off = cut_off_calls(&self.log);
+        ran.retain(|message| {
+            let made = message.tool_calls.first().map(|call| &call.id);
+            let of = message.tool_call_id.as_ref().or(made);
+            of.is_none_or(|call| !cut_off.contains(call.as_str()))
+        });
+        if ran.len() < messages {
+            // What was measured held them.
+            self.step_tokens = None;
         }
-        let kept = steps_in(&ran);
-        if kept > 0 {
+        if steps_in(&ran) > 0 {
             self.joins(ran);
-            // What was measured held the steps that are left out.
-            self.trunk_tokens = self.step_tokens.take().filter(|_| kept == steps);
+            self.trunk_tokens = self.step_tokens.take();
         }
         if self.not_taken(self.turns) {
             self.withhold();
@@ -8843,17 +8843,15 @@ fn step<S: Streaming + 'static>(
             // it (#575): its text, unmarked. Its reasoning is not kept: the
             // log's `cancelled` line carries none to rebuild it from.
             if partial.is_empty() {
-                state.keep_ran_steps(SettleReason::Cancelled);
+                state.keep_ran_steps();
             } else {
-                let mut kept = std::mem::take(&mut state.ran);
-                if kept.is_empty() {
-                    kept.append(exchange);
+                if state.ran.is_empty() {
+                    state.ran.append(exchange);
                 }
-                kept.push(Message::new(Role::Assistant, partial.clone()));
-                state.joins(kept);
-                if let Some(measured) = state.step_tokens.take() {
-                    state.trunk_tokens = Some(measured);
-                }
+                let said = Message::new(Role::Assistant, partial.clone());
+                state.ran.push(said);
+                state.step_tokens = state.step_tokens.or(state.trunk_tokens);
+                state.keep_ran_steps();
             }
             state.push(Event::Cancelled { request, partial });
             state.push(Event::TurnSettled {
@@ -8880,7 +8878,7 @@ fn step<S: Streaming + 'static>(
             // The session's request cap (#555): nothing more is sent.
             if class == Some(Rejection::ApiCap) {
                 state.api_capped = Some(request);
-                state.keep_ran_steps(SettleReason::ApiCap);
+                state.keep_ran_steps();
                 state.push(Event::TurnSettled {
                     turn,
                     reason: SettleReason::ApiCap,
@@ -8924,7 +8922,7 @@ fn step<S: Streaming + 'static>(
                     return None;
                 }
             }
-            state.keep_ran_steps(SettleReason::Failed);
+            state.keep_ran_steps();
             state.push(Event::TurnSettled {
                 turn,
                 reason: SettleReason::Failed,
@@ -8975,7 +8973,7 @@ fn step<S: Streaming + 'static>(
                     return None;
                 }
             }
-            state.keep_ran_steps(reason);
+            state.keep_ran_steps();
             state.push(Event::TurnSettled { turn, reason });
             state.move_to(Settlement::Awaiting);
             state.ended_if_stopped();
@@ -9163,17 +9161,16 @@ fn run_calls<S: Streaming + 'static>(
             state.ran.clear();
         } else if reason == SettleReason::Failed {
             state.step_tokens = measured;
-            state.keep_ran_steps(reason);
+            state.keep_ran_steps();
         } else if reason == SettleReason::Cancelled {
             // Every call of this step answered, the cancelled one included:
             // the turn so far joins the trunk, as the other harnesses keep
             // it (#575).
-            let mut ran = std::mem::take(exchange);
-            ran.push(said);
-            ran.extend(results);
-            state.joins(ran);
-            state.trunk_tokens = measured;
-            state.ran.clear();
+            state.ran = std::mem::take(exchange);
+            state.ran.push(said);
+            state.ran.extend(results);
+            state.step_tokens = measured;
+            state.keep_ran_steps();
         }
         state.push(Event::TurnSettled { turn, reason });
         turn_over(&shared.template, &mut state);
@@ -10248,7 +10245,7 @@ fn refill_counted(state: &mut State, before: &[Message], after: &[Message]) {
 /// is over.
 fn stop_turn(template: &RequestShape, state: &mut State, turn: u32) {
     state.flight = None;
-    state.keep_ran_steps(SettleReason::Stopped);
+    state.keep_ran_steps();
     state.push(Event::TurnSettled {
         turn,
         reason: SettleReason::Stopped,
@@ -12743,9 +12740,8 @@ fn stopped_at_the_boundary<S: Streaming + 'static>(
     turn: u32,
 ) {
     state.flight = None;
-    state.joins(std::mem::take(exchange));
-    state.trunk_tokens = state.step_tokens.take();
-    state.ran.clear();
+    state.ran = std::mem::take(exchange);
+    state.keep_ran_steps();
     state.push(Event::TurnSettled {
         turn,
         reason: SettleReason::Cancelled,
@@ -13776,7 +13772,7 @@ fn native_opening<S: Streaming>(
 /// the summary's place.
 fn summary_failed(state: &mut State, turn: u32) {
     state.flight = None;
-    state.keep_ran_steps(SettleReason::SummaryFailed);
+    state.keep_ran_steps();
     state.push(Event::TurnSettled {
         turn,
         reason: SettleReason::SummaryFailed,
@@ -16622,7 +16618,7 @@ fn settle_finished(
         for line in cut {
             state.push(Event::ToolCalled(Box::new(line)));
         }
-        state.keep_ran_steps(SettleReason::Failed);
+        state.keep_ran_steps();
         state.push(Event::TurnSettled {
             turn,
             reason: SettleReason::Failed,
@@ -19736,7 +19732,7 @@ fn crashed<S>(shared: &Shared<S>, why: String) {
                 partial,
                 why,
             });
-            state.keep_ran_steps(SettleReason::Failed);
+            state.keep_ran_steps();
             state.push(Event::TurnSettled {
                 turn: flight.turn,
                 reason: SettleReason::Failed,

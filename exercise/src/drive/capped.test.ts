@@ -121,6 +121,11 @@ describe('a capped turn (#290)', () => {
     // The ask, the cut answer, the one whose `write` ran, and the refused request.
     expect(marks(refusedAt(13))).toEqual([undefined, 'failed', undefined, 'failed']);
     expect(marks(refusedAt(9))).toEqual(['failed', 'failed', 'failed']);
+    // The same turn, cancelled once the last answer had begun, or before.
+    const cancelledAt = (request: number, partial: string) =>
+      refusedAt(request).map((l) => (l.kind === 'request.failed' ? { ...l, kind: 'cancelled', partial } : l.kind === 'turn.settled' ? { ...l, reason: 'cancelled' } : l) as LogLine);
+    expect(marks(cancelledAt(13, 'Well'))).toEqual([undefined, 'cancelled', undefined, undefined]);
+    expect(marks(cancelledAt(9, ''))).toEqual(['cancelled', 'cancelled', 'cancelled']);
   });
 
   it('marks what was said after a cut answer that no other one followed, where the server refuses it (#1205)', () => {
