@@ -8106,6 +8106,31 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
     }
 }
 
+/// Whether `event` says that the server would not take what a request held,
+/// and so would not take it in a later one either: it was longer than the
+/// context window, the model declined it, or a filter, a gateway or the
+/// server refused it by its status. A gateway that moderates answers `403`.
+/// An overflow that serve only inferred, from the size of a prompt that
+/// failed in any way, says nothing of the kind.
+#[must_use]
+pub fn not_taken(event: &Event) -> bool {
+    let Event::RequestFailed {
+        reason,
+        status,
+        overflow,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let inferred = overflow.is_some_and(|overflow| overflow.inferred);
+    match reason {
+        FailReason::Refusal => true,
+        FailReason::ContextOverflow if !inferred => true,
+        _ => matches!(status, Some(400 | 403 | 413 | 422)),
+    }
+}
+
 /// The version a kind arrived in.
 #[must_use]
 pub fn introduced(kind: Kind) -> i64 {
@@ -11909,6 +11934,37 @@ mod tests {
                 .join(name),
         )
         .expect("the fixture")
+    }
+
+    /// #1200: what the server refused is told from what it was too busy for,
+    /// wanted a key for or never saw, where serve inferred an overflow too.
+    #[test]
+    fn what_was_refused_by_the_server_is_told_from_what_failed() {
+        for (reason, status, inferred, refused) in [
+            (FailReason::Refusal, Some(200), None, true),
+            (FailReason::ContextOverflow, Some(200), None, true),
+            (FailReason::ContextOverflow, Some(200), Some(false), true),
+            (FailReason::ContextOverflow, Some(400), Some(true), true),
+            (FailReason::ContextOverflow, Some(503), Some(true), false),
+            (FailReason::ContextOverflow, None, Some(true), false),
+            (FailReason::Server, Some(403), None, true),
+            (FailReason::Server, Some(429), None, false),
+            (FailReason::Transport, None, None, false),
+        ] {
+            let failed = Event::RequestFailed {
+                request: 3,
+                reason,
+                message: String::new(),
+                status,
+                partial: None,
+                overflow: inferred.map(|inferred| Overflow {
+                    prompt_tokens: 24_000,
+                    window: 32_768,
+                    inferred,
+                }),
+            };
+            assert_eq!(not_taken(&failed), refused, "{failed:?}");
+        }
     }
 
     /// #583: a log declaring v7 or earlier spells the boundary `seam`, and
