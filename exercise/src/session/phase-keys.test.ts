@@ -13,10 +13,10 @@ describe('the two keys (#788), as the kitchen sink logged them, folded for the p
 
   it('takes the model’s proposal from `phase.proposed`, with its evidence', () => {
     expect(fold(MODEL_PROPOSED).proposal).toEqual({
-      call: 'call-p1',
+      call: 'call-plan',
       from: 'orient',
       to: 'plan',
-      reason: 'the scope is settled',
+      reason: 'the open question is answered',
       evidence: { steps: PROPOSED.phase_steps, tokens: PROPOSED.phase_tokens, sinceMeditation: PROPOSED.tokens_since_meditation, manualMeditation: PROPOSED.meditated_by_hand },
     });
   });
@@ -32,10 +32,10 @@ describe('the two keys (#788), as the kitchen sink logged them, folded for the p
     expect(fold(OPERATOR_ASKED).asked).toEqual({ to: 'test', meditate: false });
     const accepted = fold(OPERATOR_ACCEPTED);
     expect(accepted.asked).toBeUndefined();
-    expect(accepted.answered).toEqual({ to: 'test', accepted: true, reason: 'the list is built' });
+    expect(accepted.answered).toEqual({ to: 'test', accepted: true, reason: 'the script is built' });
     expect(accepted.phase).toBe('test');
     const declined = fold(OPERATOR_DECLINED);
-    expect(declined.answered).toEqual({ to: 'build', accepted: false, reason: 'the list is not tested yet' });
+    expect(declined.answered).toEqual({ to: 'build', accepted: false, reason: 'the empty file has no case in the test' });
     expect(declined.phase).toBe('test');
   });
 

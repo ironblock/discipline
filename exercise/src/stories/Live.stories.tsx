@@ -868,7 +868,7 @@ export const ServedPhaseEvidence: Story = {
     await expect(within(ruling).getByRole('definition', { name: 'since the last meditation' })).toHaveTextContent(`${tokens(proposed.tokens_since_meditation)} tokens`);
     posted.length = 0;
     await userEvent.click(within(ruling).getByRole('button', { name: 'Stay in orient' }));
-    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'call-p1', choice: 'stay' }]));
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'ratify-phase', call: 'call-plan', choice: 'stay' }]));
   },
 };
 
