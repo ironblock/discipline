@@ -2731,6 +2731,75 @@ mod tests {
         );
     }
 
+    /// What a scenario's reply says on a local server reads as a real
+    /// server's: how far its prompt was read, then its thinking apart from
+    /// its text, and of its prompt what came from the cache. Its error says
+    /// its own words and its type.
+    #[test]
+    fn a_canned_local_reply_reads_as_its_thinking_its_counts_or_its_refusal() {
+        use crate::drive::canned::{CannedReply, refused, streamed_reporting};
+        let words = "One request at a time.";
+        let stub = Stub::serving(vec![
+            Act::Raw(streamed_reporting(&CannedReply {
+                thinking: Some("Two rows, so one test."),
+                prompt_tokens: 3_000,
+                cache_read: 2_000,
+                prefilled: &[2_700, 3_000],
+                ..CannedReply::plain("Written.", &[])
+            })),
+            Act::Raw(refused(false, (429, Some(2)), words)),
+        ])
+        .expect("loopback");
+        let mut heard = Vec::new();
+        let mut call = || {
+            HttpStream::new(endpoint(&stub))
+                .stream(
+                    &shape(),
+                    Instant::now() + Duration::from_secs(10),
+                    &Cancel::new(),
+                    &mut |piece| match piece {
+                        Piece::Progress(Progress {
+                            total,
+                            cache,
+                            processed,
+                            time_ms,
+                        }) => heard.push(format!("{processed}/{total}, {cache}, {time_ms} ms")),
+                        Piece::Reasoning(text) => heard.push(format!("thinks: {text}")),
+                        Piece::Text(text) => heard.push(format!("says: {text}")),
+                        _ => {}
+                    },
+                )
+                .expect("a reply")
+        };
+        let Ended::Finished {
+            timings: Some(timings),
+            ..
+        } = call()
+        else {
+            panic!("the first reply is an answer");
+        };
+        assert_eq!(
+            (timings.cache_n, timings.prompt_n),
+            (Some(2_000), Some(1_000))
+        );
+        let Ended::Rejected { status, body, .. } = call() else {
+            panic!("the second reply is an error");
+        };
+        assert_eq!(status, 429);
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(body["error"]["message"], words);
+        assert_eq!(
+            heard,
+            [
+                "2700/3000, 2000, 500 ms",
+                "3000/3000, 2000, 714 ms",
+                "thinks: Two rows, so one test.",
+                "says: Written.",
+            ]
+        );
+    }
+
     #[test]
     fn the_servers_prefill_progress_arrives_frame_by_frame_before_its_answer() {
         assert_eq!(

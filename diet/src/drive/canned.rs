@@ -439,15 +439,17 @@ pub struct StreamedCall<'a> {
 /// it reads a real server's.
 #[must_use]
 pub fn streamed(text: &str, calls: &[StreamedCall<'_>]) -> Vec<u8> {
-    streamed_reporting(text, calls, PROMPT_TOKENS)
+    streamed_reporting(&CannedReply::plain(text, calls))
 }
 
-/// [`streamed`], its usage and timings reporting a prompt of
-/// `prompt_tokens` (#798): how a scenario's reply makes the session measure
-/// a trunk large enough for its budget.
+/// [`streamed`], saying all that `reply` says: its thinking before the text,
+/// the frames that count its prompt's prefill, and in its usage and timings
+/// the prompt (#798), of which so much came from the cache. A prompt it
+/// reports is how a scenario makes the session measure a trunk large enough
+/// for its budget.
 #[must_use]
-pub fn streamed_reporting(text: &str, calls: &[StreamedCall<'_>], prompt_tokens: u64) -> Vec<u8> {
-    let body = streamed_events_reporting(text, calls, prompt_tokens);
+pub fn streamed_reporting(reply: &CannedReply<'_>) -> Vec<u8> {
+    let body = streamed_events_reporting(reply);
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
@@ -460,26 +462,42 @@ pub fn streamed_reporting(text: &str, calls: &[StreamedCall<'_>], prompt_tokens:
 /// what a held-back reply trickles.
 #[must_use]
 pub fn streamed_events(text: &str, calls: &[StreamedCall<'_>]) -> String {
-    streamed_events_reporting(text, calls, PROMPT_TOKENS)
+    streamed_events_reporting(&CannedReply::plain(text, calls))
 }
 
-/// [`streamed_events`], reporting a prompt of `prompt_tokens` (#798).
+/// [`streamed_events`], saying all that `reply` says
+/// ([`streamed_reporting`]).
 #[must_use]
-pub fn streamed_events_reporting(
-    text: &str,
-    calls: &[StreamedCall<'_>],
-    prompt_tokens: u64,
-) -> String {
+pub fn streamed_events_reporting(reply: &CannedReply<'_>) -> String {
+    let CannedReply { text, calls, .. } = *reply;
+    let fresh = reply.prompt_tokens.saturating_sub(reply.cache_read);
     let chunk = |delta: serde_json::Value, finish: Option<&str>| {
         serde_json::json!({
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
             "object": "chat.completion.chunk",
         })
     };
-    let mut events = vec![chunk(
+    let role = chunk(
         serde_json::json!({"role": "assistant", "content": null}),
         None,
-    )];
+    );
+    let mut events = vec![role.clone()];
+    for processed in reply.prefilled {
+        let mut frame = role.clone();
+        frame["prompt_progress"] = serde_json::json!({
+            "total": reply.prompt_tokens,
+            "cache": reply.cache_read,
+            "processed": processed,
+            "time_ms": processed.saturating_sub(reply.cache_read) * 1000 / PREFILL_A_SECOND,
+        });
+        events.push(frame);
+    }
+    if let Some(thinking) = reply.thinking {
+        events.push(chunk(
+            serde_json::json!({"reasoning_content": thinking}),
+            None,
+        ));
+    }
     if !text.is_empty() {
         events.push(chunk(serde_json::json!({"content": text}), None));
     }
@@ -500,11 +518,16 @@ pub fn streamed_events_reporting(
         "tool_calls"
     };
     events.push(chunk(serde_json::json!({}), Some(finish)));
+    let mut usage =
+        serde_json::json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": 7});
+    if reply.cache_read > 0 {
+        usage["prompt_tokens_details"] = serde_json::json!({"cached_tokens": reply.cache_read});
+    }
     events.push(serde_json::json!({
         "choices": [],
         "object": "chat.completion.chunk",
-        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 7},
-        "timings": {"cache_n": 0, "prompt_n": prompt_tokens, "predicted_n": 7},
+        "usage": usage,
+        "timings": {"cache_n": reply.cache_read, "prompt_n": fresh, "predicted_n": 7},
     }));
     let mut body = String::new();
     for event in events {
@@ -516,12 +539,17 @@ pub fn streamed_events_reporting(
     body
 }
 
-/// What a hosted reply streams (#555): its thinking, its text, its calls,
-/// and the usage it reports -- the prompt, and of it what was read from the
-/// cache and what was written to it.
+/// How many tokens a second of a prompt a canned server says it prefilled:
+/// what the `time_ms` of a prefill frame is worked out from.
+const PREFILL_A_SECOND: u64 = 1_400;
+
+/// What a canned reply streams, on either wire: its thinking, its text, its
+/// calls, and the usage it reports -- the prompt, and of it what was read
+/// from the cache and what was written to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostedReply<'a> {
-    /// The thinking before the answer, if any, signed.
+pub struct CannedReply<'a> {
+    /// The thinking before the answer, if any; a hosted API's is signed
+    /// (#555).
     pub thinking: Option<&'a str>,
     /// The answer's text.
     pub text: &'a str,
@@ -532,8 +560,28 @@ pub struct HostedReply<'a> {
     /// Of the prompt, the tokens read from the cache.
     pub cache_read: u64,
     /// Of the prompt, the tokens written to the cache at the 5-minute
-    /// lifetime.
+    /// lifetime: a hosted API's to report.
     pub cache_write: u64,
+    /// How much of the prompt was prefilled at each frame that counts it,
+    /// llama.cpp's to send.
+    pub prefilled: &'a [u64],
+}
+
+impl<'a> CannedReply<'a> {
+    /// `text` and `calls`, with no thinking and nothing cached, reporting a
+    /// prompt of [`PROMPT_TOKENS`].
+    #[must_use]
+    pub fn plain(text: &'a str, calls: &'a [StreamedCall<'a>]) -> Self {
+        Self {
+            thinking: None,
+            text,
+            calls,
+            prompt_tokens: PROMPT_TOKENS,
+            cache_read: 0,
+            cache_write: 0,
+            prefilled: &[],
+        }
+    }
 }
 
 /// The signature a hosted reply's thinking carries (#555): constructed,
@@ -548,7 +596,7 @@ pub const HOSTED_SIGNATURE: &str = "canned-signature";
 /// (`tool_use` when there are calls, else `end_turn`), and `message_stop` --
 /// written out and closed. What a hosted scenario's replies are served as.
 #[must_use]
-pub fn hosted_streamed(reply: &HostedReply<'_>) -> Vec<u8> {
+pub fn hosted_streamed(reply: &CannedReply<'_>) -> Vec<u8> {
     let body = hosted_events(reply);
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\
@@ -561,7 +609,7 @@ pub fn hosted_streamed(reply: &HostedReply<'_>) -> Vec<u8> {
 /// [`hosted_streamed`]'s server-sent events alone, without the HTTP head:
 /// what a held-back hosted reply trickles.
 #[must_use]
-pub fn hosted_events(reply: &HostedReply<'_>) -> String {
+pub fn hosted_events(reply: &CannedReply<'_>) -> String {
     use serde_json::json;
     let fresh = reply
         .prompt_tokens
@@ -649,21 +697,30 @@ pub fn hosted_events(reply: &HostedReply<'_>) -> String {
     body
 }
 
-/// An error in place of a hosted answer (#555), as Anthropic's API answers
-/// one: `status` with its error type -- `rate_limit_error` for 429,
-/// `overloaded_error` for 529, `api_error` otherwise -- and a `retry-after`
-/// header of `retry_after` seconds when given.
+/// [`refused`], as a hosted API answers it (#555), in words of no meaning.
 #[must_use]
 pub fn hosted_error(status: u16, retry_after: Option<u64>) -> Vec<u8> {
+    refused(true, (status, retry_after), "a canned error")
+}
+
+/// An error in place of an answer: `status`, with its error type --
+/// `rate_limit_error` for 429, `overloaded_error` for 529, `api_error`
+/// otherwise -- and a `retry-after` header of `retry_after` seconds when
+/// given. The body is as Anthropic's API writes one when `hosted` (#555), and
+/// else as a server that speaks the `OpenAI` API does. `said` is the error's
+/// own words.
+#[must_use]
+pub fn refused(hosted: bool, (status, retry_after): (u16, Option<u64>), said: &str) -> Vec<u8> {
     let kind = match status {
         429 => "rate_limit_error",
         529 => "overloaded_error",
         _ => "api_error",
     };
-    let body = serde_json::json!({
-        "type": "error",
-        "error": {"type": kind, "message": "a canned error"},
-    })
+    let body = if hosted {
+        serde_json::json!({"type": "error", "error": {"type": kind, "message": said}})
+    } else {
+        serde_json::json!({"error": {"type": kind, "message": said, "code": status}})
+    }
     .to_string();
     let retry =
         retry_after.map_or_else(String::new, |seconds| format!("retry-after: {seconds}\r\n"));

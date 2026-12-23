@@ -45,6 +45,9 @@ pub struct Scenario {
     /// How long a settling step may take, in seconds, by its place in
     /// `steps`; a step absent here takes [`STEP_PATIENCE`].
     pub patience: BTreeMap<usize, u64>,
+    /// The operator's note on a step's gesture (#1037), by its place in
+    /// `steps`.
+    pub notes: BTreeMap<usize, String>,
     /// What the log must show.
     pub expects: Vec<Expect>,
     /// The ports reserved for each run, by name (#942).
@@ -99,29 +102,33 @@ pub struct Reply {
     /// The prompt its usage reports, in tokens (#798); absent, the canned
     /// server's own count.
     pub prompt_tokens: Option<u64>,
-    /// What it thinks before it answers, signed (#555): a hosted substrate's
-    /// thinking block, replayed on the next request as the API requires.
+    /// What it thinks before it answers. A hosted substrate's is a signed
+    /// thinking block, replayed on the next request as the API requires
+    /// (#555).
     pub thinking: Option<String>,
-    /// The prompt tokens its usage reports read from the cache (#555), of
-    /// `prompt_tokens`: a hosted substrate's `cache_read_input_tokens`.
+    /// The prompt tokens its usage reports read from the cache, of
+    /// `prompt_tokens`.
     pub cache_read_tokens: Option<u64>,
     /// The prompt tokens its usage reports written to the cache, at the
-    /// 5-minute lifetime (#555), of `prompt_tokens`.
+    /// 5-minute lifetime (#555), of `prompt_tokens`: a hosted substrate's.
     pub cache_write_tokens: Option<u64>,
-    /// An error in place of an answer (#555): the status, and the seconds its
-    /// `retry-after` header names -- what a hosted API's 429 or 529 says.
+    /// How much of the prompt was prefilled at each frame that counts it
+    /// before the answer: a llama.cpp server's `prompt_progress`.
+    pub prefilled: Vec<u64>,
+    /// An error in place of an answer: the status, and the seconds its
+    /// `retry-after` header names. Its words are `text`.
     pub status: Option<(u16, Option<u64>)>,
 }
 
+/// An error's words where a scenario writes none.
+const CANNED_ERROR: &str = "a canned error";
+
 impl Reply {
     /// Whether it says what only a hosted substrate's wire carries (#555):
-    /// thinking, cache counts, or an error status.
+    /// what was written to the cache.
     #[must_use]
     pub fn is_hosted_only(&self) -> bool {
-        self.thinking.is_some()
-            || self.cache_read_tokens.is_some()
-            || self.cache_write_tokens.is_some()
-            || self.status.is_some()
+        self.cache_write_tokens.is_some()
     }
 }
 
@@ -199,6 +206,27 @@ pub enum Step {
         /// The task it asks (#942): its own `task`, or the `grade` step's
         /// after it.
         task: Option<String>,
+        /// Whether the runner waits until the session is idle again. If not,
+        /// the next step runs while the turn does.
+        wait: bool,
+        /// The idle gap it ends, as the page measures one: how long each part
+        /// of it was, in milliseconds.
+        idle: Option<BTreeMap<String, u64>>,
+    },
+    /// The operator says something while a turn runs.
+    Steer {
+        /// What is said.
+        text: String,
+    },
+    /// The operator stops the running turn.
+    Stop,
+    /// The operator pins a fact in their own words, its entry bound to
+    /// `bind` when named.
+    Pin {
+        /// The fact.
+        text: String,
+        /// The name the entry is bound to.
+        bind: Option<String>,
     },
     /// The turn just settled, graded by the operator's check, its verdict
     /// sent as the next ask until it is right or its attempts run out
@@ -256,8 +284,9 @@ pub enum Step {
     },
     /// The operator forks at a line (#1021), and the fork settles.
     Fork {
-        /// The line.
-        at: LinePick,
+        /// The line; with none, the end of the conversation. While a turn
+        /// runs, that is its next request.
+        at: Option<LinePick>,
         /// What it asks.
         asking: Asking,
     },
@@ -446,9 +475,10 @@ impl Step {
     /// an ask that is to be admitted, and each step that is one command.
     fn settles(&self) -> bool {
         match self {
-            Self::Ask { refused, .. } => refused.is_none(),
+            Self::Ask { refused, wait, .. } => refused.is_none() && *wait,
             Self::Suggestion { accept } => *accept,
             Self::Fork { .. }
+            | Self::Stop
             | Self::Grade(_)
             | Self::DeclareMeditation
             | Self::RefillAnyway
@@ -456,7 +486,9 @@ impl Step {
             | Self::StartPhase { .. }
             | Self::ProposePhase { .. }
             | Self::MovePhase { .. } => true,
-            Self::OpenTangent { .. }
+            Self::Steer { .. }
+            | Self::Pin { .. }
+            | Self::OpenTangent { .. }
             | Self::CloseTangent { .. }
             | Self::Keep { .. }
             | Self::Wrap { .. }
@@ -467,6 +499,25 @@ impl Step {
             | Self::Wait { .. }
             | Self::End => false,
         }
+    }
+
+    /// Whether the command it posts takes the operator's note (#1037). A
+    /// flag's note is the flag's own.
+    fn takes_a_note(&self) -> bool {
+        matches!(
+            self,
+            Self::Edit { .. }
+                | Self::Keep { .. }
+                | Self::Fork { .. }
+                | Self::Wrap { .. }
+                | Self::Suggestion { .. }
+                | Self::Correction { .. }
+                | Self::Retire { .. }
+                | Self::RulePhase { .. }
+                | Self::StartPhase { .. }
+                | Self::ProposePhase { .. }
+                | Self::MovePhase { .. }
+        )
     }
 
     /// The `POST /commands` body of a step that is one command and waits
@@ -530,14 +581,14 @@ impl Scenario {
     }
 
     /// [`Self::routes`], each reply streamed as Anthropic's Messages API
-    /// streams one when `hosted` (#555) -- its thinking, its cache counts, or
-    /// its error status with the `retry-after` it names -- else as llama.cpp
-    /// streams one.
+    /// streams one when `hosted` (#555), else as llama.cpp streams one: its
+    /// thinking, its text and its calls, what it counts of the prompt, or its
+    /// error status with the `retry-after` it names.
     #[must_use]
     pub fn routes_on(&self, hosted: bool) -> Vec<crate::client::stub::Route> {
         use crate::client::stub::{Act, Route};
         use crate::drive::canned::{
-            HostedReply, PROMPT_TOKENS, StreamedCall, hosted_error, hosted_events, hosted_streamed,
+            CannedReply, PROMPT_TOKENS, StreamedCall, hosted_events, hosted_streamed, refused,
             streamed_events_reporting, streamed_reporting,
         };
         self.replies
@@ -552,31 +603,34 @@ impl Scenario {
                         arguments: &call.arguments,
                     })
                     .collect();
-                // Held back: the same events, chunked, the first after the
-                // delay (#782).
-                let prompt = reply.prompt_tokens.unwrap_or(PROMPT_TOKENS);
-                let hosted_reply = HostedReply {
+                let said = CannedReply {
                     thinking: reply.thinking.as_deref(),
-                    text: &reply.text,
-                    calls: &calls,
-                    prompt_tokens: prompt,
+                    prompt_tokens: reply.prompt_tokens.unwrap_or(PROMPT_TOKENS),
                     cache_read: reply.cache_read_tokens.unwrap_or(0),
                     cache_write: reply.cache_write_tokens.unwrap_or(0),
+                    prefilled: &reply.prefilled,
+                    ..CannedReply::plain(&reply.text, &calls)
                 };
-                let act = match (hosted, reply.status, reply.delay_ms) {
-                    (true, Some((status, retry_after)), _) => {
-                        Act::Raw(hosted_error(status, retry_after))
+                let act = match (reply.status, reply.delay_ms) {
+                    (Some(status), _) => {
+                        let words = match reply.text.as_str() {
+                            "" => CANNED_ERROR,
+                            words => words,
+                        };
+                        Act::Raw(refused(hosted, status, words))
                     }
-                    (true, None, Some(ms)) => Act::Trickle(
+                    // Held back: the same events, chunked, the first after
+                    // the delay (#782).
+                    (None, Some(ms)) => Act::Trickle(
                         std::time::Duration::from_millis(ms),
-                        vec![hosted_events(&hosted_reply)],
+                        vec![if hosted {
+                            hosted_events(&said)
+                        } else {
+                            streamed_events_reporting(&said)
+                        }],
                     ),
-                    (true, None, None) => Act::Raw(hosted_streamed(&hosted_reply)),
-                    (false, _, Some(ms)) => Act::Trickle(
-                        std::time::Duration::from_millis(ms),
-                        vec![streamed_events_reporting(&reply.text, &calls, prompt)],
-                    ),
-                    (false, _, None) => Act::Raw(streamed_reporting(&reply.text, &calls, prompt)),
+                    (None, None) if hosted => Act::Raw(hosted_streamed(&said)),
+                    (None, None) => Act::Raw(streamed_reporting(&said)),
                 };
                 match &reply.when {
                     Some(text) => Route::when(text, act),
@@ -625,9 +679,15 @@ impl Scenario {
                     Value::Integer(i64::try_from(tokens).unwrap_or(i64::MAX)),
                 );
             }
-            // A hosted reply's own fields (#555), digested only when present:
+            // The fields that came later (#555), digested only when present:
             // every scenario before them digests as it always has.
             let count = |n: u64| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX));
+            if !reply.prefilled.is_empty() {
+                members.insert(
+                    "prefilled".to_owned(),
+                    Value::Array(reply.prefilled.iter().map(|n| count(*n)).collect()),
+                );
+            }
             if let Some(thinking) = &reply.thinking {
                 members.insert("thinking".to_owned(), text(thinking));
             }
@@ -926,15 +986,14 @@ impl Intended {
 pub const REHEARSAL_KEY: &str = "sk-rehearsal";
 
 /// Whether `substrate` is a hosted entry (#555), an `api` one whose replies
-/// are served as Anthropic's Messages API serves them; a reply that thinks,
-/// counts the cache or answers with an error on any other is refused.
+/// are served as Anthropic's Messages API serves them. A reply that counts
+/// what it wrote to the cache is refused on any other.
 fn served_hosted(substrate: &str, replies: &[Reply]) -> Result<bool, Failure> {
     let hosted = crate::drive::registry::identity(crate::drive::registry::REGISTRY, substrate)
         .is_ok_and(|identity| identity.server_kind.as_deref() == Some("api"));
     if !hosted && replies.iter().any(Reply::is_hosted_only) {
         return Err(Failure(format!(
-            "a reply's `thinking`, cache counts or `status` are a hosted substrate's, and \
-             {substrate} is not one"
+            "a reply's `cache_write_tokens` is a hosted substrate's, and {substrate} is not one"
         )));
     }
     Ok(hosted)
@@ -985,20 +1044,25 @@ pub fn parse(text: &str) -> Result<Scenario, ScenarioError> {
             fields.done()?;
             scenario.replies.push(reply_of(Fields::of(reply, at))?);
         } else if fields.has("step") {
-            let (step, patience) = step_of(fields)?;
+            let (step, patience, note) = step_of(fields)?;
             if let Some(seconds) = patience {
                 scenario.patience.insert(scenario.steps.len(), seconds);
+            }
+            if let Some(note) = note {
+                scenario.notes.insert(scenario.steps.len(), note);
             }
             // A grade grades the ask just before it, which asks its task.
             if let Step::Grade(grading) = &step {
                 match scenario.steps.last_mut() {
                     Some(Step::Ask {
                         refused: None,
+                        wait: true,
                         task: task @ None,
                         ..
                     }) => *task = Some(grading.task.clone()),
                     Some(Step::Ask {
                         refused: None,
+                        wait: true,
                         task: Some(asked),
                         ..
                     }) if *asked == grading.task => {}
@@ -1249,6 +1313,7 @@ fn header(mut fields: Fields) -> Result<Scenario, ScenarioError> {
         replies: Vec::new(),
         steps: Vec::new(),
         patience: BTreeMap::new(),
+        notes: BTreeMap::new(),
         expects: Vec::new(),
         ports,
         services,
@@ -1320,6 +1385,17 @@ fn reply_of(mut fields: Fields) -> Result<Reply, ScenarioError> {
     let thinking = fields.maybe_text("thinking")?;
     let cache_read_tokens = fields.maybe_count("cache_read_tokens")?;
     let cache_write_tokens = fields.maybe_count("cache_write_tokens")?;
+    let prefilled = match fields.take("prefilled") {
+        None => Vec::new(),
+        Some(Value::Array(counts)) => counts
+            .into_iter()
+            .map(|count| match count {
+                Value::Integer(n) if n >= 0 => Ok(n.unsigned_abs()),
+                _ => Err(fields.wrong("each of `prefilled` a count of tokens")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(fields.wrong("`prefilled` a list")),
+    };
     fields.done()?;
     Ok(Reply {
         when,
@@ -1330,13 +1406,16 @@ fn reply_of(mut fields: Fields) -> Result<Reply, ScenarioError> {
         thinking,
         cache_read_tokens,
         cache_write_tokens,
+        prefilled,
         status,
     })
 }
 
-/// One `step` line, and the `patience` it names: whole seconds above 0, on a
-/// step that waits for the session to settle and on no other.
-fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>), ScenarioError> {
+/// One `step` line; the `patience` it names, whole seconds above 0, on a
+/// step that waits for the session to settle and on no other; and the
+/// operator's `note` on it, on a gesture that takes one.
+#[allow(clippy::too_many_lines)] // one list of steps, written out
+fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>, Option<String>), ScenarioError> {
     let patience = fields.maybe_count("patience")?;
     // Where an operator script's move was made (#908): for a reader, never
     // for the runner.
@@ -1364,6 +1443,16 @@ fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>), ScenarioError> {
                 Some(_) => return Err(fields.wrong("`attach` a list")),
             },
             task: fields.maybe_text("task")?,
+            wait: fields.maybe_bool("wait")?.unwrap_or(true),
+            idle: fields.idle()?,
+        },
+        "steer" => Step::Steer {
+            text: fields.text("text")?,
+        },
+        "stop" => Step::Stop,
+        "pin" => Step::Pin {
+            text: fields.text("text")?,
+            bind: fields.maybe_text("as")?,
         },
         "grade" => Step::Grade(Box::new(grading_of(&mut fields)?)),
         "start-phase" => Step::StartPhase {
@@ -1423,8 +1512,23 @@ fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>), ScenarioError> {
     if patience.is_some() && !step.settles() {
         return Err(fields.wrong("`patience` only on a step that waits for the session to settle"));
     }
+    if matches!(
+        &step,
+        Step::Ask {
+            refused: Some(_),
+            wait: false,
+            ..
+        }
+    ) {
+        return Err(fields.wrong("`wait` only on an ask to be admitted"));
+    }
+    let note = if step.takes_a_note() {
+        fields.maybe_text("note")?
+    } else {
+        None
+    };
     fields.done()?;
-    Ok((step, patience))
+    Ok((step, patience, note))
 }
 
 /// A `grade` step's fields (#942).
@@ -1501,7 +1605,11 @@ fn expect_of(mut fields: Fields, names: &[String]) -> Result<Expect, ScenarioErr
 fn gesture_of(word: &str, fields: &mut Fields) -> Result<Step, ScenarioError> {
     Ok(match word {
         "fork" => Step::Fork {
-            at: fields.line_pick("at")?,
+            at: if fields.has("at") {
+                Some(fields.line_pick("at")?)
+            } else {
+                None
+            },
             asking: match (fields.maybe_text("ask")?, fields.maybe_text("text")?) {
                 (Some(name), None) => Asking::Pinned(name),
                 (None, Some(text)) => Asking::Own(text),
@@ -1531,6 +1639,9 @@ fn gesture_of(word: &str, fields: &mut Fields) -> Result<Step, ScenarioError> {
         _ => unreachable!("a gesture's word"),
     })
 }
+
+/// The parts of an idle gap, as `POST /commands` names them.
+const IDLE_PARTS: [&str; 5] = ["notice", "read", "compose", "away", "blocked"];
 
 /// One line's fields, taken one by one; any left over is refused.
 struct Fields {
@@ -1591,6 +1702,26 @@ impl Fields {
             Some(Value::Object(object)) => Ok(object),
             _ => Err(self.wrong(&format!("`{key}` an object"))),
         }
+    }
+
+    /// `idle`: how long each part of an idle gap was, in milliseconds. A
+    /// part that it does not name was 0.
+    fn idle(&mut self) -> Result<Option<BTreeMap<String, u64>>, ScenarioError> {
+        let mut parts = BTreeMap::from(IDLE_PARTS.map(|part| (part.to_owned(), 0)));
+        match self.take("idle") {
+            None => return Ok(None),
+            Some(Value::Object(named)) => {
+                for (part, ms) in named {
+                    let (Some(held), Value::Integer(ms)) = (parts.get_mut(&part), ms) else {
+                        return Err(self.wrong("each of `idle` a part of the gap, in milliseconds"));
+                    };
+                    *held = u64::try_from(ms)
+                        .map_err(|_| self.wrong("each of `idle` 0 or more milliseconds"))?;
+                }
+            }
+            Some(_) => return Err(self.wrong("`idle` an object")),
+        }
+        Ok(Some(parts))
     }
 
     /// `key`: a line, as `{"call": <id>}` or `{"answer": <text it holds>}`.
@@ -1908,11 +2039,8 @@ impl Driver {
                     &grading.task,
                     (attempt, grading.attempts),
                 );
-                self.asked(
-                    (&text, false, &[], Some(&grading.task)),
-                    None,
-                    (approvals, patience),
-                )?;
+                let ask = self.ask((&text, false, &[], Some(&grading.task)), None)?;
+                self.asked(&ask, None, (approvals, patience))?;
             }
             if !again {
                 break;
@@ -2132,15 +2260,14 @@ impl Driver {
         self.command(&serde_json::json!({"kind": "close-tangent", "dispositions": dispositions}))
     }
 
-    /// Post an ask -- `text`, its scoping mark, and the worktree files it
-    /// attaches -- and wait until the session is idle; or, with `refused`,
-    /// see it refused with that tag.
-    fn asked(
+    /// An ask's command: `text`, its scoping mark, the worktree files it
+    /// attaches, each uploaded, the task it asks, and the idle gap it ends,
+    /// which the last turn's end opened.
+    fn ask(
         &self,
         (text, scoping, attach, task): (&str, bool, &[String], Option<&str>),
-        refused: Option<&str>,
-        (approvals, patience): (Option<&str>, std::time::Duration),
-    ) -> Result<(), Failure> {
+        idle: Option<&BTreeMap<String, u64>>,
+    ) -> Result<serde_json::Value, Failure> {
         let mut ask = serde_json::json!({"kind": "ask", "text": text});
         if scoping {
             ask["scoping"] = serde_json::Value::Bool(true);
@@ -2155,11 +2282,31 @@ impl Driver {
                 .collect::<Result<Vec<_>, _>>()?;
             ask["files"] = serde_json::json!(files);
         }
+        if let Some(parts) = idle {
+            let opened_by = self
+                .last_line(|line| line["kind"] == "turn.settled")?
+                .ok_or_else(|| Failure("no turn has ended, so no idle gap is open".to_owned()))?;
+            let mut gap = serde_json::json!(parts);
+            gap["opened_by"] = serde_json::json!(opened_by);
+            gap["ended_by"] = serde_json::json!("ask");
+            ask["idle_gap"] = gap;
+        }
+        Ok(ask)
+    }
+
+    /// Post `ask` and wait until the session is idle; or, with `refused`,
+    /// see it refused with that tag.
+    fn asked(
+        &self,
+        ask: &serde_json::Value,
+        refused: Option<&str>,
+        (approvals, patience): (Option<&str>, std::time::Duration),
+    ) -> Result<(), Failure> {
         let Some(refused) = refused else {
-            self.command(&ask)?;
+            self.command(ask)?;
             return self.settle(approvals, patience).map(|_| ());
         };
-        let (status, body) = self.post("/commands", &ask)?;
+        let (status, body) = self.post("/commands", ask)?;
         let tag = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|reply| reply["refused"].as_str().map(str::to_owned));
@@ -2210,25 +2357,39 @@ impl Driver {
     /// The seq of the last line `pick` names (the app audit's page walk,
     /// F20): a call's result by its id, or an answer by text it holds.
     fn line_of(&self, pick: &LinePick) -> Result<u64, Failure> {
-        let last = self.last_seq()?;
-        for seq in (0..=last).rev() {
-            let Some(line) = self.line(seq)? else {
-                continue;
-            };
-            let found = match pick {
-                LinePick::Call(id) => line["kind"] == "tool_call" && line["id"] == id.as_str(),
-                LinePick::Answer(text) => {
-                    line["kind"] == "response"
-                        && line["text"]
-                            .as_str()
-                            .is_some_and(|said| said.contains(text.as_str()))
-                }
-            };
-            if found {
-                return Ok(seq);
+        self.last_line(|line| match pick {
+            LinePick::Call(id) => line["kind"] == "tool_call" && line["id"] == id.as_str(),
+            LinePick::Answer(text) => {
+                line["kind"] == "response"
+                    && line["text"]
+                        .as_str()
+                        .is_some_and(|said| said.contains(text.as_str()))
+            }
+        })?
+        .ok_or_else(|| Failure(format!("no logged line is {pick:?}")))
+    }
+
+    /// The seq of the last logged line that is `found`.
+    fn last_line(
+        &self,
+        found: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<Option<u64>, Failure> {
+        for seq in (0..=self.last_seq()?).rev() {
+            if self.line(seq)?.is_some_and(|line| found(&line)) {
+                return Ok(Some(seq));
             }
         }
-        Err(Failure(format!("no logged line is {pick:?}")))
+        Ok(None)
+    }
+
+    /// Stop the turn that runs, by its number.
+    fn stopped(&self) -> Result<(), Failure> {
+        let state = self.get("/state")?;
+        let turn = &state["turn"];
+        if turn["state"] != "running" {
+            return Err(Failure(format!("no turn runs to stop: {state}")));
+        }
+        self.command(&serde_json::json!({"kind": "cancel", "turn": turn["number"]}))
     }
 
     /// The seq of the first `kind` line no `answered` line names by `key`:
@@ -2318,6 +2479,13 @@ pub fn drive_from(
     let mut before: Option<String> = None;
     for (at, step) in scenario.steps.iter().enumerate().skip(from) {
         let failed = |why: Failure| Failure(format!("step {}: {why}", at + 1));
+        // A gesture's command with the operator's note on it (#1037).
+        let noted = |mut command: serde_json::Value| {
+            if let Some(note) = scenario.notes.get(&at) {
+                command["note"] = serde_json::Value::String(note.clone());
+            }
+            command
+        };
         if seam && driver.ended() {
             break;
         }
@@ -2328,20 +2496,43 @@ pub fn drive_from(
                 refused,
                 attach,
                 task,
+                wait,
+                idle,
             } => {
                 // A grade's `before` runs before its task's first ask (#942).
                 before = match scenario.steps.get(at + 1) {
                     Some(Step::Grade(grading)) => driver.before(grading).map_err(failed)?,
                     _ => None,
                 };
-                mark = driver.last_seq().map_err(failed)?;
-                driver
-                    .asked(
-                        (text, *scoping, attach, task.as_deref()),
-                        refused.as_deref(),
-                        (approvals, scenario.patience(at)),
-                    )
+                let ask = driver
+                    .ask((text, *scoping, attach, task.as_deref()), idle.as_ref())
                     .map_err(failed)?;
+                mark = driver.last_seq().map_err(failed)?;
+                if *wait {
+                    driver
+                        .asked(&ask, refused.as_deref(), (approvals, scenario.patience(at)))
+                        .map_err(failed)?;
+                } else {
+                    driver.command(&ask).map_err(failed)?;
+                }
+            }
+            Step::Steer { text } => {
+                driver
+                    .command(&serde_json::json!({"kind": "steer", "text": text}))
+                    .map_err(failed)?;
+            }
+            Step::Stop => {
+                mark = driver.last_seq().map_err(failed)?;
+                driver.stopped().map_err(failed)?;
+                driver
+                    .settle(approvals, scenario.patience(at))
+                    .map_err(failed)?;
+            }
+            Step::Pin { text, bind } => {
+                let entry = driver
+                    .answered_entry(&serde_json::json!({"kind": "pin", "text": text}))
+                    .map_err(failed)?;
+                bind_entry(&mut bound, bind.as_deref(), entry).map_err(failed)?;
             }
             Step::Grade(grading) => {
                 mark = driver.last_seq().map_err(failed)?;
@@ -2367,7 +2558,9 @@ pub fn drive_from(
                     .unwrap_or_else(|| driver.picked(pick))
                     .map_err(failed)?;
                 driver
-                    .command(&serde_json::json!({"kind": "edit-entry", "id": id, "content": text}))
+                    .command(&noted(
+                        serde_json::json!({"kind": "edit-entry", "id": id, "content": text}),
+                    ))
                     .map_err(failed)?;
                 if let Some(name) = bind {
                     let theirs = driver.superseding(&id).map_err(failed)?;
@@ -2376,8 +2569,10 @@ pub fn drive_from(
             }
             // The operator's gestures (the app audit's page walk, F20), each the command serve takes.
             Step::Fork { at: line, asking } => {
-                let seq = driver.line_of(line).map_err(failed)?;
-                let mut fork = serde_json::json!({"kind": "fork", "at": seq});
+                let mut fork = noted(serde_json::json!({"kind": "fork"}));
+                if let Some(line) = line {
+                    fork["at"] = serde_json::json!(driver.line_of(line).map_err(failed)?);
+                }
                 match asking {
                     Asking::Pinned(name) => fork["ask"] = serde_json::Value::String(name.clone()),
                     Asking::Own(text) => fork["text"] = serde_json::Value::String(text.clone()),
@@ -2399,15 +2594,8 @@ pub fn drive_from(
                 if let Some(tag) = tag {
                     keep["tag"] = serde_json::Value::String(tag.clone());
                 }
-                let entry = driver.answered_entry(&keep).map_err(failed)?;
-                if let Some(name) = bind {
-                    let entry = entry.ok_or_else(|| {
-                        failed(Failure(
-                            "the keep's reply named no entry to bind".to_owned(),
-                        ))
-                    })?;
-                    bound.insert(name.clone(), entry);
-                }
+                let entry = driver.answered_entry(&noted(keep)).map_err(failed)?;
+                bind_entry(&mut bound, bind.as_deref(), entry).map_err(failed)?;
             }
             Step::Wrap { call, from, span } => {
                 let result = driver
@@ -2415,7 +2603,7 @@ pub fn drive_from(
                     .map_err(failed)?;
                 let seq = driver.line_of(from).map_err(failed)?;
                 driver
-                    .command(&serde_json::json!({"kind": "wrap", "call": result, "from": seq, "span": span}))
+                    .command(&noted(serde_json::json!({"kind": "wrap", "call": result, "from": seq, "span": span})))
                     .map_err(failed)?;
             }
             Step::Suggestion { accept } => {
@@ -2425,7 +2613,7 @@ pub fn drive_from(
                 let answer = if *accept { "accept" } else { "reject" };
                 mark = driver.last_seq().map_err(failed)?;
                 driver
-                    .command(&serde_json::json!({"kind": "suggestion", "shadow": shadow, "answer": answer}))
+                    .command(&noted(serde_json::json!({"kind": "suggestion", "shadow": shadow, "answer": answer})))
                     .map_err(failed)?;
                 if *accept {
                     driver
@@ -2439,7 +2627,7 @@ pub fn drive_from(
                     .map_err(failed)?;
                 let answer = if *accept { "accept" } else { "reject" };
                 driver
-                    .command(&serde_json::json!({"kind": "correction", "refused": refused, "answer": answer}))
+                    .command(&noted(serde_json::json!({"kind": "correction", "refused": refused, "answer": answer})))
                     .map_err(failed)?;
             }
             Step::Retire { pick } => {
@@ -2448,7 +2636,9 @@ pub fn drive_from(
                     .unwrap_or_else(|| driver.picked(pick))
                     .map_err(failed)?;
                 driver
-                    .command(&serde_json::json!({"kind": "retire-entry", "id": id}))
+                    .command(&noted(
+                        serde_json::json!({"kind": "retire-entry", "id": id}),
+                    ))
                     .map_err(failed)?;
             }
             Step::DeclareMeditation if reseat => {
@@ -2471,9 +2661,9 @@ pub fn drive_from(
                     })?;
                 mark = driver.last_seq().map_err(failed)?;
                 driver
-                    .command(&serde_json::json!({
+                    .command(&noted(serde_json::json!({
                         "kind": "ratify-phase", "call": call, "choice": choice,
-                    }))
+                    })))
                     .map_err(failed)?;
                 driver
                     .settle(approvals, scenario.patience(at))
@@ -2486,7 +2676,7 @@ pub fn drive_from(
             | Step::ProposePhase { .. }
             | Step::MovePhase { .. } => {
                 mark = driver.last_seq().map_err(failed)?;
-                driver.command(&step.command()).map_err(failed)?;
+                driver.command(&noted(step.command())).map_err(failed)?;
                 driver
                     .settle(approvals, scenario.patience(at))
                     .map_err(failed)?;
@@ -2520,6 +2710,19 @@ pub fn drive_from(
         }
     }
     Ok((bound, None))
+}
+
+/// Bind the `entry` a step's reply names to `name`, when the step names one.
+fn bind_entry(
+    bound: &mut Bindings,
+    name: Option<&str>,
+    entry: Option<String>,
+) -> Result<(), Failure> {
+    let Some(name) = name else { return Ok(()) };
+    let entry =
+        entry.ok_or_else(|| Failure("the step's reply named no entry to bind".to_owned()))?;
+    bound.insert(name.to_owned(), entry);
+    Ok(())
 }
 
 /// `text` with each `$name` of `names` in place of its value, and each
@@ -4494,6 +4697,7 @@ mod tests {
                     thinking: None,
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    prefilled: Vec::new(),
                     status: None,
                 },
                 Reply {
@@ -4509,6 +4713,7 @@ mod tests {
                     thinking: None,
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    prefilled: Vec::new(),
                     status: None,
                 },
                 Reply {
@@ -4520,6 +4725,7 @@ mod tests {
                     thinking: None,
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    prefilled: Vec::new(),
                     status: None,
                 },
             ]
@@ -4536,6 +4742,8 @@ mod tests {
                     refused: None,
                     attach: Vec::new(),
                     task: None,
+                    wait: true,
+                    idle: None,
                 },
                 Step::Ask {
                     text: "what is in shot.png".to_owned(),
@@ -4543,6 +4751,8 @@ mod tests {
                     refused: None,
                     attach: vec!["shot.png".to_owned()],
                     task: None,
+                    wait: true,
+                    idle: None,
                 },
                 Step::OpenTangent {
                     id: "t/1".to_owned(),
@@ -4572,6 +4782,8 @@ mod tests {
                     refused: Some("meditation-held".to_owned()),
                     attach: Vec::new(),
                     task: None,
+                    wait: true,
+                    idle: None,
                 },
                 Step::RefillAnyway,
                 Step::RulePhase {
@@ -4774,10 +4986,10 @@ mod tests {
         assert_eq!(plan["bound"]["tokens"], 9 * 1_100);
     }
 
-    /// A hosted reply's fields (#555): an error status takes its
-    /// `retry-after` and needs no text; thinking and cache counts are read;
-    /// a substrate that is not hosted refuses them, and a hosted one serves
-    /// them.
+    /// What a reply says beside its text and its calls (#555): an error
+    /// status takes its `retry-after` and needs no text; thinking and cache
+    /// counts are read. A substrate that is not hosted refuses the count of
+    /// what was written to the cache, and nothing else of them.
     #[test]
     fn a_hosted_reply_reads_and_only_a_hosted_substrate_takes_it() {
         let text = concat!(
@@ -4797,15 +5009,15 @@ mod tests {
         assert_eq!(read.replies[0].status, None);
         assert_eq!(read.replies[1].status, Some((529, Some(7))));
         assert_eq!(read.replies[1].text, "");
-        assert!(read.replies[0].is_hosted_only() && read.replies[1].is_hosted_only());
-        assert!(!read.replies[2].is_hosted_only());
         let refused = served_hosted("canned-scenario", &read.replies).expect_err("refused");
         assert!(
             refused.0.contains("canned-scenario is not one"),
             "{refused}"
         );
+        let mut local = read.replies.clone();
+        local[0].cache_write_tokens = None;
         assert_eq!(
-            served_hosted("canned-scenario", &read.replies[2..]).map_err(|f| f.0),
+            served_hosted("canned-scenario", &local).map_err(|f| f.0),
             Ok(false)
         );
         assert_eq!(
@@ -4924,6 +5136,91 @@ mod tests {
         ));
     }
 
+    /// What the operator does while a turn runs reads as steps: an ask that
+    /// the runner does not wait on, then what is said, asked aside and
+    /// stopped before the turn ends. So do a pin, a note on a gesture and the
+    /// idle gap that an ask ends, whose parts are 0 where the step names none.
+    #[test]
+    fn what_is_done_while_a_turn_runs_reads_as_steps() {
+        let header = r#"{"scenario":"s","regimen":"r.toml","head":"h.md"}"#;
+        let body = [
+            r#"{"step":"pin","text":"Never round.","as":"pinned"}"#,
+            r#"{"step":"edit","pick":"$pinned","text":"Never round up.","note":"up was the point"}"#,
+            r#"{"step":"ask","text":"run it","wait":false,"idle":{"read":900,"compose":2000}}"#,
+            r#"{"step":"steer","text":"And name each row."}"#,
+            r#"{"step":"fork","text":"How long does it take?"}"#,
+            r#"{"step":"stop","patience":60}"#,
+        ]
+        .join("\n");
+        let read = parse(&format!("{header}\n{body}\n")).expect("it reads");
+        let gap = [
+            ("notice", 0),
+            ("read", 900),
+            ("compose", 2000),
+            ("away", 0),
+            ("blocked", 0),
+        ];
+        assert_eq!(
+            read.steps,
+            vec![
+                Step::Pin {
+                    text: "Never round.".to_owned(),
+                    bind: Some("pinned".to_owned()),
+                },
+                Step::Edit {
+                    pick: Pick::Bound("pinned".to_owned()),
+                    text: "Never round up.".to_owned(),
+                    bind: None,
+                },
+                Step::Ask {
+                    text: "run it".to_owned(),
+                    scoping: false,
+                    refused: None,
+                    attach: Vec::new(),
+                    task: None,
+                    wait: false,
+                    idle: Some(BTreeMap::from(gap.map(|(part, ms)| (part.to_owned(), ms)))),
+                },
+                Step::Steer {
+                    text: "And name each row.".to_owned(),
+                },
+                Step::Fork {
+                    at: None,
+                    asking: Asking::Own("How long does it take?".to_owned()),
+                },
+                Step::Stop,
+            ]
+        );
+        assert_eq!(
+            read.notes,
+            BTreeMap::from([(1, "up was the point".to_owned())])
+        );
+        assert_eq!(read.patience, BTreeMap::from([(5, 60)]));
+        for refused in [
+            // Nothing is waited for after an ask that is refused, or that
+            // the runner goes on from.
+            r#"{"step":"ask","text":"x","refused":"ended","wait":false}"#,
+            r#"{"step":"ask","text":"x","wait":false,"patience":60}"#,
+            r#"{"step":"ask","text":"x","idle":{"reading":1}}"#,
+            r#"{"step":"ask","text":"x","idle":{"read":-1}}"#,
+            // Its command takes no note.
+            r#"{"step":"pin","text":"x","note":"why"}"#,
+            r#"{"step":"steer"}"#,
+        ] {
+            let text = format!("{header}\n{refused}\n");
+            assert!(
+                matches!(parse(&text), Err(ScenarioError::Line(2, _))),
+                "{refused}: {:?}",
+                parse(&text)
+            );
+        }
+        // A grade reads a turn that has ended.
+        let graded = r#"{"step":"grade","task":"T","check":"true","wrong":"w"}"#;
+        let text =
+            format!("{header}\n{{\"step\":\"ask\",\"text\":\"x\",\"wait\":false}}\n{graded}\n");
+        assert!(matches!(parse(&text), Err(ScenarioError::Line(3, _))));
+    }
+
     /// The operator's gestures as steps (the app audit's page walk, F20):
     /// each the command serve takes, a line named by what it is -- a call
     /// by its id, an answer by text it holds -- never by its seq.
@@ -4945,11 +5242,11 @@ mod tests {
             read.steps,
             vec![
                 Step::Fork {
-                    at: LinePick::Call("call-1".to_owned()),
+                    at: Some(LinePick::Call("call-1".to_owned())),
                     asking: Asking::Pinned("GOTCHAS".to_owned()),
                 },
                 Step::Fork {
-                    at: LinePick::Answer("Read it.".to_owned()),
+                    at: Some(LinePick::Answer("Read it.".to_owned())),
                     asking: Asking::Own("Why two tables?".to_owned()),
                 },
                 Step::Keep {

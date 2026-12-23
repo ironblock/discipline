@@ -906,19 +906,17 @@ pub(crate) mod tests {
     /// cache counts, and the stop that asks for the calls.
     #[test]
     fn a_canned_hosted_reply_decodes_as_its_parts() {
-        use crate::drive::canned::{HOSTED_SIGNATURE, HostedReply, StreamedCall, hosted_events};
+        use crate::drive::canned::{CannedReply, HOSTED_SIGNATURE, StreamedCall, hosted_events};
         let calls = [StreamedCall {
             id: "toolu_ls",
             name: "bash",
             arguments: r#"{"command": "ls"}"#,
         }];
-        let events = hosted_events(&HostedReply {
+        let events = hosted_events(&CannedReply {
             thinking: Some("one ls"),
-            text: "Listing.",
-            calls: &calls,
-            prompt_tokens: 600,
             cache_read: 512,
             cache_write: 64,
+            ..CannedReply::plain("Listing.", &calls)
         });
         let mut decoder = Decoder::default();
         let (mut text, mut reasoning, mut signature, mut call) =
@@ -979,15 +977,11 @@ pub(crate) mod tests {
     #[test]
     fn a_429_or_529_is_retried_as_the_policy_says_and_never_past_the_cap() {
         use crate::client::stream::{RequestBudget, RetryPolicy};
-        use crate::drive::canned::{HostedReply, hosted_error, hosted_streamed};
+        use crate::drive::canned::{CannedReply, hosted_error, hosted_streamed};
         let answer = || {
-            Act::Raw(hosted_streamed(&HostedReply {
-                thinking: None,
-                text: "answered",
-                calls: &[],
+            Act::Raw(hosted_streamed(&CannedReply {
                 prompt_tokens: 10,
-                cache_read: 0,
-                cache_write: 0,
+                ..CannedReply::plain("answered", &[])
             }))
         };
         let refused = |status, after| Act::Raw(hosted_error(status, after));
