@@ -116,8 +116,8 @@ Only the surface's own tests (`npx --yes pnpm@11.20.0 -C exercise verify`) also 
 - **The head:** the trunk's system message, a file you name with `--head`. [`heads/floor.md`](heads/floor.md) is a worked example: the head the 2026-10-03 rehearsal ran with. Edit it, or bring your own. The log carries the head the session ran with, and each request's `head_sha256`, so a recording cites whatever ran.
 - **The regimen:** [`floor.toml`](floor.toml) binds the session to the maintainer's floor, the 3.8 line's config r2 (#497): substrate `accel24-tabbyapi-exl3-qwen38-27b-3p00`, Qwen3.8 27B as EXL3 on TabbyAPI. Its reasoning is `xhigh` and its sampler the registry's card for the line. It turns the product on, so a first drive shows a tool call, a fork and a meditation (#721):
     - **the model's commands:** `bash`, run in your worktree under macOS's sandbox (Seatbelt), with approvals off as T1 runs them. The regimen lets commands read anywhere (`sandbox_reads = "all"`), which is built for Seatbelt alone, so on a Linux harness host serve refuses it;
-    - **interview forks:** one per gap, on a read or a scoping-marked ask, answering through the record tools in ask set `t2`;
-    - **self-capture:** the model records what it learns as it goes.
+    - **self-capture:** the model records what it learns as it goes;
+    - **the question before a meditation:** one fork asks the model what it knows that stands only in its thinking. This is the default. No fork follows a read, or an ask marked as scoping, since 2026-12-22 (#1163).
 
     Every other lever is at its default.
   - **What `serve` confirms at start** is what the substrate's registry entry declares, and what the server reports of it (#509):
@@ -224,10 +224,9 @@ Open `http://localhost:5173/?drive` in the browser. From another machine, open i
 **A first drive** shows the product end to end:
 
 - **A tool call:** ask the model to list the files in its directory. Its `bash` call runs in the worktree under the sandbox, and the answer comes back.
-- **An interview fork:** mark an ask as scoping in the page, or have the model read a file. When the turn settles, one fork asks it what it decided, and the patch it records lands in working memory.
-- **A meditation:** declare one from the page, or post `{"kind":"declare-meditation"}` to `/commands`. Working memory replaces the conversation, and the next ask runs on the refill.
-  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus a fork's room while interview forks are on. With `meditation_interview` on, the reserve holds that interview's room, and on a window above 33,000 tokens it is 20,000 smaller, because no native summary is written.
-  - Under a running turn, the turn's ask and its last step ride after the refill: the pending call and its result. A regimen can keep more of the turn's steps. `meditation_tail_tokens` keeps whole ones before the last, and `meditation_collapsed_tokens` keeps older ones with their outputs collapsed ([`diet/README.md`](../README.md)).
+- **A fork and a meditation:** declare a meditation from the page, or post `{"kind":"declare-meditation"}` to `/commands`. One fork asks the model first what it knows that stands only in its thinking, and its answer goes into working memory. Working memory then replaces the older part of the conversation. The newest turns stay, about 15,000 tokens of them, so a short conversation stays whole. The next ask runs on the refill.
+  - One fires by itself when the window fills (#617, #931). That happens when the next request would leave less than its reserve: the window less min(0.85 × window, window − 33,000), Qwen Code's, plus the room of the fork that is asked first. On a window above 33,000 tokens the reserve is 20,000 smaller than that, because no native summary is written. With `meditation_interview = "off"` it is whole, and it holds a fork's room only while interview forks are on.
+  - Under a running turn, the turn's ask and its last steps ride after the refill, so that the model goes on where it was. The last ones ride whole (`meditation_tail_tokens`), and older ones before them ride with their long outputs collapsed (`meditation_collapsed_tokens`). Each key is 15,000 tokens unless the regimen says, and a small window keeps less ([`diet/README.md`](../README.md)).
 
 ## One process: `serve` serves the page
 

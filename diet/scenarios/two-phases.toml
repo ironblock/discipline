@@ -14,6 +14,11 @@ self_capture = "on"
 # Serve keeps working memory for an interview; no ask here is marked
 # scoping, so no fork fires and self-capture alone fills it.
 interview_warrant = ["scoping"]
+# The meditation asks nothing first, because no reply is written for a
+# question, and it is the total refill.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 phase_library = "starter"
 starting_phase = "plan"
 

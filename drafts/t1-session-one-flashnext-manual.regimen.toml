@@ -59,8 +59,12 @@ refutation_interview = "off"
 fork_delivery = "meditation"
 
 # Meditation: declared at a phase move, or automatic before the window fills (the default). The total refill
-# (`meditation_tail_tokens` unset), working memory rendered (`render`), warmed. No audit, so the reconcile gate is
-# `carry`: an operator change no audit addressed is refilled and recorded `unaddressed`.
+# (`meditation_tail_tokens` and `meditation_collapsed_tokens` 0), with no interview before it, working memory rendered
+# (`render`), warmed. No audit, so the reconcile gate is `carry`: an operator change no audit addressed is refilled and
+# recorded `unaddressed`.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
 meditation_carry = "render"
 meditation_audit = "off"
 meditation_warm = "on"

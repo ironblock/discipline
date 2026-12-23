@@ -27,6 +27,11 @@ refutation_interview = "on"
 self_capture = "off"
 meditation_carry = "render"
 
+# Nothing is asked before a refill, and no turn and no older step rides beside it. The same in every arm: never a contrast.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
+
 # A declared meditation over an empty working memory refills anyway, carrying nothing (#942): every arm crosses its refill, so an
 # interviews run that captured nothing pays the held-out cost in its own numbers. The same in every arm: never a contrast.
 meditation_empty = "refill"
