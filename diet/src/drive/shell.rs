@@ -187,6 +187,19 @@ impl Shells {
         }
     }
 
+    /// The last turn is taken back (#1180): of the commands that have ended, the
+    /// `untold` ones wait to be told of, each by its line, and no other does.
+    pub fn go_back(&mut self, untold: BTreeMap<u64, String>) {
+        self.0.retain(|shell| shell.note.is_none());
+        self.0.extend(untold.into_iter().map(|(seq, note)| Shell {
+            seq,
+            stop: Cancel::new(),
+            note: Some(note),
+            told: None,
+        }));
+        self.0.sort_by_key(|shell| shell.seq);
+    }
+
     /// The conversation's `trunk` is about to be replaced, by a refill or a
     /// tangent's close: what it told of is not told again.
     pub fn left_behind(&mut self, trunk: &[Message]) {
@@ -204,6 +217,12 @@ impl Shells {
 /// again where the server refused the turn's last request.
 #[must_use]
 pub fn untold(lines: &[log::Line], nothing: &BTreeSet<u32>) -> Vec<String> {
+    untold_by_line(lines, nothing).into_values().collect()
+}
+
+/// [`untold`], each note by the `shell` line of its command.
+#[must_use]
+pub fn untold_by_line(lines: &[log::Line], nothing: &BTreeSet<u32>) -> BTreeMap<u64, String> {
     let (mut refused, mut last) = (BTreeSet::new(), None);
     for line in lines {
         match &line.event {
@@ -258,8 +277,8 @@ pub fn untold(lines: &[log::Line], nothing: &BTreeSet<u32>) -> Vec<String> {
         }
     }
     commands
-        .into_values()
-        .filter_map(|(_, note)| note)
+        .into_iter()
+        .filter_map(|(seq, (_, note))| Some((seq, note?)))
         .collect()
 }
 

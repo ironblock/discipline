@@ -223,9 +223,9 @@ fn first_words(text: &str) -> String {
 }
 
 /// The number of the latest turn a log names, read back from its end: its
-/// last line of an ask, of a request on the trunk, or of a turn's end. 0 when
-/// nothing was asked. And the model that its operator last changed to, where
-/// what was read shows it.
+/// last line of an ask, of a request on the trunk, or of a turn's end; or the
+/// one before a turn that was taken back. 0 when nothing was asked. And the
+/// model that its operator last changed to, where what was read shows it.
 fn ending(file: &mut (impl Read + Seek)) -> std::io::Result<(u64, Option<String>)> {
     let length = file.seek(SeekFrom::End(0))?;
     let mut read = END;
@@ -240,11 +240,14 @@ fn ending(file: &mut (impl Read + Seek)) -> std::io::Result<(u64, Option<String>
             .filter(|line| line.contains("\"turn\":"))
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|line| match line["kind"].as_str() {
-                Some("ask" | "turn.settled") => true,
+                Some("ask" | "turn.settled" | "turn.undone") => true,
                 Some("request") => line["lane"] == "trunk",
                 _ => false,
             })
-            .find_map(|line| line["turn"].as_u64());
+            .find_map(|line| {
+                let undone = u64::from(line["kind"] == "turn.undone");
+                line["turn"].as_u64()?.checked_sub(undone)
+            });
         if turn.is_some() || from == 0 {
             let changed = text
                 .rsplit('\n')
@@ -440,6 +443,21 @@ mod tests {
         lines.push(asked("Go on.")[0].replace("\"turn\":1", "\"turn\":13"));
         let kept = read(&text(&lines)).expect("a session");
         assert_eq!((kept.turns, kept.ask.as_deref()), (13, Some("Go on.")));
+    }
+
+    /// A turn that was taken back is not one of the session's.
+    #[test]
+    fn a_turn_that_was_taken_back_is_not_counted() {
+        let undone =
+            |turn: u64| json!({"seq": 9, "t": 9, "kind": "turn.undone", "turn": turn, "from": 1});
+        let mut lines = vec![start(log::VERSION, 7)];
+        lines.extend(asked("Build it."));
+        lines.push(asked("And test it.")[0].replace("\"turn\":1", "\"turn\":2"));
+        lines.push(undone(2).to_string());
+        assert_eq!(read(&text(&lines)).expect("a session").turns, 1);
+        lines.push(undone(1).to_string());
+        let kept = read(&text(&lines)).expect("a session");
+        assert_eq!((kept.turns, kept.why_not.is_some()), (0, true));
     }
 
     /// The streamed pieces between a log's two ends are not read, so a log of

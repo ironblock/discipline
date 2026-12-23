@@ -659,6 +659,9 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
                     }));
                 }
             }
+            "turn.undone" => {
+                return Err(refused(line, "a turn that was taken back has no step"));
+            }
             "refused" => {
                 if text(line, "command") != Some("ask") {
                     return Err(refused(
@@ -1309,6 +1312,8 @@ mod tests {
             (changed.seq, changed.kind.as_deref()),
             (Some(1), Some("effort.changed"))
         );
+        let undone = refusal(&[json!({"kind": "turn.undone", "turn": 1, "from": 1})]);
+        assert_eq!(undone.kind.as_deref(), Some("turn.undone"));
         let stop = refusal(&[json!({"kind": "stop.asked", "turn": 1})]);
         assert_eq!(
             (stop.seq, stop.kind.as_deref()),

@@ -1592,9 +1592,11 @@ fn serve(args: &[String]) -> ExitCode {
     if let Some(calls) = stop_after {
         session.stop_after(calls);
     }
-    // Every session keeps its refills' carries beside its log (#948).
+    // Every session keeps its refills' carries beside its log (#948), and the
+    // files that a turn is about to change (#1180).
     if let Some(dir) = &attaching.recording {
         session.keep_recording_in(dir.clone());
+        session.keep_copies();
         if let Some(bytes) = &variant_bytes {
             let _ = diet::drive::attach::kept_whole(dir, bytes, "application/json");
         }

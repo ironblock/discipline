@@ -13,6 +13,7 @@
 //! as it is for a session that goes on from another's end ([`super::resume`],
 //! #1209).
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::formats::log::{self, CarriedFrom, Event};
@@ -45,6 +46,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
     let text =
         String::from_utf8(bytes.clone()).map_err(|_| format!("{} is not UTF-8", log.display()))?;
     let lines = lines_for(&text, at).map_err(|why| format!("{}: {why}", log.display()))?;
+    let lines = log::holding(&lines).into_owned();
     let kept_trunk = |line: &log::Line| match &line.event {
         Event::Meditation {
             trunk_sha256: Some(trunk),
@@ -271,7 +273,22 @@ pub fn lines_for(text: &str, at: Option<u64>) -> Result<Vec<log::Line>, String> 
                 .map(|line| (i, line))
         })
         .collect();
-    let lines: Vec<log::Line> = read.iter().map(|(_, line)| line.clone()).collect();
+    let mut lines: Vec<log::Line> = read.iter().map(|(_, line)| line.clone()).collect();
+    let mut places: Vec<usize> = read.iter().map(|(place, _)| *place).collect();
+    // The last refill is of no turn that was taken back since (#1180). One that
+    // is named is taken from the log as it was then.
+    let held = match log::holding(&lines) {
+        Cow::Owned(held) if at.is_none() => Some(held),
+        _ => None,
+    };
+    if let Some(held) = held {
+        let holds = |seq: u64| held.binary_search_by_key(&seq, |line| line.seq).is_ok();
+        places = (0..lines.len())
+            .filter(|at| holds(lines[*at].seq))
+            .map(|at| places[at])
+            .collect();
+        lines = held;
+    }
     let seam = match at {
         Some(at) => lines.iter().position(|line| line.seq == at),
         None => lines.iter().rposition(|line| {
@@ -293,7 +310,7 @@ pub fn lines_for(text: &str, at: Option<u64>) -> Result<Vec<log::Line>, String> 
         .flatten()
         .max()
         .map_or(seam, |end| end);
-    log::parse(&raw[..=read[end].0].concat()).map_err(|why| why.to_string())
+    log::parse(&raw[..=places[end]].concat()).map_err(|why| why.to_string())
 }
 
 /// The phase a carried session is in after the meditation at `seq` (#1071):

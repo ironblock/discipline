@@ -1,0 +1,818 @@
+//! The last turn, taken back ([`Session::undo`], #1180).
+//!
+//! The session goes on as if the turn had never been: the next request is, byte
+//! for byte, the one that it would have sent then. No copy of the session is kept
+//! for that. Its own log says what it needs:
+//!
+//! * **The conversation, working memory and an open tangent** are read off the
+//!   lines before the turn's ask, by the code that reads another session's log for
+//!   `--resume` ([`resume::before`]).
+//! * **What no line says**, or says in other words, is a few small values, kept as
+//!   each turn begins ([`Mark`]).
+//! * **The files** have copies of their own ([`super::super::undo`]), which a
+//!   thread takes as each turn begins and ends ([`Files`]).
+//!
+//! The lines of the turn, and the ones since, leave [`State::log`], so that nothing
+//! in the session reads them again. The log that is written and served has them
+//! all ([`State::lines_from`]). A `turn.undone` line says which ones hold no more.
+//!
+//! **What does not go back**, since it is not the turn's:
+//!
+//! * What the operator did with their own hand since: a pin, a fact that they
+//!   kept, an edit, a flag, an output of an earlier turn that they cleared, and
+//!   a command that they ran. The line names each ([`staying`]).
+//! * The model and the level of effort, as they are now. Where the lines that
+//!   hold say another, the session says them again, in a line of its own.
+//! * The commands that they allowed.
+//!
+//! A phase goes back with the turn, and so does a tangent that was closed since:
+//! both say where the conversation stood. A program that the turn started is
+//! stopped. The model would not know of it, and it could write the files again.
+
+use std::collections::BTreeSet;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant, SystemTime};
+
+use super::super::resume::{self, Before};
+use super::super::undo::{Change, Copies, NoState, Span, Stays, Turn};
+use super::super::{attach, background, shell};
+use super::{CommandKind, Event, Logged, Refusal, Rejected, Session, Shared, State, line_of};
+use crate::client::shape::RequestShape;
+use crate::client::stream::{Cancel, Streaming};
+use crate::formats::log;
+use crate::object::OPERATOR;
+
+/// The most files that a line names of what a turn did, or an undo.
+const NAMED: usize = 200;
+
+/// How long an undo waits for the programs to end that the turn had started.
+const STOPS_WITHIN: Duration = Duration::from_secs(5);
+
+/// Declares [`Mark`], and how it is taken and given back.
+macro_rules! mark {
+    ($($(#[$why:meta])* $field:ident: $holds:ty,)*) => {
+        /// What stood beside the conversation as a turn began, which no line of
+        /// the log says.
+        #[derive(Debug, Clone)]
+        pub(super) struct Mark {
+            $($(#[$why])* $field: $holds,)*
+            /// How many items the archive held, which only grows.
+            archived: usize,
+            /// What the next request was sized from at the open tangent's
+            /// beginning.
+            tangent_sizing: Option<super::Measured>,
+            /// How much of the conversation the server's cache was written with
+            /// last, where that is how it begins.
+            cached: Option<usize>,
+            /// What each command in the background had printed when a refill
+            /// last listed it.
+            listed: Vec<(String, Option<u64>)>,
+            /// The model that was asked, its context window and the level of
+            /// effort.
+            asked: (String, Option<u64>, Option<String>),
+        }
+
+        impl Mark {
+            pub(super) fn of(state: &State, template: &RequestShape) -> Self {
+                Self {
+                    $($field: state.$field.clone(),)*
+                    archived: state.archive.len(),
+                    tangent_sizing: state.tangent.as_ref().map(|(_, _, sizing)| *sizing),
+                    cached: state
+                        .cache_written
+                        .as_ref()
+                        .filter(|written| state.trunk.starts_with(written))
+                        .map(Vec::len),
+                    listed: state
+                        .jobs
+                        .iter()
+                        .map(|(id, job)| (id.clone(), job.listed))
+                        .collect(),
+                    asked: asked(template),
+                }
+            }
+
+            /// `state` as it was, but for what the log says.
+            fn give_back(self, state: &mut State) {
+                $(state.$field = self.$field;)*
+                state.archive.keep_first(self.archived);
+                for (id, listed) in self.listed {
+                    if let Some(job) = state.jobs.get_mut(&id) {
+                        job.listed = listed;
+                    }
+                }
+            }
+        }
+    };
+}
+
+mark! {
+    turns: u32,
+    joined: BTreeSet<u32>,
+    refilled: bool,
+    // What came from the session before, which a refusal can take out (#1214).
+    said_before: Vec<(u32, String)>,
+    answered_before: Option<bool>,
+    rode: Vec<String>,
+    resumed_notes: Vec<String>,
+    resumed_at: usize,
+    // What waits to be told, or to be answered.
+    notices: Vec<String>,
+    undelivered: Vec<(log::PatchOp, String, String)>,
+    operator_pending: Vec<super::Pending>,
+    reminder: Option<crate::capture::tools::Reminder>,
+    reminder_due: Option<String>,
+    suggestions: super::Suggestions,
+    corrections: super::Corrections,
+    // The phase.
+    phase: Option<String>,
+    phase_note_due: Option<String>,
+    proposal: Option<super::PendingProposal>,
+    operator_proposal: Option<(String, bool)>,
+    operator_note_due: Option<String>,
+    move_after_turn: Option<String>,
+    // What the next request, and the next rebuild, are measured from.
+    sent_estimate: Option<u64>,
+    last_sized: Option<(u64, u32, Option<u64>)>,
+    measured_prompt: Option<(u64, u64)>,
+    trunk_tokens: Option<u64>,
+    step_tokens: Option<u64>,
+    overflow_retried: Option<u32>,
+    turns_at_meditation: u32,
+    phase_entered: u64,
+    phase_floor: u64,
+    phase_grown: u64,
+    meditation_floor: u64,
+    native_files: crate::meditation::native::Files,
+    // What the side questions count.
+    step_counters: crate::drive::warrants::Counters,
+    shadow_counters: crate::drive::warrants::Counters,
+    refute_steps: (u64, u64),
+    recorded_this_turn: bool,
+    captures_this_turn: u32,
+    mechanical: Option<crate::capture::mechanical::Lane>,
+}
+
+/// What the requests of `template` ask, and how much it is to think: the model,
+/// its context window and the level of effort.
+fn asked(template: &RequestShape) -> (String, Option<u64>, Option<String>) {
+    (
+        template.model.clone(),
+        template.limits.context_window,
+        template.effort().map(str::to_owned),
+    )
+}
+
+/// The session's copies of the project's files, and what it knows of each turn.
+pub(super) struct Files {
+    pub(super) copies: Arc<Mutex<Copies>>,
+    /// Where a state of the files is asked for. A thread of its own takes them,
+    /// one after another, so that nobody waits but a call that could change a
+    /// file, and an undo.
+    asked: mpsc::Sender<Look>,
+    /// How many of them it has not taken yet.
+    due: usize,
+    /// Whether the one that the latest turn began with is among them.
+    begins: bool,
+    /// The latest turn's `ask` line.
+    ask: u64,
+    /// What ran since the latest turn began that can change a file.
+    ran: Vec<Ran>,
+    /// What each turn that ran a call did, by its `ask` line.
+    turns: Vec<(u64, Result<Turn, NoState>)>,
+}
+
+/// Something that can change a file, and when it ran.
+struct Ran {
+    who: Who,
+    from: SystemTime,
+    to: Option<SystemTime>,
+    /// Whether it ran when the latest turn began.
+    before: bool,
+}
+
+/// What can change a file. A program that a call left running can too, for as
+/// long as it runs. But so can the operator then, and nothing tells the two apart:
+/// so what changes while none of these runs is not taken for the turn's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    /// A call of the model's.
+    Call,
+    /// A command of the operator's, by its `shell` line.
+    Operator(u64),
+}
+
+/// A state of the files to take.
+enum Look {
+    /// As a turn begins.
+    Before,
+    /// As a turn has ended, with when its calls ran.
+    After {
+        ask: u64,
+        turn: u32,
+        calls: Vec<Span>,
+    },
+}
+
+impl Files {
+    /// Whether every state that was asked for is taken.
+    pub(super) fn rests(&self) -> bool {
+        self.due == 0
+    }
+
+    /// `event` is logged as line `seq`.
+    pub(super) fn follow(&mut self, seq: u64, event: &Event) {
+        match event {
+            Event::Asked { .. } => {
+                self.ask = seq;
+                self.begins = true;
+                self.ran
+                    .retain(|ran| ran.who != Who::Call && ran.to.is_none());
+                for ran in &mut self.ran {
+                    ran.before = true;
+                }
+                self.ask_for(Look::Before);
+            }
+            Event::TurnSettled { turn, .. } => self.settled(*turn),
+            Event::ShellStarted { .. } => self.starts(Who::Operator(seq)),
+            Event::ShellEnded { shell, .. } => self.ends(Who::Operator(*shell)),
+            _ => {}
+        }
+    }
+
+    fn ask_for(&mut self, look: Look) {
+        // Its thread ends with the session alone.
+        if self.asked.send(look).is_ok() {
+            self.due += 1;
+        }
+    }
+
+    fn starts(&mut self, who: Who) {
+        self.ran.push(Ran {
+            who,
+            from: SystemTime::now(),
+            to: None,
+            before: false,
+        });
+    }
+
+    fn ends(&mut self, who: Who) {
+        let running = |ran: &&mut Ran| ran.who == who && ran.to.is_none();
+        if let Some(ran) = self.ran.iter_mut().rev().find(running) {
+            ran.to = Some(SystemTime::now());
+        }
+    }
+
+    /// When each call of the turn ran, or each command of the `operator`'s: until
+    /// now, where it still runs. A command of theirs that runs through the whole
+    /// turn, such as a server, tells nothing of what changed in it, and is none.
+    fn spans(&self, operator: bool) -> Vec<Span> {
+        let now = SystemTime::now();
+        self.ran
+            .iter()
+            .filter(|ran| (ran.who != Who::Call) == operator)
+            .filter(|ran| !ran.before || ran.to.is_some())
+            .map(|ran| (ran.from, ran.to.unwrap_or(now)))
+            .collect()
+    }
+
+    /// Turn `turn` is over. One that ran no call changed no file.
+    fn settled(&mut self, turn: u32) {
+        let calls = self.spans(false);
+        if !calls.is_empty() {
+            let ask = self.ask;
+            self.ask_for(Look::After { ask, turn, calls });
+        }
+    }
+}
+
+/// A call of the model's that can change a file runs until this goes.
+pub(super) struct Runs<'a, S>(&'a Shared<S>);
+
+impl<S> Drop for Runs<'_, S> {
+    fn drop(&mut self) {
+        if let Some(files) = &mut self.0.lock().files {
+            files.ends(Who::Call);
+        }
+    }
+}
+
+/// A call that can change a file begins, once the state of the files before the
+/// turn is taken, or a stop has reached it.
+pub(super) fn runs<'a, S>(shared: &'a Shared<S>, cancel: &Cancel) -> Runs<'a, S> {
+    let mut state = shared.lock();
+    while state.files.as_ref().is_some_and(|files| files.begins) && !cancel.is_asked() {
+        state = shared
+            .changed
+            .wait_timeout(state, Duration::from_millis(50))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    if let Some(files) = &mut state.files {
+        files.starts(Who::Call);
+    }
+    drop(state);
+    Runs(shared)
+}
+
+/// Takes each state of the files that is `asked` for, until the session is gone.
+/// Once a turn's is compared with the one before it, a line names what it changed.
+fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Receiver<Look>) {
+    // An undo has the session's lock and waits for the copies, and here it is the
+    // other way round. But an undo waits for these first.
+    let theirs = || {
+        let shared = shared.upgrade();
+        let state = shared.as_ref().map(|shared| shared.lock());
+        let files = state.as_ref().and_then(|state| state.files.as_ref());
+        files.map_or_else(Vec::new, |files| files.spans(true))
+    };
+    while let Ok(look) = asked.recv() {
+        let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = match look {
+            Look::Before => {
+                let _ = copies.begin();
+                None
+            }
+            Look::After { ask, turn, calls } => {
+                let did = copies.end(&calls, theirs);
+                let lines = did.as_ref().map(|did| given(&copies, did));
+                Some((ask, turn, lines.unwrap_or_default(), did))
+            }
+        };
+        drop(copies);
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let mut state = shared.lock();
+        let begins = done.is_none();
+        let line = done.and_then(|(ask, turn, lines, did)| {
+            let line = did.as_ref().ok().map(|did| state.changed(turn, did, lines));
+            if let Some(files) = &mut state.files {
+                files.turns.push((ask, did));
+            }
+            line
+        });
+        if let Some(files) = &mut state.files {
+            files.due -= 1;
+            files.begins &= !begins;
+        }
+        if let Some(line) = line.filter(|_| state.settlement != super::Settlement::Ended) {
+            state.push(line);
+        }
+        drop(state);
+        shared.changed.notify_all();
+    }
+}
+
+/// The files that `did` names as the turn's own.
+fn the_turns(did: &Turn) -> impl Iterator<Item = &Change> {
+    did.changes.iter().filter(|change| change.is_the_turns())
+}
+
+/// The changed lines of the files that a line names of `did`, as a JSON object of
+/// each path to its lines; none where no text changed.
+fn given(copies: &Copies, did: &Turn) -> Option<String> {
+    let named: Vec<&Change> = the_turns(did).take(NAMED).collect();
+    let lines = copies.lines(did, &named).ok()?;
+    (!lines.is_empty()).then(|| serde_json::json!(lines).to_string())
+}
+
+/// How many there are past the ones that a line names.
+fn more(all: usize) -> Option<u64> {
+    all.checked_sub(NAMED + 1).map(|more| more as u64 + 1)
+}
+
+/// Why an undo left a file, in the log's words.
+fn why(stays: Stays) -> log::FileStays {
+    match stays {
+        Stays::ChangedSince => log::FileStays::ChangedSince,
+        Stays::NotTheTurns => log::FileStays::NotTheTurns,
+        Stays::Older => log::FileStays::Older,
+        Stays::NoCopy => log::FileStays::NoCopy,
+        Stays::InTheWay => log::FileStays::InTheWay,
+        Stays::Unwritable => log::FileStays::Unwritable,
+    }
+}
+
+/// The lines that hold on when a turn is taken back, of `since`: its `ask`, and
+/// every line after it that holds until then. They are what the operator did with
+/// their own hand, unless it was done to something that leaves; the end of a
+/// program that an earlier turn started; and the files that one had changed.
+pub(super) fn staying(since: &[log::Line]) -> Vec<u64> {
+    use log::Event as Line;
+    let Some((from, turn)) = since.first().and_then(|line| match line.event {
+        Line::Ask { turn, .. } => Some((line.seq, turn)),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    // What the lines that leave had made.
+    let (mut entries, mut programs) = (BTreeSet::new(), BTreeSet::new());
+    let mut stays = BTreeSet::new();
+    for (at, line) in since.iter().enumerate() {
+        let holds = match &line.event {
+            Line::Patch {
+                lane: Some(lane),
+                op,
+                entry,
+                supersedes,
+                ..
+            } if lane == OPERATOR => {
+                // The model's own change to an entry of theirs, which they took.
+                let accepted = since.get(at + 1).is_some_and(|next| {
+                    matches!(&next.event, Line::Correction { entry: Some(id), .. } if *id == entry.id)
+                });
+                let of = match op {
+                    log::PatchOp::Add => None,
+                    log::PatchOp::Supersede => supersedes.as_deref(),
+                    _ => Some(entry.id.as_str()),
+                };
+                !accepted && !of.is_some_and(|of| entries.contains(of))
+            }
+            Line::Flag { entry, .. } => !entries.contains(entry.as_str()),
+            Line::WrapAccepted {
+                call, from: source, ..
+            } => *call < from && *source < from,
+            Line::Shell { .. } | Line::ShellEnded { .. } => true,
+            Line::BackgroundEnded { job, .. } => !programs.contains(job.as_str()),
+            Line::FilesChanged { turn: of, .. } => *of != turn,
+            _ => false,
+        };
+        if holds {
+            stays.insert(line.seq);
+        }
+        match &line.event {
+            Line::Patch { entry, .. } if holds => {
+                entries.remove(entry.id.as_str());
+            }
+            Line::Patch {
+                entry,
+                op: log::PatchOp::Add | log::PatchOp::Supersede,
+                ..
+            } => {
+                entries.insert(entry.id.as_str());
+            }
+            Line::ToolCall {
+                background: Some(job),
+                ..
+            } => {
+                programs.insert(job.as_str());
+            }
+            _ => {}
+        }
+    }
+    // What they noted as they did it, on the line before.
+    for pair in since.windows(2) {
+        if matches!(pair[0].event, Line::OperatorNote { .. }) && stays.contains(&pair[1].seq) {
+            stays.insert(pair[0].seq);
+        }
+    }
+    stays.into_iter().collect()
+}
+
+impl State {
+    /// The line that names what `did` changed in turn `turn`, and the changed
+    /// `lines`, kept in the recording.
+    fn changed(&self, turn: u32, did: &Turn, lines: Option<String>) -> Event {
+        let changes = the_turns(did).take(NAMED).map(|change| log::ChangedFile {
+            path: change.path.clone(),
+            change: match (change.is_new(), change.is_gone()) {
+                (true, _) => Some(log::FileChange::New),
+                (_, true) => Some(log::FileChange::Gone),
+                _ => None,
+            },
+            added: change.lines.map(|(added, _)| added),
+            removed: change.lines.map(|(_, removed)| removed),
+        });
+        let kept = lines.zip(self.recording.as_ref()).and_then(|(lines, dir)| {
+            attach::kept_whole(dir, lines.as_bytes(), "application/json").ok()
+        });
+        Event::FilesChanged {
+            turn,
+            changes: changes.collect(),
+            more: more(the_turns(did).count()),
+            lines_sha256: kept.map(|file| file.sha256),
+        }
+    }
+
+    /// The last turn that can be taken back: its `ask` line, and its number.
+    fn last_turn(&self) -> Option<(u64, u32)> {
+        self.log.iter().rev().find_map(|logged| match logged.event {
+            Event::Asked { turn, .. } => Some((logged.seq, turn)),
+            _ => None,
+        })
+    }
+
+    /// Whether a tangent is open that began after line `from`.
+    fn tangent_since(&self, from: u64) -> bool {
+        let opened = self.log.iter().rev().find_map(|logged| {
+            matches!(logged.event, Event::TangentOpened { .. }).then_some(logged.seq)
+        });
+        self.tangent.is_some() && opened > Some(from)
+    }
+
+    /// Asks each program to stop that runs since a call after line `from` started
+    /// it. Whether there is one that runs.
+    fn stop_programs(&mut self, from: u64) -> bool {
+        let started: BTreeSet<&str> = self
+            .log
+            .iter()
+            .rev()
+            .take_while(|logged| logged.seq > from)
+            .filter_map(|logged| match &logged.event {
+                Event::ToolCalled(line) => line.background.as_deref(),
+                _ => None,
+            })
+            .collect();
+        let mut runs = false;
+        for job in self.jobs.values_mut() {
+            if job.status == background::Status::Running && started.contains(job.id.as_str()) {
+                runs = true;
+                if !std::mem::replace(&mut job.stopping, true) {
+                    background::stop_group(job.pid);
+                }
+            }
+        }
+        runs
+    }
+
+    /// Puts the files back that the turn of the `ask` line `from` changed.
+    fn files_back(&mut self, from: u64) -> log::UndoneFiles {
+        let no_copies = |why: String| log::UndoneFiles {
+            no_copies: Some(why),
+            ..log::UndoneFiles::default()
+        };
+        let Some(files) = &mut self.files else {
+            let ran =
+                self.log.iter().rev().any(|logged| {
+                    logged.seq > from && matches!(logged.event, Event::ToolCalled(_))
+                });
+            return if ran {
+                no_copies("This session keeps no copies of the project's files.".to_owned())
+            } else {
+                log::UndoneFiles::default()
+            };
+        };
+        let Some(at) = files.turns.iter().position(|(ask, _)| *ask == from) else {
+            return log::UndoneFiles::default();
+        };
+        let did = match files.turns.split_off(at).swap_remove(0).1 {
+            Ok(did) => did,
+            Err(why) => return no_copies(why.to_string()),
+        };
+        let mut copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let back = match copies.undo(&did) {
+            Ok(back) => back,
+            Err(why) => return no_copies(why.to_string()),
+        };
+        log::UndoneFiles {
+            back_more: more(back.back.len()),
+            as_left: (!back.back.is_empty()).then(|| did.as_left().to_owned()),
+            back: back.back.into_iter().take(NAMED).collect(),
+            left_more: more(back.left.len()),
+            left: back
+                .left
+                .into_iter()
+                .take(NAMED)
+                .map(|(path, stays)| log::LeftFile {
+                    path,
+                    why: why(stays),
+                })
+                .collect(),
+            commit: did.commit.and_then(|(_, after)| after),
+            no_copies: None,
+        }
+    }
+
+    /// Goes back to `before`, where the session stood at the `ask` line `from`.
+    /// Of the lines since, `stays` hold on. What was asked then
+    /// ([`Mark::asked`]).
+    fn go_back(
+        &mut self,
+        from: u64,
+        stays: &[u64],
+        before: Before,
+    ) -> Option<(String, Option<u64>, Option<String>)> {
+        let at = self.log.partition_point(|logged| logged.seq < from);
+        let (stay, gone): (Vec<Logged>, Vec<Logged>) = self
+            .log
+            .split_off(at)
+            .into_iter()
+            .partition(|logged| stays.contains(&logged.seq));
+        // What was said while the turn before ran, and began this one.
+        let taken: Vec<u64> = gone
+            .iter()
+            .filter_map(|logged| log::took(&line_of(logged).event))
+            .collect();
+        let held = |logged: &mut Logged| taken.contains(&logged.seq);
+        self.taken_back.extend(self.log.extract_if(.., held));
+        for logged in &gone {
+            if let Event::ToolCalled(line) = &logged.event
+                && let Some(id) = &line.background
+            {
+                self.jobs.remove(id);
+            }
+        }
+        let since: Vec<log::Line> = stay.iter().map(line_of).collect();
+        self.log.extend(stay);
+        self.taken_back.extend(gone);
+        self.taken_back.sort_by_key(|logged| logged.seq);
+        let at = self.marks.partition_point(|(ask, _)| *ask < from);
+        let mark = self.marks.drain(at..).next();
+        let sizing = mark.as_ref().and_then(|(_, mark)| mark.tangent_sizing);
+        let asked = mark.as_ref().map(|(_, mark)| mark.asked.clone());
+        let cached = mark.as_ref().and_then(|(_, mark)| mark.cached);
+        if let Some((_, mark)) = mark {
+            mark.give_back(self);
+        }
+        self.trunk = before.trunk;
+        self.cache_written = cached.map(|most| self.trunk[..most].to_vec());
+        self.tangent = before
+            .tangent
+            .map(|(tangent, fork_point)| (tangent, fork_point, sizing.unwrap_or_default()));
+        if let (Some(interview), Some(object)) = (&mut self.interview, before.object) {
+            interview.object = object;
+        }
+        // What was done since that holds on.
+        self.operator_pending = resume::pending(&since, std::mem::take(&mut self.operator_pending));
+        for line in &since {
+            if let log::Event::BackgroundEnded { job, .. } = &line.event
+                && let Some(job) = self.jobs.get(job)
+            {
+                let printed = std::fs::read(&job.output).unwrap_or_default();
+                let note = background::notification(job, &self.shown_roots.bytes(&printed));
+                self.notices.push(self.shown_roots.text(&note));
+            }
+        }
+        let holds = |state: &Self, call: u64, applied: bool| {
+            state.log.iter().any(|logged| match logged.event {
+                Event::Wrapped { call: of, .. } => applied && of == call,
+                Event::WrapAccepted { call: of, .. } => !applied && of == call,
+                _ => false,
+            })
+        };
+        let mut wraps = std::mem::take(&mut self.wraps);
+        wraps.retain(|call, _| holds(self, *call, false));
+        for (call, wrap) in &mut wraps {
+            wrap.applied = holds(self, *call, true);
+        }
+        self.wraps = wraps;
+        let lines: Vec<log::Line> = self.log.iter().map(line_of).collect();
+        self.shells
+            .go_back(shell::untold_by_line(&lines, &before.nothing));
+        // A rebuild that waits for the operator would have been of the turn.
+        self.held = None;
+        asked
+    }
+
+    /// The model and the level of effort that `now` asks for, each in a line of
+    /// its own where the lines that hold say another: what `then` was asked.
+    fn say_again(
+        &mut self,
+        then: (String, Option<u64>, Option<String>),
+        now: (String, Option<u64>, Option<String>),
+    ) {
+        let ((model, window, effort), (asked, read_in, level)) = (then, now);
+        if (&model, window) != (&asked, read_in)
+            && let Some(window) = read_in
+        {
+            self.push(Event::ModelChanged {
+                from: model,
+                to: asked,
+                window,
+                window_by: self.window_by.unwrap_or("kept"),
+            });
+        }
+        if effort != level {
+            self.push(Event::EffortChanged {
+                from: effort,
+                to: level,
+                refused: None,
+            });
+        }
+    }
+}
+
+impl<S: Streaming + 'static> Session<S> {
+    /// Keep copies of the project's files as each turn begins and has ended
+    /// (#1180): an undo puts them back, and a line names what each turn changed.
+    /// They are in a folder of the recording that names this session by when it
+    /// opened, since another's log can be beside its own: `undo-OPENED.git`.
+    /// Nothing for a session that keeps no recording, or that runs no commands.
+    pub fn keep_copies(&self) {
+        let store = format!("undo-{}.git", self.opened());
+        let mut state = self.shared.lock();
+        let (Some(dir), Some(project)) = (&state.recording, &state.worktree) else {
+            return;
+        };
+        let copies = Arc::new(Mutex::new(Copies::new(&dir.join(store), project)));
+        let (asked, receive) = mpsc::channel();
+        let (weak, theirs) = (Arc::downgrade(&self.shared), Arc::clone(&copies));
+        let begun = std::thread::Builder::new()
+            .name("diet-files".to_owned())
+            .spawn(move || looks(&weak, &theirs, &receive));
+        if begun.is_ok() {
+            state.files = Some(Files {
+                copies,
+                asked,
+                due: 0,
+                begins: false,
+                ask: 0,
+                ran: Vec::new(),
+                turns: Vec::new(),
+            });
+        }
+    }
+
+    /// Delete the copies that no undo has used, as the session ends.
+    pub(super) fn close_copies(&self) {
+        let copies = self.shared.lock().files.take().map(|files| files.copies);
+        if let Some(copies) = copies {
+            copies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .close();
+        }
+    }
+
+    /// Take turn `turn` back, the last one (#1180): the session goes on as if it
+    /// had never been, and the files that it changed are as they were before it.
+    /// Another undo takes the turn before that. Returns the sequence number of the
+    /// [`Event::TurnUndone`] that says what became of all that.
+    ///
+    /// The turn is named, as [`Self::cancel`]'s is, so that one that is sent twice
+    /// does not take two.
+    ///
+    /// Each program that the turn left running is stopped first. A file that
+    /// somebody has changed since stays as it is, and so does what the operator
+    /// did with their own hand, the model and the level of effort.
+    ///
+    /// # Errors
+    ///
+    /// Refused, and logged unless the session has ended: [`Refusal::Ended`];
+    /// [`Refusal::InFlight`] as [`Self::change_model`]'s;
+    /// [`Refusal::NothingToUndo`]; [`Refusal::Stale`] where `turn` is not the last;
+    /// [`Refusal::TangentOpen`] where the open tangent has no turn; and
+    /// [`Refusal::NotRebuilt`], with why in one clause. Nothing has changed then,
+    /// but that the programs are stopped.
+    pub fn undo(&self, turn: u32) -> Result<u64, (Rejected, Option<String>)> {
+        let between = || {
+            let state = self.between_turns(CommandKind::Undo);
+            state.map_err(|refused| (refused, None))
+        };
+        let refused = |state, because| Err((self.refused(state, CommandKind::Undo, because), None));
+        let until = Instant::now() + STOPS_WITHIN;
+        let mut state = between()?;
+        let from = loop {
+            let Some((from, last)) = state.last_turn() else {
+                return refused(state, Refusal::NothingToUndo);
+            };
+            if last != turn {
+                return refused(state, Refusal::Stale);
+            }
+            if state.tangent_since(from) {
+                return refused(state, Refusal::TangentOpen);
+            }
+            let runs = state.stop_programs(from) && Instant::now() < until;
+            if !runs && state.files.as_ref().is_none_or(Files::rests) {
+                break from;
+            }
+            // Whatever began meanwhile goes first.
+            drop(
+                self.shared
+                    .changed
+                    .wait_timeout(state, Duration::from_millis(50))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            state = between()?;
+        };
+        let at = state.log.partition_point(|logged| logged.seq < from);
+        let mut lines: Vec<log::Line> = state.log.iter().map(line_of).collect();
+        let stays = staying(&lines[at..]);
+        lines.retain(|line| line.seq < from || stays.contains(&line.seq));
+        let interview = state.interview.as_ref();
+        let regime = interview.map(|interview| interview.object.regime().clone());
+        let before = match resume::before(&lines, state.recording.as_deref(), regime.as_ref()) {
+            Ok(before) => before,
+            Err(why) => {
+                let refused = self.refused(state, CommandKind::Undo, Refusal::NotRebuilt);
+                return Err((refused, Some(why)));
+            }
+        };
+        let files = Box::new(state.files_back(from));
+        let then = state.go_back(from, &stays, before);
+        let undone = state.push(Event::TurnUndone {
+            turn,
+            from,
+            stays,
+            files,
+        });
+        if let Some(then) = then {
+            state.say_again(then, asked(&self.shared.template));
+        }
+        drop(state);
+        self.shared.changed.notify_all();
+        Ok(undone)
+    }
+}

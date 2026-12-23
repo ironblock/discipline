@@ -203,6 +203,10 @@ export type Refusal = Open<
   | 'too-long'
   /** `diet`'s answer to a change of effort (#1182) in a session that keeps the one it started with. */
   | 'effort-fixed'
+  /** `diet`'s answers to an undo (#1180): the session holds no turn; its log does not say how the conversation stood before
+   * the last one. */
+  | 'nothing-to-undo'
+  | 'not-rebuilt'
 >;
 
 /**

@@ -21,19 +21,19 @@ const NOTHING_CHANGED: &str = " Nothing has changed since, so you don't need to 
                                check what it says.";
 
 /// `log` as its session wrote it, a line for each event.
-fn text_of(log: &[Logged]) -> String {
+pub(super) fn text_of(log: &[Logged]) -> String {
     log.iter().map(|logged| render(logged) + "\n").collect()
 }
 
 /// `text` as the log in `dir`, read by a session that would go on from it.
-fn read_as(text: &str, dir: &Path) -> Result<Resume, String> {
+pub(super) fn read_as(text: &str, dir: &Path) -> Result<Resume, String> {
     let path = dir.join("session.log");
     std::fs::write(&path, text).expect("the log");
     resume::read(&path, Some(&regime()))
 }
 
 /// What `session` leaves, its recording in `dir`.
-fn left_by<S: Streaming>(session: &Session<S>, dir: &Path) -> Resume {
+pub(super) fn left_by<S: Streaming>(session: &Session<S>, dir: &Path) -> Resume {
     read_as(&text_of(&session.events_from(0)), dir).expect("it can be gone on from")
 }
 
@@ -70,14 +70,8 @@ fn at_work_as(
     acts: Vec<Vec<Step>>,
     from: Option<Resume>,
 ) -> Session<Canned> {
-    let (mut shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
-    shape.limits.context_window = Some(100_000);
-    tools.recording = Some(dir.to_path_buf());
+    let (mut shape, mut tools, interview) = fitted((tree, dir));
     set(&mut shape, &mut tools);
-    let mut interview = in_the_starter_library_at("plan");
-    interview.meditations.interview = true;
-    interview.meditations.tail_tokens = 3_000;
-    interview.meditations.collapsed_tokens = SIX_COLLAPSED;
     let session = Session::open_with(
         Canned::new(acts),
         shape,
@@ -92,6 +86,18 @@ fn at_work_as(
     };
     session.keep_recording_in(dir.to_path_buf());
     session
+}
+
+/// What [`at_work`] opens a session with.
+pub(super) fn fitted((tree, dir): (&Path, &Path)) -> (RequestShape, Tools, Interview) {
+    let (mut shape, mut tools) = counting(tree, tool_loop::ToolSurface::Standard, false);
+    shape.limits.context_window = Some(100_000);
+    tools.recording = Some(dir.to_path_buf());
+    let mut interview = in_the_starter_library_at("plan");
+    interview.meditations.interview = true;
+    interview.meditations.tail_tokens = 3_000;
+    interview.meditations.collapsed_tokens = SIX_COLLAPSED;
+    (shape, tools, interview)
 }
 
 /// Every message of the conversation is whole: each call has its one result,
@@ -114,7 +120,7 @@ fn is_whole(messages: &[Message]) {
 
 /// Every head of `log`, whose recording is `dir`, rebuilds from the two alone,
 /// and the record of it reads.
-fn projects(log: &[Logged], dir: &Path) {
+pub(super) fn projects(log: &[Logged], dir: &Path) {
     assert_eq!(unrebuilt_heads(log, dir), Vec::<u64>::new());
     let lines: Vec<log::Line> = log.iter().map(line_of).collect();
     let projected = crate::drive::projection::project_in(&lines, &regime(), None, Some(dir));
@@ -126,7 +132,7 @@ fn projects(log: &[Logged], dir: &Path) {
 
 /// `text` with the number of each id coined for the operator, which is its
 /// place in a log, left out.
-fn unnumbered(text: &str) -> String {
+pub(super) fn unnumbered(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("user-") {
@@ -356,7 +362,7 @@ fn sent_by(script: &Script, tree: &Path, cuts: &[usize], late: bool) -> Vec<Vec<
 }
 
 /// `tree`, empty.
-fn emptied(tree: &Path) {
+pub(super) fn emptied(tree: &Path) {
     let _ = std::fs::remove_dir_all(tree);
     std::fs::create_dir_all(tree).expect("the worktree");
 }

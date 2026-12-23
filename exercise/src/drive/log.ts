@@ -380,6 +380,10 @@ export type EarlierLeftOut = V0.EarlierLeftOutLine;
 export type Shell = V0.ShellLine;
 /** How that command ended, and what it printed as the model is told of it. */
 export type ShellEnded = V0.ShellEndedLine;
+/** The files that a turn changed, whoever wrote them (v59, #1180). A turn with no such line says nothing of its files. */
+export type FilesChanged = V0.FilesChangedLine;
+/** The last turn, taken back (v59, #1180): from its ask on no line holds, but for the ones that it says stay ({@link holding}). */
+export type TurnUndone = V0.TurnUndoneLine;
 /** The operator's answer to a model's refused change to their entry, offered as a chip (v41, #1050). Folded, not yet
  * drawn: the page draws the chips next. */
 export type Correction = V0.CorrectionLine;
@@ -442,6 +446,8 @@ export type LogLine =
   | EarlierLeftOut
   | Shell
   | ShellEnded
+  | FilesChanged
+  | TurnUndone
   | Correction
   | RequestRetried
   | Grade
@@ -468,6 +474,25 @@ export const EVERY_KIND_READ: [Unread] extends [never] ? true : Unread = true;
 
 /** The line of one kind. */
 export type LineOf<K extends Kind> = Extract<LogLine, { readonly kind: K }>;
+
+/**
+ * The lines of LINES that hold (log v59, #1180): each one but those that an undo took back, as `holding` in
+ * `diet/src/formats/log.rs` gives them. A turn that was taken back is, to whoever reads these, as if it had never been.
+ */
+export function holding(lines: readonly LogLine[]): readonly LogLine[] {
+  if (!lines.some((line) => line.kind === 'turn.undone')) return lines;
+  let held: LogLine[] = [];
+  for (const line of lines) {
+    if (line.kind === 'turn.undone') {
+      const stays = ({ seq }: LogLine) => seq < line.from || line.stays?.includes(seq) === true;
+      // What was said while the turn before ran, and began this one, goes with it.
+      const taken = held.flatMap((gone) => (!stays(gone) && (gone.kind === 'ask' || gone.kind === 'steered') ? [gone.steer] : []));
+      held = held.filter((line) => stays(line) && !taken.includes(line.seq));
+    }
+    held.push(line);
+  }
+  return held;
+}
 
 /** The side lanes `diet` does not run yet. */
 const AHEAD_LANES: ReadonlySet<string> = new Set(['ratify', 'extraction']);

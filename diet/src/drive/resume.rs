@@ -17,6 +17,9 @@
 //!
 //! The log is only read. Nothing is restored into the worktree, which the new
 //! session uses as it stands on the disk.
+//!
+//! A session that takes its last turn back reads its own log so far with the same
+//! code ([`before`], #1180).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -297,6 +300,8 @@ pub(super) fn left(
     recording: &Path,
     regime: Option<&Regime>,
 ) -> Result<Resume, String> {
+    // What was taken back is no part of it.
+    let (every, lines) = (lines, &*log::holding(lines));
     let Some(Event::SessionStart {
         opened,
         model,
@@ -326,6 +331,7 @@ pub(super) fn left(
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
     let mut words = Words::of(lines, &standing, (&mut before, recording));
     words.stopped(&standing);
+    words.back.extend(taken_back_last(every));
     let (object, tangent, undelivered) = memory(lines, &kept, regime, (&before, turns_before))?;
     // It forked after a turn that comes back whole, whose number the next ask
     // takes: that one is in the tangent (#1214).
@@ -397,6 +403,92 @@ pub(super) fn left(
                 .count() as u64,
         standing,
     })
+}
+
+/// What a session goes back to when its last turn is taken back (#1180): its
+/// conversation, the one that an open tangent's close goes back to, and working
+/// memory with that tangent.
+pub(super) struct Before {
+    pub(super) trunk: Vec<Message>,
+    pub(super) object: Option<WorkingObject>,
+    pub(super) tangent: Option<(Tangent, Vec<Message>)>,
+    /// The turns that left nothing in the conversation: what was told in one of
+    /// them was told to nobody.
+    pub(super) nothing: BTreeSet<u32>,
+}
+
+/// [`Before`], read off `lines`: the ones of the session's own log that hold
+/// without the turn. `recording` is its own, where it keeps one.
+///
+/// # Errors
+///
+/// In one clause, why they do not say it.
+pub(super) fn before(
+    lines: &[log::Line],
+    recording: Option<&Path>,
+    regime: Option<&Regime>,
+) -> Result<Before, String> {
+    let at_rest = projection::at_rest(lines, recording)?;
+    let nowhere = Path::new("");
+    let began_with = began_with(lines, recording.unwrap_or(nowhere))
+        .ok_or("what the session started with is not kept beside its log")?;
+    let turns_before = match lines.first().map(|line| &line.event) {
+        Some(Event::SessionStart {
+            resumed_from: Some(from),
+            ..
+        }) => from.turns,
+        _ => 0,
+    };
+    let kept = |sha256: &str| kept_text(recording?, sha256);
+    let (object, tangent, _) = memory(lines, &kept, regime, (&began_with, turns_before))?;
+    Ok(Before {
+        trunk: at_rest.trunk,
+        object,
+        tangent: tangent.zip(at_rest.fork_point),
+        nothing: asked(lines)
+            .filter(|turn| !at_rest.joined.contains(turn))
+            .collect(),
+    })
+}
+
+/// The turns that were asked in `lines`.
+fn asked(lines: &[log::Line]) -> impl Iterator<Item = u32> {
+    lines.iter().filter_map(|line| match &line.event {
+        Event::Ask { turn, .. } => Some(*turn),
+        _ => None,
+    })
+}
+
+/// What the operator had said in the turn that they took back last (#1180),
+/// each by the line that they said it on: it was in the box when the log
+/// stopped, unless they said something since.
+fn taken_back_last(lines: &[log::Line]) -> BTreeMap<u64, Said> {
+    let last = lines.iter().rposition(|line| {
+        matches!(
+            line.event,
+            Event::Ask { steer: None, .. } | Event::Steer { .. } | Event::TurnUndone { .. }
+        )
+    });
+    let Some((at, Event::TurnUndone { from, .. })) = last.map(|at| (at, &lines[at].event)) else {
+        return BTreeMap::new();
+    };
+    let (mut back, mut held) = (BTreeMap::new(), BTreeMap::new());
+    for line in log::holding(&lines[..at]).iter() {
+        match &line.event {
+            Event::Ask { text, files, .. } if line.seq == *from => {
+                back.insert(line.seq, (text.clone(), files.clone().unwrap_or_default()));
+            }
+            // It may have been sent before the turn that it joined began.
+            Event::Steer { text, files, .. } => {
+                held.insert(line.seq, (text.clone(), files.clone().unwrap_or_default()));
+            }
+            Event::Steered { steer, .. } if line.seq > *from => {
+                back.extend(held.remove(steer).map(|said| (*steer, said)));
+            }
+            _ => {}
+        }
+    }
+    back
 }
 
 /// What stood beside the conversation that a session started with, as the
@@ -501,11 +593,7 @@ fn told_with(messages: &[Message]) -> impl Iterator<Item = String> {
 /// ([`super::shell::untold`]). What a message told that comes back, as
 /// `standing` has it, is told again.
 fn told_of_commands(lines: &[log::Line], standing: &Standing) -> Vec<String> {
-    let turns = lines.iter().filter_map(|line| match &line.event {
-        Event::Ask { turn, .. } => Some(*turn),
-        _ => None,
-    });
-    let nothing = turns.filter(|turn| !standing.joined.contains(turn));
+    let nothing = asked(lines).filter(|turn| !standing.joined.contains(turn));
     let mut notes = super::shell::untold(lines, &nothing.collect());
     notes.extend(told_with(&standing.unheard));
     notes
@@ -738,6 +826,8 @@ impl Words {
                 self.refused = log::not_taken(&line.event);
             }
             Event::TurnSettled { .. } => self.settled(),
+            // They had said the turn's own words since, which are in the box now.
+            Event::TurnUndone { .. } => self.said_since(),
             Event::TangentOpen { at_turn, .. } => self.opened = Some((*at_turn, line.seq)),
             Event::TangentClose { .. } => self.closed(),
             _ => {}
@@ -831,7 +921,7 @@ impl Words {
 /// (#150), from those that were waiting before the log began, `before`: each
 /// edit and flag, but for the ones a meditation's line leaves out of its
 /// `unaddressed`.
-fn pending(lines: &[log::Line], before: Vec<Pending>) -> Vec<Pending> {
+pub(super) fn pending(lines: &[log::Line], before: Vec<Pending>) -> Vec<Pending> {
     let mut changes = before;
     for line in lines {
         match &line.event {
@@ -1220,6 +1310,9 @@ impl Folding {
             Some((lane, turn)) => (*turn, lane.tag().to_owned()),
             None => (self.turn, lane.clone().unwrap_or_default()),
         };
+        // One that was taken back while an entry made in it stays (#1180) is none.
+        let open = self.tangent.as_ref().map(Tangent::id);
+        let tangent = tangent.clone().filter(|id| open == Some(id.as_str()));
         let from = fork.map(|fork| format!("f/{fork}"));
         let place = self
             .placed
@@ -1229,7 +1322,7 @@ impl Folding {
             turn: made_in,
             lane: by,
             fork: from,
-            tangent: tangent.clone(),
+            tangent,
             index: *place,
         };
         *place += 1;

@@ -10,7 +10,7 @@ import type { LogLine } from './log.ts';
 import { PHASE_PROPOSED, PHASE_RULED_CONTINUE } from './served/phase-proposal.ts';
 import { SELF_CAPTURE } from './served/self-capture.ts';
 import { TANGENT_CLOSED, TANGENT_OPEN } from './served/tangent.ts';
-import { needsOf } from './log.ts';
+import { holding, needsOf } from './log.ts';
 import { respelled } from './spelling.ts';
 
 /**
@@ -782,6 +782,47 @@ describe('a change of model, as the fold names it (#1182)', () => {
   it('names the model that a side call asked, when it is not the session’s', () => {
     const [branch] = [...fold(log).branches.values()].flat();
     expect(branch?.model).toBe('my-model');
+  });
+});
+
+describe('a turn that was taken back (#1180)', () => {
+  const log = logOf('a-turn-that-was-taken-back.jsonl');
+  const undone = log.flatMap((line, at) => (line.kind === 'turn.undone' ? [at] : []));
+  const [first, second, third] = undone as [number, number, number];
+
+  it('holds no more, but for what it says stays, as diet has it', () => {
+    const holds = (until: number) => holding(log.slice(0, until)).map(({ seq }) => seq);
+    const upto = (to: number, ...more: number[]) => [...Array.from({ length: to + 1 }, (_, seq) => seq), ...more];
+    // `what_was_taken_back_holds_no_more` in `diet/src/formats/log.rs` has the same lists.
+    expect(holds(first)).toEqual(upto(19));
+    expect(holds(first + 1)).toEqual(upto(7, 16, 18, 19, 20));
+    expect(holds(second + 1)).toEqual(upto(7, 16, 18, 19, 20, 28));
+    expect(holds(third + 1)).toEqual(upto(0, 16, 18, 19, third));
+    expect(holds(log.length)).toEqual(upto(0, 16, 18, 19, ...log.slice(third).map(({ seq }) => seq)));
+  });
+
+  it('leaves no message waiting that it had taken', () => {
+    const held = logOf('an-undo-of-a-turn-that-a-held-message-began.jsonl');
+    const at = held.findIndex((line) => line.kind === 'turn.undone');
+    expect(holding(held.slice(0, at + 1)).map(({ seq }) => seq)).toEqual([0, 1, 2, 3, 6, 7, 8, 16]);
+    expect(fold(held.slice(0, 6)).waiting).toHaveLength(2);
+    expect(fold(held.slice(0, at + 1)).waiting).toEqual([]);
+  });
+
+  it('is not on the page, and the operator’s own is', () => {
+    const drawn = (until: number) => fold(log.slice(0, until)).eras.flatMap((era) => era.nodes).map((node) => node.kind);
+    expect(drawn(first)).toEqual(['user', 'assistant', 'user', 'assistant', 'shell']);
+    expect(drawn(first + 1)).toEqual(['user', 'assistant', 'shell']);
+    expect(drawn(third + 1)).toEqual(['shell']);
+    const session = fold(log);
+    expect(session.memory.map(({ text, state }) => [text, state])).toEqual([['The port is 5182.', 'live']]);
+    // They pinned it in a tangent that went with the turn, so it is in none.
+    expect(fold(log.slice(0, first)).memory[0]).toHaveProperty('tangent', 't/1');
+    expect(session.memory[0]).not.toHaveProperty('tangent');
+    const [said] = session.eras.flatMap((era) => era.nodes).filter((node) => node.kind === 'user');
+    expect(said).toMatchObject({ turn: 1, text: 'Start the test server.' });
+    // The next fold goes on from this one by how many lines the log has.
+    expect(session.events).toBe(log.length);
   });
 });
 

@@ -13,7 +13,7 @@
  */
 
 import type { Approval, Authority, FailReason, FileRef, ForkLane, ForkOutcome, IsolationWord, Lane, LineOf, LogLine, Need, NetworkWord, Open, Patch, PatchOp, MeditationReason, SettleReason, Timings, Tool, ToolOutcome, ToolRefusal, Usage } from '../drive/log.ts';
-import { needsOf } from '../drive/log.ts';
+import { holding, needsOf } from '../drive/log.ts';
 import { receiptOf } from './receipt.ts';
 import type { Receipt } from './receipt.ts';
 import { respelled } from '../drive/spelling.ts';
@@ -846,8 +846,9 @@ function unended(g: Generation): Omit<Generation, 'endedAt'> {
  * without an end was cut off when its program stopped, and it is drawn so, not as if it still ran.
  */
 export function fold(written: readonly LogLine[], { over = false }: { readonly over?: boolean } = {}): Session {
-  // A v7 log, or a recording, says `seam` where this vocabulary says `meditation` (#583).
-  const lines = written.map(respelled);
+  // A v7 log, or a recording, says `seam` where this vocabulary says `meditation` (#583). A turn that was taken back is
+  // not folded (#1180).
+  const lines = holding(written.map(respelled));
   const overAt = over ? (lines.at(-1)?.t ?? 0) : undefined;
   const start = lines.find((e): e is LineOf<'session.start'> => e.kind === 'session.start');
   if (!start) {
@@ -871,7 +872,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       keepsMemory: false,
       occupancy: [],
       now: 0,
-      events: lines.length,
+      events: written.length,
       unknown: new Map(),
       receipt: { ...receiptOf(lines), liveEntries: 0 },
     };
@@ -1281,7 +1282,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             state: 'live',
             ...base,
             ...(e.op !== 'add' && e.op !== 'supersede' ? { op: e.op } : {}),
-            ...(e.tangent !== undefined ? { tangent: e.tangent } : {}),
+            // One made in a tangent that an undo has taken back since is in none.
+            ...(e.tangent !== undefined && e.tangent === openTangent ? { tangent: e.tangent } : {}),
             ...(e.lane !== undefined ? { lane: e.lane } : {}),
             ...(source !== undefined ? { source } : {}),
             ...(e.entry.pinned === true ? { pinned: true as const } : {}),
@@ -1334,6 +1336,10 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (shell) shell.end = e;
         break;
       }
+      // The files that a turn changed, and a turn that was taken back (#1180): drawn on no node yet.
+      case 'files.changed':
+      case 'turn.undone':
+        break;
       case 'notice':
         if (e.shell !== undefined) {
           const message = joined ?? asks.get(e.turn)?.seq;
@@ -1994,7 +2000,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     keepsMemory: start.fork_delivery !== undefined,
     occupancy,
     now: lines.at(-1)?.t ?? 0,
-    events: lines.length,
+    events: written.length,
     unknown,
     receipt: { ...receiptOf(lines), liveEntries: memory.filter((m) => m.state === 'live').length },
   };
@@ -2047,7 +2053,7 @@ function foldOnto(session: Session, log: readonly LogLine[], few: readonly LogLi
     ...session,
     ...(onTrunk ? { eras: [...session.eras.slice(0, -1), { ...era, nodes }] } : {}),
     ...(beside ? { branches } : {}),
-    ...(counting ? { receipt: { ...receiptOf(few.map(respelled)), liveEntries: session.receipt.liveEntries } } : {}),
+    ...(counting ? { receipt: { ...receiptOf(holding(few.map(respelled))), liveEntries: session.receipt.liveEntries } } : {}),
     now: last.t,
     events: log.length,
   };

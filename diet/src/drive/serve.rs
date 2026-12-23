@@ -40,6 +40,10 @@
 //!   is with `{"kind": "change-effort", "effort": <level>}`, which asks for
 //!   another level of effort from the next request on, or for the server's own
 //!   default where it names no `effort`.
+//! * `{"kind": "undo", "turn": <turn>}` takes the last turn back, and the files
+//!   that it changed ([`Session::undo`], #1180). It answers `{"undone": <seq>}`,
+//!   the line that says what became of them. A refusal of it that says
+//!   `not-rebuilt` says `why` too.
 //! * `GET /paths?like=<text>` answers the project's files and folders whose
 //!   path is like the text a person typed after `@` ([`super::paths`]), the
 //!   best first, as `{"paths": [<path>, ...]}`: each from the project's
@@ -1403,6 +1407,10 @@ impl<S: Streaming + 'static> Serving<S> {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
             },
+            Command::Undo(turn) => match self.session.undo(turn) {
+                Ok(seq) => (200, BTreeMap::from([("undone".to_owned(), integer(seq))])),
+                Err(refused) => said(Err(refused)),
+            },
             Command::Grade(grade) => match self.session.grade(grade) {
                 Ok(()) => (200, BTreeMap::new()),
                 Err(rejection) => rejected(rejection),
@@ -1557,6 +1565,8 @@ enum Command {
     Shell(String),
     /// Stop the one whose `shell` line this is.
     StopShell(u64),
+    /// Take this turn back, the last one (#1180).
+    Undo(u32),
     /// Fork off the trunk at the logged line with this seq, or its end,
     /// asking this (#1021).
     Fork(Option<u64>, crate::drive::session::OperatorAsk),
@@ -1694,10 +1704,16 @@ impl Command {
                 Some(Value::Integer(seq)) => u64::try_from(*seq).ok().map(Self::StopShell),
                 _ => None,
             },
-            CommandKind::Cancel => match object.get("turn") {
-                Some(Value::Integer(turn)) => u32::try_from(*turn).ok().map(Self::Cancel),
-                _ => None,
-            },
+            CommandKind::Cancel | CommandKind::Undo => {
+                let turn = match object.get("turn") {
+                    Some(Value::Integer(turn)) => u32::try_from(*turn).ok(),
+                    _ => None,
+                };
+                turn.map(|turn| match kind {
+                    CommandKind::Undo => Self::Undo(turn),
+                    _ => Self::Cancel(turn),
+                })
+            }
             CommandKind::DeclareMeditation => match object.get("phase") {
                 None => Some(Self::DeclareMeditation(None)),
                 Some(Value::String(to)) => Some(Self::DeclareMeditation(Some(to.clone()))),
@@ -1988,6 +2004,8 @@ fn takes(kind: CommandKind) -> &'static [&'static str] {
         // Nor does a command of the operator's own, or a stop of one.
         CommandKind::Shell => &["kind", "command"],
         CommandKind::StopShell => &["kind", "shell"],
+        // Nor does an undo: the gap that it comes in leaves with the turn.
+        CommandKind::Undo => &["kind", "turn"],
         CommandKind::Cancel => &["kind", "turn", "idle_gap"],
         CommandKind::DeclareMeditation => &["kind", "idle_gap", "phase"],
         CommandKind::End => &["kind", "idle_gap"],
@@ -3996,6 +4014,36 @@ mod tests {
         ] {
             assert_eq!(read(refused), None, "{refused}");
         }
+    }
+
+    /// An `undo` names a turn, and nothing else (#1180). It is answered with its
+    /// line, or with why it is refused.
+    #[test]
+    fn an_undo_names_its_turn_and_is_answered_with_its_line() {
+        let (session, server) = serve(Canned::new([deltas(&["Yes."])]), quick());
+        for bad in [
+            r#"{"kind":"undo"}"#,
+            r#"{"kind":"undo","turn":"1"}"#,
+            r#"{"kind":"undo","turn":-1}"#,
+        ] {
+            assert_eq!(status(&post(&server, bad, "")), 400, "{bad}");
+        }
+        let stray = post(&server, r#"{"kind":"undo","turn":1,"idle_gap":{}}"#, "");
+        assert_eq!(body(&stray), r#"{"stray_keys":["idle_gap"]}"#);
+        let undo = r#"{"kind":"undo","turn":1}"#;
+        let refused = post(&server, undo, "");
+        assert_eq!(status(&refused), 409, "{refused}");
+        assert_eq!(body(&refused), r#"{"refused":"nothing-to-undo"}"#);
+        assert_eq!(
+            status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
+            200
+        );
+        wait_until(&session, "the turn to settle", settled);
+        let undone = post(&server, undo, "");
+        assert_eq!(status(&undone), 200, "{undone}");
+        let last = session.events_from(0).last().map(|logged| logged.seq);
+        let said: serde_json::Value = serde_json::from_str(body(&undone)).expect("an object");
+        assert_eq!(said, serde_json::json!({"undone": last}));
     }
 
     /// A session that is not on the operator's own server keeps the effort that

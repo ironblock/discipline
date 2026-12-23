@@ -268,6 +268,28 @@
 //! log that declares 28 or less and carries it is refused. For a reader of
 //! earlier logs, the migration is nothing: no session declared one.
 //!
+//! v59 (#1180) says which files each turn changed, and lets a turn be taken
+//! back. A `files.changed` line follows a turn that ran a call, once the state of
+//! the project's files after it has been compared with the state before it. It
+//! names each file, whether it is new or gone, and the lines that came in and went
+//! out, whoever wrote them. `more` counts the files that it does not name, and
+//! `lines_sha256` names a text beside the log that gives the changed lines. A
+//! turn with no such line says nothing about its files. A `turn.undone` line takes
+//! the last turn back, between turns: its `turn`, with the `ask` line `from` that
+//! it began on. No line from that one on holds any more, and the next turn has its
+//! number. Two kinds of lines are left out of that: the ones after this one, and
+//! the ones that it says `stays`, which are the operator's own and what a turn
+//! before it began ([`may_stay`]). And one kind of line before it leaves too: the
+//! `steer` of a message that was held until this turn took it ([`took`]).
+//! [`holding`] gives the lines that hold, and every rule that spans lines is
+//! about those, here and wherever an undo came.
+//! The line names each file that went `back`, each that is `left` as it is and
+//! why, the `commit` that stays, and the tree `as_left` that holds the files as
+//! the turn left them; or it says why there are `no_copies` to go back to. The
+//! command `undo` arrives, with the refusals `nothing-to-undo` and `not-rebuilt`.
+//! Each is refused in a log that declares an earlier version. For a reader of
+//! earlier logs, the migration is nothing: no turn was ever taken back.
+//!
 //! v58 (#1209) names what stood beside the conversation that a session is
 //! carried with. The `carried_from` of its start has `beside_sha256`, as
 //! `resumed_from` does: what the operator had said, and whether the server had
@@ -672,6 +694,7 @@
 //! the `request` they answer -- an identifier the log issues, not one anybody
 //! invents.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -688,13 +711,13 @@ use super::record::vocabulary;
 struct LogParser;
 
 /// The version this module writes, as `session.start` states it.
-pub const VERSION: i64 = 58;
+pub const VERSION: i64 = 59;
 
 /// Every version this module reads.
 pub const READS: &[i64] = &[
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57, 58,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
 ];
 
 /// The version a change of model arrived in (#1182): its line, its command
@@ -715,6 +738,10 @@ const CHANGED_EFFORT: i64 = 57;
 /// The version in which a carried session names what stood beside its
 /// conversation (#1209), and a wrap holds after a tangent's close (#1214).
 pub(crate) const BESIDE_A_CARRY: i64 = 58;
+
+/// The version in which a turn can be taken back, and a line says which files
+/// a turn changed (#1180).
+const UNDO: i64 = 59;
 
 /// How recent an input event must be, at the moment a turn settles, for the
 /// person to count as already present: `notice` is then zero (Q4 (a), ruled
@@ -866,6 +893,40 @@ vocabulary! {
         /// A meditation a session that never meditates was asked for and
         /// did not make (v21, #932).
         MeditationSkipped => "meditation.skipped",
+        /// The files that a turn changed (v59, #1180).
+        FilesChanged => "files.changed",
+        /// The last turn, taken back (v59, #1180).
+        TurnUndone => "turn.undone",
+    }
+}
+
+vocabulary! {
+    /// What a turn did to a file that was not there before it, or is not there
+    /// after it (v59, #1180).
+    FileChange {
+        /// It made the file.
+        New => "new",
+        /// It took the file away.
+        Gone => "gone",
+    }
+}
+
+vocabulary! {
+    /// Why an undo leaves a file as it is (v59, #1180).
+    FileStays {
+        /// It changed after the turn.
+        ChangedSince => "changed-since",
+        /// It changed while the turn ran, and none of the turn's calls did, or a
+        /// command of the operator's ran too.
+        NotTheTurns => "not-the-turns",
+        /// The turn brought it here and did not make it.
+        Older => "older",
+        /// There is no copy of what it was.
+        NoCopy => "no-copy",
+        /// Something that is not the turn's stands where it was.
+        InTheWay => "in-the-way",
+        /// It could not be written.
+        Unwritable => "unwritable",
     }
 }
 
@@ -1143,6 +1204,8 @@ vocabulary! {
         Shell => "shell",
         /// The operator stopped a command of theirs.
         StopShell => "stop-shell",
+        /// The operator took the last turn back (v59, #1180).
+        Undo => "undo",
     }
 }
 
@@ -1169,9 +1232,11 @@ vocabulary! {
         /// A meditation asked for a move the graph does not allow from the current
         /// phase (v7).
         NoPhaseEdge => "no-phase-edge",
-        /// A stop named a turn older than the latest.
+        /// A stop named a turn older than the latest; or an undo named another
+        /// than the last (v59).
         Stale => "stale",
-        /// A meditation, or a second tangent, while a tangent is open (v7, #22).
+        /// A meditation, or a second tangent, while a tangent is open (v7, #22);
+        /// or an undo of a turn before it (v59).
         TangentOpen => "tangent-open",
         /// A close with no tangent open (v7, #22).
         NoTangent => "no-tangent",
@@ -1253,6 +1318,11 @@ vocabulary! {
         /// A command of the operator's in a session that runs none: it has no
         /// project folder.
         NoCommands => "no-commands",
+        /// An undo in a session whose log holds no turn (v59, #1180).
+        NothingToUndo => "nothing-to-undo",
+        /// An undo of a turn before which the conversation cannot be rebuilt
+        /// from the log (v59, #1180).
+        NotRebuilt => "not-rebuilt",
     }
 }
 
@@ -1689,6 +1759,46 @@ pub struct OperatorChange {
     pub entry: String,
     /// `edit` or `flag`.
     pub kind: String,
+}
+
+/// One file that a turn changed (v59, #1180).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    /// Its path, from the project folder.
+    pub path: String,
+    /// Whether the turn made it, or took it away.
+    pub change: Option<FileChange>,
+    /// The lines that came in, and the ones that went out: neither of a file
+    /// that is no text.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// One file that an undo leaves as it is (v59, #1180).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftFile {
+    /// Its path, from the project folder.
+    pub path: String,
+    pub why: FileStays,
+}
+
+/// What an undo did to the project's files (v59, #1180).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UndoneFiles {
+    /// The ones that are as they were before the turn, and how many more.
+    pub back: Vec<String>,
+    pub back_more: Option<u64>,
+    /// The ones that stay as they are, and how many more.
+    pub left: Vec<LeftFile>,
+    pub left_more: Option<u64>,
+    /// The commit that the turn left the project at, where it made one: the
+    /// undo leaves it there.
+    pub commit: Option<String>,
+    /// The git tree that holds the files as the turn left them, in the store
+    /// beside the log, where the undo changed any.
+    pub as_left: Option<String>,
+    /// Why there is no copy to go back to, in a sentence: every file stays.
+    pub no_copies: Option<String>,
 }
 
 /// One region of a fields-route fork answer that wrote nothing (v33,
@@ -2785,6 +2895,31 @@ pub enum Event {
         shown: String,
         /// The whole of it, by reference, when `shown` is capped.
         files: Option<Vec<RecordedFile>>,
+    },
+    /// The files that a turn changed, whoever wrote them (v59, #1180).
+    FilesChanged {
+        /// The turn. Another can have begun since.
+        turn: u32,
+        /// Each file, by its path.
+        changes: Vec<ChangedFile>,
+        /// How many more there are.
+        more: Option<u64>,
+        /// The sha256 of the changed lines, kept in the recording: a JSON object
+        /// of each path to its lines, as `diff -u` writes them.
+        lines_sha256: Option<String>,
+    },
+    /// The last turn, taken back (v59, #1180).
+    TurnUndone {
+        /// The turn.
+        turn: u32,
+        /// Its `ask` line, by `seq`: that one and each line after it hold no
+        /// more, but for the ones that stay. Nor does the `steer` line of a
+        /// message that it had taken ([`took`]).
+        from: u64,
+        /// The lines since that hold on, by `seq`, in order.
+        stays: Vec<u64>,
+        /// What became of the files that the turn had changed.
+        files: Box<UndoneFiles>,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
     /// trunk, from the trunk request this names on, by a span the operator
@@ -4799,14 +4934,133 @@ fn beyond(line: &Line, declared: i64) -> Option<String> {
 /// (v10, #904): the session's `Timing::Arrival` word.
 pub const ARRIVAL: &str = "arrival";
 
-/// Every rule that no single line can break alone.
-#[allow(clippy::too_many_lines)]
+/// The lines of `lines` that hold (v59, #1180): each one but those that a
+/// `turn.undone` line took back. Every reader of a log goes by these, so that a
+/// turn that was taken back is to it as if it had never been. `seq` is not the
+/// place of a line among them.
+#[must_use]
+pub fn holding(lines: &[Line]) -> Cow<'_, [Line]> {
+    let undone = |line: &&Line| matches!(line.event, Event::TurnUndone { .. });
+    if !lines.iter().any(|line| undone(&line)) {
+        return Cow::Borrowed(lines);
+    }
+    let mut held: Vec<&Line> = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Event::TurnUndone { from, stays, .. } = &line.event {
+            let since = held.split_off(held.partition_point(|line| line.seq < *from));
+            let (stay, gone): (Vec<&Line>, Vec<&Line>) = since
+                .into_iter()
+                .partition(|line| stays.contains(&line.seq));
+            let taken: Vec<u64> = gone.iter().filter_map(|line| took(&line.event)).collect();
+            held.retain(|line| !taken.contains(&line.seq));
+            held.extend(stay);
+        }
+        held.push(line);
+    }
+    Cow::Owned(held.into_iter().cloned().collect())
+}
+
+/// The `steer` line of the message that a turn took with a line like `event`: one
+/// that the operator had sent while a turn ran. It was held before the turn, where
+/// it began the turn. It leaves with the turn that took it, since its words go back
+/// to the operator then.
+#[must_use]
+pub fn took(event: &Event) -> Option<u64> {
+    match event {
+        Event::Ask { steer, .. } => *steer,
+        Event::Steered { steer, .. } => Some(*steer),
+        _ => None,
+    }
+}
+
+/// Whether a line like `event` can hold on when the turn that it came after is
+/// taken back (v59, #1180): what the operator did with their own hand to working
+/// memory and to an earlier output, the commands that they ran, and the end of
+/// what an earlier turn began.
+#[must_use]
+pub fn may_stay(event: &Event) -> bool {
+    match event {
+        Event::Patch { lane, .. } => lane.as_deref() == Some(crate::object::OPERATOR),
+        Event::Flag { .. }
+        | Event::WrapAccepted { .. }
+        | Event::OperatorNote { .. }
+        | Event::Shell { .. }
+        | Event::ShellEnded { .. }
+        | Event::BackgroundEnded { .. }
+        | Event::FilesChanged { .. } => true,
+        _ => false,
+    }
+}
+
+/// A `turn.undone` line (v59, #1180) after the lines `held`, the ones that held
+/// until then: between turns, of the last turn, from its `ask`; and each line
+/// that it says stays is one since that may.
+fn taken_back(held: &[Line], (turn, from): (u32, u64), stays: &[u64]) -> Result<(), String> {
+    let state = held.iter().rev().find_map(|line| match line.event {
+        Event::Settlement { to, .. } => Some(to),
+        _ => None,
+    });
+    if let Some(state) = state.filter(|state| *state != State::Awaiting) {
+        return Err(format!("turn {turn} undone in the state `{}`", state.tag()));
+    }
+    let last = held.iter().rev().find_map(|line| match line.event {
+        Event::Ask { turn, .. } => Some((turn, line.seq)),
+        _ => None,
+    });
+    if last != Some((turn, from)) {
+        return Err(format!(
+            "turn {turn} undone from seq {from}, where {}",
+            last.map_or_else(
+                || "there is no turn".to_owned(),
+                |(turn, from)| format!("the last one is turn {turn}, from seq {from}")
+            )
+        ));
+    }
+    let mut last = from;
+    for seq in stays {
+        let there = held.binary_search_by_key(seq, |line| line.seq);
+        if *seq <= last || !there.is_ok_and(|at| may_stay(&held[at].event)) {
+            return Err(format!(
+                "seq {seq} stays, which is no line after seq {last} that can"
+            ));
+        }
+        last = *seq;
+    }
+    Ok(())
+}
+
+/// Every rule that no single line can break alone. They are about the lines
+/// that hold ([`holding`]): where an undo came, the ones that held until then;
+/// and at the end, the ones that hold there.
 fn check(lines: &[Line]) -> Result<(), LogError> {
+    let declared = begins_with_the_session(lines)?;
+    let mut last_t = 0_u64;
+    for (index, line) in lines.iter().enumerate() {
+        let at = |why| LogError {
+            line: index + 1,
+            why,
+        };
+        in_order(line, index, last_t).map_err(at)?;
+        last_t = line.t;
+        if let Event::TurnUndone {
+            turn, from, stays, ..
+        } = &line.event
+        {
+            let held = holding(&lines[..index]);
+            check_held(&held, declared)?;
+            taken_back(&held, (*turn, *from), stays).map_err(at)?;
+        }
+    }
+    check_held(&holding(lines), declared)
+}
+
+/// [`check`], of the lines that hold, in a log that declares v`declared`.
+#[allow(clippy::too_many_lines)]
+fn check_held(lines: &[Line], declared: i64) -> Result<(), LogError> {
     let at = |index: usize, why: String| LogError {
-        line: index + 1,
+        line: usize::try_from(lines[index].seq).map_or(0, |seq| seq + 1),
         why,
     };
-    let declared = begins_with_the_session(lines)?;
     let mut state = State::Awaiting;
     // A session that goes on from another's end counts its turns on (v55):
     // the ones before are settled, whatever they came to there.
@@ -4865,14 +5119,13 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
     let mut models: Vec<&str> = Vec::new();
     // The levels of effort asked for (v57, #1182).
     let mut efforts = Efforts::default();
+    // The turns whose files a line has named (v59).
+    let mut named: BTreeSet<u32> = BTreeSet::new();
     let mut claimed = false;
-    let mut last_t = 0_u64;
     for (index, line) in lines.iter().enumerate() {
-        in_order(line, index, last_t).map_err(|why| at(index, why))?;
         if let Some(why) = beyond(line, declared) {
             return Err(at(index, why));
         }
-        last_t = line.t;
         efforts.asked(line);
         match &line.event {
             Event::ForkQueued { question } => {
@@ -5454,6 +5707,19 @@ fn check(lines: &[Line]) -> Result<(), LogError> {
             }
             Event::Shell { .. } => {
                 shells.insert(line.seq, false);
+            }
+            Event::FilesChanged { turn, .. } if !settled.contains(turn) || !named.insert(*turn) => {
+                return Err(at(
+                    index,
+                    format!(
+                        "a `files.changed` line of turn {turn}, which has {}",
+                        if named.contains(turn) {
+                            "one already"
+                        } else {
+                            "not settled"
+                        }
+                    ),
+                ));
             }
             Event::ShellEnded { shell, .. } => match shells.get_mut(shell) {
                 None => {
@@ -6597,6 +6863,18 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             outputs: fields.count("outputs")?,
             said: fields.optional_strings("said")?,
         },
+        Kind::FilesChanged => Event::FilesChanged {
+            turn: fields.turn("turn")?,
+            changes: fields.changed_files("changes")?,
+            more: fields.optional_count("more")?,
+            lines_sha256: fields.optional_digest("lines_sha256")?,
+        },
+        Kind::TurnUndone => Event::TurnUndone {
+            turn: fields.turn("turn")?,
+            from: fields.count("from")?,
+            stays: fields.optional_counts("stays")?.unwrap_or_default(),
+            files: Box::new(fields.undone_files()?),
+        },
         Kind::Shell => Event::Shell {
             command: match fields.string("command")? {
                 blank if blank.trim().is_empty() => {
@@ -7323,6 +7601,10 @@ pub enum Tags {
     ShellOutcome,
     /// [`SuggestionOutcome`] (v34).
     SuggestionOutcome,
+    /// [`FileChange`] (v59).
+    FileChange,
+    /// [`FileStays`] (v59).
+    FileStays,
 }
 
 impl Tags {
@@ -7358,6 +7640,8 @@ impl Tags {
         Self::BackgroundStatus,
         Self::ShellOutcome,
         Self::SuggestionOutcome,
+        Self::FileChange,
+        Self::FileStays,
     ];
 
     /// The Rust type's name, which the bindings name the union after.
@@ -7394,6 +7678,8 @@ impl Tags {
             Self::BackgroundStatus => "BackgroundStatus",
             Self::ShellOutcome => "ShellOutcome",
             Self::SuggestionOutcome => "SuggestionOutcome",
+            Self::FileChange => "FileChange",
+            Self::FileStays => "FileStays",
         }
     }
 
@@ -7436,6 +7722,8 @@ impl Tags {
             Self::BackgroundStatus => of(BackgroundStatus::ALL, BackgroundStatus::tag),
             Self::ShellOutcome => of(ShellOutcome::ALL, ShellOutcome::tag),
             Self::SuggestionOutcome => of(SuggestionOutcome::ALL, SuggestionOutcome::tag),
+            Self::FileChange => of(FileChange::ALL, FileChange::tag),
+            Self::FileStays => of(FileStays::ALL, FileStays::tag),
         }
     }
 }
@@ -7513,6 +7801,14 @@ pub enum Holds {
     ResumedFrom,
     /// A list of text (v3).
     Strings,
+    /// A `turn.undone` line's `stays`: a non-empty list of `seq`s (v59).
+    Counts,
+    /// A `files.changed` line's `changes`: a list, possibly empty, of objects
+    /// of the keys [`CHANGED_FILE`] declares (v59).
+    ChangedFiles,
+    /// A `turn.undone` line's `left`: a non-empty list of objects of the keys
+    /// [`LEFT_FILE`] declares (v59).
+    LeftFiles,
     /// An object of names to words (v7, #573): a `session.start`'s
     /// `levers`, each lever's state in the program's words.
     Words,
@@ -8084,6 +8380,39 @@ const fn may_resumed(key: &'static str, holds: Holds) -> Field {
     }
 }
 
+/// A key that arrived in [`UNDO`] and is required wherever its object is
+/// written.
+const fn must_undo(key: &'static str, holds: Holds) -> Field {
+    Field {
+        required: true,
+        ..may_undo(key, holds)
+    }
+}
+
+/// An optional key that arrived in [`UNDO`].
+const fn may_undo(key: &'static str, holds: Holds) -> Field {
+    Field {
+        key,
+        holds,
+        required: false,
+        since: UNDO,
+    }
+}
+
+/// The keys of each file that a `files.changed` line names (v59, #1180).
+pub const CHANGED_FILE: &[Field] = &[
+    must_undo("path", Holds::Text),
+    may_undo("change", Holds::Tag(Tags::FileChange)),
+    may_undo("added", Holds::Count),
+    may_undo("removed", Holds::Count),
+];
+
+/// The keys of each file that a `turn.undone` line leaves (v59, #1180).
+pub const LEFT_FILE: &[Field] = &[
+    must_undo("path", Holds::Text),
+    must_undo("why", Holds::Tag(Tags::FileStays)),
+];
+
 /// A key that arrived in [`SHELL`] and is required wherever its kind is
 /// written.
 const fn must_shell(key: &'static str, holds: Holds) -> Field {
@@ -8597,6 +8926,8 @@ pub fn object_fields(holds: Holds) -> Option<&'static [Field]> {
         Holds::RecalledItems => Some(RECALLED_ITEM),
         Holds::OperatorChanges => Some(OPERATOR_CHANGE),
         Holds::PassedOverRegions => Some(PASSED_OVER),
+        Holds::ChangedFiles => Some(CHANGED_FILE),
+        Holds::LeftFiles => Some(LEFT_FILE),
         Holds::ToolCallPiece => Some(TOOL_CALL_PIECE),
         Holds::Approval => Some(APPROVAL),
         Holds::Files => Some(RECORDED_FILE),
@@ -8675,6 +9006,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::AskReturned => RESUMED_IN,
         Kind::EarlierLeftOut => BESIDE_A_CARRY,
         Kind::Shell | Kind::ShellEnded => SHELL,
+        Kind::FilesChanged | Kind::TurnUndone => UNDO,
         _ => 0,
     }
 }
@@ -8756,6 +9088,16 @@ pub fn tag_introduced(tags: Tags, tag: &str) -> i64 {
         )
     {
         return 53;
+    }
+    // The operator's undo (#1180).
+    if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::Undo))
+        || (tags == Tags::Refusal
+            && matches!(
+                Refusal::from_tag(tag),
+                Some(Refusal::NothingToUndo | Refusal::NotRebuilt)
+            ))
+    {
+        return UNDO;
     }
     // The operator's change of effort (#1182).
     if (tags == Tags::Command && Command::from_tag(tag) == Some(Command::ChangeEffort))
@@ -9300,6 +9642,30 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
+        Kind::FilesChanged => {
+            const F: &[Field] = &[
+                must_undo("turn", Count),
+                must_undo("changes", Holds::ChangedFiles),
+                may_undo("more", Count),
+                may_undo("lines_sha256", Holds::Digest),
+            ];
+            F
+        }
+        Kind::TurnUndone => {
+            const F: &[Field] = &[
+                must_undo("turn", Count),
+                must_undo("from", Count),
+                may_undo("stays", Holds::Counts),
+                may_undo("back", Holds::Strings),
+                may_undo("back_more", Count),
+                may_undo("left", Holds::LeftFiles),
+                may_undo("left_more", Count),
+                may_undo("commit", Text),
+                may_undo("as_left", Text),
+                may_undo("no_copies", Text),
+            ];
+            F
+        }
         Kind::Shell => {
             const F: &[Field] = &[
                 must_shell("command", Text),
@@ -9729,6 +10095,9 @@ fn ts_holds(holds: Holds) -> String {
         Holds::RecalledItems => "RecalledItem[]".to_owned(),
         Holds::OperatorChanges => "OperatorChange[]".to_owned(),
         Holds::PassedOverRegions => "PassedOverRegion[]".to_owned(),
+        Holds::ChangedFiles => "ChangedFile[]".to_owned(),
+        Holds::LeftFiles => "LeftFile[]".to_owned(),
+        Holds::Counts => "number[]".to_owned(),
         Holds::Strings => "string[]".to_owned(),
         Holds::Words => "Record<string, string>".to_owned(),
         Holds::ToolCallPiece => "ToolCallPiece".to_owned(),
@@ -9857,6 +10226,8 @@ pub fn typescript() -> String {
         ("RecalledItem", RECALLED_ITEM),
         ("OperatorChange", OPERATOR_CHANGE),
         ("PassedOverRegion", PASSED_OVER),
+        ("ChangedFile", CHANGED_FILE),
+        ("LeftFile", LEFT_FILE),
         ("ToolCallPiece", TOOL_CALL_PIECE),
         ("Approval", APPROVAL),
         ("RecordedFile", RECORDED_FILE),
@@ -10890,6 +11261,39 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::EarlierLeftOut
         }
+        Event::FilesChanged {
+            turn,
+            changes,
+            more,
+            lines_sha256,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("changes", changed_files_value(changes));
+            if let Some(more) = more {
+                put("more", count(*more));
+            }
+            if let Some(sha256) = lines_sha256 {
+                put("lines_sha256", text(sha256));
+            }
+            Kind::FilesChanged
+        }
+        Event::TurnUndone {
+            turn,
+            from,
+            stays,
+            files,
+        } => {
+            put("turn", count(u64::from(*turn)));
+            put("from", count(*from));
+            if !stays.is_empty() {
+                let stays = stays.iter().map(|seq| count(*seq));
+                put("stays", Value::Array(stays.collect()));
+            }
+            for (key, value) in undone_files_value(files) {
+                put(key, value);
+            }
+            Kind::TurnUndone
+        }
         Event::Shell {
             command,
             cwd,
@@ -11554,6 +11958,54 @@ fn served_value(served: &[ServedField]) -> Value {
 
 /// A line's `files` as the log writes them: each [`RECORDED_FILE`] key, and
 /// nothing inlined.
+fn changed_files_value(changes: &[ChangedFile]) -> Value {
+    let changes = changes.iter().map(|file| {
+        let mut entry = BTreeMap::from([("path".to_owned(), text(&file.path))]);
+        if let Some(change) = file.change {
+            entry.insert("change".to_owned(), text(change.tag()));
+        }
+        for (key, lines) in [("added", file.added), ("removed", file.removed)] {
+            if let Some(lines) = lines {
+                entry.insert(key.to_owned(), count(lines));
+            }
+        }
+        Value::Object(entry)
+    });
+    Value::Array(changes.collect())
+}
+
+/// The keys of a `turn.undone` line that say what became of the files.
+fn undone_files_value(files: &UndoneFiles) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    if !files.back.is_empty() {
+        let back = files.back.iter().map(|path| text(path));
+        out.push(("back", Value::Array(back.collect())));
+    }
+    if !files.left.is_empty() {
+        let left = files.left.iter().map(|file| {
+            Value::Object(BTreeMap::from([
+                ("path".to_owned(), text(&file.path)),
+                ("why".to_owned(), text(file.why.tag())),
+            ]))
+        });
+        out.push(("left", Value::Array(left.collect())));
+    }
+    for (key, more) in [
+        ("back_more", files.back_more),
+        ("left_more", files.left_more),
+    ] {
+        out.extend(more.map(|more| (key, count(more))));
+    }
+    for (key, said) in [
+        ("commit", &files.commit),
+        ("as_left", &files.as_left),
+        ("no_copies", &files.no_copies),
+    ] {
+        out.extend(said.as_deref().map(|said| (key, text(said))));
+    }
+    out
+}
+
 fn files_value(files: &[RecordedFile]) -> Value {
     Value::Array(
         files
@@ -11764,6 +12216,97 @@ impl Fields<'_> {
                 .map(Some),
             Some(_) => Err(format!("`{key}` is not a list")),
         }
+    }
+
+    /// A list of counts, when carried (v59): none is left out.
+    fn optional_counts(&self, key: &str) -> Result<Option<Vec<u64>>, String> {
+        let Some(value) = self.0.get(key) else {
+            return Ok(None);
+        };
+        let not = || format!("`{key}` is not a list of counts, one or more");
+        let Value::Array(items) = value else {
+            return Err(not());
+        };
+        let counts = items.iter().map(|item| match item {
+            Value::Integer(n) => u64::try_from(*n).ok(),
+            _ => None,
+        });
+        let counts: Option<Vec<u64>> = counts.collect();
+        let counts = counts.filter(|counts| !counts.is_empty());
+        counts.map(Some).ok_or_else(not)
+    }
+
+    /// Each object of the list at `key`, its keys all `declared`.
+    fn objects(&self, key: &str, declared: &[Field]) -> Result<Vec<Fields<'_>>, String> {
+        let Value::Array(entries) = self.get(key)? else {
+            return Err(format!("`{key}` is not a list"));
+        };
+        let mut objects = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let Value::Object(entry) = entry else {
+                return Err(format!("`{key}[{index}]` is not an object"));
+            };
+            if let Some(extra) = entry
+                .keys()
+                .find(|field| !declared.iter().any(|f| f.key == field.as_str()))
+            {
+                return Err(format!("`{key}[{index}]` carries `{extra}`"));
+            }
+            objects.push(Fields(entry));
+        }
+        Ok(objects)
+    }
+
+    /// A `files.changed` line's files (v59, #1180).
+    fn changed_files(&self, key: &str) -> Result<Vec<ChangedFile>, String> {
+        let files = self.objects(key, CHANGED_FILE)?.into_iter();
+        files
+            .map(|file| {
+                Ok(ChangedFile {
+                    path: file.string("path")?,
+                    change: file.optional_tag("change", FileChange::from_tag)?,
+                    added: file.optional_count("added")?,
+                    removed: file.optional_count("removed")?,
+                })
+            })
+            .collect()
+    }
+
+    /// What a `turn.undone` line says became of the files (v59, #1180).
+    fn undone_files(&self) -> Result<UndoneFiles, String> {
+        let left = if self.0.contains_key("left") {
+            let files = self.objects("left", LEFT_FILE)?.into_iter();
+            files
+                .map(|file| {
+                    Ok(LeftFile {
+                        path: file.string("path")?,
+                        why: file.tag("why", FileStays::from_tag)?,
+                    })
+                })
+                .collect::<Result<_, String>>()?
+        } else {
+            Vec::new()
+        };
+        let files = UndoneFiles {
+            back: self.optional_strings("back")?.unwrap_or_default(),
+            back_more: self.optional_count("back_more")?,
+            left,
+            left_more: self.optional_count("left_more")?,
+            commit: self.optional_string("commit")?,
+            as_left: self.optional_string("as_left")?,
+            no_copies: self.optional_string("no_copies")?,
+        };
+        for (key, empty) in [
+            ("back", files.back.is_empty()),
+            ("left", files.left.is_empty()),
+        ] {
+            if empty && self.0.contains_key(key) {
+                return Err(format!(
+                    "`{key}` is empty: it is absent when there are none"
+                ));
+            }
+        }
+        Ok(files)
     }
 
     /// An output stream: its text and its byte count, when both are carried.
@@ -12893,17 +13436,18 @@ mod tests {
     /// the queued fork's own line (audit 7), the operator fork's imperative
     /// (audit 9), the session's stop (#1151), the operator's pins, what they
     /// say while a turn runs, a change of model or of effort (#1182), a session
-    /// that goes on from another's end, the commands they run, and what stood
-    /// beside a carried conversation (#1209): this module writes v58.
+    /// that goes on from another's end, the commands they run, what stood
+    /// beside a carried conversation (#1209), and a turn that is taken back
+    /// (#1180): this module writes v59.
     #[test]
-    fn this_module_writes_v58_and_reads_every_version_before_it() {
-        assert_eq!(super::VERSION, 58);
+    fn this_module_writes_v59_and_reads_every_version_before_it() {
+        assert_eq!(super::VERSION, 59);
         assert_eq!(
             super::READS,
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59
             ]
         );
     }
@@ -13969,6 +14513,46 @@ mod tests {
                 shell: Some(ran),
             },
         ]);
+        // v59 (#1180): the files that turn 6 changed; and turn 7 stopped, then
+        // taken back, but for the commands.
+        events.extend([
+            Event::FilesChanged {
+                turn: 6,
+                changes: vec![ChangedFile {
+                    path: "docs/page.md".to_owned(),
+                    change: Some(FileChange::New),
+                    added: Some(61),
+                    removed: Some(0),
+                }],
+                more: Some(12),
+                lines_sha256: Some("a".repeat(64)),
+            },
+            Event::TurnSettled {
+                turn: 7,
+                reason: SettleReason::Cancelled,
+            },
+            Event::Settlement {
+                from: State::Turn,
+                to: State::Awaiting,
+            },
+            Event::TurnUndone {
+                turn: 7,
+                from: asked + 10,
+                stays: (ran..ran + 6).chain([ran + 7]).collect(),
+                files: Box::new(UndoneFiles {
+                    back: vec!["docs/page.md".to_owned()],
+                    back_more: Some(11),
+                    left: vec![LeftFile {
+                        path: "src/page.ts".to_owned(),
+                        why: FileStays::ChangedSince,
+                    }],
+                    left_more: Some(1),
+                    commit: Some("b".repeat(40)),
+                    as_left: Some("c".repeat(40)),
+                    no_copies: None,
+                }),
+            },
+        ]);
         events
             .into_iter()
             .enumerate()
@@ -14032,8 +14616,15 @@ mod tests {
             }
             (Holds::Digest, Value::String(digest)) => is_a_digest(digest),
             (Holds::WorkingDirectory, Value::String(cwd)) => is_a_working_directory(cwd),
+            (Holds::Counts, Value::Array(counts)) => {
+                !counts.is_empty() && counts.iter().all(|n| written_as(Holds::Count, n))
+            }
+            // A turn can have changed no file.
+            (Holds::ChangedFiles, Value::Array(files)) if files.is_empty() => true,
             (
                 Holds::Files
+                | Holds::ChangedFiles
+                | Holds::LeftFiles
                 | Holds::Served
                 | Holds::DeliveredLines
                 | Holds::RecalledItems
@@ -14268,6 +14859,8 @@ mod tests {
             ("tool_call", TOOL_CALL_PIECE),
             ("approval", APPROVAL),
             ("files", RECORDED_FILE),
+            ("changes", CHANGED_FILE),
+            ("left", LEFT_FILE),
             ("served", SERVED_FIELD),
         ] {
             for inner in inner_fields {
@@ -15349,7 +15942,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped files.changed turn.undone"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -15358,7 +15951,7 @@ mod tests {
         assert_eq!(
             tags(Refusal::ALL.iter().map(|it| it.tag()).collect()),
             "in-flight ended nothing-in-flight meditation-not-built nothing-to-meditate no-phase-graph not-a-phase \
-             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands"
+             already-in-phase no-phase-edge stale tangent-open no-tangent bad-tangent not-the-scope nothing-running no-proposal unknown-entry not-live empty meditation-held nothing-held restates not-unilateral already-asked proposal-pending no-vision api-cap not-a-source not-in-source no-working-memory not-on-the-trunk not-a-pinned-ask not-a-suggestion answered-already not-the-operators wrapped-already anchor-not-unique model-fixed no-such-model too-long effort-fixed no-commands nothing-to-undo not-rebuilt"
         );
         assert_eq!(
             tags(SettleReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -15400,6 +15993,52 @@ mod tests {
             tags(MeditationReason::ALL.iter().map(|it| it.tag()).collect()),
             "operator phase budget cadence window"
         );
+        assert_eq!(
+            tags(FileChange::ALL.iter().map(|it| it.tag()).collect()),
+            "new gone"
+        );
+        assert_eq!(
+            tags(FileStays::ALL.iter().map(|it| it.tag()).collect()),
+            "changed-since not-the-turns older no-copy in-the-way unwritable"
+        );
+    }
+
+    /// What holds after an undo (#1180) is the log without the turn, but for
+    /// what stays; and an undo of the turn before it takes that away too, but for
+    /// what it says stays in its turn.
+    #[test]
+    fn what_was_taken_back_holds_no_more() {
+        let text =
+            include_str!("../../formats/log/fixtures/valid/a-turn-that-was-taken-back.jsonl");
+        let lines = parse(text).expect("it reads");
+        let undone: Vec<usize> = (0..lines.len())
+            .filter(|at| matches!(lines[*at].event, Event::TurnUndone { .. }))
+            .collect();
+        let holds = |until: usize| -> Vec<u64> {
+            let held = holding(&lines[..until]);
+            held.iter().map(|line| line.seq).collect()
+        };
+        let upto =
+            |to: u64, more: &[u64]| -> Vec<u64> { (0..=to).chain(more.iter().copied()).collect() };
+        assert_eq!(holds(undone[0]), upto(19, &[]), "nothing was taken back");
+        assert_eq!(holds(undone[0] + 1), upto(7, &[16, 18, 19, 20]));
+        assert_eq!(holds(undone[1] + 1), upto(7, &[16, 18, 19, 20, 28]));
+        let last = undone[2] as u64;
+        assert_eq!(holds(undone[2] + 1), upto(0, &[16, 18, 19, last]));
+        let rest: Vec<u64> = (last..lines.len() as u64).collect();
+        assert_eq!(
+            holds(lines.len()),
+            upto(0, &[&[16, 18, 19][..], &rest].concat())
+        );
+        assert!(matches!(holding(&lines[..5]), Cow::Borrowed(_)));
+        // Two messages were held when the turn before it ended: the first began
+        // it, and the second joined it. Neither waits any more.
+        let text = include_str!(
+            "../../formats/log/fixtures/valid/an-undo-of-a-turn-that-a-held-message-began.jsonl"
+        );
+        let lines = parse(text).expect("it reads");
+        let seqs = |lines: &[Line]| lines.iter().map(|line| line.seq).collect::<Vec<u64>>();
+        assert_eq!(seqs(&holding(&lines[..17])), [0, 1, 2, 3, 6, 7, 8, 16]);
     }
 
     /// A `tool_call`'s `isolation` and `network` are the drive's own words:
