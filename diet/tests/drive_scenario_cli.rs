@@ -760,9 +760,6 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         &regimen,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("interview_warrant", "# interview_warrant")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             .replace("network = \"host\"", "network = \"none\""),
     )
@@ -856,11 +853,10 @@ fn the_sandbox_probe_proves_the_deny_list_or_refuses_the_run() {
         &interviewing,
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace(
                 "self_capture = \"on\"",
-                "self_capture = \"off\"\nrefutation_interview = \"on\"",
+                "self_capture = \"off\"\ninterview_warrant = [\"read\", \"scoping\"]\n\
+                 refutation_interview = \"on\"",
             )
             .replace("network = \"host\"", "network = \"none\""),
     )
@@ -921,9 +917,6 @@ fn a_local_rungs_dry_run_plans_its_requests_without_a_spend() {
         std::fs::read_to_string(root().join("diet/drive/floor.toml"))
             .expect("the floor regimen")
             .replace("allowed_commands", "# allowed_commands")
-            .replace("interview_warrant", "# interview_warrant")
-            .replace("fork_asks", "# fork_asks")
-            .replace("capture_modality", "# capture_modality")
             .replace("self_capture = \"on\"", "self_capture = \"off\"")
             // It runs no commands: no sandbox, and none Linux refuses.
             .replace("sandbox_reads", "# sandbox_reads"),
