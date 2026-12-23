@@ -43330,19 +43330,9 @@ pub(in crate::drive) mod tests {
             template(),
         );
         let unasked = |model: &str| session.change_model(model, || panic!("the server was asked"));
-        session.ask("first", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter());
-        assert_eq!(
-            unasked("another-model"),
-            Err(Rejected::Refused(Refusal::InFlight))
-        );
-        // A message held for the next turn is ahead of the change too, and
-        // still is once the turn is over.
+        // Between a turn's end and the ask that a held message becomes. No turn
+        // has run here, so no thread of one takes it up.
         let and = || crate::drive::attach::Attached::plain("and");
-        assert!(matches!(session.steer(and()), Ok(Said::Held { .. })));
-        gate.open();
-        wait_until(&session, "turn two", two_settled);
-        // Between a turn's end and the ask that such a message becomes.
         let held = HeldSteer {
             seq: 0,
             attached: and(),
@@ -43353,6 +43343,17 @@ pub(in crate::drive) mod tests {
             Err(Rejected::Refused(Refusal::InFlight))
         );
         session.shared.lock().steers.clear();
+        session.ask("first", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter());
+        assert_eq!(
+            unasked("another-model"),
+            Err(Rejected::Refused(Refusal::InFlight))
+        );
+        // A message held for the next turn is ahead of the change too, and
+        // still is once the turn is over.
+        assert!(matches!(session.steer(and()), Ok(Said::Held { .. })));
+        gate.open();
+        wait_until(&session, "turn two", two_settled);
         assert_eq!(
             session.change_model("no-model", || Err(Refusal::NoSuchModel)),
             Err(Rejected::Refused(Refusal::NoSuchModel))
