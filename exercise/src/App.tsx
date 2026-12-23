@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { CannedTransport } from './drive/canned.ts';
 import { HttpTransport } from './drive/http.ts';
@@ -70,6 +70,10 @@ export function App({
     else if (ack.refused === 'in-flight' || ack.refused === 'busy') gap.refused();
     return ack;
   };
+  // One function for as long as the page lives. Every block that offers a gesture reads it, and is drawn again when it changes.
+  const latest = useRef(dispatch);
+  latest.current = dispatch;
+  const steady = useCallback((command: Command) => latest.current(command), []);
   const [waiting, setWaiting] = useState<Prompt | undefined>(undefined);
   useEffect(() => (transport as DriveTransport).watchPrompt?.(setWaiting), [transport]);
   // What waits on the operator, told by the native shell as it begins (#1049); in a browser nothing is sent.
@@ -80,7 +84,7 @@ export function App({
     for (const notice of notices(waits.current, now)) void shellNotify(notice).catch(() => undefined);
     waits.current = now;
   }, [drive, waiting, session.held, session.proposal]);
-  const decide = (call: string, scope: Decision) => transport.dispatch({ kind: 'approve', call, scope });
+  const approving = useMemo(() => ({ waiting, decide: (call: string, scope: Decision) => transport.dispatch({ kind: 'approve', call, scope }) }), [waiting, transport]);
   const [link, setLink] = useState<{ readonly link: Link; readonly why?: string }>({ link: 'live' });
   useEffect(() => (transport as DriveTransport).watchLink?.((next, why) => setLink(why === undefined ? { link: next } : { link: next, why })), [transport]);
   const [surface, setSurface] = useState<Surface>({ curtain: true, gaps: false });
@@ -110,11 +114,11 @@ export function App({
       follow
       {...(transport.file ? { files: transport.file } : {})}
       {...(picking ? { picking } : {})}
-      approving={{ waiting, decide }}
+      approving={approving}
       composer={{
         // The canned script's phases; under `?drive`, the moves the logged phase graph allows from where the session is (#563).
         phases: drive ? session.phaseMoves : PHASES,
-        dispatch,
+        dispatch: steady,
         // Tangents are the served drive's (#608): the canned script plays none.
         tangents: drive === true,
         ...(uploader ? { upload: (bytes: Uint8Array) => uploader.call(transport, bytes) } : {}),
