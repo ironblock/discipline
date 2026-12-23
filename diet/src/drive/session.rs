@@ -25433,11 +25433,13 @@ pub(in crate::drive) mod tests {
 
     /// A background command writes into its file by itself. Once the file has
     /// passed what a job's may have, the job is stopped, and the model is told
-    /// why. This one writes far into its file, which takes no room on the disk.
+    /// why. This one writes far into its file, which takes no room on the disk,
+    /// and the last byte that it prints is the one too many.
     #[test]
     fn a_background_command_whose_output_grows_too_large_is_stopped_and_says_why() {
         let tree = scratch("bg-outgrown");
-        let far = super::super::background::OUTPUT_MOST + 1;
+        let lines = (1..=3000).map(|n: u64| n.to_string().len() as u64 + 1);
+        let far = super::super::background::OUTPUT_MOST - lines.sum::<u64>();
         let command =
             format!("dd if=/dev/zero bs=1 count=1 seek={far} 2>/dev/null; seq 3000; sleep 60");
         let session = backgrounding(
