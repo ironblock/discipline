@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../session/fold.ts';
+import { diffLines } from './diff.ts';
 import { changesOf, editOf, landing, overwrote, pathOf, samePath, writeOf } from './work.ts';
+
+vi.mock(import('./diff.ts'), { spy: true });
 
 const EDITED = (path: string) => `The file: ${path} has been updated. Here is the relevant snippet…`;
 
@@ -59,15 +62,26 @@ describe('whether a file call landed', () => {
   });
 });
 
+describe('the count of an edit’s lines', () => {
+  it('is made once, however many edits a session has: its list is made again on every line of the log', () => {
+    const many = Array.from({ length: 1_000 }, (_, i) => call(`t/${i}`, 'edit', { file_path: `f-${i % 90}.ts`, old_string: `old ${i}`, new_string: `new ${i}\nand more` }, EDITED(`f-${i % 90}.ts`)));
+    vi.mocked(diffLines).mockClear();
+    expect(changesOf(session(...many))).toHaveLength(90);
+    expect(vi.mocked(diffLines)).toHaveBeenCalledTimes(1_000);
+    changesOf(session(...many));
+    expect(vi.mocked(diffLines)).toHaveBeenCalledTimes(1_000);
+  });
+});
+
 describe('the files a session changed', () => {
   const edit = (id: string, path: string, before: string, after: string, extra: Record<string, unknown> = {}) =>
     call(id, 'edit', { file_path: path, old_string: before, new_string: after, ...extra }, EDITED(path));
 
   it('counts each file’s calls and lines, and links to the last call that changed it', () => {
     const changes = changesOf(session(edit('t/1', 'a.ts', 'x', 'y\nz'), call('t/2', 'write', { path: 'b.ts', content: '1\n2\n3\n' }, 'Successfully created and wrote to new file: b.ts.'), edit('t/3', './a.ts', 'q', 'r')));
-    expect(changes).toEqual([
-      { path: 'a.ts', edits: 2, added: 3, removed: 2, overwritten: false, replaceAll: false, last: 't/3' },
-      { path: 'b.ts', edits: 1, added: 3, removed: 0, overwritten: false, replaceAll: false, last: 't/2' },
+    expect(changes.map(({ calls, ...change }) => ({ ...change, calls: calls.map(({ id }) => id) }))).toEqual([
+      { path: 'a.ts', edits: 2, added: 3, removed: 2, overwritten: false, replaceAll: false, last: 't/3', calls: ['t/1', 't/3'] },
+      { path: 'b.ts', edits: 1, added: 3, removed: 0, overwritten: false, replaceAll: false, last: 't/2', calls: ['t/2'] },
     ]);
   });
 

@@ -297,6 +297,8 @@ export interface ToolNode extends Provenance {
   readonly ruled?: { readonly choice: string; readonly to: string };
   /** Running, it is near its timeout (log v7's `timeout.near`, #613): its timeout, and when the warning came. */
   readonly nearTimeout?: { readonly timeoutMs: number; readonly at: number };
+  /** The timeout that ended it (log v7's `timeout_ms`, #613): such a command has no exit status. */
+  readonly timedOutMs?: number;
   /** The policy it failed under: the Seatbelt profile's sha256. */
   readonly policy?: string;
   /** Its `tool_call` line and the result as the model was shown it (#1021): what the operator forks at, or keeps from. */
@@ -444,6 +446,8 @@ export interface MeditationNode extends Provenance {
   readonly warm?: Timings;
   /** What the refill carried (log v6): working-memory entries, and turns of the old trunk. */
   readonly carried?: { readonly entries: number; readonly turns: number };
+  /** The refill carried a summary of the older turns that the model wrote, in place of working memory (log v16, #936). */
+  readonly summary?: true;
   /** An automatic meditation's size (log v7, #633): the prompt it was fired at, and the window that fired it. */
   readonly size?: { readonly promptTokens: number; readonly window: number; /** What it keeps free of the window: the native reserve and, with forks, a fork's room. */ readonly reserve?: number };
   /** What the operator changed in working memory since the last meditation (log v7, #150), and the flags this meditation left open. */
@@ -621,6 +625,8 @@ export interface Session {
   readonly returned: readonly Returned[];
   /** The session that this one goes on from (its start line's `resumed_from`), when there is one: when that opened, and the turns it had. */
   readonly goesOnFrom?: { readonly opened: number; readonly turns: number };
+  /** The project folder, as the start line names it. */
+  readonly folder?: string;
   /** Every idle gap the log carries. */
   readonly gaps: readonly Folded<GapNode>[];
   /** When the session opened, ms since the Unix epoch: the stream's identity (Q11). 0 before it has. */
@@ -1715,6 +1721,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(line.files && line.files.length > 0 ? { files: line.files } : {}),
                   ...(confinement ? { confinement } : {}),
                   ...(line.exit !== undefined ? { exit: line.exit } : {}),
+                  ...(line.timeout_ms !== undefined ? { timedOutMs: line.timeout_ms } : {}),
                   // A command's output is its stdout; a tool whose line carries none (`read`, `grep`, `glob`) shows what
                   // the model was shown. A refused call's `shown` is its refusal, never an output.
                   ...(line.stdout !== undefined ? { output: line.stdout } : line.outcome === 'ran' && line.shown !== undefined ? { output: line.shown } : {}),
@@ -1835,6 +1842,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           ...(meditationLine.carried_entries !== undefined && meditationLine.carried_turns !== undefined
             ? { carried: { entries: meditationLine.carried_entries, turns: meditationLine.carried_turns } }
             : {}),
+          ...(meditationLine.carry === 'native_summary' ? { summary: true as const } : {}),
           ...(meditationLine.turn_steps_kept !== undefined ? { steps: { kept: meditationLine.turn_steps_kept, collapsed: meditationLine.turn_steps_collapsed ?? 0 } } : {}),
           ...(meditationLine.warm ? { warm: meditationLine.warm } : {}),
           ...(meditationLine.prompt_tokens !== undefined && meditationLine.window !== undefined ? { size: { promptTokens: meditationLine.prompt_tokens, window: meditationLine.window, ...(meditationLine.native_reserve !== undefined ? { reserve: meditationLine.native_reserve + (meditationLine.fork_room ?? 0) } : {}) } } : {}),
@@ -1965,6 +1973,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
     returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
+    ...(start.cwd !== undefined ? { folder: start.cwd } : {}),
     gaps,
     opened: start.opened,
     arm: start.arm ?? '',

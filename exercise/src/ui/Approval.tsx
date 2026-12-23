@@ -3,6 +3,8 @@ import { createContext, useContext, useState } from 'react';
 import type { Ack, Decision, Prompt } from '../drive/transport.ts';
 import type { ToolNode } from '../session/fold.ts';
 import { SegmentList } from './GateSegments.tsx';
+import { PlainPrompt } from './PlainApproval.tsx';
+import { usePlain } from './Prefs.tsx';
 import { heldOf, refusalOf } from './sets.ts';
 import './approval.css';
 
@@ -53,6 +55,8 @@ export function ApprovalPrompt({ prompt, decide }: { readonly prompt: Prompt; re
       setRefused(ack.refused);
     }
   };
+  const { plain } = usePlain();
+  if (plain) return <PlainPrompt prompt={prompt} answer={(scope) => void answer(scope)} sent={sent !== undefined} refused={refused} />;
   return (
     <section className="ex-panel ex-approval" role="alertdialog" aria-label="a command waits on you" data-call={prompt.id}>
       <header className="ex-approval__head">

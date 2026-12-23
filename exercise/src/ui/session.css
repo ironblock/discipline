@@ -137,9 +137,9 @@
   z-index: 3;
 }
 
-/* A popover open on the header -- the server's models, the levers table, settings -- paints above the composer and the
+/* A popover open on the header -- the server's models, the levers table, settings, the files that changed -- paints above the composer and the
    minimap, which come later or stack higher (the app audit's page walk, F7 and F14). */
-.ex-session__header:has(.ex-models, .ex-header__levers[open], .ex-changed[open], .ex-gauge:hover, .ex-gauge:focus, .ex-settings__panel) {
+.ex-session__header:has(.ex-models, .ex-header__levers[open], .ex-changed[open], .ex-top__panel, .ex-gauge:hover, .ex-gauge:focus, .ex-settings__panel) {
   z-index: 6;
 }
 
