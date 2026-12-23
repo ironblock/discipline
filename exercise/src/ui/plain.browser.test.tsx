@@ -482,8 +482,11 @@ test('by the keyboard alone, everything on the page that can be pressed is reach
   expect(pressable.filter((el) => !reached.has(el)).map((el) => el.textContent)).toEqual([]);
 });
 
+/** A short session is looked at from its first line to its last. */
+const everywhere = () => true;
+
 test.each([
-  ['a long turn, a rebuild and another turn', () => flag().refills({ carried_entries: 6, carried_turns: 1 }).asks('Now add the flag to the README.').step({ thinks: 'Under Options.', says: 'I add it.', calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'README.md' }] }).step({ says: 'Done.' }).ends().log],
+  ['a long turn, a rebuild and another turn', () => flag().refills({ carried_entries: 6, carried_turns: 1 }).asks('Now add the flag to the README.').step({ thinks: 'Under Options.', says: 'I add it.', calls: [{ name: 'bash', args: { command: 'ls' }, gave: 'README.md' }] }).step({ says: 'Done.' }).ends().log, everywhere],
   [
     'a step whose first call fails while the next one waits for it',
     () => {
@@ -494,28 +497,38 @@ test.each([
       ];
       return new Day().asks('Check it.').step({ says: 'I run the checks.', calls }).step({ says: 'One test fails.' }).ends().log;
     },
+    everywhere,
   ],
-  ['a recorded session of a hundred requests, with failed commands and a rebuild', () => placed(REPLAY_ONLY['quake-fps'])],
-] as const)('nothing that stands on the page moves as a session goes on: %s', async (_what, told) => {
+  [
+    'a recorded session of a hundred requests, around its failed commands and its rebuild',
+    () => placed(REPLAY_ONLY['quake-fps']),
+    (line: LogLine) => line.kind === 'meditation' || (line.kind === 'tool_call' && (line.exit ?? 0) !== 0),
+  ],
+] as const)('nothing that stands on the page moves as a session goes on: %s', async (_what, told, happens) => {
   const log = told();
+  expect(log.filter(happens).length).toBeGreaterThan(1);
+  // The page is looked at after each line, but for most pieces of an answer. Each look draws it whole, and that takes the
+  // longer the more stands on it. So a long session is looked at around what HAPPENS in it, for some four requests before
+  // that and after it, and at its beginning and its end.
+  const lines = log.flatMap((line, at) => (line.kind !== 'delta' || at % 400 === 0 ? [at] : []));
+  const looks = lines.filter((_, i) => i === 0 || i === lines.length - 1 || lines.slice(Math.max(0, i - 12), i + 13).some((at) => happens(log[at]!)));
   const stood = new Map<string, number>();
   const moved: string[] = [];
   let foot: number | undefined;
-  for (const [at, line] of log.entries()) {
-    // The page is looked at after each line, but for most pieces of an answer.
-    if (line.kind === 'delta' && at % 400 > 0) continue;
+  for (const at of looks) {
+    const { kind } = log[at]!;
     await session(log.slice(0, at + 1), { trunkShown: Infinity });
     const base = document.querySelector('.ex-trunk')!.getBoundingClientRect().top;
     for (const el of document.querySelectorAll<HTMLElement>('.ex-trunk [data-id]')) {
       const top = el.getBoundingClientRect().top - base;
       const was = stood.get(el.id);
-      if (was !== undefined && Math.abs(top - was) > 0.5) moved.push(`${el.className} ${el.id}, by ${top - was} px, at line ${at}: ${line.kind}`);
+      if (was !== undefined && Math.abs(top - was) > 0.5) moved.push(`${el.className} ${el.id}, by ${top - was} px, at line ${at}: ${kind}`);
       stood.set(el.id, top);
     }
     // The box stands at the foot of the window, at one height, whatever the row over it says.
     const { height } = document.querySelector('.ex-session__composer')!.getBoundingClientRect();
     foot ??= height;
-    if (Math.abs(height - foot) > 0.5) moved.push(`the box, by ${height - foot} px, at line ${at}: ${line.kind}`);
+    if (Math.abs(height - foot) > 0.5) moved.push(`the box, by ${height - foot} px, at line ${at}: ${kind}`);
   }
   expect(stood.size).toBeGreaterThan(5);
   expect(moved).toEqual([]);
