@@ -960,7 +960,8 @@ impl Confinement {
             return Err(NotRun::Nothing);
         };
 
-        let mut child = spawned(|| {
+        let (mut child, printed) = spawned(|| {
+            let (stdout, stderr) = (std::io::pipe()?, std::io::pipe()?);
             let mut command = Command::new(program);
             // Only the variables the policy names, on every backend (#29,
             // planning 5981606817). Before this the command inherited the
@@ -980,9 +981,9 @@ impl Confinement {
                 } else {
                     Stdio::null()
                 })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            match self {
+                .stdout(stdout.1.try_clone()?)
+                .stderr(stderr.1.try_clone()?);
+            let child = match self {
                 // Its own process group, ended with the session (#299, F2).
                 Self::Sandbox(Backend::Seatbelt(runner)) => runner.spawn(&mut command),
                 // Its own process group too, so a stop can kill all of it
@@ -990,7 +991,8 @@ impl Confinement {
                 Self::Unconfined | Self::Sandbox(Backend::Bubblewrap(_)) => {
                     seatbelt::spawn_leading_a_group(&mut command)
                 }
-            }
+            }?;
+            Ok((child, [stdout, stderr]))
         })
         .map_err(|why| NotRun::Runner {
             said: format!("{program} could not be run: {why}"),
@@ -1004,10 +1006,11 @@ impl Confinement {
                 let _ = stdin.write_all(&input);
             });
         }
-        let output =
-            collected(&mut child, stop, promote, timeout).map_err(|why| NotRun::Runner {
+        let output = collected(&mut child, printed, (stop, promote, timeout)).map_err(|why| {
+            NotRun::Runner {
                 said: format!("{program} could not be waited on: {why}"),
-            })?;
+            }
+        })?;
         if let Self::Sandbox(Backend::Seatbelt(runner)) = self {
             runner.forget_ended_groups();
         }
@@ -1085,10 +1088,11 @@ pub enum Finished {
     Promoted(Ran, std::process::Child),
 }
 
-/// How long the output a call's leader left in its pipes is read for once
-/// the leader has exited (#551). A command whose descendants are all gone
-/// reaches the end of its output at once; one that left a process holding
-/// its pipes returns this long after its leader's exit.
+/// How long a call is still read once its leader has exited (#551): what the
+/// leader printed is kept whole, and this is for what a process that it left
+/// running prints. A command whose descendants are all gone reaches the end of
+/// its output at once; one that left a process holding its pipes returns this
+/// long after its leader's exit.
 const DRAIN: Duration = Duration::from_millis(200);
 
 /// How often a running call is looked at: whether its leader exited, and
@@ -1247,54 +1251,83 @@ struct Stream {
 struct Drained {
     held: std::sync::Arc<std::sync::Mutex<Held>>,
     keeping: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ended: std::sync::mpsc::Receiver<()>,
+    /// Told when the reader has come to the mark, and closed at the stream's
+    /// end.
+    reached: std::sync::mpsc::Receiver<()>,
     /// Where the stream goes once the call is promoted (#614).
     sink: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    /// This process's own hold on the end that the call prints into.
+    own_end: std::io::PipeWriter,
+    /// What is written there once the leader has exited. All that the leader
+    /// printed comes before it. Neither a clock nor the stream's end can say
+    /// that it was all read: a busy machine may run the reader late, and a
+    /// process that the leader left running keeps the stream open.
+    mark: std::sync::Arc<std::sync::OnceLock<String>>,
 }
 
 impl Drained {
-    fn of(mut stream: impl std::io::Read + Send + 'static) -> Self {
+    fn of((mut stream, own_end): (std::io::PipeReader, std::io::PipeWriter)) -> Self {
         use std::sync::atomic::Ordering;
         let held: std::sync::Arc<std::sync::Mutex<Held>> = std::sync::Arc::default();
         let keeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let (end, ended) = std::sync::mpsc::channel();
+        let (reach, reached) = std::sync::mpsc::channel();
         let sink: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>> =
             std::sync::Arc::default();
-        let (into, still, out) = (
+        let mark: std::sync::Arc<std::sync::OnceLock<String>> = std::sync::Arc::default();
+        let (into, still, out, marked) = (
             std::sync::Arc::clone(&held),
             std::sync::Arc::clone(&keeping),
             std::sync::Arc::clone(&sink),
+            std::sync::Arc::clone(&mark),
         );
         std::thread::spawn(move || {
-            use std::io::Write as _;
+            use std::io::{Read as _, Write as _};
+            let keep = |chunk: &[u8]| {
+                // The sink first, under its lock: a promotion swaps it in
+                // holding that lock, so no chunk is lost or written twice.
+                let mut sink = out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(file) = sink.as_mut() {
+                    let _ = file.write_all(chunk);
+                } else if still.load(Ordering::SeqCst) {
+                    into.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(chunk);
+                }
+            };
             let mut chunk = [0_u8; 8192];
-            loop {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        // The sink first, under its lock: a promotion swaps
-                        // it in holding that lock, so no chunk is lost or
-                        // written twice.
-                        let mut sink = out
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(file) = sink.as_mut() {
-                            let _ = file.write_all(&chunk[..read]);
-                        } else if still.load(Ordering::SeqCst) {
-                            into.lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .push(&chunk[..read]);
-                        }
-                    }
+            // What the mark is looked for in: it can come in two reads.
+            let mut last = Vec::new();
+            let mut found = false;
+            while let Ok(read @ 1..) = stream.read(&mut chunk) {
+                let Some(mark) = marked.get().filter(|_| !found) else {
+                    keep(&chunk[..read]);
+                    continue;
+                };
+                last.extend_from_slice(&chunk[..read]);
+                let at = last
+                    .windows(mark.len())
+                    .position(|part| part == mark.as_bytes());
+                if let Some(at) = at {
+                    last.drain(at..at + mark.len());
+                    keep(&std::mem::take(&mut last));
+                    found = true;
+                    let _ = reach.send(());
+                } else {
+                    let sure = last.len().saturating_sub(mark.len());
+                    keep(&last[..sure]);
+                    last.drain(..sure);
                 }
             }
-            let _ = end.send(());
         });
         Self {
             held,
             keeping,
-            ended,
+            reached,
             sink,
+            own_end,
+            mark,
         }
     }
 
@@ -1326,11 +1359,22 @@ impl Drained {
         so_far
     }
 
-    /// What was read: all of it once the stream ended, or by `until`,
-    /// whichever comes first. Nothing read after is kept.
-    fn taken(self, until: Instant) -> Stream {
+    /// What was read: all that was printed until now, and what more comes
+    /// until the stream ends, or by `until`, whichever comes first. Nothing
+    /// read after is kept.
+    fn taken(mut self, until: Instant) -> Stream {
+        use std::io::Write as _;
+        // No command can know the moment, and so none prints this.
+        let now = std::time::SystemTime::now();
+        let mark = self
+            .mark
+            .get_or_init(|| format!("\0{}-{now:?}\0", std::process::id()));
+        let _ = self.own_end.write_all(mark.as_bytes());
+        drop(self.own_end);
+        // Without a limit: the mark is in the pipe, and this process reads it.
+        let _ = self.reached.recv();
         let _ = self
-            .ended
+            .reached
             .recv_timeout(until.saturating_duration_since(Instant::now()));
         self.keeping
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1347,15 +1391,13 @@ impl Drained {
 #[allow(clippy::too_many_lines)]
 fn collected(
     child: &mut std::process::Child,
-    stop: &dyn Fn() -> bool,
-    promote: &dyn Fn() -> Option<std::fs::File>,
-    timeout: Option<Limit<'_>>,
+    printed: [(std::io::PipeReader, std::io::PipeWriter); 2],
+    (stop, promote, timeout): Hooks<'_>,
 ) -> std::io::Result<Collected> {
     let started = Instant::now();
     let mut warned = false;
     let mut timed_out = false;
-    let stdout = child.stdout.take().map(Drained::of);
-    let stderr = child.stderr.take().map(Drained::of);
+    let [stdout, stderr] = printed.map(Drained::of);
     let group = child.id();
     let mut cancelled = false;
     let status = loop {
@@ -1407,15 +1449,8 @@ fn collected(
         // Promoted (#614): what was printed so far into the file, the rest
         // after it, and the child left running.
         if let Some(file) = promote() {
-            let stdout = stdout
-                .as_ref()
-                .map(|drained| file.try_clone().map(|file| drained.redirect(file)))
-                .transpose()?
-                .unwrap_or_default();
-            let stderr = stderr
-                .as_ref()
-                .map(|drained| drained.redirect(file))
-                .unwrap_or_default();
+            let stdout = stdout.redirect(file.try_clone()?);
+            let stderr = stderr.redirect(file);
             return Ok(Collected {
                 status: None,
                 stdout,
@@ -1430,12 +1465,8 @@ fn collected(
     Ok(Collected {
         status: Some(status),
         timed_out,
-        stdout: stdout
-            .map(|drained| drained.taken(until))
-            .unwrap_or_default(),
-        stderr: stderr
-            .map(|drained| drained.taken(until))
-            .unwrap_or_default(),
+        stdout: stdout.taken(until),
+        stderr: stderr.taken(until),
         cancelled,
     })
 }
@@ -1638,6 +1669,32 @@ mod tests {
             let _ = sent.send(ran);
         });
         ran.recv_timeout(PATIENCE).ok()
+    }
+
+    /// A busy machine may run the thread that reads a call's output long after
+    /// the call has ended. What the call printed is kept all the same, and what
+    /// marks its end is not in it, also where a read ends in the middle of that.
+    #[test]
+    fn what_a_call_printed_is_kept_however_late_its_reader_runs() {
+        use std::io::Write as _;
+        let (stream, own_end) = std::io::pipe().expect("a pipe");
+        let mut call = own_end.try_clone().expect("the call's end");
+        let drained = super::Drained::of((stream, own_end));
+        // The reader keeps nothing while this is held.
+        let sink = std::sync::Arc::clone(&drained.sink);
+        let late = sink.lock().expect("the sink");
+        let printed = [b"first".to_vec(), vec![b'x'; 8192 - 10]];
+        for part in &printed {
+            call.write_all(part).expect("printed");
+        }
+        drop(call);
+        let until = std::time::Instant::now() + super::DRAIN;
+        let taking = std::thread::spawn(move || drained.taken(until));
+        std::thread::sleep(super::DRAIN * 2);
+        drop(late);
+        let taken = taking.join().expect("taken");
+        assert_eq!(taken.bytes, printed.concat());
+        assert_eq!(taken.total, 8192 - 5);
     }
 
     /// The smoke run's shape (#551): a list backgrounded with `&` holds the
