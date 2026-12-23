@@ -910,8 +910,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   let held: { atTurn: number; reason: string; unaddressed: readonly string[] } | undefined;
   // The last meditation's seq: an audit forked after it belongs to the next one.
   let lastMeditation = -1;
-  // A ruling, keyed by the call it ruled: the latest call before it with its id, since a model may reuse an id (#733).
-  const rulings = new Map<number, LineOf<'phase.ruled'>>();
+  // The rulings on phase proposals, each put on the call that it names once every line is read.
+  const ruled: LineOf<'phase.ruled'>[] = [];
   let openTurn: number | undefined;
   let lastAskSeq = -1;
   // The state as the log says it, when it says it (`diet` logs every move; a script logs only the end).
@@ -1246,13 +1246,13 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         captures.set(`${e.request}/${e.call}`, e);
         // The model's phase proposal (#651): the latest one waits on the operator until a ruling names its call.
         if (e.tool === 'propose_phase_transition' && e.outcome === 'proposed' && e.to !== undefined) {
-          const args = objectOf(calls.get([...calls.keys()].find((k) => calls.get(k)?.id === e.call && calls.get(k)?.request === e.request) ?? -1)?.args ?? '');
+          const made = [...calls.values()].find((c) => c.request === e.request && (c.line?.id ?? c.id) === e.call) ?? callNamed(e.request, e.call);
+          const args = objectOf(made?.args ?? '');
           proposal = { call: e.call, ...(e.from !== undefined ? { from: e.from } : {}), to: e.to, ...(typeof args['reason'] === 'string' ? { reason: args['reason'] } : {}) };
         }
         break;
       case 'phase.ruled': {
-        const ruled = [...calls.entries()].filter(([at, c]) => c.id === e.call && at < e.seq).at(-1)?.[0];
-        if (ruled !== undefined) rulings.set(ruled, e);
+        ruled.push(e);
         if (proposal?.call === e.call) proposal = undefined;
         asked = undefined;
         // "keep" (v7's "continue") moves the phase with no meditation; "meditation" is followed by the meditation line,
@@ -1376,6 +1376,14 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         unknown.set(kind, (unknown.get(kind) ?? 0) + 1);
       }
     }
+  }
+
+  // A ruling names the latest call before it that has its id, since a model may reuse one (#733). A call's own line says
+  // which id it has (#431), and that line comes after the ruling on the model's own move.
+  const rulings = new Map<number, LineOf<'phase.ruled'>>();
+  for (const e of ruled) {
+    const named = [...calls.entries()].filter(([at, c]) => (c.line?.id ?? c.id) === e.call && at < e.seq).at(-1)?.[0];
+    if (named !== undefined) rulings.set(named, e);
   }
 
   // When each call began running -- AN INFERENCE, as v3 has no start line (ruled on #300, ruling 3): its response, or
