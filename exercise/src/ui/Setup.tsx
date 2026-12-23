@@ -4,7 +4,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { sentenceOf } from '../drive/shell.ts';
 import type { Kept, Shell } from '../drive/shell.ts';
 import { count } from './format.ts';
-import { EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
+import { byHand, EMPTY, entered, fieldOf, fieldsAfter, isWhole, keyIsHere, keyOf, offered } from './setup.ts';
 import type { Asked, Fields, Happening } from './setup.ts';
 
 /**
@@ -279,7 +279,8 @@ function windowHint(fields: Fields): string {
   const listed = offered(fields);
   if (!listed) return 'How much text the model can hold at once. The server may say.';
   const { context, session } = listed;
-  if (context === null) return `The server does not say how much this model can hold, so the session assumes ${count(session)}. Type the number if you know it.`;
+  const silent = 'The server does not say how much this model can hold';
+  if (context === null) return byHand(fields) ? `${silent}.` : `${silent}, so the session assumes ${count(session)}. Type the number if you know it.`;
   if (context > session) return `${count(session)} is the default. The server offers ${count(context)}. Type a larger number to use more of it.`;
   return `The server says that this model holds ${count(context)}.`;
 }

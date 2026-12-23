@@ -113,21 +113,39 @@ export const Chosen: Story = {
   },
 };
 
+/** A model that is kept with no window that a person typed, on a server that says CONTEXT of it and gives a session SESSION. */
+const holding = (context: number | null, session: number) => shellWith({ ...FILLED, contextWindow: null }, { ok: true, models: [{ id: 'my-model', context, session }] });
+
 /** A server that offers a very large window: the field holds the default, the server's own stands beside it, and a person can type it. */
 export const OffersMore: Story = {
   name: 'the server offers more than a session takes by default',
-  args: { shell: shellWith(NOTHING, { ok: true, models: [{ id: 'my-model', context: 262_144, session: 131_072 }] }) },
+  args: { shell: holding(262_144, 131_072) },
   play: async ({ canvasElement, args }) => {
     const page = within(canvasElement);
-    await userEvent.click(await page.findByRole('button', { name: 'Choose…' }));
-    await ask(canvasElement);
-    const window = page.getByLabelText('Context window');
+    const window = await page.findByLabelText('Context window');
     await waitFor(async () => expect(window).toHaveValue('131072'));
     await expect(page.getByText('131,072 is the default. The server offers 262,144. Type a larger number to use more of it.')).toBeVisible();
     await userEvent.clear(window);
     await userEvent.type(window, '262144');
-    await userEvent.click(page.getByRole('button', { name: 'Start session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '262144' });
+    await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: null, model: 'my-model', contextWindow: '262144' });
+  },
+};
+
+/** A server that does not say how much its model holds: the field holds what the session assumes, until a person knows better. */
+export const SaysNoWindow: Story = {
+  name: 'the server does not say how much the model can hold',
+  args: { shell: holding(null, 128_000) },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const window = await page.findByLabelText('Context window');
+    await waitFor(async () => expect(window).toHaveValue('128000'));
+    await expect(page.getByText('The server does not say how much this model can hold, so the session assumes 128,000. Type the number if you know it.')).toBeVisible();
+    await userEvent.clear(window);
+    await expect(page.getByText(/so the session assumes 128,000\./)).toBeVisible();
+    await userEvent.type(window, '32768');
+    // Nothing is assumed of it now.
+    await expect(page.getByText('The server does not say how much this model can hold.')).toBeVisible();
   },
 };
 
@@ -208,7 +226,8 @@ export const Filled: Story = {
     await userEvent.click(page.getByRole('button', { name: 'Remove the key' }));
     await expect(page.queryByRole('button', { name: 'Remove the key' })).toBeNull();
     await userEvent.click(page.getByRole('button', { name: 'Start a new session' }));
-    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '' });
+    // The window that is kept is one that the person typed.
+    await expect(args.shell.start).toHaveBeenCalledWith({ endpoint: 'http://localhost:8000/v1', key: '', model: 'my-model', contextWindow: '131072' });
   },
 };
 

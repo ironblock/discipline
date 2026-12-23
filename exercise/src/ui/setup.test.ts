@@ -59,11 +59,30 @@ describe('the setup page’s fields', () => {
 
   it('pass on the window that a person typed, and leave the one that was filled in to the session', () => {
     const chosen = after([...answered(TWO), { kind: 'model', model: 'my-model' }]);
-    const passed = (contextWindow: string) => entered(after([{ kind: 'context-window', contextWindow }], chosen)).contextWindow;
+    const typed = (contextWindow: string) => after([{ kind: 'context-window', contextWindow }], chosen);
     expect(entered(chosen).contextWindow).toBe('');
-    expect(['262144', '65,536', '131,072', ''].map(passed)).toEqual(['262144', '65,536', '', '']);
-    // A server that was not asked, or that failed, says nothing of what is in the field.
-    expect(entered(after([{ kind: 'context-window', contextWindow: '131072' }])).contextWindow).toBe('131072');
+    const passed = (contextWindow: string) => entered(typed(contextWindow)).contextWindow;
+    expect(['262144', '65,536', '131,072', ''].map(passed)).toEqual(['262144', '65,536', '131,072', '']);
+    // It stays the person's until they choose another model, whatever the server then says of it.
+    expect(after(answered(TWO), typed('65536')).contextWindow).toBe('65536');
+    expect(entered(after([{ kind: 'model', model: 'other' }], typed('65536'))).contextWindow).toBe('');
+  });
+
+  it('do not pass on, or keep, what another start of the server or another server said', () => {
+    const small: Models = { ok: true, models: [{ id: 'my-model', context: 32_768, session: 32_768 }] };
+    const filled = after(answered(small));
+    expect(filled).toMatchObject({ model: 'my-model', contextWindow: '32768' });
+    const elsewhere: Happening = { kind: 'endpoint', endpoint: 'https://HOST/v1' };
+    for (const next of [answered(TWO), [elsewhere, ...answered(TWO)]]) {
+      const again = after(next, filled);
+      expect(again).toMatchObject({ model: 'my-model', contextWindow: '131072' });
+      expect(entered(again).contextWindow).toBe('');
+    }
+    // Where the other server gives no list, nothing is known of it.
+    const silent = after([elsewhere, ...answered({ ok: false, error: 'No list.', kind: 'not-a-model-server' })], filled);
+    expect([silent.contextWindow, entered(silent).contextWindow]).toEqual(['', '']);
+    const typed = after([{ kind: 'context-window', contextWindow: '65536' }, elsewhere], filled);
+    expect([typed.contextWindow, entered(typed).contextWindow]).toEqual(['65536', '65536']);
   });
 
   it('leave a model that was typed when the server lists none, or fails', () => {
