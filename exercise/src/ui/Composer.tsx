@@ -64,6 +64,8 @@ export interface ComposerProps {
   readonly held?: { readonly unaddressed: readonly { readonly id: string; readonly text: string }[] };
   /** What a capture runs (the app audit, finding 13): the state line says it. Absent: an interview. */
   readonly capturing?: Capturing;
+  /** Whether anything follows the turn of a message that is marked as the scope answer. Where nothing does, the mark is not offered. */
+  readonly scopes?: boolean;
   /** What came back unsent: this page's, and what the session this one goes on from gave back, go in the box. */
   readonly returned?: readonly Returned[];
 }
@@ -124,7 +126,7 @@ const CANCEL_ARMED_MS = 3_000;
 /** How long the question "end the session?" shows before a press answers it. */
 const CONFIRM_AFTER_MS = 500;
 
-export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', returned = NONE_RETURNED }: ComposerProps) {
+export function Composer({ state, link = 'live', phase, phases, dispatch, hint, upload, paths, slashCommands, tangents = false, tangent, foreground = false, nearTimeout = false, proposal, phaseDocument, asked, answered, startable, unilateral = true, noMeditation, held, capturing = 'interview', scopes = true, returned = NONE_RETURNED }: ComposerProps) {
   // Ending a tangent (#608): the operator rules on each of its entries, keep by default, then closes it.
   const [closing, setClosing] = useState(false);
   const [rulings, setRulings] = useState<Readonly<Record<string, Disposition>>>({});
@@ -657,7 +659,7 @@ export function Composer({ state, link = 'live', phase, phases, dispatch, hint, 
         <button
           type="button"
           className="ex-composer__scope"
-          hidden={running}
+          hidden={running || !scopes}
           aria-pressed={scoping}
           disabled={!idle || !dispatch}
           title="mark this ask the scope answer: its turn warrants the interview fork"
