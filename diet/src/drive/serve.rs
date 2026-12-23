@@ -13,7 +13,10 @@
 //!   another session's events as if they continued its own (D7).
 //! * `GET /line/<seq>` answers one logged line whole, and `GET
 //!   /refill-preview` the next refill (#1038): its render, sections and
-//!   whole message, read by the refill's own code.
+//!   whole message, read by the refill's own code. `GET /wrap-preview/<seq>`
+//!   answers what a wrap of that `tool_call` line's result would have the
+//!   server read again (#1035), `{"tokens": <n>}`, or `404` where no wrap of
+//!   it would be taken ([`Session::wrap_preview`]).
 //!   While a session's shadows are hidden, `/events` and `/line/<seq>`
 //!   leave their `fork.shadowed` lines out; `/events` declares each one it
 //!   leaves out, `event: skipped` with the line's `id:` and `{"seq"}`, so a
@@ -512,11 +515,12 @@ type Handler<S> = fn(&Serving<S>, &mut TcpStream, &Request);
 
 /// Every route there is. Anything else, `OPTIONS` included, is `404`. A
 /// path ending in `/` is a prefix: `/files/` answers `/files/<sha256>`.
-fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 13] {
+fn routes<S: Streaming + 'static>() -> [(&'static str, &'static str, Handler<S>); 14] {
     [
         ("GET", "/events", Serving::<S>::events),
         ("GET", "/line/", Serving::<S>::line),
         ("GET", "/refill-preview", Serving::<S>::refill_preview),
+        ("GET", "/wrap-preview/", Serving::<S>::wrap_preview),
         ("GET", "/state", Serving::<S>::state),
         ("GET", "/wait", Serving::<S>::wait),
         ("GET", "/memory", Serving::<S>::memory),
@@ -781,6 +785,22 @@ impl<S: Streaming + 'static> Serving<S> {
     fn refill_preview(&self, stream: &mut TcpStream, _request: &Request) {
         match self.session.refill_preview() {
             Some(preview) => respond(stream, 200, &preview),
+            None => respond(stream, 404, &empty()),
+        }
+    }
+
+    /// `GET /wrap-preview/<seq>`: what a wrap of that line's result would
+    /// cost now (#1035), as [`Session::wrap_preview`] counts it.
+    fn wrap_preview(&self, stream: &mut TcpStream, request: &Request) {
+        let call = request.path.strip_prefix("/wrap-preview/");
+        let tokens = call
+            .and_then(|seq| seq.parse().ok())
+            .and_then(|call| self.session.wrap_preview(call).ok());
+        match tokens {
+            Some(tokens) => {
+                let answer = BTreeMap::from([("tokens".to_owned(), integer(tokens))]);
+                respond(stream, 200, &Value::Object(answer));
+            }
             None => respond(stream, 404, &empty()),
         }
     }
@@ -5378,6 +5398,49 @@ mod tests {
             send(&folderless, r#"{"kind":"shell","command":"ls"}"#),
             (409, r#"{"refused":"no-commands"}"#.to_owned())
         );
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// #1035: `GET /wrap-preview/<seq>` answers how many tokens stand after a
+    /// call's result, which a wrap of it has the server read again. It is
+    /// `404` for any other line, and once a wrap of that result waits.
+    #[test]
+    fn a_wrap_preview_answers_what_the_server_would_read_again() {
+        use crate::drive::session::tests::{bash, looping, tools};
+        use crate::drive::tool_loop::Decider;
+        use crate::drive::tool_loop::tests::scratch;
+        use crate::isolation::Confinement;
+        let tree = scratch("serve-wrap-preview");
+        std::fs::write(tree.join("notes.md"), "a note\n").expect("written");
+        let said = "It holds a note, and nothing else.";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let session = Arc::new(Session::open_looping(
+            Canned::new([vec![bash("call-1", "cat notes.md")], deltas(&[said])]),
+            looping(),
+            None,
+            tools(
+                Confinement::Unconfined,
+                &tree,
+                &["cat"],
+                None,
+                Decider::Decline,
+            ),
+        ));
+        let server = Server::start(listener, Arc::clone(&session), quick(), render)
+            .expect("the server starts");
+        post(&server, r#"{"kind":"ask","text":"What does it hold?"}"#, "");
+        let (_, state) = get_json(&server, "/wait?until=idle&timeout=30");
+        assert_eq!(state["idle"], true, "{state}");
+        let (_, called) = get_json(&server, "/wait?until=tool_call&after=0&timeout=30");
+        let call = called["event"]["seq"].as_u64().expect("the call's line");
+        let preview = || get_json(&server, &format!("/wrap-preview/{call}"));
+        assert_eq!(preview(), (200, serde_json::json!({"tokens": 9})));
+        for no_result in ["/wrap-preview/1", "/wrap-preview/99", "/wrap-preview/x"] {
+            assert_eq!(get_json(&server, no_result).0, 404, "{no_result}");
+        }
+        let wrap = format!(r#"{{"kind":"wrap","call":{call}}}"#);
+        assert_eq!(status(&post(&server, &wrap, "")), 200);
+        assert_eq!(preview().0, 404);
         let _ = std::fs::remove_dir_all(&tree);
     }
 
