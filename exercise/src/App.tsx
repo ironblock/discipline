@@ -60,7 +60,7 @@ export function App({
   const dispatch = async (command: Command) => {
     // An answer to a prompt and a move to the background (#614) come mid-turn, and a tangent's open or close (#608) is no
     // `GapEnd`: none of them ends a gap.
-    if (command.kind === 'approve' || command.kind === 'background' || command.kind === 'ratify-phase' || command.kind === 'start-phase' || command.kind === 'propose-phase' || command.kind === 'move-phase' || command.kind === 'edit-entry' || command.kind === 'flag-entry' || command.kind === 'open-tangent' || command.kind === 'close-tangent' || command.kind === 'refill-anyway' || command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'take-back' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry' || command.kind === 'change-model') return transport.dispatch(command);
+    if (command.kind === 'approve' || command.kind === 'background' || command.kind === 'ratify-phase' || command.kind === 'start-phase' || command.kind === 'propose-phase' || command.kind === 'move-phase' || command.kind === 'edit-entry' || command.kind === 'flag-entry' || command.kind === 'open-tangent' || command.kind === 'close-tangent' || command.kind === 'refill-anyway' || command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'take-back' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry' || command.kind === 'change-model' || command.kind === 'change-effort') return transport.dispatch(command);
     // A command's kind is the word for what it ends the gap with (the format's `GapEnd`): ask, meditation, cancel, end.
     const idleGap = gap.carry(command.kind);
     const ack = await transport.dispatch(command, idleGap ? { idle_gap: idleGap } : undefined);
@@ -83,10 +83,16 @@ export function App({
   useEffect(() => (transport as DriveTransport).watchLink?.((next, why) => setLink(why === undefined ? { link: next } : { link: next, why })), [transport]);
   const [surface, setSurface] = useState<Surface>({ curtain: true, gaps: false });
   const expects = transport instanceof CannedTransport ? transport.expects : undefined;
-  // Another of the server's models (#1182), where the drive can say which there are.
+  // Another of the server's models, and another level of effort (#1182), where the drive can say which models there are.
   const picking = useMemo(() => {
     const served: DriveTransport = transport;
-    return served.models ? { list: () => served.models!(), change: (model: string) => served.dispatch({ kind: 'change-model', model }) } : undefined;
+    return served.models
+      ? {
+          list: () => served.models!(),
+          change: (model: string) => served.dispatch({ kind: 'change-model', model }),
+          effort: (level: string | undefined) => served.dispatch({ kind: 'change-effort', ...(level !== undefined ? { effort: level } : {}) }),
+        }
+      : undefined;
   }, [transport]);
   // The operator's PNGs go here ahead of the ask (#372); a replay takes none.
   const uploader = (transport as DriveTransport).upload;

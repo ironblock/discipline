@@ -86,7 +86,9 @@ export type Command =
   /** The operator retires an entry of their own (#1050). */
   | { readonly kind: 'retire-entry'; readonly id: string }
   /** The operator picks another of the server's models (#1182): the next message goes to it. */
-  | { readonly kind: 'change-model'; readonly model: string };
+  | { readonly kind: 'change-model'; readonly model: string }
+  /** The operator asks for another level of effort from the next message on (#1182): none is the server's own default. */
+  | { readonly kind: 'change-effort'; readonly effort?: string };
 
 /** How the operator rules on a proposed phase move (#651, #788): `keep` moves without a meditation (v7's `continue`). */
 export type PhaseChoice = 'meditation' | 'keep' | 'stay';
@@ -196,6 +198,8 @@ export type Refusal = Open<
   | 'model-fixed'
   | 'no-such-model'
   | 'too-long'
+  /** `diet`'s answer to a change of effort (#1182) in a session that keeps the one it started with. */
+  | 'effort-fixed'
 >;
 
 /**
