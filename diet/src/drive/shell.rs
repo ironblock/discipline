@@ -20,7 +20,7 @@
 //! **What the server would not take is not told again** ([`log::not_taken`]),
 //! or it would take no later message either.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::client::shape::Message;
@@ -183,26 +183,29 @@ impl Shells {
 
 /// What a session that goes on from another one's `lines` tells the model
 /// first: a note for each command that had ended in them and that no message
-/// told of, in the order they were run. A turn that is `gone`, since nothing
-/// of it stands in the conversation, told the model nothing, unless the
-/// server would not take what it told.
+/// told of, in the order they were run. What was told in one of the turns that
+/// left `nothing` in the conversation was told to nobody, but it is not told
+/// again where the server refused the turn's last request.
 #[must_use]
-pub fn untold(lines: &[log::Line], gone: Option<u32>) -> Vec<String> {
-    let sent = |line: &&log::Line| {
-        matches!(
-            line.event,
+pub fn untold(lines: &[log::Line], nothing: &BTreeSet<u32>) -> Vec<String> {
+    let (mut refused, mut last) = (BTreeSet::new(), None);
+    for line in lines {
+        match &line.event {
             log::Event::Request {
+                turn,
                 lane: log::Lane::Trunk,
                 ..
+            } => {
+                refused.remove(turn);
+                last = Some((line.seq, *turn));
             }
-        )
-    };
-    let last = lines.iter().rev().find(sent).map(|line| line.seq);
-    let refused = lines.iter().rev().any(|line| {
-        matches!(&line.event, log::Event::RequestFailed { request, .. } if Some(*request) == last)
-            && log::not_taken(&line.event)
-    });
-    let unheard = gone.filter(|_| !refused);
+            log::Event::RequestFailed { request, .. } if log::not_taken(&line.event) => {
+                let sent = last.filter(|(sent, _)| sent == request);
+                refused.extend(sent.map(|(_, turn)| turn));
+            }
+            _ => {}
+        }
+    }
     let mut commands: BTreeMap<u64, (&str, Option<String>)> = BTreeMap::new();
     for line in lines {
         match &line.event {
@@ -232,7 +235,7 @@ pub fn untold(lines: &[log::Line], gone: Option<u32>) -> Vec<String> {
                 turn,
                 shell: Some(shell),
                 ..
-            } if unheard != Some(*turn) => {
+            } if !nothing.contains(turn) || refused.contains(turn) => {
                 commands.remove(shell);
             }
             _ => {}

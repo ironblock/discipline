@@ -627,6 +627,28 @@ pub fn project_in(
     })
 }
 
+/// The turns that are over in `lines` and left nothing in the conversation:
+/// what was told in one of them was told to nobody. None, where the lines do
+/// not walk.
+#[must_use]
+pub fn left_nothing(lines: &[log::Line], recording: Option<&std::path::Path>) -> BTreeSet<u32> {
+    let mut over = BTreeSet::new();
+    let Ok(mut walk) = walk_of(lines, (String::new(), None), recording) else {
+        return over;
+    };
+    walk.heads_from = u64::MAX;
+    for line in lines.iter().skip(1) {
+        if walk.line(line).is_err() {
+            return BTreeSet::new();
+        }
+        if let Line::TurnSettled { turn, .. } = line.event {
+            over.insert(turn);
+        }
+    }
+    over.retain(|turn| !walk.kept.contains(turn));
+    over
+}
+
 /// The walk over `lines`, set up from their `session.start`, before it has
 /// walked any line after it: the session's model, tools, template
 /// arguments and head, where its notes ride, and the phase it opened in.

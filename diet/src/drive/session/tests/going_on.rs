@@ -567,29 +567,45 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
 
 /// What the operator's own commands printed, and no message told of, is told
 /// with the first message of the session that goes on, once. A message that
-/// met a busy server told nothing. One that the server refused is not told
-/// again, or this session could send nothing either. A command that still ran
-/// where the log stops is not told of, since its end is not known.
+/// met a busy server told nothing, and neither did two of them, or one that was
+/// too long before a rebuild. What the server refused is not told again, or
+/// this session could send nothing either. A command that still ran where the
+/// log stops is not told of, since its end is not known.
 #[test]
 fn a_command_that_was_not_told_of_is_told_by_the_session_that_goes_on() {
-    for (status, told) in [(None, 1), (Some(503), 1), (Some(403), 0)] {
+    const TYPED: &str = r#"{"error":{"code":400,"type":"exceed_context_size_error"}}"#;
+    // How each request of each turn after the first ends.
+    for (failures, told) in [
+        (&[][..], 1),
+        (&[&[503][..]], 1),
+        (&[&[503], &[503]], 1),
+        (&[&[400, 503]], 1),
+        (&[&[403]], 0),
+        (&[&[403], &[503]], 0),
+        (&[&[503], &[403]], 0),
+    ] {
         let (tree, dir) = (scratch("untold-tree"), scratch("untold-recording"));
         let second = scratch("untold-second");
-        let failed = status.map(|status| vec![Step::Reject(status, "not this".to_owned())]);
-        let acts = [Some(deltas(&["hello"])), failed].into_iter().flatten();
-        let session = at_work(&tree, &dir, acts.collect(), None);
+        let fails = |status: &u16| {
+            let body = if *status == 400 { TYPED } else { "not this" };
+            vec![Step::Reject(*status, body.to_owned())]
+        };
+        let mut acts = vec![deltas(&["hello"])];
+        acts.extend(failures.iter().flat_map(|turn| turn.iter().map(fails)));
+        let session = at_work(&tree, &dir, acts, None);
+        session.pin("use pnpm").expect("pinned");
         session.ask("hello", None).expect("accepted");
         wait_until(&session, "the first turn", settled);
         let _ = shelled(&session, "echo printed by hand");
-        if status.is_some() {
+        for turn in 2..failures.len() + 2 {
             session.ask("what is it?", None).expect("accepted");
-            wait_until(&session, "the failure", |log| turns_settled(log) == 2);
+            wait_until(&session, "the failure", |log| turns_settled(log) == turn);
         }
         let runs = session.shell("sleep 60; echo not over").expect("it runs");
         let read = left_by(&session, &dir);
         session.stop_shell(runs).expect("it stops");
-        assert_eq!(read.beside.notices.len(), told, "{status:?}");
-        assert_eq!(read.returned.len(), usize::from(status.is_some()));
+        assert_eq!(read.beside.notices.len(), told, "{failures:?}");
+        assert_eq!(read.returned.len(), failures.len().min(1));
         let acts = vec![deltas(&["ok"]), deltas(&["ok"])];
         let next = at_work(&tree, &second, acts, Some(read));
         for (turn, text) in [(1, "go on"), (2, "and?")] {
@@ -599,7 +615,7 @@ fn a_command_that_was_not_told_of_is_told_by_the_session_that_goes_on() {
         for sent in next.shared.transport.sent() {
             let notes = sent.messages.iter().flat_map(|message| &message.notes);
             let printed = notes.filter(|note| note.contains("printed by hand"));
-            assert_eq!(printed.count(), told, "{status:?}");
+            assert_eq!(printed.count(), told, "{failures:?}");
         }
         reads_whole(&next);
         projects(&next.events_from(0), &second);

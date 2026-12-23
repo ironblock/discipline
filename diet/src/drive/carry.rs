@@ -123,6 +123,8 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         })
         .last();
     let calls = carried_calls(&lines, seq, (&trunk, &riding));
+    let before = &lines[..lines.partition_point(|line| line.seq < seq)];
+    let nothing = crate::drive::projection::left_nothing(before, Some(recording));
     Ok(Carry {
         trunk,
         object,
@@ -143,7 +145,7 @@ pub fn read_at(log: &Path, sealed: &[String], at: Option<u64>) -> Result<Carry, 
         riding_steps,
         recorded_cwd,
         calls,
-        untold: super::shell::untold(&lines[..lines.partition_point(|line| line.seq < seq)], None),
+        untold: super::shell::untold(before, &nothing),
     })
 }
 

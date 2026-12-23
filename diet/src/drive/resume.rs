@@ -341,7 +341,12 @@ pub(super) fn left(
     let mut notices = before.notices;
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
-    notices.extend(super::shell::untold(lines, gone));
+    let nothing = lines.iter().filter_map(|line| match &line.event {
+        Event::Ask { turn, .. } => Some(*turn),
+        _ => None,
+    });
+    let nothing = nothing.filter(|turn| !standing.joined.contains(turn));
+    notices.extend(super::shell::untold(lines, &nothing.collect()));
     let mut said = before.said;
     said.append(&mut words.said);
     let still = |call: &Showing| {

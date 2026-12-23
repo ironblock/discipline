@@ -36329,18 +36329,21 @@ pub(in crate::drive) mod tests {
 
     /// A session carried from a rebuild tells the model, with its first
     /// message, of each command that had ended by then and that no message
-    /// had told of. What was told is not told again, and a later command is
-    /// not known to it.
+    /// had told of: one that met a busy server told it nothing. What was told
+    /// is not told again, and a later command is not known to it.
     #[test]
     fn a_session_carried_from_a_rebuild_tells_of_what_was_not_told_by_then() {
         let (tree, dir) = (scratch("shell-carry"), scratch("shell-carry-rec"));
-        let first = in_project(&tree, vec![deltas(&["One."])], |_| {});
+        let busy = vec![Step::Reject(503, "busy".to_owned())];
+        let first = in_project(&tree, vec![deltas(&["One."]), busy], |_| {});
         first.keep_recording_in(dir.clone());
         first.pin("use pnpm").expect("pinned");
         let _ = shelled(&first, "echo told-before");
         first.ask("look", None).expect("accepted");
         wait_until(&first, "turn one", settled);
         let _ = shelled(&first, "echo not-told-yet");
+        first.ask("what is it?", None).expect("accepted");
+        wait_until(&first, "turn two", |log| turns_settled(log) == 2);
         first.declare_meditation(None).expect("declared");
         wait_until(&first, "the refill", meditated);
         let _ = shelled(&first, "echo after-it");
