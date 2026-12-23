@@ -551,8 +551,9 @@ export interface Session {
   readonly arm: string;
   /** The model that the next request asks: the start's, or the last one the operator changed to (#1182). */
   readonly model: string;
-  /** The context window in force since the operator changed the model, in tokens. Before that, the levers name it. */
+  /** The context window in force since the operator changed the model, in tokens, and who gave it. Before that, the levers name it. */
   readonly window?: number;
+  readonly windowBy?: string;
   /** The lever states the session ran under, as its `session.start` declares them (#573); absent when undeclared. */
   readonly levers: Levers;
   readonly slots: number;
@@ -1689,7 +1690,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     arm: start.arm ?? '',
     levers: leversOf(start),
     model: changed?.to ?? start.model,
-    ...(changed ? { window: changed.window } : {}),
+    ...(changed ? { window: changed.window, windowBy: changed.window_by } : {}),
     slots,
     trunkSlot,
     phase,

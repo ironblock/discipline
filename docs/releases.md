@@ -107,8 +107,6 @@ An agent drives a served session end to end, and a drive can be run again. The m
 - what the phased T1 retries found (#797, #806, #813, #814, #821, #822, #826);
 - the kitchen-sink scenario (#798, part 1).
 
-v0.4.0 is not done: its done-when, T1 in phases on the floor reaching step 8, is being driven.
-
 ## v0.4.0 — phased operation
 
 Structure for an autonomous model, enforced classically: Superpowers-like ground rules without its token weight (the maintainer, 2026-10-11). Agent-driven T1 on the floor died at step 4 when one build turn filled the window with working memory empty (the T1 smoke run, 2026-10-11); phases give that turn a checkpoint, and capture during the turn gives the checkpoint something to refill from.
@@ -125,6 +123,10 @@ Structure for an autonomous model, enforced classically: Superpowers-like ground
   - the kitchen sink shows every lever as a diet scenario (#798).
 
 **Done when** T1, driven on the floor in phases, reaches step 8's feedback loops without the window ending a turn.
+
+**The run:** [`2026-10-12-t1-phased-floor-agent-driven`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-12-t1-phased-floor-agent-driven) (#832). An agent drove it, and it reached step 8's feedback rounds over 17 turns, with no turn ended by the window. Its README names the confounds, and says that the run did not show a working feature.
+
+**v0.4.0** (2026-12-22): the milestone's issues, and everything else that `develop` had merged since v0.3.0. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It is the first release on GitHub, and the first with the desktop app.
 
 ## v0.5.0 — the hosted API live
 
@@ -145,7 +147,7 @@ The second initiative's first milestone. Every run committed so far is a histori
 | piece | shown when | evidence |
 | --- | --- | --- |
 | Operator script | every operator move a log records becomes a script: asks and their files, scoping marks, meditations, flags, edits, rulings, cancels, the end. It is derived from the log by a tool and played by `serve` against a live substrate. The script fixes the inputs, not what comes back | — |
-| Today's runs as scripts | each committed run under `runs/` has its script, and one of them is re-fired on the floor | — |
+| Today's runs as scripts | each committed run under `runs/` has its script, and one of them is re-fired on the floor | no run is in the tree since 2026-12-14 ([`removed.md`](removed.md)), and #909 is closed |
 | Repeats | one script re-fired *N* times under one regimen. The receipts are a distribution, and the record names the script's digest and the repeat | — |
 | Reproducible kind | a re-fired run's README reads reproducible, not historical: its script, regimen and substrate are enough to fire it again | — |
 
