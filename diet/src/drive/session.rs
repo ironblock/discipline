@@ -12116,26 +12116,31 @@ fn riding_budgets(template: &RequestShape, interview: &Interview) -> (u64, u64) 
 /// tokens: the regimen's `meditation_tail_tokens`, held to half of the room
 /// that the next message's prompt has before the context is rebuilt again. No
 /// turn goes on here, so the other half is for the render and the message.
-/// The room ends at the window's line ([`window_line`]), or at the regimen's
-/// `meditation_at_context_fraction` where that is lower. It begins at the
-/// head, or where the prompt is one that no server has measured, at the pad
-/// that such a prompt is sized with ([`State::prompt_of`]) if that is larger:
-/// under `meditation_warm` the refill's own request measures it. With no
-/// window known, the tail is as declared.
+///
+/// The room is the smaller of two, and each begins at the head. One ends at
+/// the window's line ([`window_line`]). A prompt is held to it before it is
+/// sent, so where no server has measured the prompt, this room begins at the
+/// pad that such a prompt is sized with ([`State::prompt_of`]), if that is
+/// larger. Under `meditation_warm` the refill's own request measures it. The
+/// other ends at the regimen's `meditation_at_context_fraction`, which is
+/// compared with what the server measured ([`State::trunk_tokens`]). With
+/// neither known, the tail is as declared.
 fn tail_between_turns(template: &RequestShape, state: &State, interview: &Interview) -> u64 {
     let meditations = &interview.meditations;
     let declared = meditations.tail_tokens;
-    let rebuilt_at = window_line(template, Some(interview))
-        .into_iter()
-        .chain(meditations.at_trunk_tokens)
-        .min();
+    let head = estimated_head(template);
     let padded = if meditations.warm {
         0
     } else {
         estimate_of(template) + state.estimate_pad
     };
-    let begins = estimated_head(template).max(padded);
-    rebuilt_at.map_or(declared, |at| declared.min(at.saturating_sub(begins) / 2))
+    let below_the_line =
+        window_line(template, Some(interview)).map(|line| line.saturating_sub(head.max(padded)));
+    let below_the_share = meditations
+        .at_trunk_tokens
+        .map(|share| share.saturating_sub(head));
+    let room = below_the_line.into_iter().chain(below_the_share).min();
+    room.map_or(declared, |room| declared.min(room / 2))
 }
 
 /// The estimated tokens of what every request of a session begins with: its
@@ -39956,6 +39961,19 @@ pub(in crate::drive) mod tests {
         session
     }
 
+    /// The tail's budget as the first meditation in `log` held it, and how many
+    /// turns it kept.
+    fn tail_kept(log: &[Logged]) -> Option<(u64, u64)> {
+        log.iter().find_map(|logged| match &logged.event {
+            Event::Meditated {
+                tail_tokens,
+                carried_turns,
+                ..
+            } => Some((*tail_tokens, *carried_turns)),
+            _ => None,
+        })
+    }
+
     /// A meditation between turns holds its tail to half of the room that the
     /// next message has. Two turns of about 3,500 tokens stand on the trunk,
     /// within a tail declared at 15,000. The app pads a prompt that nobody
@@ -39993,17 +40011,7 @@ pub(in crate::drive) mod tests {
                 let ended = |logged: &&Logged| matches!(logged.event, Event::TurnSettled { .. });
                 log.iter().filter(ended).count() == 3 && settled(log)
             });
-            let kept = log
-                .iter()
-                .find_map(|logged| match &logged.event {
-                    Event::Meditated {
-                        tail_tokens,
-                        carried_turns,
-                        ..
-                    } => Some((*tail_tokens, *carried_turns)),
-                    _ => None,
-                })
-                .expect("the meditation");
+            let kept = tail_kept(&log).expect("the meditation");
             every_head_rebuilds(&log);
             reads_whole(&session);
             (kept, preview.contains_key("asks"), meditations_in(&log))
@@ -40031,35 +40039,43 @@ pub(in crate::drive) mod tests {
 
     /// A meditation at a share of the window holds its tail to that share, so
     /// that the turns it keeps do not bring the next meditation. At a quarter
-    /// of 32,768 tokens, 24 turns of about 840 bring two. With a tail held to
-    /// the window's line alone they would bring seven: from the first on,
-    /// every second turn would bring one.
+    /// of 32,768 tokens, 26 turns of about 840 bring two. With a tail held to
+    /// the window's line alone they would bring eight: from the first on,
+    /// every second turn would bring one. The share is compared with what the
+    /// server measured, so no pad is counted there. A registered server's pad
+    /// alone is more than a quarter of 65,536, and eight turns ride.
     #[test]
     fn a_meditation_at_a_share_of_the_window_holds_its_tail_to_the_share() {
-        let window = 32_768;
-        let pad = crate::drive::own_server::estimate_pad(window);
-        let session = keeping_turns(840, (window, pad), |meditations| {
-            meditations.at_trunk_tokens = Some(window / 4);
-        });
-        for turn in 1..=24 {
-            session.ask("what is here?", None).expect("accepted");
-            wait_until(&session, "the turn", |log| {
-                let ended = |logged: &&Logged| matches!(logged.event, Event::TurnSettled { .. });
-                let rebuilt = matches!(
-                    log.last(),
-                    Some(Logged {
-                        event: Event::Meditated { .. },
-                        ..
-                    })
-                );
-                log.iter().filter(ended).count() == turn && (rebuilt || settled(log))
-            });
-        }
-        let log = session.events_from(0);
-        every_head_rebuilds(&log);
-        reads_whole(&session);
         let budget = |turn| (turn, log::MeditationReason::Budget);
-        assert_eq!(meditations_in(&log), [budget(11), budget(20)]);
+        let app = crate::drive::own_server::estimate_pad(32_768);
+        for (window, pad, brought, first) in [
+            (32_768, app, vec![budget(11), budget(19)], (3_260, 3)),
+            (65_536, ESTIMATE_PAD, vec![budget(21)], (7_356, 8)),
+        ] {
+            let session = keeping_turns(840, (window, pad), |meditations| {
+                meditations.at_trunk_tokens = Some(window / 4);
+            });
+            for turn in 1..=26 {
+                session.ask("what is here?", None).expect("accepted");
+                wait_until(&session, "the turn", |log| {
+                    let ended =
+                        |logged: &&Logged| matches!(logged.event, Event::TurnSettled { .. });
+                    let rebuilt = matches!(
+                        log.last(),
+                        Some(Logged {
+                            event: Event::Meditated { .. },
+                            ..
+                        })
+                    );
+                    log.iter().filter(ended).count() == turn && (rebuilt || settled(log))
+                });
+            }
+            let log = session.events_from(0);
+            every_head_rebuilds(&log);
+            reads_whole(&session);
+            assert_eq!(meditations_in(&log), brought, "over {window}");
+            assert_eq!(tail_kept(&log), Some(first), "over {window}");
+        }
     }
 
     /// A refill with nothing to drop is not made (#813): the turn's steps

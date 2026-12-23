@@ -35,9 +35,8 @@ levers! {
     /// prompt at which [`MEDITATION_WINDOW`] meditates, has above 30,000
     /// tokens, but never below 500, so that what is kept leaves room to work.
     /// Between turns it is held to half of the room that the next message's
-    /// prompt has, above the system prompt and the tools or a larger pad,
-    /// before the context is rebuilt again. A turn over the bound is not kept.
-    /// Absent is 15,000 ([`TAIL_TOKENS_DEFAULT`]). 0, with
+    /// prompt has before the context is rebuilt again. A turn over the bound
+    /// is not kept. Absent is 15,000 ([`TAIL_TOKENS_DEFAULT`]). 0, with
     /// [`MEDITATION_COLLAPSED_TOKENS`] at 0 too, is the total refill (#505).
     pub MEDITATION_TAIL_TOKENS = "meditation_tail_tokens";
 
