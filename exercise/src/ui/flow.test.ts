@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { Timings } from '../drive/log.ts';
 import { edgeOf, flowText, readingOf, writingOf, writtenApart } from './flow.ts';
 
 // `processed` counts the warm part in, as the log's frames do: 7,900 of the 16,420 new tokens read.
@@ -52,5 +53,11 @@ describe('a flow: tokens in or out, and how long they took', () => {
     const timings = { prompt_n: 108, cache_n: 1_300, prompt_ms: 90, predicted_n: 41, predicted_ms: 1_150 };
     expect(readingOf({ progress: 'done', timings }, 0)).toEqual({ phase: 'pp', n: 108, ms: 90, running: false });
     expect(writingOf({ progress: 'done', timings }, 0)).toEqual({ phase: 'tg', n: 41, ms: 1_150, running: false });
+  });
+
+  it('takes the time from the log where the server says only how many, and never says 0 ms of an answer that took some', () => {
+    const counted = { progress: 'done' as const, timings: { prompt_n: 100, cache_n: 1_300, predicted_n: 40 } as Timings, startedAt: 1_000, writingSince: 1_200, endedAt: 1_700 };
+    expect(flowText(readingOf(counted, 9_000)!)).toBe('+100 tok in 200 ms (500 t/s pp)');
+    expect(flowText(writingOf(counted, 9_000)!)).toBe('+40 tok in 500 ms (80.0 t/s tg)');
   });
 });
