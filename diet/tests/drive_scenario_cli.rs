@@ -4614,7 +4614,8 @@ fn a_check_that_crashes_or_changes_the_worktree_voids_the_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #942: a graded `pair`'s table gains each task's rows. Arm A (four steps)
+/// #942: a graded `pair`'s table gains each task's rows, and the arms' pass
+/// rates under them (#965). Arm A (four steps)
 /// runs its commands and is right at attempt 2; arm B (one step) never runs
 /// one, so it is never right in its 3 attempts.
 #[test]
@@ -4677,6 +4678,24 @@ fn a_graded_pairs_table_shows_attempts_to_right_and_never_right() {
         never["deltas"]["b"]["delta_median"]["value"],
         serde_json::json!(1.0),
         "{never}"
+    );
+    // #965: one run an arm says how often one is right, and nothing of three.
+    assert_eq!(
+        table["pass_rates"]["a"]["tasks"]["T1"],
+        serde_json::json!({
+            "runs": 1, "right": 1, "pass@1": 1.0, "pass^1": 1.0, "pass@3": null, "pass^3": null,
+        }),
+        "{table}"
+    );
+    assert_eq!(table["pass_rates"]["b"]["mean"]["pass@1"], 0.0, "{table}");
+    let markdown = std::fs::read_to_string(out.join("table.md")).expect("table.md");
+    assert!(
+        markdown.contains(
+            "| pass@1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass^1 | 1 (1 of 1 tasks) | 0 (1 of 1 tasks) |\n\
+             | pass@3 | n/a | n/a |\n| pass^3 | n/a | n/a |\n"
+        ),
+        "{markdown}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
