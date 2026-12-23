@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::undo;
 use crate::formats::log;
 
 /// How many characters of the first ask a line carries.
@@ -87,6 +88,18 @@ pub fn kept_in(folders: &[PathBuf], home: Option<&Path>) -> Result<Vec<Kept>, St
         .collect();
     kept.sort_by(|a, b| b.opened.cmp(&a.opened).then_with(|| a.log.cmp(&b.log)));
     Ok(kept)
+}
+
+/// Deletes the copies of a project's files that a session left in `folders`, or in
+/// a folder directly in one, when it was killed ([`undo::sweep`]). The app gives
+/// each session a folder of its own, so no later one starts beside them.
+pub fn sweep(folders: &[PathBuf]) {
+    for folder in folders {
+        undo::sweep(folder);
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            undo::sweep(&entry.path());
+        }
+    }
 }
 
 /// The files that end in `.log` in `folders`, and in each folder directly in
@@ -552,6 +565,13 @@ mod tests {
         );
         let gone = kept_in(&[folder.join("none")], None).expect_err("not there");
         assert!(gone.contains("none cannot be read"), "{gone}");
+        // What a killed session left goes, there and beside its own log.
+        let left = ["undo-2.git", "2026-01-03_my-app/undo-3.git"].map(|at| folder.join(at));
+        for at in &left {
+            std::fs::create_dir_all(at.join("objects")).expect("made");
+        }
+        sweep(&[folder.clone(), folder.join("none")]);
+        assert!(left.iter().all(|at| !at.exists()) && folder.join("other.log").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

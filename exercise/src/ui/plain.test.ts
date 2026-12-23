@@ -138,6 +138,16 @@ describe('what goes on now', () => {
     expect(doingOf(session, session.now)).toEqual({ says: 'Working', since: 4_000 });
   });
 
+  it('is the first copy of the project’s files, for as long as a call waits for it', () => {
+    const day = new Day().asks('Run it.').step({ calls: [{ name: 'bash', args: { command: 'npm test' } }] });
+    const waits = { kind: 'files.awaited', request: day.log.findLast((line) => line.kind === 'request')!.seq, call: 'call-1' };
+    const did = () => deedOf(nodes(day.session()).findLast((node) => node.kind === 'tool') as ToolNode).did;
+    day.put(waits);
+    expect([now(day), did()]).toEqual(['Copies the project’s files first, so that this turn can be taken back', 'Waits to run']);
+    day.put({ ...waits, wait_ms: 4_012 });
+    expect([now(day), did()]).toEqual(['Working', 'Running']);
+  });
+
   it('is of the turn that runs, whatever an earlier one left open', () => {
     const day = new Day().asks('Write it.').step({ so: 'writes', calls: [{ name: 'write', args: { path: 'src/slow.rs', content: 'x\n'.repeat(20) } }] });
     expect(now(day)).toBe('Writing src/slow.rs, 21 lines');
@@ -249,7 +259,10 @@ describe('what an undo takes back', () => {
     day.asks('Now the README.').step({ says: 'Done.' }).ends();
     // A command of their own stands under the turn, and is not of it.
     day.put({ kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
-    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.' });
+    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', byCommand: [], more: 0 });
+    // The files that they may have saved while a command ran are named, and no others.
+    day.changes([{ path: 'README.md', added: 1, removed: 0 }, { path: 'docs/index.html', added: 9, removed: 9, by_command: true }], { more: 3 });
+    expect(undoableIn(day.session())).toMatchObject({ byCommand: ['docs/index.html'], more: 3 });
     expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1 });
     expect(undoableIn(day.undoes().session()), 'all of it is taken back').toBeUndefined();
   });
@@ -259,10 +272,11 @@ describe('what an undo takes back', () => {
     const left = (...whys: string[]) => whys.map((why, i) => ({ path: `${i}.ts`, why })) as never;
     expect(leftAsItIs(none)).toEqual([]);
     expect(leftAsItIs({ ...none, left: left('changed-since', 'ignored') })).toEqual(['0.ts stays as it is, because it was changed after the turn.', '1.ts stays as it is, because git ignores it, so there is no copy of what it was.']);
+    expect(leftAsItIs({ ...none, left: left('changed-meanwhile') })).toEqual(['0.ts stays as it is, because you or another program changed it too while the turn ran.']);
     expect(leftAsItIs({ ...none, left: left('older', 'older', 'older', 'older') }).at(-1)).toBe('1 more file stays as it is.');
     expect(leftAsItIs({ left: left('older', 'older', 'older', 'older'), leftMore: 1_000 }).at(-1)).toBe('1,001 more files stay as they are.');
-    expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The project stays at the commit abcdef0, where the turn left it.']);
-    expect(leftAsItIs({ ...none, noCopies: 'There is no git here to keep copies of the files.' })).toEqual(['The files stay as the turn left them. There is no git here to keep copies of the files.']);
+    expect(leftAsItIs({ ...none, commit: 'abcdef0123' })).toEqual(['The turn’s commits stay, and the last one is abcdef0.']);
+    expect(leftAsItIs({ ...none, allStay: 'There is no git here to keep copies of the files.' })).toEqual(['The files stay as the turn left them. There is no git here to keep copies of the files.']);
     // A word that a later diet has is not hidden.
     expect(leftAsItIs({ ...none, left: left('of-a-new-kind') })).toEqual(['0.ts stays as it is, because of-a-new-kind.']);
   });

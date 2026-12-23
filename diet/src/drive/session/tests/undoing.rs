@@ -983,12 +983,15 @@ fn what_the_operator_wrote_while_a_call_ran_stays_and_so_does_a_commit() {
 }
 
 /// A call that can change a file waits until the files are copied as they were
-/// before the turn. A stop reaches it there, and it never runs.
+/// before the turn. A stop reaches it there, and it never runs. The copies go with
+/// the session, and the ones that a killed session left as the next one starts.
 #[test]
 fn a_call_waits_for_the_copies_and_can_be_stopped() {
     let (tree, dir) = (scratch("undo-waits-tree"), scratch("undo-waits"));
     furnished(&tree);
+    std::fs::create_dir_all(dir.join("undo-7.git/objects")).expect("a killed one's");
     let (_, session) = told(&tree, &dir);
+    assert_eq!(stores(&dir), 0);
     let state = session.shared.lock();
     let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
     drop(state);
@@ -1007,10 +1010,155 @@ fn a_call_waits_for_the_copies_and_can_be_stopped() {
     assert!(!files_in(&tree).contains_key("made-1.txt"));
     drop(kept);
     rested(&session);
-    // Nothing was taken back, so nobody needs the copies any more.
     assert_eq!(stores(&dir), 1);
     session.end_commands();
     assert_eq!(stores(&dir), 0);
+    tidy(&[&tree, &dir]);
+}
+
+/// A call that waits long for the first copy of the files says so. After a while it
+/// runs all the same, and so does the next one. The files of that turn stay at an
+/// undo, which says why. The ones of the next turn go back.
+#[test]
+fn a_call_that_waits_too_long_for_the_copies_runs_without_them() {
+    let (tree, dir) = (scratch("undo-late-tree"), scratch("undo-late"));
+    furnished(&tree);
+    let (_, session) = told(&tree, &dir);
+    let mut state = session.shared.lock();
+    let files = state.files.as_mut().expect("copies");
+    files.waits = (Duration::from_millis(100), Duration::from_millis(300));
+    let copies = Arc::clone(&files.copies);
+    drop(state);
+    let kept = copies.lock().expect("no panic");
+    let steps = Told::to(1, "makes changes");
+    session.ask(&steps, None).expect("accepted");
+    wait_until(&session, "the turn's end", |log| {
+        log.iter()
+            .any(|logged| matches!(logged.event, Event::TurnSettled { .. }))
+    });
+    drop(kept);
+    rested(&session);
+    let log = session.events_from(0);
+    let waited: Vec<_> = log
+        .iter()
+        .filter_map(|logged| match &logged.event {
+            Event::FilesAwaited { call, wait_ms, .. } => Some((logged.seq, &**call, *wait_ms)),
+            _ => None,
+        })
+        .collect();
+    let [(_, "call-1-1", None), (seq, "call-1-1", Some(ms))] = waited[..] else {
+        panic!("one call waited: {waited:?}");
+    };
+    assert!((300..60_000).contains(&ms), "{ms}");
+    let ran = |logged: &&Logged| matches!(logged.event, Event::ToolCalled(_));
+    let ran: Vec<u64> = log.iter().filter(ran).map(|logged| logged.seq).collect();
+    assert!(ran.len() == 2 && ran[0] > seq, "{ran:?}");
+    session.undo(1).expect("undone");
+    let why = "The turn went on before the first copy of the project's files was made.";
+    assert_eq!(undone(&session).all_stay.as_deref(), Some(why));
+    assert!(files_in(&tree).contains_key("made-1.txt"));
+    let mut state = session.shared.lock();
+    state.files.as_mut().expect("copies").waits.1 = Duration::from_secs(60);
+    drop(state);
+    asks(&session, 2, "makes");
+    session.undo(1).expect("undone");
+    assert_eq!(undone(&session).back, ["made-2.txt"]);
+    reads_whole(&session);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
+/// What the operator changes between two calls of a turn stays at an undo, though a
+/// later `edit` or a later command changed the same file again, and though the turn
+/// had made it. What an undo takes away of the turn's is in a folder that its line
+/// names.
+#[test]
+fn what_the_operator_changed_between_two_calls_stays() {
+    let (tree, dir) = (scratch("undo-between-tree"), scratch("undo-between"));
+    furnished(&tree);
+    let call = |id: &str, tool: &str, call: &serde_json::Value| {
+        vec![Step::call(0, id, tool, &call.to_string())]
+    };
+    let command = |command: &str| serde_json::json!({ "command": command });
+    let edit = serde_json::json!(
+        {"file_path": "notes.md", "old_string": "mine", "new_string": "mine and more"}
+    );
+    let plan = serde_json::json!({"path": "plan.md", "content": "a plan\n"}).to_string();
+    let waits = [Gate::new(), Gate::new()];
+    let held = |n: usize| vec![Step::Hold(waits[n].clone())];
+    let first = "for file in notes.md old.md; do echo two >> $file; done; echo a > made.md";
+    let last = "for file in old.md plan.md log-1.txt; do echo three >> $file; done";
+    let (shape, tools, interview) = fitted((&tree, &dir));
+    let session = Session::open_with(
+        Canned::new([
+            [
+                call("call-1", "bash", &command(first)),
+                vec![Step::call(1, "call-0", "write", &plan)],
+            ]
+            .concat(),
+            [held(0), call("call-2", "edit", &edit)].concat(),
+            [held(1), call("call-3", "bash", &command(last))].concat(),
+            deltas(&["Done."]),
+        ]),
+        shape,
+        None,
+        Some(tools),
+        None,
+        Some(interview),
+    );
+    session.keep_copies();
+    session.ask("change them", None).expect("accepted");
+    for (wait, files) in waits
+        .iter()
+        .zip([&["notes.md"][..], &["old.md", "plan.md"]])
+    {
+        assert!(wait.wait_for_a_waiter(Duration::from_secs(60)), "a step");
+        for file in files {
+            std::fs::write(tree.join(file), "mine\n").expect("written");
+        }
+        wait.open();
+    }
+    rested(&session);
+    let by_command: Vec<(String, Option<bool>)> = session
+        .events_from(0)
+        .into_iter()
+        .find_map(|logged| match logged.event {
+            Event::FilesChanged { changes, .. } => Some(changes),
+            _ => None,
+        })
+        .expect("its files")
+        .into_iter()
+        .map(|file| (file.path, file.by_command))
+        .collect();
+    let file = |path: &str, by_command| (path.to_owned(), by_command);
+    assert_eq!(
+        by_command,
+        [
+            file("log-1.txt", Some(true)),
+            file("made.md", Some(true)),
+            file("notes.md", None),
+            file("old.md", None),
+            file("plan.md", None),
+        ]
+    );
+    let before = files_in(&tree);
+    session.undo(1).expect("undone");
+    let files = undone(&session);
+    let left = ["notes.md", "old.md", "plan.md"].map(|path| log::LeftFile {
+        path: path.to_owned(),
+        why: log::FileStays::ChangedMeanwhile,
+    });
+    assert_eq!(files.left, left);
+    assert_eq!(files.back, ["log-1.txt", "made.md"]);
+    let (now, both) = (files_in(&tree), "mine\nthree\n".to_owned());
+    assert_eq!(now["notes.md"], "mine and more\n");
+    assert_eq!((&now["old.md"], &now["plan.md"]), (&both, &both));
+    assert_eq!(now["log-1.txt"], log_of(1));
+    let kept = files_in(Path::new(&files.kept_in.expect("a folder")));
+    assert!(kept.keys().eq(&files.back));
+    assert!(kept.iter().all(|(path, text)| before[path] == *text));
+    reads_whole(&session);
+    session.end_commands();
     tidy(&[&tree, &dir]);
 }
 
@@ -1366,6 +1514,7 @@ fn a_turn_says_which_files_it_changed() {
         change,
         added: lines.map(|(added, _)| added),
         removed: lines.map(|(_, removed)| removed),
+        by_command: Some(true),
     };
     let few = [
         file("empty", new, Some((0, 0))),
@@ -1391,12 +1540,13 @@ fn a_turn_says_which_files_it_changed() {
     session.undo(3).expect("undone");
     let files = undone(&session);
     assert_eq!((files.back.len(), files.back_more), (200, Some(6)));
-    assert!(files.as_left.is_some() && files.left.is_empty());
+    assert!(files.left.is_empty());
     assert_eq!(files_in(&tree).len(), LOGS + 4);
     reads_whole(&session);
-    // The copies stay beside the log, since they hold what the undo took away.
     session.end_commands();
-    assert_eq!(stores(&dir), 1);
+    // All that the undo took away is there still, and the copies are not.
+    let kept = files_in(Path::new(&files.kept_in.expect("a folder")));
+    assert_eq!((kept.len(), stores(&dir)), (205, 0));
     tidy(&[&tree, &dir]);
 }
 
@@ -1460,6 +1610,7 @@ fn a_file_that_git_ignores_is_named_where_a_call_wrote_it() {
         change: None,
         added: None,
         removed: None,
+        by_command: None,
     });
     assert_eq!(named.expect("its files"), bare);
     session.undo(1).expect("undone");
@@ -1494,7 +1645,7 @@ fn an_undo_without_copies_leaves_the_files_and_says_so() {
     session.undo(1).expect("undone");
     let files = undone(&session);
     assert_eq!(
-        files.no_copies.as_deref(),
+        files.all_stay.as_deref(),
         Some("This session keeps no copies of the project's files.")
     );
     assert!(files_in(&tree).contains_key("made-1.txt"));

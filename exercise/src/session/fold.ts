@@ -297,6 +297,8 @@ export interface ToolNode extends Provenance {
   readonly ruled?: { readonly choice: string; readonly to: string };
   /** Running, it is near its timeout (log v7's `timeout.near`, #613): its timeout, and when the warning came. */
   readonly nearTimeout?: { readonly timeoutMs: number; readonly at: number };
+  /** It has not begun: it waits for the first copy of the project's files (log v59's `files.awaited`, #1180). */
+  readonly copying?: true;
   /** The timeout that ended it (log v7's `timeout_ms`, #613): such a command has no exit status. */
   readonly timedOutMs?: number;
   /** The policy it failed under: the Seatbelt profile's sha256. */
@@ -400,8 +402,10 @@ export interface UndoneNode extends Provenance {
   readonly leftMore: number;
   /** The commit that it left the project at, where that is another than before: a commit of its own, or another branch. It stays there. */
   readonly commit?: string;
-  /** Why there were no copies of the files, so that each of them stays. */
-  readonly noCopies?: string;
+  /** The folder that holds what the turn had written, where the undo changed it or took it away. */
+  readonly keptIn?: string;
+  /** Why every file stays as it is, where none went back. */
+  readonly allStay?: string;
   readonly endedAt: number;
 }
 
@@ -943,8 +947,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const captures = new Map<string, LineOf<'capture'>>();
   const firstRequestOfTurn = new Map<number, number>();
   // Each call, keyed by the `seq` of its first fragment (or of its line, where none streamed); found by its request and
-  // index. `near` is the warning that it is near its timeout (#613).
-  type Call = { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; line?: LineOf<'tool_call'> };
+  // index. `near` is the warning that it is near its timeout (#613), and `copying` that it waits for the files (#1180).
+  type Call = { request: number; t: number; first?: LineOf<'delta'>; id?: string; name?: Tool; args: string; near?: LineOf<'timeout.near'>; copying?: boolean; line?: LineOf<'tool_call'> };
   const calls = new Map<number, Call>();
   const callAt = new Map<string, number>();
   // The calls of each answer, in order, by its request. To look for each call among all of the session's took a quarter of
@@ -1404,6 +1408,12 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (warned) warned.near = e;
         break;
       }
+      // A call that waits for the first copy of the project's files (#1180), and the same call once it waits no more.
+      case 'files.awaited': {
+        const waits = callNamed(e.request, e.call);
+        if (waits) waits.copying = e.wait_ms === undefined;
+        break;
+      }
       // A fork screened out of its gap (#611): no branch to draw; folded into no node yet.
       case 'fork.skipped':
         break;
@@ -1751,6 +1761,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             startedAt,
             running: line === undefined && cutOff === undefined && overAt === undefined && !notBegun.has(slot.call) && !unanswered.has(slot.call),
             ...(line === undefined && c.near ? { nearTimeout: { timeoutMs: c.near.timeout_ms, at: c.near.t } } : {}),
+            ...(line === undefined && c.copying === true ? { copying: true as const } : {}),
             ...(line !== undefined ? {} : cutOff ? { outcome: 'capped', endedAt: cutOff.t } : overAt !== undefined ? { outcome: 'cut', endedAt: overAt } : unanswered.has(slot.call) ? { writing: true as const } : notBegun.has(slot.call) ? { waiting: true as const } : {}),
             ...(line
               ? {
@@ -1879,7 +1890,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             left: undone.left ?? [],
             leftMore: undone.left_more ?? 0,
             ...(undone.commit !== undefined ? { commit: undone.commit } : {}),
-            ...(undone.no_copies !== undefined ? { noCopies: undone.no_copies } : {}),
+            ...(undone.kept_in !== undefined ? { keptIn: undone.kept_in } : {}),
+            ...(undone.all_stay !== undefined ? { allStay: undone.all_stay } : {}),
             endedAt: undone.t,
             ...provenance(undone, ...said),
           });

@@ -4146,7 +4146,9 @@ fn sessions_usage() -> String {
          \x20 why_not   why none can, as a sentence\n\
          Only the two ends of a log are read, so a long one takes no more time than a\n\
          short one. When a FOLDER cannot be read it exits 1 and prints\n\
-         {\"ok\": false, \"error\": WHY}.\n",
+         {\"ok\": false, \"error\": WHY}.\n\
+         Then it deletes the copies of a project's files (undo-*.git) that a session\n\
+         left there which was killed. No session needs them.\n",
     )
 }
 
@@ -4168,6 +4170,7 @@ fn sessions(args: &[String]) -> ExitCode {
             for session in kept {
                 println!("{}", session.line());
             }
+            diet::drive::sessions::sweep(&folders);
             ExitCode::SUCCESS
         }
         Err(why) => fail(EXIT_INPUT, &why),

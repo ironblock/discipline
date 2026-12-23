@@ -19,11 +19,12 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
 `hosted.jsonl` (#555) rehearses a hosted API on `canned-scenario-hosted`, the scenario substrate whose `server_kind` is `api`: its replies are served as Anthropic's Messages API streams them, at `/v1/messages`. Turn 1 thinks, signs the thinking, calls `bash` and writes the cache; its second request reads it. Turn 2 is answered `529` with a `retry-after` of 1 s: the session logs `request.retried`, waits, sends the retry and is answered. Turn 3 is answered `429` asking for 120 s, more than the regimen's `api_retry_after_max_seconds`, so it is not retried: `request.failed`, and the turn settles `failed`. A canned hosted run sends a rehearsal key, written beside the run's credential, and withholds `ANTHROPIC_API_KEY` from serve, so no rehearsal can carry an operator's key.
 
 `kitchen-sink.jsonl` (#798) is one of everything: one session in which each thing that the harness does today happens, most of them once. A person has the model write `hours.py`, a small script that adds up the hours in `hours.csv` for each person. Each thing has an `expect`, and the log is the page's `kitchen-sink` example. The regimen begins with what the desktop app runs with ([`own-server.toml`](../drive/own-server.toml)), and adds what that regimen leaves off.
-- **The log's format has 59 kinds of line, and 52 of them are in it.** These seven are not:
+- **The log's format has 60 kinds of line, and 52 of them are in it.** These eight are not:
   - `model.changed` and `effort.changed`: a session changes its model, or how much the model thinks, only on a server that nobody registered, and every canned substrate is registered.
   - `ask.returned` and `earlier.left_out`: only a session that goes on from an earlier one writes them.
   - `meditation.skipped`: only a session that never rebuilds its context writes it.
   - `fork.skipped`: it needs more than three questions that wait while the model works, or the older record tools, which name a field.
+  - `files.awaited`: it takes a project whose first copy takes over a second.
   - `turn.undone`: a scenario has no step that takes a turn back.
 - **These are not in it either:**
   - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.

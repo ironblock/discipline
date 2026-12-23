@@ -8,7 +8,7 @@ export const VERSION = 59;
 export const READS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59] as const;
 export const PRESENCE_WINDOW_MS = 2000;
 
-export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "effort.changed", "ask.returned", "earlier.left_out", "shell", "shell.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped", "files.changed", "turn.undone"] as const;
+export const KINDS = ["session.start", "ask", "settlement", "request", "refused", "delta", "stop.asked", "response", "cancelled", "request.failed", "turn.settled", "idle.gap", "progress", "tool_call", "fork", "fork.settled", "patch", "meditation", "delivered", "recalled", "flag", "meditation.held", "patch.refused", "wrapped", "wrap.accepted", "operator.note", "fork.queued", "steer", "steered", "steer.returned", "model.changed", "effort.changed", "ask.returned", "earlier.left_out", "shell", "shell.ended", "phase.ruled", "phase.proposed", "phase.answered", "phase.started", "tangent.open", "tangent.close", "capture", "reminded", "background.ended", "notice", "timeout.near", "fork.skipped", "fork.shadowed", "suggestion", "correction", "phase.noted", "trunk.clamped", "trunk.waited", "request.retried", "grade", "meditation.skipped", "files.awaited", "files.changed", "turn.undone"] as const;
 export const REFUSALS = ["in-flight", "ended", "nothing-in-flight", "meditation-not-built", "nothing-to-meditate", "no-phase-graph", "not-a-phase", "already-in-phase", "no-phase-edge", "stale", "tangent-open", "no-tangent", "bad-tangent", "not-the-scope", "nothing-running", "no-proposal", "unknown-entry", "not-live", "empty", "meditation-held", "nothing-held", "restates", "not-unilateral", "already-asked", "proposal-pending", "no-vision", "api-cap", "not-a-source", "not-in-source", "no-working-memory", "not-on-the-trunk", "not-a-pinned-ask", "not-a-suggestion", "answered-already", "not-the-operators", "wrapped-already", "anchor-not-unique", "model-fixed", "no-such-model", "too-long", "effort-fixed", "no-commands", "nothing-to-undo", "not-rebuilt"] as const;
 export const AUTHORITIES = ["observed", "self-stated", "operator", "user-stated"] as const;
 export const KEPT_FROM = ["ask", "tool-result", "answer"] as const;
@@ -73,6 +73,7 @@ export type Kind =
   | "request.retried"
   | "grade"
   | "meditation.skipped"
+  | "files.awaited"
   | "files.changed"
   | "turn.undone"
 ;
@@ -361,6 +362,7 @@ export type FileChange =
 export type FileStays =
   | "changed-since"
   | "not-the-turns"
+  | "changed-meanwhile"
   | "older"
   | "no-copy"
   | "in-the-way"
@@ -496,6 +498,7 @@ export interface ChangedFile {
   change?: FileChange;
   added?: number;
   removed?: number;
+  by_command?: boolean;
 }
 
 export interface LeftFile {
@@ -1255,6 +1258,15 @@ export type MeditationSkippedLine = {
   to?: string;
 };
 
+export type FilesAwaitedLine = {
+  seq: number;
+  t: number;
+  kind: "files.awaited";
+  request: number;
+  call: string;
+  wait_ms?: number;
+};
+
 export type FilesChangedLine = {
   seq: number;
   t: number;
@@ -1277,8 +1289,8 @@ export type TurnUndoneLine = {
   left?: LeftFile[];
   left_more?: number;
   commit?: string;
-  as_left?: string;
-  no_copies?: string;
+  kept_in?: string;
+  all_stay?: string;
 };
 
 export type LogLine =
@@ -1339,6 +1351,7 @@ export type LogLine =
   | RequestRetriedLine
   | GradeLine
   | MeditationSkippedLine
+  | FilesAwaitedLine
   | FilesChangedLine
   | TurnUndoneLine
 ;

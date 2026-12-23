@@ -273,10 +273,14 @@
 //! the project's files after it has been compared with the state before it. It
 //! names each file, whether it is new or gone, and the lines that came in and went
 //! out, whoever wrote them. `more` counts the files that it does not name, and
-//! `lines_sha256` names a text beside the log that gives the changed lines. A
-//! file that git does not list, or that stands outside the project folder, is
-//! named when an `edit` or a `write` wrote it, and nothing more is said of it. A
-//! turn with no such line says nothing about its files. A `turn.undone` line takes
+//! `lines_sha256` names a text beside the log that gives the changed lines. A file
+//! is `by_command` that changed while a command ran, and that no `edit` and no
+//! `write` wrote: the operator may have saved it then, and an undo takes that back
+//! too. A file that git does not list, or that stands outside the project folder,
+//! is named when an `edit` or a `write` wrote it, and nothing more is said of it. A
+//! turn with no such line says nothing about its files. A `files.awaited` line says
+//! that a call waits for the first copy of the project's files, and a second one,
+//! with `wait_ms`, that it waits no more. A `turn.undone` line takes
 //! the last turn back, between turns: its `turn`, with the `ask` line `from` that
 //! it began on. No line from that one on holds any more, and the next turn has its
 //! number. Two kinds of lines are left out of that: the ones after this one, and
@@ -286,9 +290,9 @@
 //! [`holding`] gives the lines that hold, and every rule that spans lines is
 //! about those, here and wherever an undo came.
 //! The line names each file that went `back`, each that is `left` as it is and
-//! why, the `commit` that stays, and the tree `as_left` that holds the files as
-//! the turn left them; or it says why there are `no_copies` to go back to. The
-//! command `undo` arrives, with the refusals `nothing-to-undo` and `not-rebuilt`.
+//! why, the `commit` that stays, and the folder that they are `kept_in` as the
+//! turn had left them; or it says why `all_stay` as they are. The command `undo`
+//! arrives, with the refusals `nothing-to-undo` and `not-rebuilt`.
 //! Each is refused in a log that declares an earlier version. For a reader of
 //! earlier logs, the migration is nothing: no turn was ever taken back.
 //!
@@ -895,6 +899,9 @@ vocabulary! {
         /// A meditation a session that never meditates was asked for and
         /// did not make (v21, #932).
         MeditationSkipped => "meditation.skipped",
+        /// A call that waits for the first copy of the project's files (v59,
+        /// #1180): for the surface, never the model's.
+        FilesAwaited => "files.awaited",
         /// The files that a turn changed (v59, #1180).
         FilesChanged => "files.changed",
         /// The last turn, taken back (v59, #1180).
@@ -921,6 +928,9 @@ vocabulary! {
         /// It changed while the turn ran, and none of the turn's calls did, or a
         /// command of the operator's ran too.
         NotTheTurns => "not-the-turns",
+        /// It changed while none of the turn's calls ran, and one of them changed it
+        /// too.
+        ChangedMeanwhile => "changed-meanwhile",
         /// The turn brought it here and did not make it.
         Older => "older",
         /// There is no copy of what it was.
@@ -1779,6 +1789,9 @@ pub struct ChangedFile {
     /// that is no text.
     pub added: Option<u64>,
     pub removed: Option<u64>,
+    /// Whether it changed while a command ran, and no `edit` and no `write` wrote
+    /// it: then the operator may have too, and an undo takes that back as well.
+    pub by_command: Option<bool>,
 }
 
 /// One file that an undo leaves as it is (v59, #1180).
@@ -1801,11 +1814,11 @@ pub struct UndoneFiles {
     /// The commit that the turn left the project at, where that is another than
     /// before it: one that it made, or another branch's. The undo leaves it there.
     pub commit: Option<String>,
-    /// The git tree that holds each file that the undo changed as the turn had
-    /// left it, in a store beside the log.
-    pub as_left: Option<String>,
-    /// Why there is no copy to go back to, in a sentence: every file stays.
-    pub no_copies: Option<String>,
+    /// The folder that holds each file which the undo changed or took away, as
+    /// the turn had left it, by its path.
+    pub kept_in: Option<String>,
+    /// Why every file stays as it is, in a sentence.
+    pub all_stay: Option<String>,
 }
 
 /// One region of a fields-route fork answer that wrote nothing (v33,
@@ -2902,6 +2915,17 @@ pub enum Event {
         shown: String,
         /// The whole of it, by reference, when `shown` is capped.
         files: Option<Vec<RecordedFile>>,
+    },
+    /// A call waits for the first copy of the project's files (v59, #1180): the
+    /// surface may say so. Never sent to the model.
+    FilesAwaited {
+        /// The `seq` of the request whose response carried the call.
+        request: u64,
+        /// The call's id.
+        call: String,
+        /// How long it waited, in milliseconds, on the line that says that it
+        /// waits no more.
+        wait_ms: Option<u64>,
     },
     /// The files that a turn changed, whoever wrote them (v59, #1180).
     FilesChanged {
@@ -6870,6 +6894,11 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             outputs: fields.count("outputs")?,
             said: fields.optional_strings("said")?,
         },
+        Kind::FilesAwaited => Event::FilesAwaited {
+            request: fields.count("request")?,
+            call: fields.string("call")?,
+            wait_ms: fields.optional_count("wait_ms")?,
+        },
         Kind::FilesChanged => Event::FilesChanged {
             turn: fields.turn("turn")?,
             changes: fields.changed_files("changes")?,
@@ -8412,6 +8441,7 @@ pub const CHANGED_FILE: &[Field] = &[
     may_undo("change", Holds::Tag(Tags::FileChange)),
     may_undo("added", Holds::Count),
     may_undo("removed", Holds::Count),
+    may_undo("by_command", Holds::Flag),
 ];
 
 /// The keys of each file that a `turn.undone` line leaves (v59, #1180).
@@ -9013,7 +9043,7 @@ pub fn introduced(kind: Kind) -> i64 {
         Kind::AskReturned => RESUMED_IN,
         Kind::EarlierLeftOut => BESIDE_A_CARRY,
         Kind::Shell | Kind::ShellEnded => SHELL,
-        Kind::FilesChanged | Kind::TurnUndone => UNDO,
+        Kind::FilesAwaited | Kind::FilesChanged | Kind::TurnUndone => UNDO,
         _ => 0,
     }
 }
@@ -9649,6 +9679,14 @@ pub fn schema(kind: Kind) -> &'static [Field] {
             ];
             F
         }
+        Kind::FilesAwaited => {
+            const F: &[Field] = &[
+                must_undo("request", Count),
+                must_undo("call", Text),
+                may_undo("wait_ms", Count),
+            ];
+            F
+        }
         Kind::FilesChanged => {
             const F: &[Field] = &[
                 must_undo("turn", Count),
@@ -9668,8 +9706,8 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_undo("left", Holds::LeftFiles),
                 may_undo("left_more", Count),
                 may_undo("commit", Text),
-                may_undo("as_left", Text),
-                may_undo("no_copies", Text),
+                may_undo("kept_in", Text),
+                may_undo("all_stay", Text),
             ];
             F
         }
@@ -11268,6 +11306,18 @@ fn to_value(line: &Line) -> Value {
             }
             Kind::EarlierLeftOut
         }
+        Event::FilesAwaited {
+            request,
+            call,
+            wait_ms,
+        } => {
+            put("request", count(*request));
+            put("call", text(call));
+            if let Some(ms) = wait_ms {
+                put("wait_ms", count(*ms));
+            }
+            Kind::FilesAwaited
+        }
         Event::FilesChanged {
             turn,
             changes,
@@ -11976,6 +12026,9 @@ fn changed_files_value(changes: &[ChangedFile]) -> Value {
                 entry.insert(key.to_owned(), count(lines));
             }
         }
+        if let Some(by_command) = file.by_command {
+            entry.insert("by_command".to_owned(), Value::Boolean(by_command));
+        }
         Value::Object(entry)
     });
     Value::Array(changes.collect())
@@ -12005,8 +12058,8 @@ fn undone_files_value(files: &UndoneFiles) -> Vec<(&'static str, Value)> {
     }
     for (key, said) in [
         ("commit", &files.commit),
-        ("as_left", &files.as_left),
-        ("no_copies", &files.no_copies),
+        ("kept_in", &files.kept_in),
+        ("all_stay", &files.all_stay),
     ] {
         out.extend(said.as_deref().map(|said| (key, text(said))));
     }
@@ -12274,6 +12327,7 @@ impl Fields<'_> {
                     change: file.optional_tag("change", FileChange::from_tag)?,
                     added: file.optional_count("added")?,
                     removed: file.optional_count("removed")?,
+                    by_command: file.optional_flag("by_command")?,
                 })
             })
             .collect()
@@ -12300,8 +12354,8 @@ impl Fields<'_> {
             left,
             left_more: self.optional_count("left_more")?,
             commit: self.optional_string("commit")?,
-            as_left: self.optional_string("as_left")?,
-            no_copies: self.optional_string("no_copies")?,
+            kept_in: self.optional_string("kept_in")?,
+            all_stay: self.optional_string("all_stay")?,
         };
         for (key, empty) in [
             ("back", files.back.is_empty()),
@@ -14520,9 +14574,14 @@ mod tests {
                 shell: Some(ran),
             },
         ]);
-        // v59 (#1180): the files that turn 6 changed; and turn 7 stopped, then
-        // taken back, but for the commands.
+        // v59 (#1180): a call that waited for the files; the ones that turn 6
+        // changed; and turn 7 stopped, then taken back, but for the commands.
         events.extend([
+            Event::FilesAwaited {
+                request: asked + 11,
+                call: "call-7".to_owned(),
+                wait_ms: Some(4_012),
+            },
             Event::FilesChanged {
                 turn: 6,
                 changes: vec![ChangedFile {
@@ -14530,6 +14589,7 @@ mod tests {
                     change: Some(FileChange::New),
                     added: Some(61),
                     removed: Some(0),
+                    by_command: Some(true),
                 }],
                 more: Some(12),
                 lines_sha256: Some("a".repeat(64)),
@@ -14545,7 +14605,7 @@ mod tests {
             Event::TurnUndone {
                 turn: 7,
                 from: asked + 10,
-                stays: (ran..ran + 6).chain([ran + 7]).collect(),
+                stays: (ran..ran + 6).chain([ran + 8]).collect(),
                 files: Box::new(UndoneFiles {
                     back: vec!["docs/page.md".to_owned()],
                     back_more: Some(11),
@@ -14555,8 +14615,8 @@ mod tests {
                     }],
                     left_more: Some(1),
                     commit: Some("b".repeat(40)),
-                    as_left: Some("c".repeat(40)),
-                    no_copies: None,
+                    kept_in: Some("~/recording/undone-1-2".to_owned()),
+                    all_stay: None,
                 }),
             },
         ]);
@@ -15949,7 +16009,7 @@ mod tests {
             tags(Kind::ALL.iter().map(|it| it.tag()).collect()),
             "session.start ask settlement request refused delta stop.asked response \
              cancelled request.failed turn.settled idle.gap progress tool_call fork \
-             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped files.changed turn.undone"
+             fork.settled patch meditation delivered recalled flag meditation.held patch.refused wrapped wrap.accepted operator.note fork.queued steer steered steer.returned model.changed effort.changed ask.returned earlier.left_out shell shell.ended phase.ruled phase.proposed phase.answered phase.started tangent.open tangent.close capture reminded background.ended notice timeout.near fork.skipped fork.shadowed suggestion correction phase.noted trunk.clamped trunk.waited request.retried grade meditation.skipped files.awaited files.changed turn.undone"
         );
         assert_eq!(
             tags(FailReason::ALL.iter().map(|it| it.tag()).collect()),
@@ -16006,7 +16066,7 @@ mod tests {
         );
         assert_eq!(
             tags(FileStays::ALL.iter().map(|it| it.tag()).collect()),
-            "changed-since not-the-turns older no-copy in-the-way unwritable ignored outside"
+            "changed-since not-the-turns changed-meanwhile older no-copy in-the-way unwritable ignored outside"
         );
     }
 

@@ -263,7 +263,7 @@ export const TakenBack: Story = {
     await expect([...canvasElement.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([
       '.env stays as it is, because git ignores it, so there is no copy of what it was.',
       'README.md stays as it is, because it was changed after the turn.',
-      'The project stays at the commit 4f1c2d9, where the turn left it.',
+      'The turn’s commits stay, and the last one is 4f1c2d9.',
     ]);
     // The model has the turn before it, and that one can be taken back now.
     await expect(canvasElement.querySelectorAll('.ex-said')).toHaveLength(1);
@@ -279,7 +279,7 @@ export const TakenBack: Story = {
 /** With no copies of the files there is nothing to put back, and that is said. */
 export const TakenBackWithoutFiles: Story = {
   name: 'a turn that was taken back in a project with no copies of its files',
-  args: { session: () => new Day().asks('Format every file.').step({ says: 'Done.' }).ends().undoes({ no_copies: 'The project folder is too large to keep copies of the files: 120000 of them.' }).session() },
+  args: { session: () => new Day().asks('Format every file.').step({ says: 'Done.' }).ends().undoes({ all_stay: 'The project folder is too large to keep copies of the files: 120000 of them.' }).session() },
   play: async ({ canvasElement }) => {
     await expect(canvasElement.querySelector('.ex-undone > .ex-mark')?.textContent).toBe('The files stay as the turn left them. The project folder is too large to keep copies of the files: 120000 of them.');
     await plainly(canvasElement);

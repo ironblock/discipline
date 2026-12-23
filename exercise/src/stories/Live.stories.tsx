@@ -1490,7 +1490,7 @@ export const ServedUndo: Story = {
       '/tmp/page.html stays as it is, because it is outside the project folder.',
       'src/page.ts stays as it is, because it was changed after the turn.',
       '1 more file stays as it is.',
-      'The project stays at the commit bbbbbbb, where the turn left it.',
+      'The turn’s commits stay, and the last one is bbbbbbb.',
     ]);
   },
 };

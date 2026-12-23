@@ -380,6 +380,8 @@ export type EarlierLeftOut = V0.EarlierLeftOutLine;
 export type Shell = V0.ShellLine;
 /** How that command ended, and what it printed as the model is told of it. */
 export type ShellEnded = V0.ShellEndedLine;
+/** A call that waits for the first copy of the project's files, and the same one with `wait_ms`, once it waits no more (log v59, #1180). */
+export type FilesAwaited = V0.FilesAwaitedLine;
 /** The files that a turn changed, whoever wrote them (v59, #1180). A turn with no such line says nothing of its files. */
 export type FilesChanged = V0.FilesChangedLine;
 /** The last turn, taken back (v59, #1180): from its ask on no line holds, but for the ones that it says stay ({@link holding}). */
@@ -446,6 +448,7 @@ export type LogLine =
   | EarlierLeftOut
   | Shell
   | ShellEnded
+  | FilesAwaited
   | FilesChanged
   | TurnUndone
   | Correction

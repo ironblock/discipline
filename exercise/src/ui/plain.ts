@@ -118,7 +118,7 @@ export function deedOf(node: ToolNode, asks = false): Deed {
     const ruled = node.ruled === undefined ? {} : { ended: node.ruled.choice === 'stay' ? 'you said not yet' : 'you said yes' };
     return { did: 'Asked to move on to', what: typeof to === 'string' ? to : 'another phase', ...ruled, failed: false };
   }
-  if (node.running) return { did: doing, what, failed: false };
+  if (node.running) return { did: node.copying ? `Waits to ${verb}` : doing, what, failed: false };
   const { background } = node;
   if (background) {
     const status = background.status;
@@ -208,6 +208,7 @@ export function doingOf(session: Pick<Session, 'state' | 'eras' | 'openTurn' | '
     default:
       return undefined;
   }
+  if (nodes.some((node) => node.kind === 'tool' && node.running && node.copying)) return { says: 'Copies the project’s files first, so that this turn can be taken back', ...since };
   const written = nodes.findLast((node) => node.kind === 'tool' && node.writing === true);
   if (written?.kind === 'tool') return { says: writes(written), ...since };
   const last = nodes.findLast((node): node is Folded<AssistantNode> => node.kind === 'assistant');
@@ -291,23 +292,29 @@ export interface Undoable {
   readonly text: string;
   readonly files: readonly FileRef[];
   readonly last: string;
+  /** The files that changed while a command of it ran, and how many more there are. The person may have saved one then, and nobody can tell. */
+  readonly byCommand: readonly string[];
+  readonly more: number;
 }
 
 /** What an undo takes back now, while it is the person's turn: the last turn. None where nothing was asked in this session, or all of it is taken back. */
-export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable | undefined {
+export function undoableIn(session: Pick<Session, 'state' | 'eras' | 'filesChanged'>): Undoable | undefined {
   if (session.state !== 'awaiting') return undefined;
   const nodes = session.eras.flatMap((era) => era.nodes);
   const turn = nodes.findLast((node): node is Folded<UserNode> => node.kind === 'user' && node.steered === undefined)?.turn;
   if (turn === undefined) return undefined;
   const own = nodes.filter((node) => 'turn' in node && node.turn === turn);
   const said = own.filter((node): node is Folded<UserNode> => node.kind === 'user');
-  return { turn, text: said.map(({ text }) => text).join('\n\n'), files: said.flatMap(({ files = [] }) => files), last: own.at(-1)!.id };
+  const line = session.filesChanged.get(turn);
+  const byCommand = (line?.changes ?? []).filter((file) => file.by_command).map(({ path }) => path);
+  return { turn, text: said.map(({ text }) => text).join('\n\n'), files: said.flatMap(({ files = [] }) => files), last: own.at(-1)!.id, byCommand, more: line?.more ?? 0 };
 }
 
 /** Why a file stays as it is though the turn that changed it is taken back. */
 const STAYS: Readonly<Record<NonNullable<LineOf<'turn.undone'>['left']>[number]['why'], string>> = {
   'changed-since': 'it was changed after the turn',
   'not-the-turns': 'nothing shows that the model changed it',
+  'changed-meanwhile': 'you or another program changed it too while the turn ran',
   older: 'it is older than the turn, and there is no other copy of it',
   'no-copy': 'there is no copy of what it was',
   'in-the-way': 'something else stands in its place now',
@@ -322,13 +329,13 @@ export const staysBecause = (why: keyof typeof STAYS): string => STAYS[why] ?? w
 export const STAYS_SHOWN = 3;
 
 /** What a person must know of the files of a turn that they took back: which stay as they are, and why. Nothing where each is as it was before. */
-export function leftAsItIs({ left, leftMore, commit, noCopies }: Pick<UndoneNode, 'left' | 'leftMore' | 'commit' | 'noCopies'>): readonly string[] {
-  if (noCopies !== undefined) return [`The files stay as the turn left them. ${noCopies}`];
+export function leftAsItIs({ left, leftMore, commit, allStay }: Pick<UndoneNode, 'left' | 'leftMore' | 'commit' | 'allStay'>): readonly string[] {
+  if (allStay !== undefined) return [`The files stay as the turn left them. ${allStay}`];
   const more = Math.max(0, left.length - STAYS_SHOWN) + leftMore;
   return [
     ...left.slice(0, STAYS_SHOWN).map(({ path, why }) => `${path} stays as it is, because ${staysBecause(why)}.`),
     ...(more > 0 ? [`${count(more)} more ${more === 1 ? 'file stays as it is' : 'files stay as they are'}.`] : []),
-    ...(commit !== undefined ? [`The project stays at the commit ${commit.slice(0, 7)}, where the turn left it.`] : []),
+    ...(commit !== undefined ? [`The turn’s commits stay, and the last one is ${commit.slice(0, 7)}.`] : []),
   ];
 }
 

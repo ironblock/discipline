@@ -26,19 +26,21 @@
 //! * The commands that they allowed.
 //!
 //! A phase goes back with the turn, and so does a tangent that was closed since:
-//! both say where the conversation stood. A program that the turn started is
-//! stopped. The model would not know of it, and it could write the files again.
+//! both say where the conversation stood. A call that the turn left running in the
+//! background is stopped. The model would not know of it, and it could write the
+//! files again. A program that a command left running by itself, as with `&`, is
+//! not: the session does not know of it.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::super::call_changes::Keys;
 use super::super::resume::{self, Before};
-use super::super::undo::{Change, Copies, NoState, Span, Stays, Turn};
-use super::super::{attach, background, shell};
+use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn};
+use super::super::{attach, background, shell, tool_loop};
 use super::{CommandKind, Event, Logged, Refusal, Rejected, Session, Shared, State, line_of};
 use crate::client::shape::RequestShape;
 use crate::client::stream::{Cancel, Streaming};
@@ -48,8 +50,12 @@ use crate::object::OPERATOR;
 /// The most files that a line names of what a turn did, or an undo.
 const NAMED: usize = 200;
 
-/// How long an undo waits for the programs to end that the turn had started.
+/// How long an undo waits for the calls to end that the turn left running.
 const STOPS_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a call waits for the first copy of the project's files before a line
+/// says so, and how long before it runs all the same.
+const WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(20));
 
 /// Declares [`Mark`], and how it is taken and given back.
 macro_rules! mark {
@@ -169,6 +175,10 @@ fn asked(template: &RequestShape) -> (String, Option<u64>, Option<String>) {
 /// The session's copies of the project's files, and what it knows of each turn.
 pub(super) struct Files {
     pub(super) copies: Arc<Mutex<Copies>>,
+    /// The recording, where they are, and when the session opened, which names
+    /// what it puts there.
+    beside: PathBuf,
+    opened: u64,
     /// Where a state of the files is asked for. A thread of its own takes them,
     /// one after another, so that nobody waits but a call that could change a
     /// file, and an undo.
@@ -177,6 +187,10 @@ pub(super) struct Files {
     due: usize,
     /// Whether the one that the latest turn began with is among them.
     begins: bool,
+    /// Whether a call of the latest turn ran before that one was taken.
+    late: bool,
+    /// How long one waits for it ([`WAITS`]).
+    pub(super) waits: (Duration, Duration),
     /// The latest turn's `ask` line.
     ask: u64,
     /// What ran since the latest turn began that can change a file.
@@ -211,13 +225,14 @@ enum Who {
 enum Look {
     /// As a turn begins.
     Before,
-    /// As a turn has ended, with when its calls ran, and which files they named
-    /// that they wrote.
+    /// As a turn has ended, with when its calls ran, which files they named
+    /// that they wrote, and whether they ran before the first state was taken.
     After {
         ask: u64,
         turn: u32,
         calls: Vec<Span>,
         wrote: BTreeSet<String>,
+        late: bool,
     },
 }
 
@@ -232,7 +247,7 @@ impl Files {
         match event {
             Event::Asked { .. } => {
                 self.ask = seq;
-                self.begins = true;
+                (self.begins, self.late) = (true, false);
                 self.ran
                     .retain(|ran| ran.who != Who::Call && ran.to.is_none());
                 for ran in &mut self.ran {
@@ -293,6 +308,7 @@ impl Files {
                 turn,
                 calls,
                 wrote,
+                late: self.late,
             });
         }
     }
@@ -309,30 +325,76 @@ impl<S> Drop for Runs<'_, S> {
     }
 }
 
-/// A call that can change a file begins, once the state of the files before the
-/// turn is taken, or a stop has reached it.
-pub(super) fn runs<'a, S>(shared: &'a Shared<S>, cancel: &Cancel) -> Runs<'a, S> {
+/// The call `call` of `request` begins, which can change a file: a command, or an
+/// `edit` or a `write` that names the `one` that it writes. It begins once the
+/// state of the files before the turn is taken, or a stop has reached it, or it has
+/// waited too long. And it notes which files somebody changed since the last one.
+pub(super) fn runs<'a, S>(
+    shared: &'a Shared<S>,
+    (request, call): (u64, &str),
+    one: Option<&str>,
+    cancel: &Cancel,
+) -> Runs<'a, S> {
+    let since = Instant::now();
+    let waits_for = |wait_ms| Event::FilesAwaited {
+        request,
+        call: call.to_owned(),
+        wait_ms,
+    };
+    let mut said = false;
     let mut state = shared.lock();
-    while state.files.as_ref().is_some_and(|files| files.begins) && !cancel.is_asked() {
+    while !cancel.is_asked()
+        && let Some(files) = state
+            .files
+            .as_mut()
+            .filter(|files| files.begins && !files.late)
+    {
+        let (says, most) = files.waits;
+        files.late = since.elapsed() >= most;
+        if !said && since.elapsed() >= says {
+            said = true;
+            state.push(waits_for(None));
+            shared.changed.notify_all();
+        }
         state = shared
             .changed
             .wait_timeout(state, Duration::from_millis(50))
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
-    if let Some(files) = &mut state.files {
+    if said {
+        let waited = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        state.push(waits_for(Some(waited)));
+        shared.changed.notify_all();
+    }
+    let looks = (state.files.as_ref())
+        .filter(|files| !files.begins && !files.late)
+        .map(|files| {
+            let named = one.map(|one| BTreeSet::from([one.to_owned()]));
+            let named = named.unwrap_or_else(|| files.wrote.clone());
+            (Arc::clone(&files.copies), files.spans(false), named)
+        });
+    drop(state);
+    if let Some((copies, calls, named)) = looks {
+        let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
+        copies.note(&calls, &named, one.is_none());
+    }
+    if let Some(files) = &mut shared.lock().files {
         files.starts(Who::Call);
     }
-    drop(state);
     Runs(shared)
 }
 
-/// An `edit` or a `write` of the turn has written the file that it `named`, in the
-/// project folder `worktree` or outside it. Git may not list it, and then this is
-/// all that is known of it.
-pub(super) fn wrote<S>(shared: &Shared<S>, worktree: &Path, named: &str) {
+/// The file that an `edit` or a `write` `named`, as a state of the files has it: by
+/// its path from the project folder `worktree`, or whole where it is outside it.
+pub(super) fn held(worktree: &Path, named: &str) -> String {
     let keys = Keys::of(worktree);
-    let path = keys.named(&keys.key(named));
+    keys.named(&keys.key(named))
+}
+
+/// An `edit` or a `write` of the turn has written the file at `path` ([`held`]).
+/// Git may not list it, and then this is all that is known of it.
+pub(super) fn wrote<S>(shared: &Shared<S>, path: String) {
     if let Some(files) = &mut shared.lock().files {
         files.wrote.insert(path);
     }
@@ -361,7 +423,11 @@ fn looks<S>(shared: &Weak<Shared<S>>, copies: &Mutex<Copies>, asked: &mpsc::Rece
                 turn,
                 calls,
                 wrote,
+                late,
             } => {
+                if late {
+                    copies.too_late();
+                }
                 let did = copies.end((&calls, &wrote), theirs);
                 let lines = did.as_ref().map(|did| given(&copies, did));
                 Some((ask, turn, lines.unwrap_or_default(), did))
@@ -415,6 +481,7 @@ fn why(stays: Stays) -> log::FileStays {
     match stays {
         Stays::ChangedSince => log::FileStays::ChangedSince,
         Stays::NotTheTurns => log::FileStays::NotTheTurns,
+        Stays::ChangedMeanwhile => log::FileStays::ChangedMeanwhile,
         Stays::Older => log::FileStays::Older,
         Stays::NoCopy => log::FileStays::NoCopy,
         Stays::InTheWay => log::FileStays::InTheWay,
@@ -513,6 +580,7 @@ impl State {
             },
             added: change.lines.map(|(added, _)| added),
             removed: change.lines.map(|(_, removed)| removed),
+            by_command: change.by_command.then_some(true),
         });
         let kept = lines.zip(self.recording.as_ref()).and_then(|(lines, dir)| {
             attach::kept_whole(dir, lines.as_bytes(), "application/json").ok()
@@ -541,8 +609,8 @@ impl State {
         self.tangent.is_some() && opened > Some(from)
     }
 
-    /// Asks each program to stop that runs since a call after line `from` started
-    /// it. Whether there is one that runs.
+    /// Asks each call to stop that a turn after line `from` left running in the
+    /// background. Whether there is one that runs.
     fn stop_programs(&mut self, from: u64) -> bool {
         let started: BTreeSet<&str> = self
             .log
@@ -568,8 +636,8 @@ impl State {
 
     /// Puts the files back that the turn of the `ask` line `from` changed.
     fn files_back(&mut self, from: u64) -> log::UndoneFiles {
-        let no_copies = |why: String| log::UndoneFiles {
-            no_copies: Some(why),
+        let all_stay = |why: String| log::UndoneFiles {
+            all_stay: Some(why),
             ..log::UndoneFiles::default()
         };
         let Some(files) = &mut self.files else {
@@ -578,7 +646,7 @@ impl State {
                     logged.seq > from && matches!(logged.event, Event::ToolCalled(_))
                 });
             return if ran {
-                no_copies("This session keeps no copies of the project's files.".to_owned())
+                all_stay("This session keeps no copies of the project's files.".to_owned())
             } else {
                 log::UndoneFiles::default()
             };
@@ -588,17 +656,21 @@ impl State {
         };
         let did = match files.turns.split_off(at).swap_remove(0).1 {
             Ok(did) => did,
-            Err(why) => return no_copies(why.to_string()),
+            Err(why) => return all_stay(why.to_string()),
         };
+        let into = files.beside.join(format!("undone-{}-{from}", files.opened));
         let mut copies = files.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        let back = match copies.undo(&did) {
+        let back = match copies.undo(&did, &into) {
             Ok(back) => back,
-            Err(why) => return no_copies(why.to_string()),
+            Err(why) => return all_stay(why.to_string()),
         };
         let shown = &self.shown_roots;
         log::UndoneFiles {
             back_more: more(back.back.len()),
-            as_left: back.as_left,
+            kept_in: (back.kept).then(|| {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                tool_loop::cwd_label(&into, home.as_deref())
+            }),
             back: back.back.into_iter().take(NAMED).collect(),
             left_more: more(back.left.len()),
             left: back
@@ -610,8 +682,8 @@ impl State {
                     why: why(stays),
                 })
                 .collect(),
-            commit: did.commit.and_then(|(_, after)| after),
-            no_copies: None,
+            commit: did.commit,
+            all_stay: None,
         }
     }
 
@@ -729,15 +801,19 @@ impl<S: Streaming + 'static> Session<S> {
     /// (#1180): an undo puts them back, and a line names what each turn changed.
     /// They are in a folder of the recording that names this session by when it
     /// opened, since another's log can be beside its own: `undo-OPENED.git`, and a
-    /// second one once that is full, `undo-OPENED-2.git`.
+    /// second one once that is full, `undo-OPENED-2.git`. Such a folder goes first
+    /// that a session left there which was killed.
     /// Nothing for a session that keeps no recording, or that runs no commands.
     pub fn keep_copies(&self) {
-        let store = format!("undo-{}.git", self.opened());
+        let opened = self.opened();
         let mut state = self.shared.lock();
         let (Some(dir), Some(project)) = (&state.recording, &state.worktree) else {
             return;
         };
-        let copies = Arc::new(Mutex::new(Copies::new(&dir.join(store), project)));
+        undo::sweep(dir);
+        let beside = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
+        let store = undo::store_in(dir, opened);
+        let copies = Arc::new(Mutex::new(Copies::new(&store, project)));
         let (asked, receive) = mpsc::channel();
         let (weak, theirs) = (Arc::downgrade(&self.shared), Arc::clone(&copies));
         let begun = std::thread::Builder::new()
@@ -746,9 +822,13 @@ impl<S: Streaming + 'static> Session<S> {
         if begun.is_ok() {
             state.files = Some(Files {
                 copies,
+                beside,
+                opened,
                 asked,
                 due: 0,
                 begins: false,
+                late: false,
+                waits: WAITS,
                 ask: 0,
                 ran: Vec::new(),
                 wrote: BTreeSet::new(),
@@ -769,7 +849,7 @@ impl<S: Streaming + 'static> Session<S> {
         state.log.iter().chain(&state.taken_back).any(names)
     }
 
-    /// Delete the copies that no undo has used, as the session ends.
+    /// Delete the copies, as the session ends.
     pub(super) fn close_copies(&self) {
         let copies = self.shared.lock().files.take().map(|files| files.copies);
         if let Some(copies) = copies {
@@ -788,9 +868,9 @@ impl<S: Streaming + 'static> Session<S> {
     /// The turn is named, as [`Self::cancel`]'s is, so that one that is sent twice
     /// does not take two.
     ///
-    /// Each program that the turn left running is stopped first. A file that
-    /// somebody has changed since stays as it is, and so does what the operator
-    /// did with their own hand, the model and the level of effort.
+    /// Each call that the turn left running in the background is stopped first. A
+    /// file that somebody has changed since stays as it is, and so does what the
+    /// operator did with their own hand, the model and the level of effort.
     ///
     /// # Errors
     ///
@@ -799,7 +879,7 @@ impl<S: Streaming + 'static> Session<S> {
     /// [`Refusal::NothingToUndo`]; [`Refusal::Stale`] where `turn` is not the last;
     /// [`Refusal::TangentOpen`] where the open tangent has no turn; and
     /// [`Refusal::NotRebuilt`], with why in one clause. Nothing has changed then,
-    /// but that the programs are stopped.
+    /// but that those calls are stopped.
     pub fn undo(&self, turn: u32) -> Result<u64, (Rejected, Option<String>)> {
         let between = || {
             let state = self.between_turns(CommandKind::Undo);

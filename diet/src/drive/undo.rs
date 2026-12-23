@@ -27,13 +27,22 @@
 //! person's own work must not be lost by an undo, and a person works on the
 //! same files while the model does. So a file counts as the turn's only when
 //! it was last changed while one of the turn's calls ran, by the times that
-//! the file system keeps, and while no command of the person's own did.
+//! the file system keeps, and while no command of the person's own did. One
+//! that somebody changed between two calls stays too, whatever a later call wrote
+//! into it: each call that can change a file notes those as it begins
+//! ([`Copies::note`]). And where the turn left the project at a commit that does
+//! not come from the one before, as after a switch to another branch, every
+//! file stays ([`NoState::Elsewhere`]).
 //!
-//! **What an undo takes away is not lost.** Nothing says who wrote a file while
-//! a long command ran. So the store stays beside the log once an undo has put
-//! a file back or taken one away, with a tree of the files as they were until
-//! then ([`Back::as_left`]): `git --git-dir=STORE show TREE:PATH` prints a file
-//! of it. A store that no undo used goes with its session ([`Copies::close`]).
+//! **What nobody can tell** is who wrote a file while a command ran. A person
+//! may have saved it then. So the turn says which files these are
+//! ([`Change::by_command`]), and an undo loses none of them: it first puts each
+//! file that it changes or takes away into a folder, as the turn had left it
+//! ([`Copies::undo`]).
+//!
+//! **A store goes with its session** ([`Copies::close`]). What a session left
+//! that was killed goes when another one starts ([`sweep`]): each holds a lock
+//! on its stores, which the system frees when the program is gone.
 //!
 //! **The oldest copies go first,** since a person takes back the last turn, and
 //! not the first. A session has two stores, which it uses by turns. Where a
@@ -106,6 +115,12 @@ pub enum NoState {
     /// More files in the project than are looked at, or more to copy than one
     /// state copies: how many files.
     TooLarge(usize),
+    /// The turn's calls did not wait for it any longer, and so changed files
+    /// while it was taken.
+    Late,
+    /// The turn left the project at a commit that does not come from the one
+    /// that it began at.
+    Elsewhere,
     /// Anything else, in the words of what failed.
     Failed(String),
 }
@@ -117,6 +132,13 @@ impl fmt::Display for NoState {
             Self::TooLarge(files) => write!(
                 f,
                 "The project folder is too large to keep copies of the files: {files} of them."
+            ),
+            Self::Late => f.write_str(
+                "The turn went on before the first copy of the project's files was made.",
+            ),
+            Self::Elsewhere => f.write_str(
+                "The turn moved the project to a commit that does not come from the one \
+                 before, as a switch to another branch does.",
             ),
             Self::Failed(why) => write!(f, "No copies of the files could be made: {why}"),
         }
@@ -131,6 +153,9 @@ pub enum Stays {
     /// It changed while the turn ran, and none of the turn's calls was running,
     /// or a command of the person's was too.
     NotTheTurns,
+    /// It changed while none of the turn's calls ran, and one of them changed it
+    /// too.
+    ChangedMeanwhile,
     /// The turn brought it here and did not make it: it is older than the
     /// turn, and what it was is held nowhere else.
     Older,
@@ -270,6 +295,9 @@ pub struct Change {
     /// The lines that came in, and the ones that went out, where they were
     /// counted: not in a file that is no text.
     pub lines: Option<(u64, u64)>,
+    /// Whether an undo takes this back though nobody can tell who wrote it: it
+    /// changed while a command ran, and no `edit` or `write` of the turn wrote it.
+    pub by_command: bool,
     /// The name that the file had before, when the turn gave it this one.
     moved_from: Option<String>,
     stays: Option<Stays>,
@@ -306,9 +334,11 @@ pub struct Turn {
     /// Every file that differs, by its path. Not each of them is the turn's
     /// ([`Change::is_the_turns`]).
     pub changes: Vec<Change>,
-    /// The commit that the project was at before, and the one after it, when
-    /// they are not the same. An undo leaves it there.
-    pub commit: Option<(Option<String>, Option<String>)>,
+    /// The commit that the project was at after the turn, where that is another
+    /// than before. An undo leaves it there.
+    pub commit: Option<String>,
+    /// Whether that one does not come from the one before.
+    elsewhere: bool,
     /// The trees that hold the files as they were before the turn, and after.
     trees: (String, String),
 }
@@ -320,21 +350,78 @@ pub struct Back {
     pub back: Vec<String>,
     /// The ones that stay as they are, and why.
     pub left: Vec<(String, Stays)>,
-    /// Where a file went back or away: the tree that holds each as the turn had
-    /// left it, in the store in use.
-    pub as_left: Option<String>,
+    /// Whether any of them was there, and so is in the folder that
+    /// [`Copies::undo`] was given.
+    pub kept: bool,
+}
+
+/// How a store is named: when its session opened, between these two.
+const NAMED: (&str, &str) = ("undo-", ".git");
+
+/// The first store of the session that `opened` then, in its `recording`.
+#[must_use]
+pub fn store_in(recording: &Path, opened: u64) -> PathBuf {
+    recording.join(format!("{}{opened}{}", NAMED.0, NAMED.1))
+}
+
+/// Deletes each store in `folder` that no living program holds: what a session
+/// left there that was killed.
+pub fn sweep(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let opened = (name.strip_prefix(NAMED.0)).and_then(|name| name.strip_suffix(NAMED.1));
+        let opened = opened.map(|opened| opened.strip_suffix("-2").unwrap_or(opened));
+        let is_one = opened.is_some_and(|opened| {
+            !opened.is_empty() && opened.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if is_one && locked(&entry.path()).is_some() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The folder `at`, open and locked: none while another program has it so.
+fn locked(at: &Path) -> Option<std::fs::File> {
+    let folder = std::fs::File::open(at).ok()?;
+    folder.try_lock().ok()?;
+    Some(folder)
+}
+
+/// One of the session's two git directories.
+#[derive(Debug)]
+struct Store {
+    at: PathBuf,
+    /// Whether it is there.
+    opened: bool,
+    /// Held for as long as this program needs it ([`sweep`]).
+    lock: Option<std::fs::File>,
+    /// How many bytes it has taken in.
+    kept: u64,
+}
+
+impl Store {
+    fn new(at: PathBuf) -> Self {
+        Self {
+            at,
+            opened: false,
+            lock: None,
+            kept: 0,
+        }
+    }
+
+    /// Deletes it, and all that it holds.
+    fn clear(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.at);
+        (self.opened, self.lock, self.kept) = (false, None, 0);
+    }
 }
 
 /// The session's copies of the project's files.
 #[derive(Debug)]
 pub struct Copies {
-    /// The session's own git directory, and the one that it used before that.
-    store: PathBuf,
-    before: PathBuf,
-    /// Whether the one before is there.
-    two: bool,
-    /// How many bytes the one in use has taken in.
-    kept: u64,
+    /// The store in use, and the one that was in use before it.
+    store: Store,
+    before: Store,
     project: PathBuf,
     /// Where the project's repository keeps its objects, when it is in one.
     borrowed: Option<PathBuf>,
@@ -344,14 +431,12 @@ pub struct Copies {
     files: Arc<BTreeMap<String, Looked>>,
     /// The state that the running turn began with, or why there is none.
     began: Option<Result<State, NoState>>,
-    /// Whether the store is there.
-    opened: bool,
+    /// The files that somebody changed since, while none of its calls ran.
+    noted: BTreeSet<String>,
     /// Whether this git writes many files into one pack.
     packs: bool,
     /// Why no state is taken any more in this session.
     given_up: Option<NoState>,
-    /// Each store that holds what an undo has taken away.
-    used: BTreeSet<PathBuf>,
     /// The bounds: [`MOST_FILES`], [`MOST_COPIED`], [`MOST_COPIED_BYTES`] and
     /// [`MOST_KEPT`].
     most: (usize, usize, u64, u64),
@@ -370,19 +455,16 @@ impl Copies {
             before.set_extension(end);
         }
         Self {
-            store: store.to_path_buf(),
-            before,
-            two: false,
-            kept: 0,
+            store: Store::new(store.to_path_buf()),
+            before: Store::new(before),
             project: project.to_path_buf(),
             borrowed: None,
             program: "git",
             files: Arc::default(),
             began: None,
-            opened: false,
+            noted: BTreeSet::new(),
             packs: false,
             given_up: None,
-            used: BTreeSet::new(),
             most: (MOST_FILES, MOST_COPIED, MOST_COPIED_BYTES, MOST_KEPT),
         }
     }
@@ -397,7 +479,43 @@ impl Copies {
         let began = self.take();
         let said = began.as_ref().map(|_| ()).map_err(Clone::clone);
         self.began = Some(began);
+        self.noted.clear();
         said
+    }
+
+    /// The turn's calls did not wait for the state that [`Self::begin`] took. So
+    /// it can hold already what they did.
+    pub fn too_late(&mut self) {
+        if let Some(Ok(_)) = self.began {
+            self.began = Some(Err(NoState::Late));
+        }
+    }
+
+    /// A call of the turn begins that can change a file: notes each file that is
+    /// not as it was before the turn, and that was last changed while no call ran.
+    /// `calls` says when the turn's calls ran until now. An `edit` or a `write`
+    /// changes the one that it `named` alone. A command can change `every` one: so
+    /// each is looked at that the state before the turn has, and each that the
+    /// turn's calls `named` until now, since it can have made them. None is read.
+    pub fn note(&mut self, calls: &[Span], named: &BTreeSet<String>, every: bool) {
+        let Some(Ok(began)) = &self.began else {
+            return;
+        };
+        let changed = |path: &&String| {
+            let Ok(meta) = std::fs::symlink_metadata(self.project.join(path)) else {
+                return false;
+            };
+            // The second of its times changes too when somebody only opens it.
+            let bytes = |of: &Stat| (of.inode(), of.len(), of.stamps()[0]);
+            let is = Stat::of(&meta);
+            let was = began.files.get(*path);
+            let called = |at| calls.iter().any(|(from, to)| ran(at, *from, *to));
+            was.is_none_or(|was| bytes(&was.stat) != bytes(&is))
+                && !is.stamps().into_iter().any(called)
+        };
+        let known = began.files.keys().filter(|_| every);
+        let noted: Vec<String> = known.chain(named).filter(changed).cloned().collect();
+        self.noted.extend(noted);
     }
 
     /// What the turn changed that [`Self::begin`] saw begin: `calls` says when
@@ -420,6 +538,7 @@ impl Copies {
             .ok_or_else(|| NoState::Failed("the turn's beginning was not seen".to_owned()))??;
         let ended = self.take()?;
         let theirs = theirs();
+        let elsewhere = began.commit != ended.commit && !self.comes_from(&began, &ended);
         let mut changes = self.differences(&began, &ended)?;
         let before: BTreeMap<(u64, u64), (&String, Stat)> = began
             .files
@@ -436,17 +555,35 @@ impl Copies {
                 .filter(|(path, _)| !ended.files.contains_key(*path))
                 .map(|(path, _)| (*path).clone());
             let known = known.map(|(_, stat)| *stat);
-            change.stays = judged(change, (calls, &theirs), (began.at, known));
+            let theirs = (&*theirs, &self.noted);
+            change.stays = judged(change, (calls, wrote), theirs, (began.at, known));
+            change.by_command = change.is.is_some()
+                && change.stays.is_none()
+                && !elsewhere
+                && !wrote.contains(&change.path);
         }
         self.count_lines(&began.tree, &ended.tree, &mut changes)?;
         changes.extend(self.unseen(wrote, [&began, &ended]));
         changes.sort_by(|a, b| a.path.cmp(&b.path));
-        let commit = (began.commit != ended.commit).then_some((began.commit, ended.commit));
         Ok(Turn {
             changes,
-            commit,
+            commit: ended.commit.filter(|is| began.commit.as_ref() != Some(is)),
+            elsewhere,
             trees: (began.tree, ended.tree),
         })
+    }
+
+    /// Whether the commit that the turn ended at has the one that it began at
+    /// among those before it, or it is the project's first.
+    fn comes_from(&self, began: &State, ended: &State) -> bool {
+        match (&began.commit, &ended.commit) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(was), Some(is)) => {
+                git_reading(&self.project, &["merge-base", "--is-ancestor", was, is])
+                    .is_some_and(|said| said.status.success())
+            }
+        }
     }
 
     /// Each file that a call `wrote` and that none of `states` has, though it is
@@ -474,6 +611,7 @@ impl Copies {
                     looked: is,
                 }),
                 lines: None,
+                by_command: false,
                 moved_from: None,
                 stays: Some(if outside {
                     Stays::Outside
@@ -541,12 +679,16 @@ impl Copies {
     }
 
     /// Puts the files back that `turn` changed, each that still is as the turn
-    /// left it.
+    /// left it. Each of these is first copied to its path in the folder `into`,
+    /// which is not there yet: so whatever was in it is there still.
     ///
     /// # Errors
     ///
     /// What kept every file from going back. None has changed then.
-    pub fn undo(&mut self, turn: &Turn) -> Result<Back, NoState> {
+    pub fn undo(&mut self, turn: &Turn, into: &Path) -> Result<Back, NoState> {
+        if turn.elsewhere {
+            return Err(NoState::Elsewhere);
+        }
         let mut out = Back::default();
         let mut chosen: Vec<&Change> = Vec::new();
         let (unseen, changes): (Vec<&Change>, Vec<&Change>) =
@@ -580,9 +722,10 @@ impl Copies {
                 .map(|path| (path, Stays::InTheWay)),
         );
         if !chosen.is_empty() {
-            self.used.insert(self.store.clone());
-            let (as_left, failed) = self.put_back(&chosen)?;
-            out.as_left = Some(as_left);
+            let failed = self.put_back(&chosen, into).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(into);
+            })?;
+            out.kept = chosen.iter().any(|change| change.is.is_some());
             for change in &chosen {
                 if failed.contains(&change.path) {
                     out.left.push((change.path.clone(), Stays::Unwritable));
@@ -595,14 +738,10 @@ impl Copies {
         Ok(out)
     }
 
-    /// Deletes each store that holds nothing that an undo has taken away:
-    /// nothing can go back after it.
-    pub fn close(&self) {
-        for store in [&self.store, &self.before] {
-            if !self.used.contains(store) {
-                let _ = std::fs::remove_dir_all(store);
-            }
-        }
+    /// Deletes the stores: nothing can go back after it.
+    pub fn close(&mut self) {
+        self.store.clear();
+        self.before.clear();
     }
 
     /// Takes the state of the project's files now.
@@ -626,7 +765,7 @@ impl Copies {
     fn taken(&mut self, whole: bool) -> Result<State, NoState> {
         let at = SystemTime::now();
         let files = Arc::new(self.looked_at()?);
-        if !self.opened {
+        if !self.store.opened {
             self.open()?;
         }
         let held = if whole {
@@ -666,11 +805,11 @@ impl Copies {
         let more: u64 = (new.iter())
             .map(|path| files[*path].stat.len().max(BLOCK))
             .sum();
-        if !whole && self.kept > 0 && self.kept + more > self.most.3 {
+        if !whole && self.store.kept > 0 && self.store.kept + more > self.most.3 {
             return self.anew();
         }
         self.add(changed)?;
-        self.kept += more;
+        self.store.kept += more;
         let tree = self.tree(&self.index())?;
         let commit = git_reading(&self.project, &["rev-parse", "-q", "--verify", "HEAD"])
             .filter(|said| said.status.success())
@@ -687,17 +826,13 @@ impl Copies {
     /// Takes the state whole into the other store, since the one in use is full.
     /// What the other held goes: the copies of the oldest turns.
     fn anew(&mut self) -> Result<State, NoState> {
-        let kept = self.kept;
         std::mem::swap(&mut self.store, &mut self.before);
-        let _ = std::fs::remove_dir_all(&self.store);
-        self.used.remove(&self.store);
-        (self.two, self.kept, self.opened) = (true, 0, false);
+        self.store.clear();
         let taken = self.taken(true);
         if let Err(why) = &taken {
             // The turns so far go back still, from the store that is full.
-            let _ = std::fs::remove_dir_all(&self.store);
+            self.store.clear();
             std::mem::swap(&mut self.store, &mut self.before);
-            (self.two, self.kept, self.opened) = (false, kept, true);
             if matches!(why, NoState::NoGit | NoState::TooLarge(_)) {
                 self.given_up = Some(why.clone());
             }
@@ -730,7 +865,7 @@ impl Copies {
     fn open(&mut self) -> Result<(), NoState> {
         let whole = |path: &Path| std::fs::canonicalize(path).ok();
         if let (Some(project), Some(beside)) =
-            (whole(&self.project), self.store.parent().and_then(whole))
+            (whole(&self.project), self.store.at.parent().and_then(whole))
             && beside.starts_with(project)
         {
             // The log is written while a turn runs, and would be the turn's.
@@ -756,12 +891,14 @@ impl Copies {
                 init.push("--object-format=sha256");
             }
         }
+        let _ = std::fs::create_dir(&self.store.at);
+        self.store.lock = locked(&self.store.at);
         self.git(&init).run(b"")?;
-        let info = self.store.join("info");
+        let info = self.store.at.join("info");
         std::fs::create_dir_all(&info)
             .and_then(|()| std::fs::write(info.join("attributes"), ATTRIBUTES))
             .map_err(|why| NoState::Failed(format!("{}: {why}", info.display())))?;
-        self.opened = true;
+        self.store.opened = true;
         Ok(())
     }
 
@@ -823,7 +960,9 @@ impl Copies {
                 .lines()
                 .find_map(|line| line.strip_prefix("fatal: Unable to process path "));
             let before = paths.len();
-            paths.retain(|path| Some(*path) != stopped);
+            // With it go all that are gone since, as a call that did not wait can
+            // take many away.
+            paths.retain(|path| Some(*path) != stopped && self.has(path));
             if paths.len() == before {
                 return Err(why);
             }
@@ -876,8 +1015,19 @@ impl Copies {
                 out.push(None);
             }
             paths = paths.get(named.len() + 1..).unwrap_or_default();
+            while let [gone, rest @ ..] = paths
+                && !self.has(gone)
+            {
+                out.push(None);
+                paths = rest;
+            }
         }
         Ok(out)
+    }
+
+    /// Whether anything stands at `path` in the project.
+    fn has(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(self.project.join(path)).is_ok()
     }
 
     /// Which of `blobs` can be read, from the store or from the project's
@@ -959,6 +1109,7 @@ impl Copies {
                 was: held(from, old, was),
                 is: held(to, new, is),
                 lines: None,
+                by_command: false,
                 moved_from: None,
                 stays: None,
             };
@@ -988,6 +1139,7 @@ impl Copies {
                 was: was.map(held),
                 is: is.map(held),
                 lines: None,
+                by_command: false,
                 moved_from: None,
                 stays: None,
             };
@@ -1087,20 +1239,25 @@ impl Copies {
             .collect())
     }
 
-    /// Writes what each of `changes` was, or deletes what was not there. Gives the
-    /// tree that holds each as it was until now, and names the ones that could not
-    /// be written. git looks once more whether a file is as the index has it, and
-    /// touches none when one of them is not.
-    fn put_back(&self, changes: &[&Change]) -> Result<(String, BTreeSet<String>), NoState> {
+    /// Writes what each of `changes` was, or deletes what was not there, and
+    /// names the ones that could not be. git looks once more whether a file is
+    /// as the index has it, and touches none when one of them is not. So each is
+    /// copied `into` the folder between the two: a file that somebody saves
+    /// meanwhile is in the copy, or nothing is touched.
+    fn put_back(&self, changes: &[&Change], into: &Path) -> Result<BTreeSet<String>, NoState> {
         let standing: Vec<&str> = changes
             .iter()
             .filter(|change| change.is.is_some())
             .map(|change| change.path.as_str())
             .collect();
         // A file whose times alone have changed is entered with the new ones.
-        self.add(standing)?;
+        self.add(standing.clone())?;
+        for path in standing {
+            kept_as_is(&self.project.join(path), &into.join(path))
+                .map_err(|why| NoState::Failed(format!("{path} could not be kept: {why}")))?;
+        }
         let tree = self.tree(&self.index())?;
-        let next = self.store.join("next");
+        let next = self.store.at.join("next");
         std::fs::copy(self.index(), &next)
             .map_err(|why| NoState::Failed(format!("{}: {why}", next.display())))?;
         let entries: Vec<String> = changes
@@ -1137,7 +1294,7 @@ impl Copies {
             }
         }
         let Err(why) = put else {
-            return Ok((tree, BTreeSet::new()));
+            return Ok(BTreeSet::new());
         };
         let failed: BTreeSet<String> = changes
             .iter()
@@ -1148,12 +1305,12 @@ impl Copies {
         if failed.len() == changes.len() {
             return Err(why);
         }
-        Ok((tree, failed))
+        Ok(failed)
     }
 
     /// The index of the last state that was taken.
     fn index(&self) -> PathBuf {
-        self.store.join("index")
+        self.store.at.join("index")
     }
 
     /// git on the session's own store, over the project's files.
@@ -1170,7 +1327,7 @@ impl Copies {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_DIR", &self.store)
+            .env("GIT_DIR", &self.store.at)
             .env("GIT_INDEX_FILE", self.index())
             .current_dir(&self.project)
             .args(GIT_FREE_CONFIG)
@@ -1226,7 +1383,8 @@ impl Git<'_> {
     /// The same, for a git that only reads objects: it reads the ones of the
     /// store before this one too, and the project's.
     fn borrowing(mut self) -> Self {
-        let before = (self.copies.two).then(|| self.copies.before.join("objects"));
+        let before = &self.copies.before;
+        let before = before.opened.then(|| before.at.join("objects"));
         // Quoted, a path may hold the character that parts two of them.
         let objects: Vec<String> = (before.iter().chain(&self.copies.borrowed))
             .map(|objects| quoted_whole(&objects.to_string_lossy()))
@@ -1298,12 +1456,15 @@ impl Git<'_> {
 }
 
 /// Why `change`'s file stays at an undo, as far as that is known when the turn
-/// has ended. `calls` and `theirs` say when the turn's calls ran and when the
-/// person's own commands did. The turn began at `began`, and `known` is how the
-/// same file stood then under another name, when it did.
+/// has ended. `calls` says when the turn's calls ran, and `wrote` names the files
+/// that its `edit`s and `write`s wrote. `theirs` says when the person's own
+/// commands ran, and `noted` names the files that changed between two calls
+/// ([`Copies::note`]). The turn began at `began`, and `known` is how the same file
+/// stood then under another name, when it did.
 fn judged(
     change: &Change,
-    (calls, theirs): (&[Span], &[Span]),
+    (calls, wrote): (&[Span], &BTreeSet<String>),
+    (theirs, noted): (&[Span], &BTreeSet<String>),
     (began, known): (SystemTime, Option<Stat>),
 ) -> Option<Stays> {
     // Of a file that is gone nothing says who took it. To put it back loses
@@ -1316,20 +1477,46 @@ fn judged(
     };
     // In a folder that was given another name a file keeps its times.
     if known != Some(*stat) && (!while_one_ran(calls) || while_one_ran(theirs)) {
-        return Some(Stays::NotTheTurns);
+        return Some(if wrote.contains(&change.path) {
+            Stays::ChangedMeanwhile
+        } else {
+            Stays::NotTheTurns
+        });
+    }
+    // Under another name it holds what they wrote still.
+    let mut names = [Some(&change.path), change.moved_from.as_ref()].into_iter();
+    if names.any(|name| name.is_some_and(|name| noted.contains(name))) {
+        return Some(Stays::ChangedMeanwhile);
     }
     if is.blob.is_none() || change.was.as_ref().is_some_and(|was| was.blob.is_none()) {
         return Some(Stays::NoCopy);
     }
-    // Moved here from a place that is not looked at. One that a turn unpacks
-    // can say that it was made and last changed at one time long ago.
-    let older = change.was.is_none()
-        && known.is_none()
-        && is.looked.created.is_some_and(|made| {
-            made + BEFORE < began
-                && made.duration_since(SystemTime::UNIX_EPOCH).ok() != Some(stat.stamps()[0])
-        });
-    older.then_some(Stays::Older)
+    // One that a turn unpacks can say that it was made and last changed at one
+    // time long ago.
+    let made = is.looked.created?;
+    let since = made.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    if change.was.is_some() || known.is_some() || since == stat.stamps()[0] {
+        None
+    } else if made + BEFORE < began {
+        // Moved here from a place that is not looked at.
+        Some(Stays::Older)
+    } else {
+        // Somebody made it between two calls, and a later one changed it.
+        let called = calls.iter().any(|(from, to)| ran(since, *from, *to));
+        (!called).then_some(Stays::ChangedMeanwhile)
+    }
+}
+
+/// Copies the file or the link at `from` to `to`, whose folders it makes.
+fn kept_as_is(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    #[cfg(unix)]
+    if let Ok(leads) = std::fs::read_link(from) {
+        return std::os::unix::fs::symlink(leads, to);
+    }
+    std::fs::copy(from, to).map(|_| ())
 }
 
 /// The paths of `files` that are a second name for a file that is there under
@@ -1589,7 +1776,8 @@ mod tests {
         }
 
         /// Everything in `under` but a repository's own folder: each path with
-        /// its permissions, and its bytes or where it leads.
+        /// its permissions, and its bytes or where it leads. Of a file that nobody
+        /// may read there are none.
         fn all(&self, under: &str) -> BTreeMap<String, (u32, Vec<u8>)> {
             let (root, mut out) = (self.0.join(under), BTreeMap::new());
             let mut folders = vec![root.clone()];
@@ -1607,7 +1795,7 @@ mod tests {
                         let to = fs::read_link(&at).expect("a link");
                         to.to_string_lossy().into_owned().into_bytes()
                     } else {
-                        fs::read(&at).expect("a file")
+                        fs::read(&at).unwrap_or_default()
                     };
                     let mode = meta.permissions().mode() & 0o7777;
                     let path = at.strip_prefix(&root).expect("under it");
@@ -1615,6 +1803,16 @@ mod tests {
                 }
             }
             out
+        }
+
+        /// The same, without the folders.
+        fn files(&self, under: &str) -> BTreeMap<String, (u32, Vec<u8>)> {
+            let mut all = self.all(under);
+            all.retain(|path, _| {
+                let meta = fs::symlink_metadata(self.0.join(under).join(path));
+                !meta.expect("its state").is_dir()
+            });
+            all
         }
 
         /// The repository's own files: each with its bytes and its times.
@@ -1645,6 +1843,33 @@ mod tests {
         copies
             .end((&[(from, SystemTime::now())], &BTreeSet::new()), Vec::new)
             .expect("a state")
+    }
+
+    /// Takes `turn` back, with a folder of its own for what goes. Whatever is not
+    /// there any more, or is another than until now, is in that folder as it was.
+    fn undo(place: &Place, copies: &mut Copies, turn: &Turn) -> Back {
+        let mut names = (1..).map(|n| format!("undone-{n}"));
+        let name = names.find(|name| !place.0.join(name).exists());
+        let name = name.expect("a name");
+        let before = place.files(&copies.project.to_string_lossy());
+        let back = copies.undo(turn, &place.0.join(&name));
+        let back = back.expect("it can be said");
+        assert_eq!(back.kept, place.0.join(&name).exists());
+        let kept = if back.kept {
+            place.files(&name)
+        } else {
+            BTreeMap::new()
+        };
+        for (path, is) in &kept {
+            assert_eq!(before.get(path), Some(is), "{path}");
+        }
+        for path in &back.back {
+            assert!(
+                !before.contains_key(path) || kept.contains_key(path),
+                "{path}"
+            );
+        }
+        back
     }
 
     /// When a call ran that ended well before now.
@@ -1722,7 +1947,7 @@ mod tests {
             let done = turn(&mut copies, || disturb(&place));
             let after = place.all("project");
             assert_ne!(before, after);
-            let back = copies.undo(&done).expect("the files go back");
+            let back = undo(&place, &mut copies, &done);
             assert_eq!(place.all("project"), before, "{kind}");
             assert!(back.left.is_empty(), "{kind}: {back:?}");
             assert_eq!(back.back.len(), done.changes.len(), "{kind}");
@@ -1730,7 +1955,7 @@ mod tests {
             // Another turn after it goes on from there.
             let again = turn(&mut copies, || disturb(&place));
             assert_eq!(again.changes.len(), done.changes.len(), "{kind}");
-            copies.undo(&again).expect("the files go back");
+            undo(&place, &mut copies, &again);
             assert_eq!(place.all("project"), before, "{kind}");
         }
     }
@@ -1817,36 +2042,62 @@ mod tests {
         assert!(!call(8_000) && !call(9_001) && !call(9_801) && !call(10_000));
     }
 
-    /// What the turn had left can be read from the store after an undo, and the
-    /// store of a session with no undo goes with it.
+    /// What the turn had left is in a folder after an undo, each file by its path:
+    /// with its permissions, and a link as a link. The store goes with its session.
     #[test]
     fn what_an_undo_takes_away_is_not_lost() {
         let place = Place::plain("kept");
         place.write("a", "one\n");
+        place.write("gone", "one\n");
         let mut copies = place.copies();
-        let done = turn(&mut copies, || place.write("a", "two\n"));
-        let back = copies.undo(&done).expect("the file goes back");
+        let done = turn(&mut copies, || {
+            place.write("a", "two\n");
+            place.write("folder/run.sh", "echo hi\n");
+            place.permit("folder/run.sh", 0o750);
+            symlink("a", place.project().join("link")).expect("a link");
+            place.remove("gone");
+        });
+        assert!(undo(&place, &mut copies, &done).kept);
         copies.close();
-        let store = place.0.join("store");
-        let as_left = back.as_left.expect("a tree");
-        let said = Command::new("git")
-            .arg(format!("--git-dir={}", store.display()))
-            .args(["show", &format!("{as_left}:a")])
-            .output()
-            .expect("git runs");
-        assert_eq!(String::from_utf8_lossy(&said.stdout), "two\n", "{said:?}");
-        let _ = fs::remove_dir_all(&store);
+        assert!(!place.0.join("store").exists());
+        let kept = place.all("undone-1");
+        assert!(kept.keys().eq(["a", "folder", "folder/run.sh", "link"]));
+        assert_eq!(kept["a"].1, b"two\n");
+        assert_eq!(kept["folder/run.sh"], (0o750, b"echo hi\n".to_vec()));
+        assert_eq!(kept["link"].1, b"a");
+        // Of a turn that only took files away nothing is to be kept.
         let mut copies = place.copies();
-        turn(&mut copies, || place.write("a", "three\n"));
-        copies.close();
-        assert!(!store.exists());
+        let done = turn(&mut copies, || place.remove("a"));
+        let back = undo(&place, &mut copies, &done);
+        assert_eq!((back.kept, back.back), (false, named(&["a"])));
+    }
+
+    /// Where one file cannot be kept, none goes back, and no folder is left of the
+    /// ones that could be.
+    #[test]
+    fn where_a_file_cannot_be_kept_none_goes_back() {
+        let place = Place::plain("unkept");
+        place.write("a", "one\n");
+        place.write("b", "one\n");
+        let mut copies = place.copies();
+        let done = turn(&mut copies, || {
+            place.write("a", "two\n");
+            place.write("b", "two\n");
+        });
+        let (after, into) = (place.all("project"), place.0.join("undone"));
+        fs::create_dir_all(into.join("b")).expect("something in the way");
+        let said = copies.undo(&done, &into);
+        assert!(matches!(said, Err(NoState::Failed(_))), "{said:?}");
+        assert_eq!(place.all("project"), after);
+        assert!(!into.exists());
+        // The turn can still be taken back.
+        assert_eq!(undo(&place, &mut copies, &done).back, named(&["a", "b"]));
     }
 
     /// Where a store is full, the other one begins with every file, and the copies
     /// of the oldest turns go. The turns since go back: also one that began in one
     /// store and ended in the other, and a file that nobody had changed since the
-    /// session began, which git ignores by now. At the end the store stays that
-    /// holds what an undo took away.
+    /// session began, which git ignores by now.
     #[test]
     fn the_oldest_copies_go_where_the_stores_are_full() {
         let place = Place::repository("full");
@@ -1868,7 +2119,7 @@ mod tests {
             assert_eq!(stores(), [true, n > 3], "turn {n}");
         }
         turns.push(turn(&mut copies, || place.write("b", "1\n")));
-        let mut goes = |turn: Turn| copies.undo(&turn).expect("it can be said");
+        let mut goes = |turn: Turn| undo(&place, &mut copies, &turn);
         assert_eq!(goes(turns.pop().expect("one")).back, named(&["b"]));
         assert_eq!(place.all("project")["b"].1, b"0\n");
         for n in (4..=7).rev() {
@@ -1879,18 +2130,7 @@ mod tests {
         assert_eq!(fourth.left, [("a".to_owned(), Stays::NoCopy)]);
         assert_eq!(place.all("project")["a"].1, b"4\n");
         copies.close();
-        assert_eq!(stores(), [true, false]);
-
-        let _ = fs::remove_dir_all(place.0.join("store"));
-        // Git ignores `b` from the beginning now, so there are two files.
-        let mut copies = place.copies();
-        copies.most.3 = 3 * BLOCK;
-        turn(&mut copies, || place.write("a", "of the first\n"));
-        let second = turn(&mut copies, || place.write("a", "of the second\n"));
-        assert_eq!(stores(), [true, true]);
-        copies.undo(&second).expect("the file goes back");
-        copies.close();
-        assert_eq!(stores(), [false, true]);
+        assert_eq!(stores(), [false, false]);
     }
 
     /// Where every file together is too much by the time that a store is full, no
@@ -1912,7 +2152,7 @@ mod tests {
         assert_eq!(copies.begin(), Err(too_large));
         assert!(!place.0.join("store-2").exists());
         for (turn, left) in [(second, 2), (first, 1)] {
-            assert_eq!(copies.undo(&turn).expect("it goes back").back.len(), 1);
+            assert_eq!(undo(&place, &mut copies, &turn).back.len(), 1);
             assert_eq!(place.all("project").len(), left);
         }
     }
@@ -1946,7 +2186,7 @@ mod tests {
         let (paths, done) = writes(&[".env", "A", "a", "never-there", "its.log", &outside]);
         assert_eq!(paths, [".env", outside.as_str(), "a", "its.log"]);
         place.remove("its.log");
-        let back = copies.undo(&done).expect("one goes back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!(back.back, named(&["a"]));
         let left = [
             (".env".to_owned(), Stays::Ignored),
@@ -1987,7 +2227,7 @@ mod tests {
         fs::File::open(at("b"))
             .and_then(|file| file.set_modified(long_ago().0))
             .expect("a file");
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         let since = |path: &str| (path.to_owned(), Stays::ChangedSince);
         assert_eq!(
             back.left,
@@ -2027,7 +2267,7 @@ mod tests {
             .collect();
         // Nothing says who took a file away, and it loses nothing to come back.
         assert_eq!(turns, ["taken"]);
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         let not = |path: &str| (path.to_owned(), Stays::NotTheTurns);
         assert_eq!(back.left, ["a", "notes"].map(not));
         assert_eq!(back.back, named(&["taken"]));
@@ -2047,6 +2287,260 @@ mod tests {
         let done = done.expect("a state");
         assert!(!done.changes[0].is_the_turns());
         assert!(!done.changes[0].is_new() && done.changes.len() == 1);
+    }
+
+    /// What somebody changed between two calls stays, whatever a later one did to
+    /// the file: it wrote it again, or gave it or its folder another name. So does
+    /// what they changed in a file that the turn had made, and a file that they made
+    /// themselves. One that a later call deleted is as it was before the turn: their
+    /// change is gone already. And one that they only opened goes back.
+    #[test]
+    fn what_somebody_changed_between_two_calls_stays() {
+        let place = Place::plain("between");
+        for path in [
+            "a", "b", "deleted", "named", "opened", "src/a", "src/b", "turns",
+        ] {
+            place.write(path, "before\n");
+        }
+        let mut copies = place.copies();
+        copies.begin().expect("a state");
+        let mut calls = Vec::new();
+        let mut call = |copies: &mut Copies, paths: &[&str], every: bool, does: &dyn Fn()| {
+            std::thread::sleep(BEFORE * 2);
+            copies.note(&calls, &named(paths).into_iter().collect(), every);
+            let from = SystemTime::now();
+            does();
+            calls.push((from, SystemTime::now()));
+            std::thread::sleep(BEFORE * 2);
+        };
+        let at = |path: &str| place.project().join(path);
+        call(&mut copies, &[], true, &|| {
+            for path in ["a", "last", "made", "made too", "turns"] {
+                place.write(path, "the turn's\n");
+            }
+        });
+        for path in ["a", "b", "deleted", "made", "named", "new", "src/a"] {
+            place.write(path, "mine\n");
+        }
+        place.permit("opened", 0o644);
+        call(&mut copies, &["a"], false, &|| {
+            place.write("a", "mine too\n");
+        });
+        call(&mut copies, &["a", "made", "made too"], true, &|| {
+            for path in ["b", "made", "made too", "new", "opened"] {
+                place.write(path, "mine too\n");
+            }
+            place.write("turns", "the turn's again\n");
+            place.remove("deleted");
+            fs::rename(at("named"), at("other")).expect("renamed");
+            fs::rename(at("src"), at("lib")).expect("renamed");
+        });
+        place.write("last", "mine\n");
+        let wrote = named(&["a", "last", "made", "made too"])
+            .into_iter()
+            .collect();
+        let done = copies.end((&calls, &wrote), Vec::new);
+        let done = done.expect("a state");
+        let not: Vec<_> = (done.changes.iter().filter(|change| !change.is_the_turns()))
+            .map(|change| change.path.as_str())
+            .collect();
+        assert_eq!(not, ["lib/a"]);
+        let back = undo(&place, &mut copies, &done);
+        let left = |path: &str, why| (path.to_owned(), why);
+        assert_eq!(
+            back.left,
+            [
+                left("a", Stays::ChangedMeanwhile),
+                left("b", Stays::ChangedMeanwhile),
+                left("last", Stays::ChangedMeanwhile),
+                left("lib/a", Stays::NotTheTurns),
+                left("made", Stays::ChangedMeanwhile),
+                left("new", Stays::ChangedMeanwhile),
+                left("other", Stays::ChangedMeanwhile),
+            ]
+        );
+        let all = place.all("project");
+        for path in ["a", "b", "made", "new"] {
+            assert_eq!(all[path].1, b"mine too\n", "{path}");
+        }
+        for path in ["last", "lib/a", "other"] {
+            assert_eq!(all[path].1, b"mine\n", "{path}");
+        }
+        for path in ["deleted", "named", "opened", "src/a", "src/b", "turns"] {
+            assert_eq!(all[path].1, b"before\n", "{path}");
+        }
+        assert!(!all.contains_key("lib/b") && !all.contains_key("made too"));
+        // It holds for that turn alone.
+        let next = turn(&mut copies, || place.write("a", "the next turn's\n"));
+        assert_eq!(undo(&place, &mut copies, &next).back, named(&["a"]));
+    }
+
+    /// Of the files that go back, a turn says which changed while a command ran and
+    /// were written by no `edit` and no `write`: a person may have saved them then.
+    /// It is not said of a file that is gone, which loses nothing by it.
+    #[test]
+    fn a_turn_says_which_files_a_command_may_have_changed() {
+        let place = Place::plain("command");
+        for path in ["both", "edited", "gone", "mine", "ran"] {
+            place.write(path, "before\n");
+        }
+        let mut copies = place.copies();
+        copies.begin().expect("a state");
+        place.write("mine", "mine\n");
+        std::thread::sleep(BEFORE * 2);
+        let from = SystemTime::now();
+        for path in ["both", "edited", "made", "ran"] {
+            place.write(path, "after\n");
+        }
+        place.remove("gone");
+        let call = (from, SystemTime::now());
+        let wrote = named(&["both", "edited"]).into_iter().collect();
+        let done = copies.end((&[call], &wrote), Vec::new).expect("a state");
+        let mut said = done.changes.iter().filter(|change| change.by_command);
+        assert!(said.by_ref().map(|change| &change.path).eq(["made", "ran"]));
+        assert_eq!(done.changes.len(), 6);
+    }
+
+    /// Where a turn left the project at a commit that does not come from the one
+    /// before, every file stays, and that is said: after a switch to another branch,
+    /// a commit made anew, and a reset. One on top of it stays, and so does the
+    /// project's first, and the files go back.
+    #[test]
+    fn a_turn_that_went_to_another_commit_leaves_the_files_there() {
+        let place = Place::repository("elsewhere");
+        place.write("a", "one\n");
+        place.commit();
+        place.git(&["branch", "other"]);
+        for text in ["two\n", "three\n"] {
+            place.write("a", text);
+            place.commit();
+        }
+        let mut copies = place.copies();
+        for moves in [
+            &["reset", "-q", "--hard", "HEAD~1"][..],
+            &["commit", "-q", "--amend", "-m", "anew"],
+            &["checkout", "-q", "other"],
+        ] {
+            let done = turn(&mut copies, || {
+                place.git(moves);
+                place.write("new", &format!("{moves:?}\n"));
+            });
+            assert!(done.changes.iter().all(|change| !change.by_command));
+            let (before, into) = (place.all("project"), place.0.join("undone"));
+            assert_eq!(copies.undo(&done, &into), Err(NoState::Elsewhere));
+            assert_eq!(place.all("project"), before, "{moves:?}");
+            assert!(!into.exists());
+        }
+        for branch in ["other", "new"] {
+            let done = turn(&mut copies, || {
+                place.git(&["checkout", "-q", "-B", branch]);
+                place.write("a", branch);
+                place.commit();
+            });
+            assert!(done.commit.is_some());
+            assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+        }
+        assert_eq!(place.all("project")["a"].1, b"one\n");
+        let place = Place::repository("first");
+        place.write("a", "one\n");
+        let mut copies = place.copies();
+        let done = turn(&mut copies, || {
+            place.write("a", "two\n");
+            place.commit();
+        });
+        assert!(done.commit.is_some());
+        assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+    }
+
+    /// A turn that did not wait for the first copy cannot be taken back, and that is
+    /// said. The next one can. Why there is no copy at all is said before that.
+    #[test]
+    fn a_turn_that_did_not_wait_for_the_copy_cannot_go_back() {
+        let place = Place::plain("late");
+        place.write("a", "one\n");
+        let mut copies = place.copies();
+        let late = |copies: &mut Copies| {
+            let _ = copies.begin();
+            copies.too_late();
+            place.write("a", "two\n");
+            copies.end((&[long_ago()], &BTreeSet::new()), Vec::new)
+        };
+        assert_eq!(late(&mut copies), Err(NoState::Late));
+        let done = turn(&mut copies, || place.write("a", "three\n"));
+        assert_eq!(undo(&place, &mut copies, &done).back, named(&["a"]));
+        assert_eq!(place.all("project")["a"].1, b"two\n");
+        copies.most.0 = 0;
+        assert_eq!(late(&mut copies), Err(NoState::TooLarge(1)));
+    }
+
+    /// A call that did not wait can delete files while they are copied. git stops at
+    /// one that is gone, and is not started once for each of them.
+    #[test]
+    fn files_that_go_while_they_are_copied_cost_no_git_each() {
+        let place = Place::plain("vanish");
+        place.write("there", "one\n");
+        let (counted, runs) = (place.0.join("git"), place.0.join("runs"));
+        let script = format!("#!/bin/sh\necho >> '{}'\nexec git \"$@\"\n", runs.display());
+        // Another program writes it. Linux runs no file that is open for writing, and
+        // a test beside this one can hold what this program opens.
+        let writes = "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+        let written = Command::new("sh")
+            .args(["-c", writes])
+            .arg(&counted)
+            .arg(script)
+            .status();
+        assert!(written.expect("sh runs").success());
+        let mut copies = place.copies();
+        copies.begin().expect("a state");
+        copies.program = String::leak(counted.to_string_lossy().into_owned());
+        let gone: Vec<String> = (0..200).map(|n| format!("gone/{n}")).collect();
+        let mut paths: Vec<&str> = gone.iter().map(String::as_str).collect();
+        paths.push("there");
+        let blobs = copies.hashed(&paths).expect("the names");
+        assert_eq!((blobs.len(), blobs.iter().flatten().count()), (201, 1));
+        copies.add(paths).expect("the one that is there");
+        let runs = fs::read_to_string(runs).expect("the runs");
+        assert_eq!(runs.lines().count(), 4);
+    }
+
+    /// The stores go that a session left which was killed, and nothing else in the
+    /// folder does: not the ones of a session that lives.
+    #[test]
+    fn the_stores_that_nobody_holds_are_swept() {
+        let place = Place::plain("swept");
+        place.write("a", "0\n");
+        let recording = place.0.join("recording");
+        let others = ["files", "undo-.git", "undo-5", "undo-5x.git"];
+        for name in others.iter().chain(&["undo-5.git", "undo-5-2.git"]) {
+            fs::create_dir_all(recording.join(name).join("objects")).expect("a folder");
+        }
+        fs::write(recording.join("undo-6.git"), "a file\n").expect("a file");
+        let there = || {
+            let entries = fs::read_dir(&recording).expect("the folder").flatten();
+            let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
+            names.collect::<BTreeSet<String>>()
+        };
+        let mut copies = Copies::new(&store_in(&recording, 7), &place.project());
+        copies.most.3 = BLOCK;
+        turn(&mut copies, || place.write("a", "1\n"));
+        sweep(&recording);
+        let mut left: BTreeSet<String> = named(&others).into_iter().collect();
+        left.insert("undo-6.git".to_owned());
+        let mut with_its_own = left.clone();
+        with_its_own.extend(named(&["undo-7.git", "undo-7-2.git"]));
+        assert_eq!(there(), with_its_own);
+        // As its program ends, whatever ended it. Here that is a moment later: a
+        // program that another test starts has what this one holds until it runs.
+        drop(copies);
+        for _ in 0..1_000 {
+            sweep(&recording);
+            if there() == left {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(there(), left);
+        sweep(&place.0.join("no such folder"));
     }
 
     /// A file that the turn moved into the project from somewhere else is not
@@ -2070,7 +2564,7 @@ mod tests {
             place.write(".gitignore", "");
             place.write(".env", "another secret\n");
         });
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         let older = |path: &str| (path.to_owned(), Stays::Older);
         assert_eq!(back.left, [".env", "photo"].map(older));
         assert_eq!(back.back, named(&[".gitignore", "name.rs", "other.rs"]));
@@ -2091,7 +2585,7 @@ mod tests {
                 .and_then(|file| file.set_modified(long_ago().0))
                 .expect("a file");
         });
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!((back.back, back.left), (named(&["lib/b"]), Vec::new()));
     }
 
@@ -2116,12 +2610,12 @@ mod tests {
             fs::rename(at("src"), at("lib")).expect("renamed");
         };
         let done = turn(&mut copies, rename);
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!((back.back.len(), back.left.len()), (4, 0));
         assert_eq!(place.all("project"), before);
         let done = turn(&mut copies, rename);
         place.write("src", "mine\n");
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!((back.back.len(), back.left.len()), (0, 4), "{back:?}");
         assert_eq!(place.all("project")["lib/deep/b"].1, b"one\n");
     }
@@ -2143,7 +2637,7 @@ mod tests {
             fs::rename(at("Folder"), at("folder")).expect("renamed");
         });
         assert_eq!(done.changes.len(), 4, "{done:?}");
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!(back.left, []);
         assert_eq!(place.all("project"), before);
     }
@@ -2164,7 +2658,7 @@ mod tests {
         assert_eq!(paths, [".gitignore"]);
         let done = turn(&mut copies, || place.write("log.txt", "two\n"));
         assert_eq!(done.changes.len(), 1, "it is still looked at");
-        copies.undo(&done).expect("the files go back");
+        undo(&place, &mut copies, &done);
         assert_eq!(place.all("project")["log.txt"].1, b"one\n");
     }
 
@@ -2184,10 +2678,10 @@ mod tests {
             place.remove("b");
             place.write("c", "of the second\n");
         });
-        copies.undo(&second).expect("the files go back");
+        undo(&place, &mut copies, &second);
         assert_eq!(place.all("project"), between);
         place.write("d", mine);
-        let back = copies.undo(&first).expect("the files go back");
+        let back = undo(&place, &mut copies, &first);
         assert_eq!((back.back.len(), back.left.len()), (2, 0));
         let all = place.all("project");
         assert_eq!(
@@ -2219,7 +2713,7 @@ mod tests {
         symlink("../elsewhere", place.project().join("c")).expect("a link");
         place.write("d", "mine\n");
         let before = place.all("project");
-        let back = copies.undo(&done).expect("one goes back");
+        let back = undo(&place, &mut copies, &done);
         let over = |path: &str| (path.to_owned(), Stays::InTheWay);
         assert_eq!(back.back, named(&["goes"]));
         assert_eq!(back.left, ["a", "b", "c/deep", "d/deep"].map(over));
@@ -2264,7 +2758,7 @@ mod tests {
         let held = String::from_utf8_lossy(&held.stdout);
         // The two files, and the one line that the turn wrote.
         assert_eq!(held.lines().filter(|kind| *kind == "blob").count(), 3);
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!(back.back.len(), MANY.0 + 2);
         assert_eq!(place.all("project")["kept/7.txt"].1, b"file 7\n");
         assert_eq!(place.all("project")["lines.crlf"].1, b"one\r\ntwo\r\n");
@@ -2287,7 +2781,7 @@ mod tests {
             place.write("open.txt", "another\n");
         });
         fs::remove_dir_all(place.project().join(".git/objects")).expect("the objects");
-        let back = copies.undo(&done).expect("one goes back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!(back.back, named(&["open.txt"]));
         assert_eq!(back.left, [("kept/7.txt".to_owned(), Stays::NoCopy)]);
     }
@@ -2312,7 +2806,7 @@ mod tests {
             large("made", 1);
             place.write("a", "two\n");
         });
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         let left = |path: &str| (path.to_owned(), Stays::NoCopy);
         assert_eq!(back.left, ["large", "made"].map(left));
         assert_eq!(back.back, named(&["a"]));
@@ -2337,9 +2831,9 @@ mod tests {
         });
         let paths: Vec<&str> = done.changes.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths, ["a"]);
-        let (was, is) = done.commit.clone().expect("the commit moved");
-        assert!(was.is_some() && is.is_some() && was != is);
-        copies.undo(&done).expect("the files go back");
+        let head = git_reading(&place.project(), &["rev-parse", "HEAD"]).expect("it runs");
+        assert_eq!(done.commit, Some(line(&head)));
+        undo(&place, &mut copies, &done);
         assert_eq!(place.all("project")["package/a"].1, b"one\n");
         assert_eq!(place.all("project")["elsewhere"].1, b"two\n");
     }
@@ -2390,7 +2884,7 @@ mod tests {
             let first = name.lines().next().unwrap_or_default();
             lines.contains(&format!("+after {first}"))
         }));
-        let back = copies.undo(&done).expect("the files go back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!((back.back.len(), back.left.len()), (names.len(), 0));
         assert_eq!(place.all("project"), before);
     }
@@ -2428,7 +2922,7 @@ mod tests {
             place.write(&format!("{n}"), "0");
         }
         assert!(matches!(copies.begin(), Err(NoState::TooLarge(_))));
-        let back = copies.undo(&done).expect("the file goes back");
+        let back = undo(&place, &mut copies, &done);
         assert_eq!(back.back, named(&["0"]));
         // And with the log in the project, there is none.
         let mut copies = Copies::new(&place.project().join("store"), &place.project());
@@ -2452,7 +2946,7 @@ mod tests {
         });
         place.write("a/mine", "mine\n");
         let before = place.all("project");
-        let back = copies.undo(&done).expect("nothing goes back");
+        let back = undo(&place, &mut copies, &done);
         let over = |path: &str| (path.to_owned(), Stays::InTheWay);
         assert_eq!(
             (back.back, back.left),

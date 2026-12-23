@@ -6311,24 +6311,23 @@ fn an_undo_restores_the_files_and_the_trunk_of_the_turn_before() {
             );
             let left = serde_json::json!([{"path": "c", "why": "changed-since"}]);
             assert_eq!(line["left"], left, "{line}");
+            // What it changed or took away is there still, as the turn had left it.
+            let kept = Dir(line["kept_in"].as_str().expect("a folder").into());
+            let texts = serde_json::json!({"a": "one\ntwo\nthree\n", "made": "new\n"});
+            assert_eq!(serde_json::json!(files_in(&kept)), texts);
             let changed = log.iter().filter(|line| line["kind"] == "files.changed");
             let changed: Vec<_> = changed.map(|line| line["changes"].clone()).collect();
-            let named = |added: u64, removed: u64, path: &str, change: Option<&str>| {
-                let mut file =
-                    serde_json::json!({"path": path, "added": added, "removed": removed});
-                if let Some(change) = change {
-                    file["change"] = change.into();
-                }
-                file
-            };
-            let second = [
-                named(1, 0, "a", None),
-                named(1, 0, "c", None),
-                named(0, 1, "gone", Some("gone")),
-                named(1, 0, "made", Some("new")),
-            ];
-            let first = serde_json::json!([named(1, 0, "a", None)]);
-            assert_eq!(changed, [first, serde_json::json!(second)]);
+            // The person may have saved each of them while the command ran, but for the
+            // one that is gone.
+            let first =
+                serde_json::json!([{"path": "a", "added": 1, "removed": 0, "by_command": true}]);
+            let second = serde_json::json!([
+                {"path": "a", "added": 1, "removed": 0, "by_command": true},
+                {"path": "c", "added": 1, "removed": 0, "by_command": true},
+                {"path": "gone", "added": 0, "removed": 1, "change": "gone"},
+                {"path": "made", "added": 1, "removed": 0, "change": "new", "by_command": true},
+            ]);
+            assert_eq!(changed, [first, second]);
             // A page reads the changed lines by their digest, and nothing else that
             // the session keeps.
             let lines = (log.iter()).find_map(|line| line["lines_sha256"].as_str());

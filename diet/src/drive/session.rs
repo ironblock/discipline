@@ -1284,6 +1284,16 @@ pub enum Event {
         /// `to`, and what the server said. None for the operator's own change.
         refused: Option<(u64, String)>,
     },
+    /// A call waits for the first copy of the project's files (#1180): for the
+    /// surface, never sent to the model.
+    FilesAwaited {
+        /// The request whose response carried the call.
+        request: u64,
+        /// The call's id.
+        call: String,
+        /// How long it waited, in milliseconds, once it waits no more.
+        wait_ms: Option<u64>,
+    },
     /// The files that a turn changed (#1180), whoever wrote them.
     FilesChanged {
         /// The turn. The next one can have begun.
@@ -8318,6 +8328,15 @@ pub fn line_of(logged: &Logged) -> log::Line {
             text: text.clone(),
             files: (!files.is_empty()).then(|| files.clone()),
         },
+        Event::FilesAwaited {
+            request,
+            call,
+            wait_ms,
+        } => log::Event::FilesAwaited {
+            request: *request,
+            call: call.clone(),
+            wait_ms: *wait_ms,
+        },
         Event::FilesChanged {
             turn,
             changes,
@@ -10334,7 +10353,9 @@ fn standard_call<S>(
     // before it runs; the file it names is marked when no text of it is in
     // the context.
     let writes = [super::standard::EDIT, super::standard::WRITE].contains(&call.name.as_str());
-    let _runs = writes.then(|| undoing::runs(shared, cancel));
+    let file = super::standard::shown_file(&call.name, &call.arguments).filter(|_| writes);
+    let held = (file.as_ref()).map(|file| undoing::held(&tools.worktree, file));
+    let _runs = writes.then(|| undoing::runs(shared, (request, &call.id), held.as_deref(), cancel));
     // A hook may refuse the call before it runs, as the call's own failure.
     let refused = if writes {
         hooks_before(tools);
@@ -10346,11 +10367,9 @@ fn standard_call<S>(
         Some(refused) => standard_line(tools, (turn, request), call, refused),
         None => standard_ran(tools, cancel, (turn, request), call),
     };
-    let named = super::standard::shown_file(&call.name, &call.arguments)
-        .filter(|_| writes)
-        .map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
-    if let Some((file, true)) = &named {
-        undoing::wrote(shared, &tools.worktree, file);
+    let named = file.map(|file| (file, line.outcome == log::ToolOutcome::Ran && !line.failed));
+    if let (Some((_, true)), Some(held)) = (&named, held) {
+        undoing::wrote(shared, held);
     }
     let shown = match shown {
         Some(shown) if writes => Some(hooks_after(shared, tools, sent, named.as_ref(), shown)),
@@ -11126,7 +11145,7 @@ fn one_call<S: Streaming>(
     let mut line = parsed(ToolLine::of(request, turn, call, log::ToolOutcome::Ran));
     line.approval = approval;
     let profiled = tools.confinement.isolation() != crate::isolation::Isolation::None;
-    let _runs = undoing::runs(shared, cancel);
+    let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
     if background {
         let (line, shown) = background_call(shared, tools, line, (&run, &command));
         return still_running(tools, line, shown);
@@ -23717,7 +23736,13 @@ pub(in crate::drive) mod tests {
             shell: 95,
             text: "The user ran it.".to_owned(),
         });
-        // The files that a turn changed, and a turn taken back (#1180).
+        // A call that waited for the first copy of the files, the ones that a turn
+        // changed, and a turn taken back (#1180).
+        events.push(Event::FilesAwaited {
+            request: 3,
+            call: "call-a".to_owned(),
+            wait_ms: None,
+        });
         events.push(Event::FilesChanged {
             turn: 2,
             changes: vec![log::ChangedFile {
@@ -23725,6 +23750,7 @@ pub(in crate::drive) mod tests {
                 change: Some(log::FileChange::New),
                 added: Some(61),
                 removed: Some(0),
+                by_command: Some(true),
             }],
             more: None,
             lines_sha256: None,
@@ -23804,11 +23830,12 @@ pub(in crate::drive) mod tests {
                 Event::ShellStarted { .. } => 64,
                 Event::ShellEnded { .. } => 65,
                 Event::ShellTold { .. } => 66,
+                Event::FilesAwaited { .. } => 70,
                 Event::FilesChanged { .. } => 68,
                 Event::TurnUndone { .. } => 69,
             });
         }
-        assert_eq!(kinds.len(), 68, "a variant has no sample");
+        assert_eq!(kinds.len(), 69, "a variant has no sample");
         events
             .into_iter()
             .enumerate()
@@ -24469,6 +24496,11 @@ pub(in crate::drive) mod tests {
             text: "The user ran it.".to_owned(),
             shell: Some(95),
         });
+        lines.push(log::Event::FilesAwaited {
+            request: 3,
+            call: "call-a".to_owned(),
+            wait_ms: None,
+        });
         lines.push(log::Event::FilesChanged {
             turn: 2,
             changes: vec![log::ChangedFile {
@@ -24476,6 +24508,7 @@ pub(in crate::drive) mod tests {
                 change: Some(log::FileChange::New),
                 added: Some(61),
                 removed: Some(0),
+                by_command: Some(true),
             }],
             more: None,
             lines_sha256: None,

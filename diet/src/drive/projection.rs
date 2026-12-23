@@ -2072,8 +2072,10 @@ impl<'a> Walk<'a> {
             // A command of theirs, which no call of the model's made.
             | Line::Shell { .. }
             | Line::ShellEnded { .. }
-            // The files that a turn changed, counted from the project folder.
+            // The files that a turn changed, counted from the project folder, and
+            // a call that waited for the first copy of them.
             | Line::FilesChanged { .. }
+            | Line::FilesAwaited { .. }
             | Line::Capture { .. }
             // The operator's ruling on a phase proposal (#124): a meditation it
             // declares has its own row.
