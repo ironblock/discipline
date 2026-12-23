@@ -7,6 +7,7 @@ import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
 import backgroundCalls from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
 import cutOff from '../../../diet/formats/log/fixtures/valid/an-answer-cut-off-inside-a-call.jsonl?raw';
+import cutOffAndOn from '../../../diet/formats/log/fixtures/valid/a-turn-that-goes-on-after-a-cut-answer.jsonl?raw';
 import goesOn from '../../../diet/formats/log/fixtures/valid/a-session-that-goes-on-from-anothers-end.jsonl?raw';
 import held from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-the-operator-then-refilled-anyway.jsonl?raw';
 import ownCommands from '../../../diet/formats/log/fixtures/valid/the-operators-own-commands.jsonl?raw';
@@ -336,6 +337,22 @@ export const CutOff: Story = {
     sent.length = 0;
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Go on' }));
     await expect(sent).toEqual([{ kind: 'ask', text: 'Go on.' }]);
+    await plainly(canvasElement);
+  },
+};
+
+/** The model goes on by itself after such an answer, so there is nothing for the person to press. */
+export const CutOffAndOn: Story = {
+  name: 'an answer cut off inside a call, and the turn goes on',
+  args: { session: told(cutOffAndOn) },
+  play: async ({ canvasElement }) => {
+    await expect([...canvasElement.querySelectorAll('.ex-did > .ex-line')].map((el) => el.textContent)).toEqual([
+      'Did not runls sitethe answer was cut off before it could run',
+      'Did not writesite/index.htmlthe answer was cut off before it could run',
+      expect.stringContaining('Wrotesite/index.html'),
+    ]);
+    await expect(canvasElement.querySelectorAll('[data-lost]')).toHaveLength(0);
+    await expect(canvasElement.querySelector('.ex-next')).toBeNull();
     await plainly(canvasElement);
   },
 };

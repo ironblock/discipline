@@ -100,6 +100,12 @@ describe('what a call did, in one line', () => {
     expect(deedOf({ ...called({ name: 'bash', args: {}, gave: { outcome: 'refused', reason: 'unparsable' } }), arguments: '{"command": ls', args: {} })).toEqual({ did: 'Did not use', what: 'bash', ended: 'what the model wrote could not be read', failed: true });
   });
 
+  it('names the file of a call that was cut off as it was written, where the path had come', () => {
+    const cut = (args: string) => deedOf({ ...called({ name: 'write', args: {}, gave: { outcome: 'cancelled' } }), outcome: 'capped', arguments: args, args: {} });
+    expect(cut('{"path":"site/index.html","content":"<!doctype html>\\n<p>The fi')).toEqual({ did: 'Did not write', what: 'site/index.html', ended: 'the answer was cut off before it could run', failed: true });
+    expect(cut('{"path":"site/ind')).toMatchObject({ did: 'Did not use', what: 'write' });
+  });
+
   it('says how a command in the background goes on, and which run now', () => {
     const left = called({ name: 'bash', args: { command: 'npm run dev' }, gave: 'started' });
     const at = (background: NonNullable<ToolNode['background']>) => ({ ...left, background });

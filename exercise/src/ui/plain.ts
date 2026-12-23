@@ -92,10 +92,13 @@ export interface Deed {
 /** What NODE's line says. ASKS: it waits for the person's yes. */
 export function deedOf(node: ToolNode, asks = false): Deed {
   const call = node.arguments === '' || Object.keys(node.args).length > 0 ? callOf(node.tool, node.args) : undefined;
-  const known = call?.known === true && Object.hasOwn(WORDS, node.tool);
-  const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
   const file = node.tool === 'edit' ? editOf(node.args) : node.tool === 'write' ? writeOf(node.args) : undefined;
-  const what = file?.path ?? (known ? call.text : node.tool);
+  // A long file may be cut off as it is written, and its path is whole by then.
+  const path = file?.path ?? (node.tool === 'edit' || node.tool === 'write' ? pathSoFar(node.arguments) : undefined);
+  const said = path ?? (call?.known === true && Object.hasOwn(WORDS, node.tool) ? call.text : undefined);
+  const known = said !== undefined;
+  const [doing, done, verb] = known ? WORDS[node.tool]! : (['Using', 'Used', 'use'] as const);
+  const what = said ?? node.tool;
   if (asks) return { did: 'Wants to run', what, failed: false };
   if (node.tool === 'propose_phase_transition') {
     const to = node.args['to'];
