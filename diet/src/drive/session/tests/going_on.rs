@@ -1829,6 +1829,52 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A background command that was stopped for the size of its output is told of
+/// so in the next session too: the log names its file, which is as large.
+#[test]
+fn a_command_that_outgrew_its_file_is_told_of_so_in_the_next_session() {
+    let (tree, dir) = (scratch("outgrown-tree"), scratch("outgrown-recording"));
+    let acts = vec![
+        vec![in_the_background("call-1", "echo built")],
+        deltas(&["It is started."]),
+    ];
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.ask("start it", None).expect("accepted");
+    let mut log = wait_until(&session, "the turn and the command", |log| {
+        turns_settled(log) == 1 && ended_jobs(log).len() == 1
+    });
+    for logged in &mut log {
+        if let Event::BackgroundEnded {
+            status,
+            exit,
+            files,
+            ..
+        } = &mut logged.event
+        {
+            (*status, *exit) = (log::BackgroundStatus::Cancelled, None);
+            files[0].bytes = log::BACKGROUND_OUTPUT_MOST + 1;
+        }
+    }
+    let read = read_as(&text_of(&log), &dir).expect("it can be gone on from");
+    let next = Session::open(Canned::new([deltas(&["ok"])]), looping())
+        .going_on_from(read)
+        .expect("it goes on");
+    let second = scratch("outgrown-second");
+    next.keep_recording_in(second.clone());
+    next.ask("and now?", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    let sent = next.shared.transport.sent();
+    let ask = sent[0].messages.last().expect("the ask");
+    let note = ask.notes.last().expect("the end of a command");
+    assert!(
+        note.contains("was stopped, because its output had passed 1 GB.</summary>"),
+        "{note}"
+    );
+    assert!(note.contains("built"), "{note}");
+    session.end(None).expect("ended");
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// What is to be told of the earlier session's end is told by the first
 /// session after it that takes a message: one that was started and asked
 /// nothing, or whose only message never joined the conversation, hands it on.

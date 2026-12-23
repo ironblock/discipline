@@ -1592,6 +1592,8 @@ fn serve(args: &[String]) -> ExitCode {
     if let Some(calls) = stop_after {
         session.stop_after(calls);
     }
+    // What a `serve` that was killed could not remove.
+    std::thread::spawn(|| diet::isolation::remove_left_spills(&std::env::temp_dir()));
     // Every session keeps its refills' carries beside its log (#948).
     if let Some(dir) = &attaching.recording {
         session.keep_recording_in(dir.clone());

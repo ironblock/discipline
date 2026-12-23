@@ -871,7 +871,7 @@ fn pending(lines: &[log::Line], before: Vec<Pending>) -> Vec<Pending> {
 /// of is one that a note names whose turn joined the conversation, as
 /// `standing` has it.
 fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Vec<String>, bool) {
-    use super::background::{Job, Status, id_tag, notification};
+    use super::background::{Job, OUTPUT_MOST, Status, end_of, id_tag, notification};
     let mut jobs: BTreeMap<&str, (Job, bool)> = BTreeMap::new();
     let mut notes = Vec::new();
     for line in lines {
@@ -897,6 +897,7 @@ fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Ve
                     status: Status::Running,
                     exit: None,
                     stopping: false,
+                    outgrown: false,
                     listed: None,
                     pid_shown: None,
                 };
@@ -918,13 +919,15 @@ fn background(lines: &[log::Line], standing: &Standing, recording: &Path) -> (Ve
                     log::BackgroundStatus::Cancelled => Status::Cancelled,
                 };
                 job.exit = exit.and_then(|code| i32::try_from(code).ok());
-                let output = files.iter().flatten().next().map(|file| {
+                let kept = files.iter().flatten().next();
+                job.outgrown = job.status == Status::Cancelled
+                    && kept.is_some_and(|file| file.bytes > OUTPUT_MOST);
+                let output = kept.map(|file| {
                     let at = recording.join(&file.path);
                     std::fs::canonicalize(&at).unwrap_or(at)
                 });
                 job.output = output.unwrap_or_default();
-                let said = std::fs::read(&job.output).unwrap_or_default();
-                notes.push((id_tag(&job.id), notification(job, &said)));
+                notes.push((id_tag(&job.id), notification(job, &end_of(&job.output))));
             }
             Event::Notice { turn, text, .. } if standing.joined.contains(turn) => {
                 notes.retain(|(id, _)| !text.contains(id));

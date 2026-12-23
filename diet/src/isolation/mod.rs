@@ -558,9 +558,16 @@ impl Ran {
     ///
     /// # Errors
     ///
-    /// When the spill cannot be read.
+    /// When the spill cannot be read, or holds the beginning alone
+    /// ([`SPILLED`]). An `edit` would write that back as the whole file.
     pub fn whole_stdout(&self) -> std::io::Result<Vec<u8>> {
         match &self.stdout_spill {
+            Some(spill) if spill.holds < self.stdout_bytes => {
+                let most = crate::drive::output::size(SPILLED);
+                Err(std::io::Error::other(format!(
+                    "it is longer than {most}, the most that is read here at once"
+                )))
+            }
             Some(spill) => std::fs::read(&spill.path),
             None => Ok(self.raw_stdout.clone()),
         }
@@ -1127,9 +1134,15 @@ struct Collected {
 /// none of it (`oc:packages/core/src/shell.ts:323-335` at `v2.0.32`). They
 /// differ, so Qwen Code decides: the whole output saved to a file, its head
 /// and tail kept (`qc:packages/core/src/tools/truncation.ts:113-114,196-223` at
-/// `v0.25.3`). All three bound memory and none bounds the file, so neither
-/// does this.
-const HELD: usize = 2 * 1024 * 1024;
+/// `v0.25.3`). All three bound memory. None bounds the file, and
+/// [`SPILLED`] does.
+pub const HELD: usize = 2 * 1024 * 1024;
+
+/// The most of one output stream that its file holds, from the stream's
+/// beginning. A command that prints without end would otherwise fill the disk
+/// of the person who runs this, within minutes. Past it the command runs on.
+/// Its output is still read and counted, and the end of it is kept in memory.
+const SPILLED: u64 = crate::formats::log::OUTPUT_FILE_MOST;
 
 /// Of a spilled stream, the head kept in memory: what the model's capped
 /// view takes its first fifth from.
@@ -1139,12 +1152,14 @@ const HEAD_HELD: usize = 1024 * 1024;
 /// it, trimmed as Pi trims its rolling tail.
 const TAIL_HELD: usize = 1024 * 1024;
 
-/// A stream's whole, on disk, once it passed [`HELD`] (#734). The file is
-/// removed when the last holder drops it.
+/// A stream's whole, on disk, once it passed [`HELD`] (#734), or the first
+/// [`SPILLED`] of it. The file is removed when the last holder drops it.
 #[derive(Debug)]
 pub struct Spill {
     /// The file.
     pub path: std::path::PathBuf,
+    /// How many bytes of the stream it holds, from the beginning on.
+    pub holds: u64,
 }
 
 impl PartialEq for Spill {
@@ -1161,6 +1176,28 @@ impl Drop for Spill {
     }
 }
 
+/// How the name of a spill file begins. The id of its process follows.
+const SPILL_NAMED: &str = "diet-output-";
+
+/// Remove the spill files in `dir` whose process runs no more: one that was
+/// killed could not remove its own.
+pub fn remove_left_spills(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let process = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(SPILL_NAMED)?.split('-').next())
+            .filter(|id| id.parse::<u32>().is_ok());
+        let runs = |id: &str| {
+            let asked = seatbelt::kill().args(["-0", "--", id]).output();
+            asked.is_ok_and(|asked| asked.status.success())
+        };
+        if process.is_some_and(|id| !runs(id)) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 /// A new spill file of this process's own, under the system's temporary
 /// directory.
 fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
@@ -1168,7 +1205,7 @@ fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let path = std::env::temp_dir().join(format!(
-            "diet-output-{}-{}",
+            "{SPILL_NAMED}{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1184,8 +1221,35 @@ fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     }
 }
 
+/// A spill file while it is written.
+struct Spilling {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    /// How many bytes of the stream it holds, from the beginning on.
+    holds: u64,
+}
+
+impl Spilling {
+    /// Write `part`, which follows the first `before` bytes of the stream: as
+    /// much of it as [`SPILLED`] leaves room for, and nothing where a part
+    /// before it is missing.
+    fn save(&mut self, before: u64, part: &[u8]) {
+        use std::io::Write as _;
+        if self.holds != before {
+            return;
+        }
+        let room = usize::try_from(SPILLED.saturating_sub(before)).unwrap_or(usize::MAX);
+        let part = &part[..part.len().min(room)];
+        // On a full disk it holds what it held.
+        if self.file.write_all(part).is_ok() {
+            self.holds += u64::try_from(part.len()).unwrap_or(u64::MAX);
+        }
+    }
+}
+
 /// What a stream held as it was read (#734): whole up to [`HELD`]; past
-/// it, its head and a rolling tail, the whole in its spill file.
+/// it, its head and a rolling tail, the whole in its spill file, or the first
+/// [`SPILLED`] of it.
 #[derive(Default)]
 struct Held {
     head: Vec<u8>,
@@ -1193,7 +1257,7 @@ struct Held {
     total: u64,
     /// Past [`HELD`]: the rest goes to the tail.
     over: bool,
-    spill: Option<(std::path::PathBuf, std::fs::File)>,
+    spill: Option<Spilling>,
     /// The last that came, which may be the beginning of a mark.
     last: Vec<u8>,
 }
@@ -1215,7 +1279,7 @@ impl Held {
     }
 
     fn push(&mut self, chunk: &[u8]) {
-        use std::io::Write as _;
+        let before = self.total;
         self.total = self
             .total
             .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
@@ -1226,14 +1290,19 @@ impl Held {
         if !self.over {
             self.over = true;
             // A spill that cannot be made keeps the head and tail alone.
-            if let Ok((path, mut file)) = spill_file() {
-                let _ = file.write_all(&self.head);
-                self.spill = Some((path, file));
-            }
+            self.spill = spill_file().ok().map(|(path, file)| {
+                let mut spill = Spilling {
+                    path,
+                    file,
+                    holds: 0,
+                };
+                spill.save(0, &self.head);
+                spill
+            });
             self.tail = self.head.split_off(HEAD_HELD.min(self.head.len()));
         }
-        if let Some((_, file)) = self.spill.as_mut() {
-            let _ = file.write_all(chunk);
+        if let Some(spill) = self.spill.as_mut() {
+            spill.save(before, chunk);
         }
         self.tail.extend_from_slice(chunk);
         if self.tail.len() > 2 * TAIL_HELD {
@@ -1244,16 +1313,15 @@ impl Held {
 
     /// What it held -- its head and tail joined -- and its spill.
     fn stream(&mut self) -> Stream {
-        use std::io::Write as _;
         // No mark came after this.
         let last = std::mem::take(&mut self.last);
         self.push(&last);
         let mut bytes = std::mem::take(&mut self.head);
         bytes.extend_from_slice(&std::mem::take(&mut self.tail));
-        let spill = self.spill.take().map(|(path, mut file)| {
-            let _ = file.flush();
-            std::sync::Arc::new(Spill { path })
-        });
+        let spill = self
+            .spill
+            .take()
+            .map(|Spilling { path, holds, .. }| std::sync::Arc::new(Spill { path, holds }));
         Stream {
             bytes,
             total: std::mem::take(&mut self.total),
@@ -1269,7 +1337,7 @@ struct Stream {
     bytes: Vec<u8>,
     /// How many bytes it printed.
     total: u64,
-    /// Its whole, when it passed [`HELD`].
+    /// Its file, when it passed [`HELD`].
     spill: Option<std::sync::Arc<Spill>>,
 }
 
@@ -1400,7 +1468,8 @@ impl Drained {
 
     /// The stream from here on into `file` (#614): what was read so far is
     /// written there first -- the whole of it, from its spill when it had
-    /// one -- and what was held handed back.
+    /// one, or what that holds and a line that says so -- and what was held
+    /// handed back.
     fn redirect(&self, mut file: std::fs::File) -> Stream {
         use std::io::Write as _;
         let mut sink = self
@@ -1416,6 +1485,10 @@ impl Drained {
             Some(spill) => {
                 if let Ok(mut whole) = std::fs::File::open(&spill.path) {
                     let _ = std::io::copy(&mut whole, &mut file);
+                }
+                if spill.holds < so_far.total {
+                    let missing = crate::drive::output::missing(so_far.total, spill.holds);
+                    let _ = file.write_all(missing.as_bytes());
                 }
             }
             None => {
@@ -1908,7 +1981,8 @@ for _ in range(20000):
             let whole = String::from_utf8(whole).expect("text");
             let (group, own) = whole.split_once('\n').expect("its pid");
             kill_group(group);
-            let expected: String = (0..30_000).map(|n| format!("{n}\n")).collect();
+            let numbers = (0..30_000).flat_map(|n| [n.to_string(), "\n".to_owned()]);
+            let expected: String = numbers.collect();
             assert!(own == expected, "{} of {} bytes", own.len(), expected.len());
         }
     }
@@ -5446,36 +5520,117 @@ for _ in range(20000):
         assert!(gone, "a member of the timed-out call's group survived");
     }
 
-    /// PROBE: how much a call collects before anything bounds it.
+    /// An output longer than a call's file may be: all of it is counted, the file
+    /// holds the first of it, and memory its head and its tail. Nobody is given
+    /// the file as the whole.
     #[test]
-    fn probe_output_is_collected_without_bound() {
-        let ground = Ground::make("probe-unbounded");
+    fn a_calls_file_ends_at_its_limit_and_the_call_runs_on() {
+        let ground = Ground::make("long-output");
+        let zeros = super::SPILLED + 5_000_000;
+        let script = format!("/usr/bin/head -c {zeros} /dev/zero; echo the end");
         let ran = Confinement::Unconfined
             .run(
                 &Policy::unconfined(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "/usr/bin/head -c 268435456 /dev/zero"]),
+                &argv(&["/bin/sh", "-c", &script]),
             )
             .expect("it ran");
-        eprintln!(
-            "PROBE stdout_bytes={} raw_stdout.len={} stdout.len={}",
-            ran.stdout_bytes,
-            ran.raw_stdout.len(),
-            ran.stdout.len()
-        );
-        // Counted whole, held within the bound, the whole in its spill
-        // (#734).
-        assert_eq!(ran.stdout_bytes, 268_435_456);
+        assert_eq!(ran.exit, Some(0));
+        assert_eq!(ran.stdout_bytes, zeros + 8);
+        assert!(ran.stdout.ends_with("the end\n"));
         assert!(ran.raw_stdout.len() <= super::HEAD_HELD + 2 * super::TAIL_HELD);
         assert!(ran.stdout.len() <= 3 * (super::HEAD_HELD + 2 * super::TAIL_HELD));
         let spill = ran.stdout_spill.clone().expect("spilled");
-        assert_eq!(
-            std::fs::metadata(&spill.path).expect("the spill").len(),
-            268_435_456
-        );
+        let bytes = std::fs::metadata(&spill.path).expect("the spill").len();
+        assert_eq!((spill.holds, bytes), (super::SPILLED, super::SPILLED));
+        let whole = ran.whole_stdout().expect_err("there is no whole");
+        assert!(whole.to_string().contains("longer than 256 MB"), "{whole}");
         let path = spill.path.clone();
         drop((ran, spill));
         assert!(!path.exists(), "the spill goes with its last holder");
+    }
+
+    /// A spill takes as much as it has room for, and nothing once a part is
+    /// missing: past its limit, or where the disk is full.
+    #[test]
+    fn a_spill_holds_the_beginning_of_its_stream_without_a_gap() {
+        let ground = Ground::make("spilling");
+        let path = ground.tree.join("spill");
+        let spilling = |file, holds| super::Spilling {
+            path: path.clone(),
+            file,
+            holds,
+        };
+        let near = super::SPILLED - 5;
+        let mut spill = spilling(std::fs::File::create(&path).expect("a file"), near);
+        spill.save(near, b"0123456789");
+        spill.save(super::SPILLED + 5, b"more");
+        assert_eq!(spill.holds, super::SPILLED);
+        assert_eq!(std::fs::read(&path).expect("read"), b"01234");
+        // One that is not open for writing refuses each write.
+        let mut full = spilling(std::fs::File::open(&path).expect("a file"), 0);
+        full.save(0, b"lost");
+        full.save(4, b"after it");
+        assert_eq!(full.holds, 0);
+    }
+
+    /// A call that is moved to the background takes its output along. Where its
+    /// own file had come to its limit, the job's file says what is missing.
+    #[test]
+    fn a_promoted_calls_file_says_what_its_spill_did_not_hold() {
+        use std::io::Write as _;
+        let ground = Ground::make("promoted-cut");
+        let (drained, mut call) = piped();
+        let path = ground.tree.join("spill");
+        std::fs::write(&path, "first").expect("a spill");
+        *drained.held.lock().expect("held") = super::Held {
+            total: 3 << 30,
+            over: true,
+            spill: Some(super::Spilling {
+                file: std::fs::File::open(&path).expect("a file"),
+                path,
+                holds: 5,
+            }),
+            ..super::Held::default()
+        };
+        let job = ground.tree.join("job");
+        drained.redirect(std::fs::File::create(&job).expect("a file"));
+        call.write_all(b"after").expect("printed");
+        let said = "first\n... [The rest is missing: 3 GB were printed here, and only the first \
+                    5 bytes are kept.] ...\nafter";
+        assert!(comes_true(
+            || std::fs::read_to_string(&job).is_ok_and(|job| job == said)
+        ));
+    }
+
+    /// A process that was killed leaves its spill files. The next start removes
+    /// them, and none of a process that runs.
+    #[test]
+    fn the_spills_of_a_process_that_runs_no_more_are_removed() {
+        let ground = Ground::make("left-spills");
+        let mut gone = process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("it runs");
+        gone.wait().expect("it ended");
+        let left = format!("diet-output-{}-0", gone.id());
+        let ours = format!("diet-output-{}-0", process::id());
+        for name in [&left, &ours, "diet-output-mine", "diet-outputs-1-0"] {
+            std::fs::write(ground.tree.join(name), "").expect("a file");
+        }
+        super::remove_left_spills(&ground.tree);
+        let mut names: Vec<String> = std::fs::read_dir(&ground.tree)
+            .expect("a folder")
+            .map(|file| file.expect("a file").file_name().into_string())
+            .collect::<Result<_, _>>()
+            .expect("text");
+        names.sort();
+        let mut kept = [
+            "diet-output-mine".to_owned(),
+            ours,
+            "diet-outputs-1-0".to_owned(),
+        ];
+        kept.sort();
+        assert_eq!(names, kept);
     }
 
     /// PROBE: what a command that prints much leaves in memory at its timeout.

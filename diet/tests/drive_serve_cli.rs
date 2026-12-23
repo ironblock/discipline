@@ -1555,6 +1555,27 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
 }
 
 #[test]
+fn a_drive_server_removes_the_output_files_that_a_killed_one_left() {
+    let folder = Dir::new("left-outputs");
+    let mut gone = Command::new("/usr/bin/true").spawn().expect("it runs");
+    gone.wait().expect("it ended");
+    let left = folder.0.join(format!("diet-output-{}-0", gone.id()));
+    std::fs::write(&left, "what it had printed").expect("a file");
+    let stub =
+        Stub::serving_with_props(Vec::new(), &diet::drive::canned::build_info()).expect("loopback");
+    let _served = start_with(
+        &stub.url(),
+        &["--regimen", &dev_loop()],
+        &[("TMPDIR", &folder.path())],
+    );
+    let give_up = Instant::now() + PATIENCE;
+    while left.exists() {
+        assert!(Instant::now() < give_up, "it is still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_drive_server_refuses_an_uncreatable_log_file_before_anything_binds() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
     let path = std::env::temp_dir()

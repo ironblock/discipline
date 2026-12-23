@@ -391,6 +391,90 @@ pub fn kept_whole(
     Ok(file)
 }
 
+/// [`kept_whole`], of a `file` that is too long to hold in memory. The copy
+/// takes no room of its own where the file system shares what two files have
+/// in common, as a Mac's does.
+///
+/// # Errors
+///
+/// The copy's [`Check::CopyFailed`].
+pub fn kept_file(
+    recording: &Path,
+    file: &Path,
+    media_type: &str,
+) -> Result<RecordedFile, (Check, String)> {
+    use sha2::Digest as _;
+    let dir = recording.join(FILES);
+    own_dir(recording, FILES)
+        .map_err(|why| (Check::CopyFailed, format!("{}: {why}", dir.display())))?;
+    // Nobody can foresee this name. The copy would follow a link that somebody
+    // had put there.
+    let name = format!(
+        "{:?} {} {}",
+        std::time::SystemTime::now(),
+        std::process::id(),
+        PARTIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let partial = dir.join(format!(".whole.partial-{}", sha256_hex(name.as_bytes())));
+    let copied = std::fs::copy(file, &partial).and_then(|_| {
+        let mut hash = sha2::Sha256::new();
+        let bytes = in_chunks(&partial, |chunk| {
+            hash.update(chunk);
+            Ok(())
+        })?;
+        Ok((crate::digest::hex(hash.finalize().into()), bytes))
+    });
+    under_its_digest(recording, &partial, copied, media_type)
+}
+
+/// The bytes of the file `path` to `each`, a chunk at a time: how many it has.
+fn in_chunks(
+    path: &Path,
+    mut each: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+        each(&chunk[..read])?;
+        bytes += u64::try_from(read).unwrap_or(u64::MAX);
+    }
+}
+
+/// `partial`, a file in `recording` that was `written` with this digest and as
+/// many bytes, under the name of its digest.
+fn under_its_digest(
+    recording: &Path,
+    partial: &Path,
+    written: std::io::Result<(String, u64)>,
+    media_type: &str,
+) -> Result<RecordedFile, (Check, String)> {
+    let failed = |why: std::io::Error| {
+        let _ = std::fs::remove_file(partial);
+        let dir = recording.join(FILES);
+        (Check::CopyFailed, format!("{}: {why}", dir.display()))
+    };
+    let (sha256, bytes) = written.map_err(failed)?;
+    let file = RecordedFile {
+        path: format!("{FILES}/{sha256}"),
+        sha256,
+        media_type: media_type.to_owned(),
+        bytes,
+    };
+    let at = recording.join(&file.path);
+    // Already kept: the same digest names the same bytes.
+    if at.exists() {
+        let _ = std::fs::remove_file(partial);
+        return Ok(file);
+    }
+    std::fs::rename(partial, &at).map_err(failed)?;
+    Ok(file)
+}
+
 /// One part of an output kept whole from pieces (#734): bytes held in
 /// memory, or a file -- a spilled stream -- read as it is copied.
 #[derive(Debug, Clone, Copy)]
@@ -428,7 +512,6 @@ pub fn kept_whole_from(
         let mut out = std::io::BufWriter::new(created_new(&partial)?);
         let mut hash = sha2::Sha256::new();
         let mut bytes = 0_u64;
-        let mut chunk = vec![0_u8; 64 * 1024];
         for part in parts {
             match part {
                 Part::Bytes(held) => {
@@ -437,44 +520,17 @@ pub fn kept_whole_from(
                     bytes += u64::try_from(held.len()).unwrap_or(u64::MAX);
                 }
                 Part::File(path) => {
-                    use std::io::Read as _;
-                    let mut file = std::fs::File::open(path)?;
-                    loop {
-                        let read = file.read(&mut chunk)?;
-                        if read == 0 {
-                            break;
-                        }
-                        hash.update(&chunk[..read]);
-                        out.write_all(&chunk[..read])?;
-                        bytes += u64::try_from(read).unwrap_or(u64::MAX);
-                    }
+                    bytes += in_chunks(path, |chunk| {
+                        hash.update(chunk);
+                        out.write_all(chunk)
+                    })?;
                 }
             }
         }
         out.flush()?;
         Ok((crate::digest::hex(hash.finalize().into()), bytes))
     })();
-    let (sha256, bytes) = copied.map_err(|why| {
-        let _ = std::fs::remove_file(&partial);
-        failed(why)
-    })?;
-    let file = RecordedFile {
-        path: format!("{FILES}/{sha256}"),
-        sha256,
-        media_type: media_type.to_owned(),
-        bytes,
-    };
-    let at = recording.join(&file.path);
-    // Already kept: the same digest names the same bytes.
-    if at.exists() {
-        let _ = std::fs::remove_file(&partial);
-        return Ok(file);
-    }
-    std::fs::rename(&partial, &at).map_err(|why| {
-        let _ = std::fs::remove_file(&partial);
-        failed(why)
-    })?;
-    Ok(file)
+    under_its_digest(recording, &partial, copied, media_type)
 }
 
 /// The reference a line would carry for `bytes` of `media_type`, kept or
@@ -942,6 +998,38 @@ pub(in crate::drive) mod tests {
     fn write(at: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(at.parent().expect("a parent")).expect("a directory");
         std::fs::write(at, bytes).expect("written");
+    }
+
+    /// A long file is copied as it is, under the name of its digest, and what
+    /// is written into it later is not in the copy.
+    #[test]
+    fn a_long_file_is_kept_as_it_was_under_the_name_of_its_digest() {
+        use std::io::Write as _;
+        let recording = scratch("kept-file");
+        let long = recording.join("long");
+        std::fs::write(&long, "a line\n".repeat(30_000)).expect("a file");
+        let bytes = std::fs::read(&long).expect("read");
+        let first = super::kept_file(&recording, &long, "text/plain").expect("kept");
+        assert_eq!(first.sha256, crate::digest::sha256_hex(&bytes));
+        assert_eq!(first.bytes, 210_000);
+        std::fs::File::options()
+            .append(true)
+            .open(&long)
+            .and_then(|mut file| file.write_all(b"more"))
+            .expect("written");
+        assert_eq!(
+            std::fs::read(recording.join(&first.path)).expect("read"),
+            bytes
+        );
+        // The same again is the same file, and nothing else is left beside it.
+        std::fs::write(&long, &bytes).expect("a file");
+        let again = super::kept_file(&recording, &long, "text/plain").expect("kept");
+        assert_eq!(again, first);
+        let kept = std::fs::read_dir(recording.join(FILES)).expect("a folder");
+        assert_eq!(kept.count(), 1);
+        std::fs::remove_file(&long).expect("removed");
+        super::kept_file(&recording, &long, "text/plain").expect_err("there is no file");
+        let _ = std::fs::remove_dir_all(&recording);
     }
 
     #[test]

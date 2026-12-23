@@ -4174,15 +4174,8 @@ impl State {
             job.status = Status::Cancelled;
             super::background::stop_group(job.pid);
             job.write_status();
-            let output = self
-                .shown_roots
-                .bytes(&std::fs::read(&job.output).unwrap_or_default());
-            let files: Vec<log::RecordedFile> = self
-                .recording
-                .as_deref()
-                .and_then(|dir| super::attach::kept_whole(dir, &output, "text/plain").ok())
-                .into_iter()
-                .collect();
+            let recording = self.recording.as_deref();
+            let (_, files) = job_output(&job.output, recording, &self.shown_roots);
             ends.push(Event::BackgroundEnded {
                 job: job.id.clone(),
                 status: log::BackgroundStatus::Cancelled,
@@ -4277,7 +4270,7 @@ struct Shared<S> {
     tools: Option<Tools>,
     /// Where a started background job's child goes to be waited on (#614):
     /// the session's reaper, when background commands are on.
-    reap: Mutex<Option<std::sync::mpsc::Sender<(String, std::process::Child)>>>,
+    reap: Mutex<Option<std::sync::mpsc::Sender<Reaped>>>,
     /// A fork's own transport on the trunk's server, when it asks the cache
     /// differently (#556); unset when a fork's calls are the trunk's. Set
     /// once, whatever else holds the session: the reaper holds it from the
@@ -7041,6 +7034,7 @@ impl<S: Streaming + 'static> Session<S> {
                 status: super::background::Status::Running,
                 exit: None,
                 stopping: false,
+                outgrown: false,
                 listed: None,
                 pid_shown: state.pid_shown(),
             });
@@ -9678,21 +9672,24 @@ fn shown_ran(
     if !ran.spilled() {
         return shown_capped(tools, &seen, files);
     }
-    let newline = |held: &[u8]| (!held.is_empty() && !held.ends_with(b"\n")).then_some(b"\n");
+    let streams = [
+        (&ran.stdout_spill, &ran.raw_stdout[..], ran.stdout_bytes),
+        (&ran.stderr_spill, ran.stderr.as_bytes(), ran.stderr_bytes),
+    ];
+    // What follows each: a line that says so where its file holds the
+    // beginning alone, and a line break where it ends without one.
+    let after = streams.map(|(spill, held, printed)| match spill {
+        Some(spill) if spill.holds < printed => output::missing(printed, spill.holds),
+        _ if held.is_empty() || held.ends_with(b"\n") => String::new(),
+        _ => "\n".to_owned(),
+    });
     let mut parts = vec![Part::Bytes(before.as_bytes())];
-    parts.push(match &ran.stdout_spill {
-        Some(spill) => Part::File(&spill.path),
-        None => Part::Bytes(&ran.raw_stdout),
-    });
-    if let Some(nl) = newline(&ran.raw_stdout) {
-        parts.push(Part::Bytes(nl));
-    }
-    parts.push(match &ran.stderr_spill {
-        Some(spill) => Part::File(&spill.path),
-        None => Part::Bytes(ran.stderr.as_bytes()),
-    });
-    if let Some(nl) = newline(ran.stderr.as_bytes()) {
-        parts.push(Part::Bytes(nl));
+    for ((spill, held, _), after) in streams.iter().zip(&after) {
+        parts.push(match spill {
+            Some(spill) => Part::File(&spill.path),
+            None => Part::Bytes(held),
+        });
+        parts.push(Part::Bytes(after.as_bytes()));
     }
     // A spilled whole is copied as it streams, never held, so its bytes
     // keep their roots; its path and what the model is shown do not.
@@ -9704,9 +9701,24 @@ fn shown_ran(
                 (tools.shown_roots.text(&path), file)
             })
     });
-    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| Kept::At {
-        path,
-        read_tool: tools.read_tool.as_deref(),
+    let printed = ran.stdout_bytes + ran.stderr_bytes;
+    let holds = streams.iter().map(|(spill, _, printed)| {
+        let held = spill.as_ref().map(|spill| spill.holds);
+        held.unwrap_or(*printed)
+    });
+    let holds = holds.sum::<u64>();
+    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| {
+        if holds < printed {
+            return Kept::Beginning {
+                path,
+                holds,
+                printed,
+            };
+        }
+        Kept::At {
+            path,
+            read_tool: tools.read_tool.as_deref(),
+        }
     });
     let cap = match tools.output_cap {
         OutputCap::Keep => OutputCap::DEFAULT,
@@ -11315,7 +11327,7 @@ fn readable_outputs(mut tools: Tools, opened: u64) -> Tools {
 /// A started job, kept and handed to the reaper (#614).
 fn register<S>(shared: &Shared<S>, job: super::background::Job, child: std::process::Child) {
     job.write_status();
-    let id = job.id.clone();
+    let (id, output) = (job.id.clone(), job.output.clone());
     shared.lock().jobs.insert(id.clone(), job);
     if let Some(reap) = shared
         .reap
@@ -11323,7 +11335,7 @@ fn register<S>(shared: &Shared<S>, job: super::background::Job, child: std::proc
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
     {
-        let _ = reap.send((id, child));
+        let _ = reap.send((id, output, child));
     }
 }
 
@@ -11369,6 +11381,7 @@ fn background_call<S>(
                 status: super::background::Status::Running,
                 exit: None,
                 stopping: false,
+                outgrown: false,
                 listed: None,
                 pid_shown: (!tools.shown_roots.is_empty()).then_some(0),
             };
@@ -11561,14 +11574,19 @@ fn start_reaper<S: Streaming + 'static>(shared: &Arc<Shared<S>>) {
         .spawn(move || reaper(&weak, &receive));
 }
 
+/// A background job as the reaper holds it: its id, its output file, and its
+/// child.
+type Reaped = (String, std::path::PathBuf, std::process::Child);
+
 /// The session's reaper (#614): it waits on every background job's child,
-/// and logs each as it ends; it stops once the session is gone.
+/// and logs each as it ends; it stops once the session is gone. It also stops
+/// a job whose output has grown too large.
 fn reaper<S: Streaming + 'static>(
     shared: &std::sync::Weak<Shared<S>>,
-    receive: &std::sync::mpsc::Receiver<(String, std::process::Child)>,
+    receive: &std::sync::mpsc::Receiver<Reaped>,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
-    let mut running: Vec<(String, std::process::Child)> = Vec::new();
+    let mut running: Vec<Reaped> = Vec::new();
     loop {
         match receive.recv_timeout(Duration::from_millis(50)) {
             Ok(job) => running.push(job),
@@ -11583,17 +11601,27 @@ fn reaper<S: Streaming + 'static>(
         running.extend(receive.try_iter());
         let mut at = 0;
         while at < running.len() {
-            match running[at].1.try_wait() {
-                Ok(None) => at += 1,
+            let (id, output, child) = &mut running[at];
+            match child.try_wait() {
+                Ok(None) => {
+                    // It writes into its file by itself, so the file is looked at.
+                    let bytes = std::fs::metadata(output).map_or(0, |file| file.len());
+                    if bytes > super::background::OUTPUT_MOST
+                        && let Some(shared) = shared.upgrade()
+                    {
+                        outgrown(&shared, id);
+                    }
+                    at += 1;
+                }
                 done => {
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
-                    if !call_logged(&shared.lock(), &running[at].0) {
+                    if !call_logged(&shared.lock(), id) {
                         at += 1;
                         continue;
                     }
-                    let (id, _) = running.swap_remove(at);
+                    let (id, ..) = running.swap_remove(at);
                     ended(
                         &shared,
                         &id,
@@ -11603,6 +11631,39 @@ fn reaper<S: Streaming + 'static>(
             }
         }
     }
+}
+
+/// The output file of job `id` has passed [`super::background::OUTPUT_MOST`]:
+/// the job is stopped, unless a stop was asked of it before.
+fn outgrown<S>(shared: &Shared<S>, id: &str) {
+    if let Some(job) = shared.lock().jobs.get_mut(id)
+        && !job.stopping
+    {
+        job.stopping = true;
+        job.outgrown = true;
+        super::background::stop_group(job.pid);
+    }
+}
+
+/// The end of a job's `output` file, for its note, and all of it, kept in the
+/// `recording`. A long one is not held in memory. Its bytes keep their `roots`
+/// then, as a call's long output does ([`shown_ran`]).
+fn job_output(
+    output: &std::path::Path,
+    recording: Option<&std::path::Path>,
+    roots: &super::shown::ShownRoots,
+) -> (Vec<u8>, Vec<log::RecordedFile>) {
+    let long =
+        std::fs::metadata(output).is_ok_and(|file| file.len() > crate::isolation::HELD as u64);
+    let (end, kept) = if long {
+        let kept = recording.map(|dir| super::attach::kept_file(dir, output, "text/plain"));
+        (super::background::end_of(output), kept)
+    } else {
+        let whole = roots.bytes(&std::fs::read(output).unwrap_or_default());
+        let kept = recording.map(|dir| super::attach::kept_whole(dir, &whole, "text/plain"));
+        (whole, kept)
+    };
+    (end, kept.and_then(Result::ok).into_iter().collect())
 }
 
 /// Whether the log holds the call that started job `id`, which its end waits
@@ -11630,6 +11691,11 @@ fn ended<S>(shared: &Shared<S>, id: &str, code: Option<i32>) {
         .as_ref()
         .map(|tools| tools.shown_roots.clone())
         .unwrap_or_default();
+    // Without the session's lock: a long output takes a while.
+    let Some(output) = shared.lock().jobs.get(id).map(|job| job.output.clone()) else {
+        return;
+    };
+    let (output, files) = job_output(&output, recording.as_deref(), &roots);
     let mut state = shared.lock();
     let Some(job) = state.jobs.get_mut(id) else {
         return;
@@ -11643,17 +11709,12 @@ fn ended<S>(shared: &Shared<S>, id: &str, code: Option<i32>) {
         Status::Failed
     };
     job.write_status();
-    let output = roots.bytes(&std::fs::read(&job.output).unwrap_or_default());
     let note = roots.text(&super::background::notification(job, &output));
     let status = match job.status {
         Status::Completed => log::BackgroundStatus::Completed,
         Status::Failed => log::BackgroundStatus::Failed,
         Status::Running | Status::Cancelled => log::BackgroundStatus::Cancelled,
     };
-    let files: Vec<log::RecordedFile> = recording
-        .and_then(|dir| super::attach::kept_whole(&dir, &output, "text/plain").ok())
-        .into_iter()
-        .collect();
     state.notices.push(note);
     if state.settlement != Settlement::Ended {
         state.push(Event::BackgroundEnded {
@@ -25261,6 +25322,7 @@ pub(in crate::drive) mod tests {
             status: super::super::background::Status::Running,
             exit: None,
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };
@@ -25357,6 +25419,47 @@ pub(in crate::drive) mod tests {
         every_head_rebuilds(&log);
         session.end_commands();
         tidy(&[&tree, &recording]);
+    }
+
+    /// A background command writes into its file by itself. Once the file has
+    /// passed what a job's may have, the job is stopped, and the model is told
+    /// why. This one writes far into its file, which takes no room on the disk.
+    #[test]
+    fn a_background_command_whose_output_grows_too_large_is_stopped_and_says_why() {
+        let tree = scratch("bg-outgrown");
+        let far = super::super::background::OUTPUT_MOST + 1;
+        let command =
+            format!("dd if=/dev/zero bs=1 count=1 seek={far} 2>/dev/null; seq 3000; sleep 60");
+        let session = backgrounding(
+            &tree,
+            None,
+            vec![
+                vec![in_the_background("call-1", &command)],
+                deltas(&["started"]),
+                deltas(&["I see"]),
+            ],
+        );
+        session.ask("start it", None).expect("accepted");
+        let log = wait_until(&session, "the turn and the job's end", |log| {
+            turns_settled(log) == 1 && ended_jobs(log).len() == 1
+        });
+        let (_, status, exit) = ended_jobs(&log).remove(0);
+        assert_eq!((status, exit), (log::BackgroundStatus::Cancelled, None));
+        session.ask("what became of it?", None).expect("accepted");
+        let log = wait_until(&session, "the second turn", |log| turns_settled(log) == 2);
+        let sent = session.shared.transport.sent();
+        let asked = sent.last().and_then(|last| last.messages.last());
+        let note = asked.and_then(|asked| asked.notes.first()).expect("a note");
+        assert!(
+            note.contains("was stopped, because its output had passed 1 GB.</summary>"),
+            "{note}"
+        );
+        assert!(note.contains("<output-tail truncated=\"true\">"));
+        assert!(note.contains("2999\n3000\n</output-tail>"));
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
+        tidy(&[&tree]);
     }
 
     /// `task_stop` (#614): a running job's group stopped and the job ended
@@ -26515,6 +26618,53 @@ pub(in crate::drive) mod tests {
             assert!(shown.ends_with("399999\n400000\n"));
             reads_whole(&session);
         }
+        tidy(&[&tree, &recording]);
+    }
+
+    /// Of an output too long for a file the recording holds the beginning, with a
+    /// line where the rest is missing, and the model reads how much was printed
+    /// and how much of it is there.
+    #[test]
+    fn an_output_too_long_for_a_file_is_kept_in_part_and_the_model_is_told() {
+        let tree = scratch("cut-output");
+        let recording = std::fs::canonicalize(scratch("cut-output-recording")).expect("a folder");
+        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        tools.recording = Some(recording.clone());
+        let mut ran = tools
+            .confinement
+            .run(
+                &tools.policy,
+                &tree,
+                &tool_loop::argv_of("echo its errors >&2"),
+            )
+            .expect("it ran");
+        ran.stdout = "a line\n".repeat(20_000);
+        ran.raw_stdout = ran.stdout.clone().into_bytes();
+        ran.stdout_bytes = 3 << 30;
+        let path = tree.join("spill");
+        std::fs::write(&path, "the beginning").expect("a spill");
+        ran.stdout_spill = Some(Arc::new(crate::isolation::Spill { path, holds: 13 }));
+        let mut files = Vec::new();
+        let shown = super::shown_ran(&tools, "", &ran, &mut files);
+        let [file] = files.as_slice() else {
+            panic!("one file: {files:?}");
+        };
+        let kept = recording.join(&file.path);
+        assert!(
+            shown.contains(&format!(
+                "The command printed 3 GB. Only the beginning of that, 24 bytes, has been saved \
+                 to: {}\n",
+                kept.display()
+            )),
+            "{}",
+            &shown[..400]
+        );
+        assert!(shown.ends_with("a line\nits errors\n"));
+        assert_eq!(
+            std::fs::read_to_string(&kept).expect("kept"),
+            "the beginning\n... [The rest is missing: 3 GB were printed here, and only the first \
+             13 bytes are kept.] ...\nits errors\n"
+        );
         tidy(&[&tree, &recording]);
     }
 
@@ -30180,6 +30330,7 @@ pub(in crate::drive) mod tests {
             status,
             exit: None,
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };
