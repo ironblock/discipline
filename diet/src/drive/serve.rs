@@ -239,6 +239,9 @@ pub struct Config {
     /// The folder of the person's own slash commands ([`super::slash`]).
     /// `None` reads the project's alone.
     pub slash: Option<std::path::PathBuf>,
+    /// The PNGs of what an earlier session gives back, which an ask of this
+    /// one may name as it names an upload.
+    pub uploads: Vec<Upload>,
 }
 
 /// A Basic credential, `user:password` (D10). Only a digest of what a client
@@ -340,6 +343,7 @@ impl Default for Config {
             ui: None,
             own_server: None,
             slash: None,
+            uploads: Vec::new(),
         }
     }
 }
@@ -386,7 +390,13 @@ impl Server {
             opened: session.opened(),
             session,
             hosts: hosts_for(addr, &config.allowed_origins),
-            uploads: Arc::default(),
+            uploads: Arc::new(Mutex::new(
+                config
+                    .uploads
+                    .iter()
+                    .map(|upload| (upload.file.sha256.clone(), upload.clone()))
+                    .collect(),
+            )),
             config,
             render,
             stopping: Arc::clone(&stopping),
@@ -1072,26 +1082,33 @@ impl<S: Streaming + 'static> Serving<S> {
         }
     }
 
-    /// `GET /files/<sha256>`: the bytes of an upload, or of a picture that came
-    /// back, as `image/png`, else the recording's copy of that digest (a PNG
-    /// attached by path), or `404`.
+    /// `GET /files/<sha256>`: a picture's bytes ([`Self::picture`]), or `404`.
     fn file(&self, stream: &mut TcpStream, request: &Request) {
         let digest = request.path.strip_prefix("/files/").unwrap_or_default();
-        let held = self.picture(digest).map(|picture| picture.bytes);
-        // A PNG attached by path was never posted here; with a recording,
-        // its copy is.
-        let held = held.or_else(|| {
-            self.config
-                .attaching
-                .recording
-                .as_deref()
-                .and_then(|recording| attach::recorded(recording, digest))
-                .map(Arc::new)
-        });
-        match held {
-            Some(bytes) => respond_bytes(stream, attach::MEDIA_TYPE, &bytes),
+        match self.picture(digest) {
+            Some(picture) => respond_bytes(stream, attach::MEDIA_TYPE, &picture.bytes),
             None => respond(stream, 404, &empty()),
         }
+    }
+
+    /// The picture of `digest`: one that was posted to `/files`, else the
+    /// recording's copy of it. A message had named that one by its path, or it
+    /// came back from an earlier session.
+    fn picture(&self, digest: &str) -> Option<Upload> {
+        let posted = self
+            .uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(digest)
+            .cloned();
+        posted.or_else(|| {
+            let recording = self.config.attaching.recording.as_deref()?;
+            let bytes = attach::recorded(recording, digest)?;
+            Some(Upload {
+                file: attach::referenced(&bytes, attach::MEDIA_TYPE),
+                bytes: Arc::new(bytes),
+            })
+        })
     }
 
     /// `GET /models`: the models that the session's server lists, or why it
@@ -1276,18 +1293,6 @@ impl<S: Streaming + 'static> Serving<S> {
             Err(Rejected::NoSuchTurn(_) | Rejected::BadGap(_)) => (400, BTreeMap::new()),
             Err(Rejected::KeptAlready(_)) => unreachable!("an ask is no keep"),
         }
-    }
-
-    /// The picture of `digest`, as it was posted to `/files`, or as it came back
-    /// to the operator from the session that this one goes on from.
-    fn picture(&self, digest: &str) -> Option<Upload> {
-        let posted = self
-            .uploads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(digest)
-            .cloned();
-        posted.or_else(|| self.session.given_back(digest))
     }
 
     fn uploads_named(&self, files: &[String]) -> Result<Vec<Upload>, Unattachable> {
@@ -6243,6 +6248,43 @@ mod tests {
         assert!(stub.received().is_empty(), "nothing was sent");
         let reply = post(&server, &ask_json("what is on the page?"), "");
         assert_eq!(status(&reply), 200, "the words alone go: {reply}");
+    }
+
+    /// A picture that was never posted here is attached by its digest all the same
+    /// where the recording holds it: one that a message had named by its path, sent
+    /// once more, or one that came back from an earlier session (#1214). One that
+    /// it does not hold is named in the refusal.
+    #[test]
+    fn a_message_attaches_a_picture_that_the_recording_holds() {
+        use crate::drive::attach::{Attaching, tests::png, uploaded};
+        use crate::drive::tool_loop::tests::scratch;
+
+        let recording = scratch("held-serve-recording");
+        let bytes = png("the page's screenshot");
+        let held = uploaded(bytes.clone(), Some(&recording))
+            .expect("kept")
+            .file;
+        let attaching = Attaching {
+            recording: Some(recording.clone()),
+            ..Attaching::default()
+        };
+        let (session, server, stub) = serve_attaching(1, attaching, None);
+        let gone = "0".repeat(64);
+        let reply = post(&server, &ask_files_json("and this?", &[&gone]), "");
+        assert_eq!(status(&reply), 400, "{reply}");
+        assert!(reply.contains(&gone), "{reply}");
+        let reply = post(&server, &ask_files_json("and this?", &[&held.sha256]), "");
+        assert_eq!(status(&reply), 200, "{reply}");
+        turns_settled(&session, 1);
+        assert!(session.events_from(0).iter().any(|logged| matches!(
+            &logged.event,
+            Event::Asked { files, .. } if files == std::slice::from_ref(&held)
+        )));
+        drop(server);
+        drop(session);
+        let received = stub.received();
+        assert!(received[0].contains(&base64(&bytes)), "{}", received[0]);
+        std::fs::remove_dir_all(&recording).expect("tidied");
     }
 
     /// #513 end to end against a stub engine, with no regimen (an upload is

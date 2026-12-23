@@ -2864,9 +2864,6 @@ struct State {
     /// what stood beside them, of a session that goes on from another's end or
     /// is carried. A reader of this log rebuilds its heads from them.
     kept_at_start: Vec<(Vec<u8>, String)>,
-    /// The pictures of what came back to the operator from the session before,
-    /// which their next message may attach by digest, as it does an upload.
-    given_back: Vec<super::attach::Upload>,
     /// How many turns the conversation had before this session went on with
     /// it: its own are counted on from there.
     turns_before: u32,
@@ -3216,7 +3213,6 @@ impl State {
             riding_prompt: None,
             riding_steps: 0,
             kept_at_start: Vec::new(),
-            given_back: Vec::new(),
             turns_before: 0,
             said_before: Vec::new(),
             answered_before: None,
@@ -3601,26 +3597,17 @@ impl State {
     /// copy is gone is named all the same.
     fn gives_back(&mut self, returned: Vec<super::resume::Returned>) {
         for super::resume::Returned { text, files } in returned {
-            let files = files.into_iter().map(|(file, bytes)| {
-                if let Some(bytes) = bytes {
+            let files = files
+                .into_iter()
+                .map(|(file, bytes)| {
                     let media_type = file.media_type.clone();
-                    self.kept_at_start.push((bytes.clone(), media_type));
-                    self.holds_picture(&file, bytes);
-                }
-                file
-            });
-            let files = files.collect();
+                    self.kept_at_start
+                        .extend(bytes.map(|bytes| (bytes, media_type)));
+                    file
+                })
+                .collect();
             self.push(Event::AskReturned { text, files });
         }
-    }
-
-    /// The operator's next message may attach `file` again, a picture that came
-    /// back to them.
-    fn holds_picture(&mut self, file: &log::RecordedFile, bytes: Vec<u8>) {
-        self.given_back.push(super::attach::Upload {
-            file: file.clone(),
-            bytes: Arc::new(bytes),
-        });
     }
 
     /// The notes that say this session goes on from another's end, but for
@@ -3971,7 +3958,6 @@ impl State {
             if let Some(dir) = &self.recording {
                 let _ = super::attach::kept_whole(dir, &bytes, &file.media_type);
             }
-            self.holds_picture(&file, bytes);
             file
         });
         let files = files.collect();
@@ -6067,15 +6053,6 @@ impl<S: Streaming + 'static> Session<S> {
         drop(state);
         self.shared.changed.notify_all();
         Ok(())
-    }
-
-    /// The picture of `digest` that came back to the operator from the session
-    /// before, for their next message to attach again.
-    #[must_use]
-    pub fn given_back(&self, digest: &str) -> Option<super::attach::Upload> {
-        let state = self.shared.lock();
-        let mut held = state.given_back.iter();
-        held.find(|picture| picture.file.sha256 == digest).cloned()
     }
 
     /// Close the open tangent (#22): `dispositions` rules on every entry it

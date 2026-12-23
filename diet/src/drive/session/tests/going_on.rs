@@ -2751,8 +2751,8 @@ fn a_carried_session_gives_back_the_message_of_a_turn_that_its_rebuild_cut() {
 #[test]
 fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
     for steps in [true, false] {
-        let dir = scratch("cut-turn");
-        let picture = picture_in(&dir, 90);
+        let (dir, before) = (scratch("cut-turn"), scratch("cut-turn-before"));
+        let picture = picture_in(&before, 90);
         let mut riding = vec![Message::new(Role::User, "look")];
         if steps {
             riding.extend(ridden_step("call-0"));
@@ -2780,8 +2780,8 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         // The page has the ask, and what was said after it comes back.
         let said = (!steps).then(|| (1, 0, vec!["and here".to_owned()]));
         assert_eq!(left_out_here(&session), Vec::from_iter(said));
-        let back = session.given_back(&picture.file.sha256);
-        assert_eq!(back, (!steps).then(|| picture.clone()));
+        let kept = attach::recorded(&dir, &picture.file.sha256);
+        assert_eq!(kept, (!steps).then(|| picture.bytes.to_vec()));
         let sent = asked(&session, "go on");
         assert_eq!(holding(&sent, "and here"), 0);
         assert_eq!(holding(&sent, "look"), usize::from(steps));
@@ -2796,7 +2796,7 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         projects(&session.events_from(0), &dir);
         let read = left_by(&session, &dir);
         assert_eq!(said_and_returned(&read).0, said);
-        tidy(&[&dir]);
+        tidy(&[&dir, &before]);
     }
 }
 
@@ -3532,7 +3532,8 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
             at_work(&tree, &dirs[1], acts, Some(left_by(&first, &dirs[0])))
         };
         asked(&next, "not this");
-        assert_eq!(next.given_back(&picture.file.sha256), None);
+        let kept = |dir: &Path| attach::recorded(dir, &picture.file.sha256);
+        assert_eq!(kept(&dirs[1]), None);
         asked(&next, "nor this");
         let log = next.events_from(0);
         let mut lines = log.iter().enumerate();
@@ -3543,7 +3544,7 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
         let (at, texts, files) = left.expect("its line");
         assert_eq!(texts, said);
         assert_eq!(files, std::slice::from_ref(&picture.file));
-        assert_eq!(next.given_back(&picture.file.sha256), Some(picture.clone()));
+        assert_eq!(kept(&dirs[1]).as_deref(), Some(&**picture.bytes));
         reads_whole(&next);
         projects(&log, &dirs[1]);
         // A log that stops right before that line still has each by itself. The
@@ -3563,6 +3564,8 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
                 std::fs::remove_file(dirs[1].join(&picture.file.path)).expect("removed");
             }
             let read = left_by(&next, &dirs[1]);
+            let bytes = (!gone).then(|| picture.bytes.to_vec());
+            assert_eq!(read.returned[0].files, [(picture.file.clone(), bytes)]);
             let third = at_work(&tree, &dirs[2], Vec::new(), Some(read));
             let mut log = third.events_from(0).into_iter();
             let back = log.find_map(|logged| match logged.event {
@@ -3570,8 +3573,7 @@ fn a_picture_comes_back_with_the_words_that_it_was_sent_with() {
                 _ => None,
             });
             assert_eq!(back, Some((said[0].to_owned(), vec![picture.file.clone()])));
-            let held = third.given_back(&picture.file.sha256);
-            assert_eq!(held, (!gone).then(|| picture.clone()));
+            assert_eq!(kept(&dirs[2]).as_deref(), Some(&**picture.bytes));
         }
     }
     tidy(&[&tree]);
