@@ -447,6 +447,14 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(kept.eras.find((era) => era.meditation)?.meditation?.zeroTurns).toBeUndefined();
   });
 
+  it('folds the steps of a running turn that a refill kept, and how many of them it kept collapsed', () => {
+    const stepsOf = (name: string) => fold(logOf(name)).eras.find((era) => era.meditation)?.meditation?.steps;
+    expect(stepsOf('a-v51-refill-that-keeps-a-step-collapsed.jsonl')).toEqual({ kept: 2, collapsed: 1 });
+    expect(stepsOf('a-v8-window-meditation-under-the-turn-it-makes-fit.jsonl')).toEqual({ kept: 1, collapsed: 0 });
+    // Between two turns there is no step to keep.
+    expect(stepsOf('a-v7-seam-that-kept-a-tail.jsonl')).toBeUndefined();
+  });
+
   it('folds a meditation’s reconcile as one interstitial: working memory before, the operator’s changes, the answer, after (#150 DoD 4)', () => {
     const session = fold(logOf('a-v8-meditation-right-after-a-meditation-audits-its-refill.jsonl'));
     expect([...session.unknown.keys()]).toEqual([]);

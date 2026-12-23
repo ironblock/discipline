@@ -1,22 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import type { FileSource } from '../drive/files.ts';
-import { ReplayTransport } from '../drive/recorded.ts';
+import { ReplayTransport, placed } from '../drive/recorded.ts';
 import type { Recording } from '../drive/recorded.ts';
 import { useSession } from '../session/useSession.ts';
 import { PHASES } from '../ui/phases.ts';
 import { Pinned } from '../ui/Pinned.tsx';
 import { SessionView } from '../ui/SessionView.tsx';
 import type { Surface } from '../ui/surface.tsx';
-import { EXAMPLE_LABEL, EXAMPLES, NOT_PUBLISHED, PUBLISHED } from './published.ts';
+import { ABOUT, EXAMPLE_LABEL, EXAMPLES, NOT_PUBLISHED, PUBLISHED, isPublished } from './published.ts';
 import './replay.css';
 
-/** What the page does not show yet, and whose it is to add (#32, rulings 5-7). */
-const GAPS = [
-  'Reading a diet log in the browser waits on diet’s own reader (#78), so these are migrated recordings, not logs.',
-];
+/** What the page does not do yet (#32, rulings 5-7). */
+const GAPS = ['Opening a log of your own. This page plays only the recordings that it was built with.'];
 
-/** The page's frame, on every page: where it is, what it does not show yet and whose that is, the licence. */
+/** The page's frame, on every page: where it is, what it does not do yet, the licence. */
 function Frame({ children }: { readonly children?: React.ReactNode }) {
   return (
     <div className="ex-replay">
@@ -52,6 +50,31 @@ function ExampleLabel() {
   );
 }
 
+/** A length of time, as a person would say it. */
+function about(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  return minutes < 1 ? 'less than a minute' : minutes === 1 ? 'about a minute' : `about ${minutes} minutes`;
+}
+
+/** What the page says of a recording that it has words for, and how fast it plays: a visitor may want to read along. */
+function About({ name, recording, speed }: { readonly name: string; readonly recording: Recording; readonly speed: number }) {
+  const words = isPublished(name) ? ABOUT[name] : undefined;
+  if (words === undefined) return null;
+  const long = placed(recording).at(-1)?.t ?? 0;
+  return (
+    <>
+      <p>{words}</p>
+      {speed === 1 ? (
+        <p>It plays as fast as it happened, which takes {about(long)}.</p>
+      ) : (
+        <p>
+          It plays {speed} times as fast as it happened, which takes {about(long / speed)}. <a href={`?session=${name}&speed=1`}>Play it as fast as it happened</a>, which takes {about(long)}.
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Why a recording is not published, if this page says. An own key only: `?session=constructor` is not a reason. */
 const whyNot = (name: string) => (Object.hasOwn(NOT_PUBLISHED, name) ? NOT_PUBLISHED[name] : undefined);
 
@@ -76,6 +99,7 @@ export function ReplayIndex({ asked, drive = false }: { readonly asked?: string 
           {PUBLISHED.map((name) => (
             <li key={name}>
               <a href={`?session=${name}`}>{name}</a>
+              {ABOUT[name] === undefined ? null : <p>{ABOUT[name]}</p>}
             </li>
           ))}
         </ul>
@@ -134,9 +158,10 @@ export function Replay({
       ) : null}
       <section className="ex-replay__source" aria-label="where this recording came from">
         <h1>{recording.title}</h1>
+        <About name={name} recording={recording} speed={speed} />
         <details>
           <summary>
-            {name}: {example ? 'how it was authored' : 'how it was recorded, migrated and scrubbed'} ({recording.migration.length} lines)
+            {name}: {example ? 'how it was authored' : 'log' in recording ? 'how it was recorded, and what was changed' : 'how it was recorded, migrated and scrubbed'} ({recording.migration.length} lines)
           </summary>
           <ul>
             {recording.migration.map((line) => (

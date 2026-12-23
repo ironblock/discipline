@@ -25,6 +25,7 @@ import operatorEdits from '../../../diet/formats/log/fixtures/valid/a-v7-operato
 import meditationBackground from '../../../diet/formats/log/fixtures/valid/a-v7-seam-that-listed-a-running-background-command.jsonl?raw';
 import meditationHeld from '../../../diet/formats/log/fixtures/valid/a-v7-seam-held-for-the-operator-then-refilled-anyway.jsonl?raw';
 import tailKeptNone from '../../../diet/formats/log/fixtures/valid/a-v7-seam-whose-tail-kept-no-turn.jsonl?raw';
+import stepKeptCollapsed from '../../../diet/formats/log/fixtures/valid/a-v51-refill-that-keeps-a-step-collapsed.jsonl?raw';
 import answeredTurn from '../../../diet/formats/log/fixtures/valid/an-answered-turn.jsonl?raw';
 import meditationReconciles from '../../../diet/formats/log/fixtures/valid/a-v8-meditation-right-after-a-meditation-audits-its-refill.jsonl?raw';
 import toolCallRan from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-that-ran.jsonl?raw';
@@ -995,6 +996,20 @@ export const ServedTailKeptNoTurn: Story = {
       return found!;
     });
     await expect(warning.textContent).toBe('Zero turns retained: last turn was 27 against budget 20');
+  },
+};
+
+/** `?drive`, log v51: a refill in the middle of a turn says which of its steps the model still has. */
+export const ServedStepsKept: Story = {
+  name: '?drive: a refill in the middle of a turn says which steps it kept',
+  args: { drive: true, web: serving(stepKeptCollapsed) },
+  play: async ({ canvasElement }) => {
+    const steps = await waitFor(async () => {
+      const found = canvasElement.querySelector<HTMLElement>('.ex-meditation .ex-meditation__steps');
+      await expect(found).not.toBeNull();
+      return found!;
+    });
+    await expect(steps.textContent).toBe('kept 2 steps of this turn, the oldest with long outputs cut to a line');
   },
 };
 

@@ -5,17 +5,20 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { AUTHORED } from '../drive/examples.ts';
-import { examplePath, load } from '../drive/recorded.ts';
+import { laidOut } from '../drive/real-session.ts';
+import { examplePath, load, placed } from '../drive/recorded.ts';
+import type { ServedRecording } from '../drive/recorded.ts';
 import { RECORDINGS } from '../drive/recordings.ts';
+import { REPLAY_ONLY } from '../drive/replay-only.ts';
 import { PREFIX, serialize, unwrap, wrap } from './payload.ts';
-import { EXAMPLE_LABEL, EXAMPLES, NOT_PUBLISHED, PUBLISHED } from './published.ts';
+import { EXAMPLE_LABEL, EXAMPLES, NOT_PUBLISHED, PUBLISHED, startSpeed } from './published.ts';
 
 const recorded = path.join(path.dirname(fileURLToPath(import.meta.url)), '../drive/recorded');
 const examples = path.join(path.dirname(fileURLToPath(import.meta.url)), '../drive/examples');
 
 describe('what the replay page publishes (#32)', () => {
-  it('publishes the three recorded whole, and never an authored session', () => {
-    expect([...PUBLISHED]).toEqual(['first-drive', 'cancelled-capture', 'step-limit']);
+  it('publishes the four recorded whole, the newest first, and never an authored session', () => {
+    expect([...PUBLISHED]).toEqual(['quake-fps', 'first-drive', 'cancelled-capture', 'step-limit']);
     expect(PUBLISHED).not.toContain('kitchen-sink');
     expect(PUBLISHED).not.toContain('voxel-stress');
   });
@@ -23,6 +26,18 @@ describe('what the replay page publishes (#32)', () => {
   it('says why of every recording it does not publish', () => {
     const unpublished = Object.keys(RECORDINGS).filter((name) => !(PUBLISHED as readonly string[]).includes(name));
     expect(unpublished.filter((name) => !NOT_PUBLISHED[name])).toEqual([]);
+  });
+
+  it('starts a session of a quarter of an hour at a speed that shows it in a few minutes, and the rest as they happened', () => {
+    const minutes = placed(REPLAY_ONLY['quake-fps']).at(-1)!.t / 60_000;
+    expect(minutes).toBeGreaterThan(10);
+    expect(minutes / startSpeed('quake-fps')).toBeLessThan(4);
+    expect([...PUBLISHED.slice(1), ...EXAMPLES, null].map(startSpeed)).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('holds the log of a real session as its script lays it out, with a line of the file for each line of the log', () => {
+    const committed = readFileSync(path.join(recorded, 'quake-fps.json'), 'utf8');
+    expect(laidOut(JSON.parse(committed) as ServedRecording) === committed).toBe(true);
   });
 
   it('publishes nothing that was not admitted: each has its admission beside it', () => {
