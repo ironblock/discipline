@@ -88,6 +88,11 @@ const UNDER_THE_HEADER = 60;
 const LOCK_SLACK = 48;
 /** How long after a wheel, a touch or a key a scroll is still the person's: a trackpad's momentum, a smooth scroll's animation. */
 const HAND_MS = 750;
+/**
+ * And for how many frames at least. The page hears of a scroll in a frame, and of one that glides in several. On a slow
+ * machine a frame can take longer than that time, which is then over before the page has heard of the scroll.
+ */
+const HAND_FRAMES = 3;
 /** Keys that scroll the page, when they are not typing. */
 const SCROLL_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 interface Placement extends Placed {
@@ -507,16 +512,36 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     // page has grown back, so it looks like a scroll up away from the bottom.
     // Reaching the bottom, by any means, takes hold again.
     let last = window.scrollY;
-    let touched = Number.NEGATIVE_INFINITY;
+    // A hand is on the page from its last wheel, touch or key on, until this has counted its frames and its time.
+    let counting: number | undefined;
+    let touched = 0;
+    let frames = 0;
     let holding = false;
-    const hand = () => {
-      touched = performance.now();
+    // It goes up. Until it is gone, or has let go, the page does not go to its end: WebKit glides, and to move the page ends
+    // a glide, also one that has not begun yet.
+    let leaving = false;
+    // In each frame, this comes after the scrolls that it tells of.
+    const count = () => {
+      frames -= 1;
+      counting = frames > 0 || performance.now() - touched < HAND_MS ? requestAnimationFrame(count) : undefined;
+      if (counting !== undefined || holding) return;
+      // The hand is gone. Where it went no further, the page goes on with its end.
+      leaving = false;
+      stick();
     };
-    const byHand = () => holding || performance.now() - touched < HAND_MS;
+    const hand = (up = false) => {
+      if (up) leaving = true;
+      touched = performance.now();
+      frames = HAND_FRAMES;
+      counting ??= requestAnimationFrame(count);
+    };
+    const byHand = () => holding || counting !== undefined;
     const onKey = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
-      if (!typing && SCROLL_KEYS.has(e.key)) hand();
+      if (!typing && SCROLL_KEYS.has(e.key)) hand(['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey));
     };
+    const onWheel = (e: WheelEvent) => hand(e.deltaY < 0);
+    const onTouch = () => hand();
     const onDown = () => {
       holding = true;
     };
@@ -526,20 +551,26 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     };
     const onScroll = () => {
       const y = window.scrollY;
-      if (y > last && atBottom()) locked.current = true;
-      else if (y < last - 1 && !atBottom() && byHand()) locked.current = false;
+      if (y > last && atBottom()) {
+        locked.current = true;
+        leaving = false;
+      } else if (y < last - 1 && byHand()) {
+        // Near the bottom only what is held goes up for certain: a click may have made the page shorter.
+        if (!atBottom()) locked.current = false;
+        else if (holding) leaving = true;
+      }
       last = y;
     };
     const stick = () => {
-      if (!locked.current) return;
+      if (!locked.current || leaving) return;
       window.scrollTo(0, page.scrollHeight);
       // Scroll events are coalesced a frame at a time: a person's scroll in the
       // same frame as this one must be measured from here, not from before it.
       last = window.scrollY;
     };
     window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('wheel', hand, { passive: true });
-    window.addEventListener('touchmove', hand, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('touchmove', onTouch, { passive: true });
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onDown);
     window.addEventListener('pointerup', onUp);
@@ -549,12 +580,13 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
     stick();
     return () => {
       window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('wheel', hand);
-      window.removeEventListener('touchmove', hand);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('touchmove', onTouch);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (counting !== undefined) cancelAnimationFrame(counting);
       observer.disconnect();
     };
   }, [follow]);

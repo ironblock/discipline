@@ -2,7 +2,7 @@ import { act } from 'react';
 import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import background from '../../../diet/formats/log/fixtures/valid/a-v7-call-started-in-the-background.jsonl?raw';
@@ -546,6 +546,85 @@ test('someone who reads further up is left there as new text comes in, and someo
   await session(day.log);
   await settle();
   expect(window.scrollY).toBe(y);
+});
+
+/** How far the view stands over the end of the page. */
+const overTheEnd = () => Math.round(document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+/** A session some windows long, in a turn that goes on. */
+const long = () => flag().asks('Go on.').step({ says: 'A line of the answer.\n\n'.repeat(60), calls: [] });
+
+test('someone who scrolls up on a page that is busy stays where they went, however late the page hears of it', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  // A wheel whose scroll glides. The page hears of its first bit in one frame, and of the rest in the next, and each of them
+  // comes after almost a second in which it was busy.
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }));
+  for (const step of [-20, -280]) {
+    window.scrollBy(0, step);
+    const from = performance.now();
+    while (performance.now() - from < 900);
+    await frame();
+  }
+  const at = window.scrollY;
+  await session(day.step({ says: 'One more line.\n\n'.repeat(20) }).log);
+  await settle();
+  expect(window.scrollY).toBe(at);
+  expect(overTheEnd()).toBeGreaterThan(600);
+});
+
+test('the page does not go to its end under the hand of someone who goes up, and goes there once the hand is gone', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  const goes = window.scrollTo.bind(window) as (...to: unknown[]) => void;
+  const after: number[] = [];
+  const pressed = performance.now();
+  vi.spyOn(window, 'scrollTo').mockImplementation((...to: unknown[]) => (after.push(performance.now() - pressed), goes(...to)));
+  // A key that scrolls, and a new line before the scroll has begun. WebKit glides, and to move the page would end that.
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+  await session(day.step({ says: 'One more line.' }).log);
+  expect(overTheEnd()).toBeGreaterThan(0);
+  // They did not scroll after all.
+  await expect.poll(overTheEnd).toBe(0);
+  vi.restoreAllMocks();
+  expect(Math.min(...after)).toBeGreaterThan(700);
+});
+
+test('a click is no one who goes up, also where the page gets shorter with it and is moved', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  // The clock stands still, so the hand stays on the page.
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+  // A click on Send: a tall draft goes, and the browser moves the page by what that took. WebKit tells of it late.
+  window.dispatchEvent(new PointerEvent('pointerdown'));
+  window.dispatchEvent(new PointerEvent('pointerup'));
+  window.scrollBy(0, -20);
+  await frame();
+  await session(day.step({ says: 'One more line.' }).log);
+  await expect.poll(overTheEnd).toBe(0);
+  vi.restoreAllMocks();
+});
+
+test('the scrollbar in someone’s hand leaves the end at once, and back at the end the page goes on with it', async () => {
+  const day = long();
+  await session(day.log);
+  await expect.poll(overTheEnd).toBe(0);
+  window.dispatchEvent(new PointerEvent('pointerdown'));
+  // So near the end still counts as at it.
+  window.scrollBy(0, -20);
+  await frame();
+  const at = window.scrollY;
+  await session(day.step({ says: 'One more line.' }).log);
+  await settle();
+  expect(window.scrollY).toBe(at);
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  await frame();
+  await session(day.step({ says: 'And one more.' }).log);
+  await expect.poll(overTheEnd).toBe(0);
+  window.dispatchEvent(new PointerEvent('pointerup'));
 });
 
 test('when the connection drops, the page says so where it says what goes on, and nothing moves, now or when it is back', async () => {
