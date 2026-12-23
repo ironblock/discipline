@@ -1349,7 +1349,11 @@ fn script_under(
 #[test]
 fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
     let dir = scratch("operator-script");
-    let before_lines = round_trip(&dir, &between_turns(&dir, "kitchen-sink"), "kitchen-sink");
+    let (before_lines, said) =
+        round_trip(&dir, &between_turns(&dir, "kitchen-sink"), "kitchen-sink");
+    let wraps = said["wraps"].as_array().expect("its wrap");
+    assert_eq!(wraps.len(), 1, "{said}");
+    assert_eq!(wraps[0]["same_prefix"], true, "{said}");
     assert!(
         before_lines.len() > 30,
         "the kitchen sink's moves: {}",
@@ -1403,7 +1407,7 @@ fn between_turns(dir: &Path, name: &str) -> PathBuf {
 fn an_operator_script_replays_the_operators_gestures() {
     let dir = scratch("operator-script-gestures");
     let scenario = root().join("diet/scenarios/gestures.jsonl");
-    let lines = round_trip(&dir, &scenario, "gestures");
+    let (lines, _) = round_trip(&dir, &scenario, "gestures");
     for kind in ["fork", "wrap.accepted", "suggestion", "correction"] {
         assert!(
             lines.iter().any(|line| line["kind"] == kind),
@@ -1424,8 +1428,13 @@ fn an_operator_script_replays_the_operators_gestures() {
 /// derive an operator script from its log, replay it on the canned substrate
 /// with the scenario's replies and seed. The replay's operator lines are the
 /// original's, line for line, apart from `seq` and `t`, and its trunk starts
-/// from the same head. The original's operator lines.
-fn round_trip(dir: &Path, scenario: &Path, name: &str) -> Vec<serde_json::Value> {
+/// from the same head. The original's operator lines, and what the replay
+/// said.
+fn round_trip(
+    dir: &Path,
+    scenario: &Path,
+    name: &str,
+) -> (Vec<serde_json::Value>, serde_json::Value) {
     let original = dir.join("original");
     let (code, said) = run(scenario, &original);
     assert_eq!(code, Some(0), "{said}");
@@ -1463,7 +1472,126 @@ fn round_trip(dir: &Path, scenario: &Path, name: &str) -> Vec<serde_json::Value>
         "the trunk starts from the same head"
     );
     let _ = std::fs::remove_dir_all(dir);
-    before_lines
+    (before_lines, said)
+}
+
+/// A scenario in `dir` in which the operator wraps a result while the turn
+/// runs, clears another one, and runs a command of their own. `replies` are
+/// the model's.
+fn wrapping(dir: &Path, name: &str, replies: &[&str]) -> PathBuf {
+    let root = root();
+    std::fs::write(dir.join("notes.md"), "a note\n").expect("the seed");
+    let header = serde_json::json!({
+        "scenario": name,
+        "regimen": root.join("diet/scenarios/gestures.toml"),
+        "head": root.join("diet/drive/heads/floor.md"),
+        "seed": {"notes.md": "notes.md"},
+    })
+    .to_string();
+    let steps = [
+        r#"{"step":"ask","text":"Read both.","wait":false}"#,
+        r#"{"step":"wrap","call":"call-1","from":{"call":"call-1"},"span":"a note","after_requests":2}"#,
+        r#"{"step":"wait","until":"idle"}"#,
+        r#"{"step":"wrap","call":"call-2"}"#,
+        r#"{"step":"ask","text":"And now?"}"#,
+        r#"{"step":"shell","command":"echo mine"}"#,
+        r#"{"step":"wait","until":"shell.ended"}"#,
+        r#"{"step":"ask","text":"Is that all?"}"#,
+        r#"{"step":"end"}"#,
+        r#"{"expect":"wrapped","where":{"turn":"1","text":"a note"}}"#,
+        r#"{"expect":"wrapped","where":{"turn":"2","text~":"cleared"}}"#,
+        r#"{"expect":"shell.ended","where":{"outcome":"exited","shown~":"mine"}}"#,
+        r#"{"expect":"notice","where":{"turn":"3","text~":"echo mine"}}"#,
+    ];
+    let lines = [&[header.as_str()], replies, &steps[..]].concat();
+    let path = dir.join(format!("{name}.jsonl"));
+    std::fs::write(&path, lines.join("\n") + "\n").expect("the scenario");
+    path
+}
+
+/// The replies of [`wrapping`]'s model: it makes two calls, and is held at
+/// its second request, so that the wrap comes while the turn runs.
+const BOTH: [&str; 5] = [
+    r#"{"reply":{"when":"Read both","text":"Reading.","calls":[{"id":"call-1","name":"bash","arguments":"{\"command\": \"cat notes.md\"}"}]}}"#,
+    r#"{"reply":{"when":"a note","text":"And the other.","delay_ms":1500,"calls":[{"id":"call-2","name":"bash","arguments":"{\"command\": \"echo two notes\"}"}]}}"#,
+    r#"{"reply":{"when":"two notes","text":"Both are read."}}"#,
+    r#"{"reply":{"when":"And now?","text":"Done."}}"#,
+    r#"{"reply":{"when":"Is that all?","text":"It is."}}"#,
+];
+
+/// #1035: a wrap that was made while a turn ran, one that keeps no span, and
+/// a command of the operator's own go into a script and come back. Each wrap
+/// is applied where it was, on the same head as in the log it came from.
+#[test]
+fn an_operator_script_makes_each_wrap_again_where_it_was_made() {
+    let dir = scratch("operator-script-wraps");
+    let (lines, said) = round_trip(&dir, &wrapping(&dir, "wraps", &BOTH), "gestures");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "shell" && line["command"] == "echo mine"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        said["wraps"],
+        serde_json::json!([
+            {"step": 2, "call": "call-1", "applied": true, "same_prefix": true},
+            {"step": 4, "call": "call-2", "applied": true, "same_prefix": true},
+        ]),
+        "{said}"
+    );
+}
+
+/// #1035: a script played against a model that goes another way still runs
+/// to its end. A wrap whose call the model did not make does not apply: the
+/// log has the drive's refusal of it, and the run's line says why. In a
+/// scenario that plays no run again the same wrap fails its step.
+#[test]
+fn a_wrap_with_nothing_to_wrap_does_not_apply_and_the_script_goes_on() {
+    let dir = scratch("operator-script-another-way");
+    let original = dir.join("original");
+    let (code, said) = run(&wrapping(&dir, "wraps", &BOTH), &original);
+    assert_eq!(code, Some(0), "{said}");
+    let another_way = [
+        r#"{"reply":{"when":"Read both","text":"No need."}}"#,
+        BOTH[3],
+        BOTH[4],
+    ];
+    let (code, stdout, stderr) = script_under(
+        &original.join("session.log"),
+        &dir.join("script"),
+        Some(&wrapping(&dir, "another-way", &another_way)),
+        &root().join("diet/scenarios/gestures.toml"),
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let script = dir.join("script/script.jsonl");
+    let (code, said) = run(&script, &dir.join("replayed"));
+    assert_eq!(code, Some(0), "{said}");
+    let nothing = |step: u64, call: &str| {
+        serde_json::json!({
+            "step": step, "call": call, "applied": false, "because": "not-a-source",
+        })
+    };
+    assert_eq!(
+        said["wraps"],
+        serde_json::json!([nothing(2, "call-1"), nothing(4, "call-2")]),
+        "{said}"
+    );
+    let refused = logged(&dir.join("replayed/session.log"), "refused");
+    let commands: Vec<&serde_json::Value> = refused.iter().map(|line| &line["command"]).collect();
+    assert_eq!(commands, ["wrap", "wrap"], "{refused:?}");
+    let text = std::fs::read_to_string(&script).expect("the script");
+    let written_by_hand = text.replacen("\"fixed_asks\":[0],", "", 1);
+    assert_ne!(written_by_hand, text, "the script names its fixed asks");
+    std::fs::write(&script, written_by_hand).expect("the script");
+    let (code, said) = run(&script, &dir.join("by-hand"));
+    assert_eq!(code, Some(1), "{said}");
+    let failure = said["failure"].to_string();
+    assert!(
+        failure.contains("step 2") && failure.contains("call-1"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #908: a log holding a move the format cannot express -- here a stop --

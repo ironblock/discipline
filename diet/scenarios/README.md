@@ -162,6 +162,7 @@ What the deny list does:
 | `ask` | `text`, `scoping`?, `refused`?, `attach`?, `task`?, `wait`?, `idle`? | posted; with `refused`, it must be refused with that tag; each `attach` path, a PNG in the worktree, is uploaded through `POST /files` and attached by its digest; `task` names the task it asks on its `ask` line; `wait` and `idle` are below |
 | `steer` | `text` | says it while a turn runs |
 | `stop` | | stops the running turn |
+| `shell` | `command` | runs a command of the operator's own in the project folder, as `!` does in the ask box (#1197), and goes on at once; a `wait` until `shell.ended` waits for its end |
 | `pin` | `text`, `as`? | pins the text as a fact of the operator's; the entry is bound to `as` |
 | `grade` | `task`, `check`, `wrong`, `attempts`?, `last`?, `right`?, `before`?, `timeout_s`? | grades the turn the `ask` right before it settled; see "Grading a task" below |
 | `flag` | `pick`, `note`, `as`? | flags the entry `pick` names and binds it to the name `as` |
@@ -176,7 +177,7 @@ What the deny list does:
 | `close-tangent` | `each` | closes the open tangent, ruling `keep`, `drop` or `park` on every live entry born under it |
 | `fork` | `at`?, `ask` or `text` | forks at the line `at` names, with a pinned ask by name or the operator's own words, and waits for it to settle; with no `at`, at the end of the conversation, which is the next request while a turn runs |
 | `keep` | `from`, `span`, `tag`?, `as`? | keeps `span` of the line `from` names, exactly as logged; the entry is bound to `as` |
-| `wrap` | `call`, `from`, `span` | wraps the result of the call with id `call` with `span` of the line `from` names: the result itself, or an answer |
+| `wrap` | `call`, `from`?, `span`?, `after_requests`?, `prefix`? | wraps the result of the call with id `call` with `span` of the line `from` names: the result itself, or an answer; with neither, the result is cleared, and nothing is kept |
 | `suggestion` | `answer` | `accept` or `reject` the first shadow offered and not yet answered; an accept fires its fork, which the runner waits on |
 | `correction` | `answer` | `accept` or `reject` the first refused change to an operator entry not yet answered |
 | `retire` | `pick` | retires the operator's entry `pick` names |
@@ -184,12 +185,14 @@ What the deny list does:
 | `end` | | |
 
 - After each admitted ask, meditation or refill, the runner waits until `GET /state` is `idle`.
-- `"wait": false` on an ask has the runner go on at once, so that the steps after it are what the operator does while the turn runs: a `wait` for a line of the turn, then a `steer`, a `fork` with no `at` or a `stop`. A `fork` and a `stop` wait until the session is idle again. A reply's `delay_ms` holds the turn at a request for that long.
+- `"wait": false` on an ask has the runner go on at once, so that the steps after it are what the operator does while the turn runs: a `wait` for a line of the turn, then a `steer`, a `wrap`, a `fork` with no `at` or a `stop`. A `fork` and a `stop` wait until the session is idle again. A reply's `delay_ms` holds the turn at a request for that long.
 - `idle` (optional) on an ask is the idle gap that it ends, as the page measures one: an object with the milliseconds of its parts, `notice`, `read`, `compose`, `away` and `blocked`. A part that it leaves out was 0.
 - `note` (optional) is the operator's note on a gesture (#1037). `edit`, `keep`, `fork`, `wrap`, `retire`, `suggestion`, `correction`, `rule-phase`, `start-phase`, `propose-phase` and `move-phase` take one. A flag's `note` is the flag itself.
 - `patience` (optional) on a step it waits after -- an ask to be admitted, a `stop`, a `fork`, a `suggestion` that accepts, `declare-meditation`, `refill-anyway`, `rule-phase`, `start-phase`, `propose-phase` or `move-phase` -- is how long, in whole seconds above 0, that wait may take before the drive fails; absent, 900. A live re-fire whose turns run long names one, and always a number: a hung run still ends. Any other step refuses it.
 - `pick` names a live entry, read from `GET /memory`: a number is its place in id order, and text is the first entry whose content holds it. `"$name"` is the entry a step earlier in the run bound to `name` with `as`, its id never written down. Text that itself starts with `$` is written with it doubled: `"$$HOME is unset"` picks the entry holding `$HOME is unset`. This is the same escape as in replies and `where`.
 - `at` and `from` name a logged line by what it is, read back from `GET /line/<seq>`, never by its seq: `{"call": <id>}` is the last result of the call with that id, and `{"answer": <text>}` the last answer, the trunk's or a fork's, whose text holds it.
+- `after_requests` (optional) on a wrap is how many requests the running turn has sent when the wrap is made. The runner waits until the turn has sent that many, or is over.
+- `prefix` (optional) on a wrap is the digest of the next request's head in the log that the step comes from (below).
 - A gesture serve refuses fails its step, naming serve's refusal. So does a question that serve takes while a turn runs and refuses when its turn comes.
 - `place` (optional, an object) on any step is for a reader. The runner never reads it. An operator script writes it (below).
 
@@ -268,7 +271,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
 diet-drive script --log RUN/session.log --regimen R.toml --out DIR [--name NAME] [--canned SCENARIO] [--recording DIR]
 ```
 
-This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), and the end.
+This writes a scenario, `DIR/NAME.jsonl` (`script` unless named). It holds every move the run's operator made, in the log's order: asks with their scoping marks and attached files, flags, edits, meditations and refills, phase starts, proposals, moves and rulings, tangents, the operator's gestures (keeps, pins, forks, wraps, suggestion and correction answers, retires), the commands of their own, and the end.
 
 Beside it the command writes:
 - the head, `head.md`;
@@ -279,11 +282,15 @@ Beside it the command writes:
 
 - **Each step keeps its place.** Its `place` holds:
   - `turn`: the turn the move belongs to;
-  - `between`: always true, since a scenario's steps run once the session has settled;
+  - `between`: true, since a scenario's steps run once the session has settled, but for a wrap that was made while a turn ran;
   - for each ask after the first, `answers`: the `seq` of the trunk response it followed, plus `read_ms` and `compose_ms` from its `idle.gap`.
 
   The header's `fixed_asks` is `[0]`.
-- **Background jobs are waited for.** A job that ended between turns, before the next move, becomes a `wait` for its `background.ended`.
+- **Background jobs are waited for.** A job that ended between turns, before the next move, becomes a `wait` for its `background.ended`. So does the end of a command of the operator's own, for its `shell.ended`.
+- **A wrap keeps its place** (#1035). One that was made while a turn ran names how many requests the turn had sent (`after_requests`). Its turn's ask is not waited for, and a `wait` for idle follows. A wrap that was applied names the head digest of the request that first carried it (`prefix`), from its `wrapped` line.
+- **The run's line says what became of each wrap** (`wraps`) when a script is played: its `step`, its `call`, and whether it was `applied`. `same_prefix` says whether the request that first carried it has the head that `prefix` names.
+  - A model that goes another way may never make the call. Or its result may have left the conversation, or may not hold the span. The drive refuses such a wrap and logs that. The run's line says `"applied": false` with the reason (`because`), and the run goes on: the wrap answered what a model did, as every ask but the `fixed_asks` does.
+  - In a scenario that names no `fixed_asks`, such a wrap fails its step.
 - **The head is what the replay's start begins from.** The instruction files' render (#559) and the fork ask set's priming (#598) come off it, since the replay's start adds them again from its worktree and its regimen. The report names the instruction files the run read, which the replay's worktree must hold.
 - **A gesture names its lines as the runner finds them, never by a seq.**
   - A keep's `from` is the last call whose result holds its span, by the call's id, or `{"answer": <span>}`. A derived keep's source is the last line of its kind holding its span; the log does not record the original. The replay must give the same entry (its text, `kept_from` and tag), and that is what the operator lines compare.
@@ -308,11 +315,11 @@ Beside it the command writes:
   - a keep from an ask;
   - a change of model (`model.changed`);
   - a change of effort (`effort.changed`), when the operator made it;
-  - a wrap that keeps nothing;
+  - a command of the operator's own that they stopped;
   - a gesture whose line is not the last of its id or text;
   - a chip answered out of order;
   - a fork queued mid-turn that fired at the turn's next request (N4);
-  - a keep, wrap, flag, edit, retire or chip answer made while a turn ran (audit 14): a scenario's steps run between turns, so it is never moved after the turn.
+  - a keep, flag, edit, retire, chip answer or command of the operator's own made while a turn ran (audit 14): a scenario's steps run between turns, so it is never moved after the turn.
 
 ## A session that goes on from its refill (#948)
 

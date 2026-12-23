@@ -222,6 +222,12 @@ pub enum Step {
     },
     /// The operator stops the running turn.
     Stop,
+    /// The operator runs a command of their own in the project folder, as `!`
+    /// does in the ask box (#1197). The runner goes on while it runs.
+    Shell {
+        /// The command.
+        command: String,
+    },
     /// The operator pins a fact in their own words, its entry bound to
     /// `bind` when named.
     Pin {
@@ -304,15 +310,20 @@ pub enum Step {
         /// The name the entry is bound to.
         bind: Option<String>,
     },
-    /// The operator wraps the result of `call` with a span of `from`
-    /// (#1030).
+    /// The operator wraps the result of `call` (#1030).
     Wrap {
         /// The call whose result is wrapped, by its id.
         call: String,
-        /// The line the span is from: the result itself, or an answer.
-        from: LinePick,
-        /// The span.
-        span: String,
+        /// The span kept in its place, after the line that it is from: the
+        /// result itself, or an answer. With none the result is cleared, and
+        /// nothing is kept (#1050).
+        kept: Option<(LinePick, String)>,
+        /// How many requests the running turn had sent when it was made. With
+        /// none, it is made at once.
+        after_requests: Option<u64>,
+        /// The digest of the next request's head, as the log that the step
+        /// comes from has it (#1035).
+        prefix: Option<String>,
     },
     /// The operator answers the first shadow offered and not yet answered
     /// (#1031); an accept fires its fork, which settles.
@@ -397,6 +408,12 @@ impl Scenario {
         self.patience.get(&at).map_or(STEP_PATIENCE, |seconds| {
             std::time::Duration::from_secs(*seconds)
         })
+    }
+
+    /// Whether it plays a run again: its later asks were typed in answer to
+    /// what a model did, and a model may go another way this time.
+    fn plays_a_run_again(&self) -> bool {
+        !self.fixed_asks.is_empty()
     }
 
     /// Every text a run fills from its services (#942): each ask's, and
@@ -489,6 +506,7 @@ impl Step {
             | Self::ProposePhase { .. }
             | Self::MovePhase { .. } => true,
             Self::Steer { .. }
+            | Self::Shell { .. }
             | Self::Pin { .. }
             | Self::OpenTangent { .. }
             | Self::CloseTangent { .. }
@@ -1466,6 +1484,9 @@ fn step_of(mut fields: Fields) -> Result<(Step, Option<u64>, Option<String>), Sc
             text: fields.text("text")?,
         },
         "stop" => Step::Stop,
+        "shell" => Step::Shell {
+            command: fields.text("command")?,
+        },
         "pin" => Step::Pin {
             text: fields.text("text")?,
             bind: fields.maybe_text("as")?,
@@ -1640,8 +1661,13 @@ fn gesture_of(word: &str, fields: &mut Fields) -> Result<Step, ScenarioError> {
         },
         "wrap" => Step::Wrap {
             call: fields.text("call")?,
-            from: fields.line_pick("from")?,
-            span: fields.text("span")?,
+            kept: if fields.has("from") || fields.has("span") {
+                Some((fields.line_pick("from")?, fields.text("span")?))
+            } else {
+                None
+            },
+            after_requests: fields.maybe_count("after_requests")?,
+            prefix: fields.maybe_text("prefix")?,
         },
         "suggestion" => Step::Suggestion {
             accept: fields.accept()?,
@@ -1819,6 +1845,21 @@ pub struct Driver {
     /// Why the drive failed void, when it did for a reason outside the
     /// model (#910, #942): a check that crashed.
     voided: std::cell::Cell<Option<&'static str>>,
+    /// The wraps that a run played again made (#1035).
+    wraps: std::cell::RefCell<Vec<WrapAgain>>,
+}
+
+/// A wrap that a run played again made, or could not make (#1035).
+#[derive(Debug, Clone)]
+struct WrapAgain {
+    /// The step, counted from 1.
+    step: usize,
+    /// The call, by the id that the step names.
+    call: String,
+    /// The call's line, or why the drive refused the wrap.
+    made: Result<u64, String>,
+    /// The digest that the step names.
+    prefix: Option<String>,
 }
 
 /// Why a drive stopped short of its last step, or a run failed.
@@ -1853,6 +1894,7 @@ impl Driver {
             services_env: Vec::new(),
             grades_out: None,
             voided: std::cell::Cell::new(None),
+            wraps: std::cell::RefCell::default(),
         }
     }
 
@@ -2221,24 +2263,138 @@ impl Driver {
             if state["idle"] == true {
                 return Ok(state);
             }
-            if let Some(prompt) = state.get("approval") {
-                let Some(scope) = approvals else {
-                    return Err(Failure(format!(
-                        "a command waited on the operator and the scenario names no approvals: {prompt}"
-                    )));
-                };
-                let answer = serde_json::json!({"call": prompt["id"], "scope": scope});
-                match self.post("/approve", &answer)? {
-                    (204 | 409, _) => {}
-                    (status, body) => {
-                        return Err(Failure(format!("{answer} was answered {status} {body}")));
-                    }
-                }
-            }
+            self.approved(&state, approvals)?;
             if std::time::Instant::now() >= give_up {
                 return Err(Failure(format!("not idle after {patience:?}: {state}")));
             }
         }
+    }
+
+    /// Answer the prompt that waits on the operator in `state`, when one
+    /// does, with `approvals`' scope.
+    fn approved(&self, state: &serde_json::Value, approvals: Option<&str>) -> Result<(), Failure> {
+        let Some(prompt) = state.get("approval") else {
+            return Ok(());
+        };
+        let Some(scope) = approvals else {
+            return Err(Failure(format!(
+                "a command waited on the operator and the scenario names no approvals: {prompt}"
+            )));
+        };
+        let answer = serde_json::json!({"call": prompt["id"], "scope": scope});
+        match self.post("/approve", &answer)? {
+            (204 | 409, _) => Ok(()),
+            (status, body) => Err(Failure(format!("{answer} was answered {status} {body}"))),
+        }
+    }
+
+    /// Wait until the turn that runs has sent `requests` trunk requests, each
+    /// a line after `mark`, or is over. A prompt that waits on the operator
+    /// is answered as [`Self::settle`] answers it.
+    fn turn_sent(
+        &self,
+        (requests, mark): (u64, u64),
+        (approvals, patience): (Option<&str>, std::time::Duration),
+    ) -> Result<(), Failure> {
+        let give_up = std::time::Instant::now() + patience;
+        let (mut sent, mut after) = (0, mark);
+        while sent < requests {
+            // A wait for a line does not end with the turn, so each is short.
+            let state = self.get(&format!("/wait?until=request&after={after}&timeout=1"))?;
+            if let Some(seq) = state["event"]["seq"].as_u64() {
+                after = seq;
+                sent += u64::from(state["event"]["lane"] == "trunk");
+                continue;
+            }
+            if state["idle"] == true {
+                break;
+            }
+            self.approved(&state, approvals)?;
+            if std::time::Instant::now() >= give_up {
+                return Err(Failure(format!(
+                    "the turn sent {sent} of {requests} requests in {patience:?}: {state}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Wrap the result of the call with id `call`, `kept` in its place: the
+    /// call's line. In a run that is played `again`, the model may have gone
+    /// another way: the call or the answer may not be there, or the result
+    /// may have left the conversation, or not hold the span. The drive then
+    /// refuses the wrap and logs that, and this says why. Any other refusal
+    /// is a failure.
+    fn wrapped(
+        &self,
+        (call, kept): (&str, Option<&(LinePick, String)>),
+        again: bool,
+        noted: impl Fn(serde_json::Value) -> serde_json::Value,
+    ) -> Result<Result<u64, String>, Failure> {
+        let line_of = |pick: &LinePick| match self.found(pick)? {
+            // The log's first line is no result and no answer.
+            None if again => Ok(0),
+            None => self.line_of(pick),
+            Some(seq) => Ok(seq),
+        };
+        let line = line_of(&LinePick::Call(call.to_owned()))?;
+        let mut wrap = serde_json::json!({"kind": "wrap", "call": line});
+        if let Some((from, span)) = kept {
+            wrap["from"] = serde_json::json!(line_of(from)?);
+            wrap["span"] = serde_json::json!(span);
+        }
+        let wrap = noted(wrap);
+        let (status, reply) = self.post("/commands", &wrap)?;
+        let refused = serde_json::from_str::<serde_json::Value>(&reply)
+            .ok()
+            .and_then(|reply| reply["refused"].as_str().map(str::to_owned));
+        match (status, refused) {
+            (200, _) => Ok(Ok(line)),
+            (409, Some(because))
+                if again
+                    && ["not-a-source", "not-on-the-trunk", "not-in-source"]
+                        .contains(&because.as_str()) =>
+            {
+                Ok(Err(because))
+            }
+            _ => Err(Failure(format!("{wrap} was answered {status} {reply}"))),
+        }
+    }
+
+    /// What became of each wrap of a run played again, `log` its log: whether
+    /// it was applied, and whether the request that first carried it has the
+    /// head that the step's log had there.
+    fn wraps_in(&self, log: &str) -> Vec<serde_json::Value> {
+        let applied: BTreeMap<u64, String> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| line["kind"] == "wrapped")
+            .filter_map(|line| {
+                let prefix = line["prefix_after"].as_str()?.to_owned();
+                Some((line["call"].as_u64()?, prefix))
+            })
+            .collect();
+        let said = |wrap: &WrapAgain| {
+            let mut said = serde_json::json!({"step": wrap.step, "call": wrap.call});
+            let because = match &wrap.made {
+                Err(because) => Some(because.as_str()),
+                Ok(line) => match applied.get(line) {
+                    None => Some("no request came after it"),
+                    Some(prefix) => {
+                        if let Some(before) = &wrap.prefix {
+                            said["same_prefix"] = serde_json::json!(prefix == before);
+                        }
+                        None
+                    }
+                },
+            };
+            said["applied"] = serde_json::json!(because.is_none());
+            if let Some(because) = because {
+                said["because"] = serde_json::json!(because);
+            }
+            said
+        };
+        self.wraps.borrow().iter().map(said).collect()
     }
 
     /// The digest `POST /files` answers for the worktree file `path`.
@@ -2373,6 +2529,12 @@ impl Driver {
     /// The seq of the last line `pick` names (the app audit's page walk,
     /// F20): a call's result by its id, or an answer by text it holds.
     fn line_of(&self, pick: &LinePick) -> Result<u64, Failure> {
+        self.found(pick)?
+            .ok_or_else(|| Failure(format!("no logged line is {pick:?}")))
+    }
+
+    /// [`Self::line_of`], or none when no line is it.
+    fn found(&self, pick: &LinePick) -> Result<Option<u64>, Failure> {
         self.last_line(|line| match pick {
             LinePick::Call(id) => line["kind"] == "tool_call" && line["id"] == id.as_str(),
             LinePick::Answer(text) => {
@@ -2381,8 +2543,7 @@ impl Driver {
                         .as_str()
                         .is_some_and(|said| said.contains(text.as_str()))
             }
-        })?
-        .ok_or_else(|| Failure(format!("no logged line is {pick:?}")))
+        })
     }
 
     /// The seq of the last logged line that is `found`.
@@ -2544,6 +2705,12 @@ pub fn drive_from(
                     .settle(approvals, scenario.patience(at))
                     .map_err(failed)?;
             }
+            Step::Shell { command } => {
+                mark = driver.last_seq().map_err(failed)?;
+                driver
+                    .command(&serde_json::json!({"kind": "shell", "command": command}))
+                    .map_err(failed)?;
+            }
             Step::Pin { text, bind } => {
                 let entry = driver
                     .answered_entry(&serde_json::json!({"kind": "pin", "text": text}))
@@ -2619,14 +2786,29 @@ pub fn drive_from(
                 let entry = driver.answered_entry(&noted(keep)).map_err(failed)?;
                 bind_entry(&mut bound, bind.as_deref(), entry).map_err(failed)?;
             }
-            Step::Wrap { call, from, span } => {
-                let result = driver
-                    .line_of(&LinePick::Call(call.clone()))
+            Step::Wrap {
+                call,
+                kept,
+                after_requests,
+                prefix,
+            } => {
+                if let Some(requests) = after_requests {
+                    driver
+                        .turn_sent((*requests, mark), (approvals, scenario.patience(at)))
+                        .map_err(failed)?;
+                }
+                let again = scenario.plays_a_run_again();
+                let made = driver
+                    .wrapped((call, kept.as_ref()), again, noted)
                     .map_err(failed)?;
-                let seq = driver.line_of(from).map_err(failed)?;
-                driver
-                    .command(&noted(serde_json::json!({"kind": "wrap", "call": result, "from": seq, "span": span})))
-                    .map_err(failed)?;
+                if again {
+                    driver.wraps.borrow_mut().push(WrapAgain {
+                        step: at + 1,
+                        call: call.clone(),
+                        made,
+                        prefix: prefix.clone(),
+                    });
+                }
             }
             Step::Suggestion { accept } => {
                 let shadow = driver
@@ -2714,6 +2896,11 @@ pub fn drive_from(
                     .take()
                     .ok_or_else(|| failed(Failure("no tangent is open to close".to_owned())))?;
                 driver.closed(id, each).map_err(failed)?;
+            }
+            // The turn that runs may ask the operator to approve a command.
+            Step::Wait { until, timeout, .. } if until == "idle" => {
+                let patience = std::time::Duration::from_secs(timeout.unwrap_or(300));
+                driver.settle(approvals, patience).map_err(failed)?;
             }
             Step::Wait {
                 until,
@@ -4204,6 +4391,10 @@ fn running(
     };
     let written = std::fs::read_to_string(&log)
         .map_err(|why| Failure(format!("the log cannot be read: {why}")))?;
+    let wraps = driver.wraps_in(&written);
+    if !wraps.is_empty() {
+        said["wraps"] = serde_json::Value::Array(wraps);
+    }
     let missed = if next_met.is_some() {
         Vec::new()
     } else {
@@ -5126,6 +5317,9 @@ mod tests {
             (r#"{"step":"keep","from":{"answer":"a"}}"#, 2),
             (r#"{"step":"keep","from":{"answer":""},"span":"s"}"#, 2),
             (r#"{"step":"wrap","from":{"answer":"a"},"span":"s"}"#, 2),
+            (r#"{"step":"wrap","call":"c","span":"s"}"#, 2),
+            (r#"{"step":"wrap","call":"c","from":{"call":"c"}}"#, 2),
+            (r#"{"step":"shell"}"#, 2),
             (r#"{"step":"suggestion","answer":"maybe"}"#, 2),
             (r#"{"step":"correction"}"#, 2),
             (r#"{"step":"retire"}"#, 2),
@@ -5264,6 +5458,8 @@ mod tests {
             r#"{"step":"fork","at":{"answer":"Read it."},"text":"Why two tables?"}"#,
             r#"{"step":"keep","from":{"call":"call-1"},"span":"a note","tag":"notes","as":"kept"}"#,
             r#"{"step":"wrap","call":"call-1","from":{"answer":"It holds a note."},"span":"It holds a note."}"#,
+            r#"{"step":"wrap","call":"call-2","after_requests":2,"prefix":"d1"}"#,
+            r#"{"step":"shell","command":"npm test"}"#,
             r#"{"step":"suggestion","answer":"accept"}"#,
             r#"{"step":"correction","answer":"reject"}"#,
             r#"{"step":"retire","pick":"a note"}"#,
@@ -5289,8 +5485,21 @@ mod tests {
                 },
                 Step::Wrap {
                     call: "call-1".to_owned(),
-                    from: LinePick::Answer("It holds a note.".to_owned()),
-                    span: "It holds a note.".to_owned(),
+                    kept: Some((
+                        LinePick::Answer("It holds a note.".to_owned()),
+                        "It holds a note.".to_owned(),
+                    )),
+                    after_requests: None,
+                    prefix: None,
+                },
+                Step::Wrap {
+                    call: "call-2".to_owned(),
+                    kept: None,
+                    after_requests: Some(2),
+                    prefix: Some("d1".to_owned()),
+                },
+                Step::Shell {
+                    command: "npm test".to_owned(),
                 },
                 Step::Suggestion { accept: true },
                 Step::Correction { accept: false },
@@ -5300,8 +5509,11 @@ mod tests {
             ]
         );
         // A fork settles as an ask does, and an accept fires one; the rest are one command each.
-        assert!(read.steps[0].settles() && read.steps[4].settles());
-        assert!(!read.steps[2].settles() && !read.steps[3].settles() && !read.steps[6].settles());
+        let settles: Vec<bool> = read.steps.iter().map(Step::settles).collect();
+        assert_eq!(
+            settles,
+            [true, true, false, false, false, false, true, false, false]
+        );
     }
 
     /// A `pick` of `$name` is the entry a step bound to `name` with `as`
