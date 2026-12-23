@@ -681,7 +681,11 @@ impl<S: Streaming + 'static> Serving<S> {
         // per stream, after the lines before it.
         let mut shown: Option<Prompt> = None;
         let mut patience = self.config.heartbeat;
-        while !self.stopping.load(Ordering::SeqCst) {
+        // Where the session has ended, a stream that is behind sends the rest
+        // of the log first, and [`Server::finish`] waits for it.
+        while !self.stopping.load(Ordering::SeqCst)
+            || self.session.settlement() == Settlement::Ended
+        {
             // Once ended, nothing more is logged (#291): a stream past the
             // last line, `ended`, is done, and closes -- at once, not after
             // a heartbeat, which a browser reconnecting after the close
@@ -3921,6 +3925,26 @@ mod tests {
         );
         assert!(client.read.contains("to: Ended"), "{}", client.read);
         drop(server);
+    }
+
+    /// A page that is behind when the session ends and the server stops still
+    /// gets the log to its last line, `ended` (#291).
+    #[test]
+    fn a_stream_that_is_behind_when_the_server_stops_still_delivers_ended() {
+        let (session, server) = serve(Canned::new([deltas(&["one"])]), quick());
+        // As far behind as it can be: half of its request has come by then.
+        let request = events_request(&server, "?from=0", "");
+        let (half, rest) = request.split_at(request.len() / 2);
+        let mut reader = Client::send(&server, half);
+        eventually("the reader to connect", || server.connections() == 1);
+        session.ask("go", None).expect("accepted");
+        wait_until(&session, "the turn to settle", settled);
+        assert_eq!(session.end(None), Ok(()));
+        drop(server);
+        reader.stream.write_all(rest.as_bytes()).expect("the rest");
+        reader.read_until(Duration::from_secs(5), |_| false);
+        assert!(reader.closed, "the stream stayed open after ended");
+        assert!(reader.read.contains("to: Ended"), "{}", reader.read);
     }
 
     /// While a turn runs, an ask is refused `in-flight` and a steer is
