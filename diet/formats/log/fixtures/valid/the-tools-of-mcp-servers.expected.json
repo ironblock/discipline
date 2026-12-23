@@ -24,7 +24,7 @@
         {
           "failed": "It stopped before it listed its tools.",
           "name": "old notes",
-          "said": "The notes are locked."
+          "said": "Error: The notes are locked.\n    at open (notes.js:12:9)"
         },
         {
           "failed": "Its program was not found on the PATH.",

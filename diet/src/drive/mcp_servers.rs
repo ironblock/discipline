@@ -38,11 +38,12 @@
 //!   `OpenCode` 2's and Qwen Code's have. A call has 10 minutes: they differ,
 //!   so Qwen Code's.
 //!
-//! **A server's arguments and its environment may hold keys.** No line of the
-//! log and no refusal shows any of them. Where a server repeats one in what it
-//! says of itself, `[hidden]` stands in its place. In its tools and in what
-//! they return, that holds for the keys alone ([`is_a_key`]): a tool could not
-//! work with a folder hidden, or with a word such as `info`.
+//! **A server's arguments and its environment may hold keys.** Nothing here
+//! writes the block of a server. Where the server repeats a key of it,
+//! `[hidden]` stands in its place ([`is_a_key`]): in what it says of itself, in
+//! its tools and in their results. What else it was given may show there. A
+//! tool could not work with a folder hidden, and a person could not see what
+//! keeps a server from starting.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -77,7 +78,7 @@ const LONGEST_NAME: usize = 63;
 /// that the definition reads back ([`crate::formats::record::MAX_DEPTH`]).
 const DEEPEST: usize = 28;
 
-/// How many characters are kept of what a server says of itself.
+/// How many characters are kept of a line that a server says of itself.
 const SAID: usize = 500;
 
 /// The media type that a server's definitions are kept under: one to a line.
@@ -173,16 +174,16 @@ fn one(name: &str, server: &Value) -> Result<Named, String> {
     })
 }
 
-/// What no line may hold, as a server may repeat it ([`repeated`]).
-struct Secrets(Vec<String>);
+/// The keys that a server was given, as it may repeat them ([`repeated`]).
+struct Keys(Vec<String>);
 
-impl fmt::Debug for Secrets {
+impl fmt::Debug for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Secrets({})", self.0.len())
+        write!(f, "Keys({})", self.0.len())
     }
 }
 
-impl Secrets {
+impl Keys {
     /// `said` without them.
     fn hidden(&self, said: &str) -> String {
         hiding(said, &self.0)
@@ -247,7 +248,7 @@ impl Named {
 
     /// Each value that the server is given, and what it is given as: a
     /// variable of its environment, or an option before it or in the same
-    /// argument (`--key VALUE`, `--key=VALUE`, `KEY=VALUE`).
+    /// argument (`--key VALUE`, `--key=VALUE`, `KEY=VALUE`, `Header: VALUE`).
     fn given(&self) -> impl Iterator<Item = (&str, &str)> {
         let option = |argument: &&str| argument.starts_with('-');
         let arguments = self.arguments.iter().map(String::as_str);
@@ -255,7 +256,11 @@ impl Named {
         let arguments = before.zip(arguments).flat_map(move |(before, argument)| {
             let before = Some(before).filter(option).unwrap_or_default();
             let whole = Some((before, argument)).filter(|_| !option(&argument));
-            whole.into_iter().chain(argument.split_once('='))
+            let parts = [argument.split_once('='), argument.split_once(':')];
+            let parts = parts.into_iter().flatten();
+            whole
+                .into_iter()
+                .chain(parts.map(|(name, value)| (name, value.trim_start())))
         });
         let environment = self.environment.iter();
         environment
@@ -263,14 +268,9 @@ impl Named {
             .chain(arguments)
     }
 
-    /// All that the server is given.
-    fn all_of_it(&self) -> Secrets {
-        Secrets(repeated(self.given().map(|(_, value)| value)))
-    }
-
     /// The keys of it.
-    fn keys(&self) -> Secrets {
-        Secrets(repeated(
+    fn keys(&self) -> Keys {
+        Keys(repeated(
             self.given().filter(is_a_key).map(|(_, value)| value),
         ))
     }
@@ -296,11 +296,9 @@ struct Server {
     program_version: Option<String>,
     /// Its tools, or why it did not start.
     offers: Result<Vec<Offered>, String>,
-    /// The last line that it wrote to its standard error, when it did not.
+    /// The last lines that it wrote to its standard error, when it did not.
     said: Option<String>,
-    /// [`Named::all_of_it`] and [`Named::keys`].
-    all_of_it: Secrets,
-    keys: Secrets,
+    keys: Keys,
 }
 
 /// The servers of a session.
@@ -318,7 +316,7 @@ pub struct Gone {
     pub server: String,
     /// Its exit status, when it exited.
     pub exit: Option<u64>,
-    /// The last line that it wrote to its standard error.
+    /// The last lines that it wrote to its standard error.
     pub said: Option<String>,
 }
 
@@ -572,7 +570,6 @@ impl Server {
             program_version: None,
             offers: Err(why),
             said: None,
-            all_of_it: named.all_of_it(),
             keys: named.keys(),
         }
     }
@@ -592,7 +589,7 @@ impl Server {
             }
             Err(why) => {
                 server.offers = Err(server.of_itself(&why));
-                server.said = link.said().map(|said| server.of_itself(&said));
+                server.said = server.last_words(&link);
             }
         }
         server
@@ -655,16 +652,26 @@ impl Server {
 
     /// What the server `said` of itself, as the log holds it.
     fn of_itself(&self, said: &str) -> String {
-        self.all_of_it.hidden(said).chars().take(SAID).collect()
+        self.keys.hidden(said).chars().take(SAID).collect()
+    }
+
+    /// The last lines that the server wrote to its standard error.
+    fn last_words(&self, link: &Link) -> Option<String> {
+        let said: Vec<String> = link
+            .said()
+            .iter()
+            .map(|line| self.of_itself(line))
+            .collect();
+        Some(said.join("\n")).filter(|said| !said.is_empty())
     }
 
     /// The server, which has stopped.
     fn stopped(&self) -> Gone {
-        let said = self.link.as_ref().and_then(Link::said);
+        let link = self.link.as_ref();
         Gone {
             server: self.name.clone(),
-            exit: self.link.as_ref().and_then(Link::exit),
-            said: said.map(|said| self.of_itself(&said)),
+            exit: link.and_then(Link::exit),
+            said: link.and_then(|link| self.last_words(link)),
         }
     }
 }
@@ -730,7 +737,7 @@ fn base36(mut number: u32) -> String {
 /// an object's with its properties, in the values that a log can hold. That
 /// leaves a `null` out, which a schema has where a parameter may be left out,
 /// and writes a number without an exponent.
-fn parameters(schema: &Value, keys: &Secrets) -> spelled::Value {
+fn parameters(schema: &Value, keys: &Keys) -> spelled::Value {
     let mut schema = match schema {
         Value::Object(_) => spelling(schema, keys, 0),
         _ => None,
@@ -754,7 +761,7 @@ fn parameters(schema: &Value, keys: &Secrets) -> spelled::Value {
 }
 
 /// `value`, `deep` in its schema, as a log can hold it; nothing for a `null`.
-fn spelling(value: &Value, keys: &Secrets, deep: usize) -> Option<spelled::Value> {
+fn spelling(value: &Value, keys: &Keys, deep: usize) -> Option<spelled::Value> {
     let next = |value| spelling(value, keys, deep + 1);
     Some(match value {
         Value::Null => return None,
@@ -1084,7 +1091,7 @@ mod tests {
     /// deep they nest.
     #[test]
     fn parameters_are_the_servers_own_and_read_back() {
-        let none = Secrets(Vec::new());
+        let none = Keys(Vec::new());
         let written = |schema: &Value| {
             let mut out = String::new();
             spelled::render(&parameters(schema, &none), &mut out);
@@ -1177,41 +1184,56 @@ mod tests {
         }
     }
 
-    /// Nothing that a server is given stands in what it says of itself. In its
-    /// results only the keys are hidden, or a tool could not name a folder.
+    /// A value that is a key by its name is hidden, however the block gives it,
+    /// and so is an address with a password. Nothing else is.
     #[test]
-    fn what_a_server_is_given_is_hidden_and_its_results_name_all_but_the_keys() {
+    fn a_key_is_hidden_however_a_block_gives_it() {
         let password = ["postgres://me:", "a-password", "@db.test/notes"].concat();
         let servers = block(&json!({"notes": {
             "command": "notes",
             "args": ["-y", "--api-key", "sk-a-first", "--token=sk-a-second", "-e",
-                "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", password],
-            "env": {"NOTES_KEY": "sk-\"a\"-fourth", "LEVEL": "verbose", "AUTH": "on",
+                "NOTES_SECRET=sk-a-third", "--root", "/srv/notes", password,
+                "https://a.test/mcp?apiKey=sk-a-fourth", "--header",
+                "Authorization: Bearer sk-a-fifth", "--header", "X-Auth-Token:sk-a-sixth"],
+            "env": {"NOTES_KEY": "sk-\"a\"-seventh", "LEVEL": "verbose", "AUTH": "on",
                 "MAX_TOKENS": "4096"},
         }}));
-        let keys = [
+        let keys = servers[0].keys();
+        for value in [
             "sk-a-first",
             "sk-a-second",
             "sk-a-third",
-            "sk-\"a\"-fourth",
             &password,
-        ];
-        let others = ["/srv/notes", "verbose", "4096"];
-        for value in keys {
-            assert_eq!(servers[0].all_of_it().hidden(value), "[hidden]");
-            assert_eq!(servers[0].keys().hidden(value), "[hidden]", "{value}");
+            "sk-a-fourth",
+            "sk-a-fifth",
+            "sk-a-sixth",
+            "sk-\"a\"-seventh",
+        ] {
+            assert_eq!(keys.hidden(value), "[hidden]", "{value}");
         }
         assert_eq!(
-            servers[0].keys().hidden(r#"{"a":"sk-\"a\"-fourth"}"#),
+            keys.hidden(r#"{"a":"sk-\"a\"-seventh"}"#),
             r#"{"a":"[hidden]"}"#
         );
-        for value in others {
-            assert_eq!(servers[0].all_of_it().hidden(value), "[hidden]", "{value}");
-            assert_eq!(servers[0].keys().hidden(value), value);
-        }
-        // An option's name is no secret, nor is a word of three letters.
-        let said = "on: --api-key and --root are needed";
-        assert_eq!(servers[0].all_of_it().hidden(said), said);
+        let others = "on: 4096 verbose lines of https://a.test/mcp in /srv/notes, --api-key";
+        assert_eq!(keys.hidden(others), others);
+    }
+
+    /// The last twenty lines of a server's standard error are kept, with none
+    /// that is empty: one that stops often says why before its last line.
+    #[test]
+    fn the_last_twenty_lines_of_a_server_are_kept() {
+        let folder = folder("lines");
+        let says = "for i in $(seq 1 30); do printf '  line %s\\n\\n' $i >&2; done; \
+                    printf 'the last, %0600d' 0 >&2; exit 1";
+        let servers = json!({"notes": {"command": "sh", "args": ["-c", says]}});
+        let logged = started(&servers, &folder, LONG).logged();
+        let said = logged[0].said.as_deref().expect("its last lines");
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (20, "  line 12"));
+        assert!(lines[19].starts_with("the last, 000"), "{said}");
+        assert_eq!(lines[19].len(), 500, "a long line is cut");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The messages in the file `heard`, once `last` is among their methods.
@@ -1344,7 +1366,7 @@ mod tests {
             "It refused to start: Set NOTES_KEY first. [hidden]"
         );
         let said = logged[1].said.as_deref().unwrap_or_default();
-        assert!(said.starts_with("It cannot start with [hidden] "), "{said}");
+        assert!(said.starts_with("It cannot start with broken "), "{said}");
         let _ = std::fs::remove_dir_all(folder);
     }
 

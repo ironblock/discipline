@@ -3288,7 +3288,7 @@ fn a_drive_servers_stop_ends_a_call_to_an_mcp_server() {
 }
 
 /// An MCP server that does not start, or that stops while the session runs,
-/// takes nothing with it. The log names it and the last line that it wrote. A
+/// takes nothing with it. The log names it and the last lines that it wrote. A
 /// call that was under way says that the server stopped, and a later one is
 /// refused. One that stops while nobody calls it is told of too.
 #[test]
@@ -3327,8 +3327,8 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
         servers[1]["failed"],
         "It stopped before it listed its tools."
     );
-    let said = servers[1]["said"].as_str().expect("its last line");
-    assert!(said.starts_with("It cannot start with [hidden] "), "{said}");
+    let said = servers[1]["said"].as_str().expect("its last lines");
+    assert!(said.starts_with("It cannot start with broken "), "{said}");
     assert_eq!(
         servers[2]["failed"],
         "Its program was not found on the PATH."
@@ -3364,7 +3364,7 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
         (&ended["server"], &ended["exit"]),
         (&json!("notes"), &json!(3))
     );
-    let said = ended["said"].as_str().expect("its last line");
+    let said = ended["said"].as_str().expect("its last lines");
     assert!(
         said.starts_with("The notes are locked, and the key was "),
         "{said}"
@@ -3487,7 +3487,7 @@ fn all_in(folder: &Path) -> Vec<(PathBuf, String)> {
 
 /// The block's keys are in nothing that a session writes or says, though its
 /// servers repeat them wherever they can: in what they say of themselves, in
-/// their last line, in their tools and in a result. No command of the model's
+/// their last lines, in their tools and in a result. No command of the model's
 /// reads the file.
 #[test]
 fn a_drive_server_shows_no_key_of_its_mcp_servers() {
@@ -3524,7 +3524,7 @@ fn a_drive_server_shows_no_key_of_its_mcp_servers() {
     let lines = session.ask("tell me all", &log);
     assert_eq!(session.end(), Some(0));
 
-    // The result names what is no key.
+    // What is no key may show, as a folder must.
     let told = &shown(server.chats().last().expect("a request"))[0];
     assert!(told.contains("--token [hidden] "), "{told}");
     assert!(
@@ -3537,17 +3537,18 @@ fn a_drive_server_shows_no_key_of_its_mcp_servers() {
     assert!(std::fs::read_dir(folder).expect(folder).next().is_none());
     let project = std::fs::canonicalize(&desk.tree.0).expect("a path");
     assert!(!Path::new(folder).starts_with(project), "{folder}");
-    // What the servers said of themselves names nothing.
     let last_lines: Vec<&str> = lines
         .iter()
         .filter(|line| line["kind"] == "mcp.ended")
         .chain([&lines[0]["mcp_servers"][0]])
-        .map(|line| line["said"].as_str().expect("a last line"))
+        .map(|line| line["said"].as_str().expect("last lines"))
         .collect();
     assert_eq!(last_lines.len(), 2, "{last_lines:?}");
     for said in last_lines {
-        assert!(said.contains("--token [hidden] "), "{said}");
-        assert!(!said.contains(level), "{said}");
+        assert!(
+            said.contains("--token [hidden] ") && said.contains(level),
+            "{said}"
+        );
     }
 
     let mut written = all_in(&desk.kept.0);

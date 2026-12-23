@@ -15,6 +15,7 @@
 //! one process group. A process that began a session of its own (`setsid`)
 //! escapes it.
 
+use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +29,11 @@ pub const LONGEST: usize = 16 * 1024 * 1024;
 
 /// How much of a line of its standard error is read.
 const LONGEST_SAID: usize = 64 * 1024;
+
+/// How many of the last lines of its standard error are kept. A program often
+/// says why it stopped some lines before its last one: Node ends with its own
+/// version, and npm with the name of a file.
+const LAST_LINES: usize = 20;
 
 /// How often a request looks whether it was stopped.
 const LOOKS: Duration = Duration::from_millis(50);
@@ -66,8 +72,8 @@ struct Heard {
     waits: Option<u64>,
     /// The answer that came for it.
     answer: Option<Result<Value, Unanswered>>,
-    /// The last line that it wrote to its standard error.
-    said: Option<String>,
+    /// The last lines that it wrote to its standard error.
+    said: VecDeque<String>,
     /// Its output has ended.
     gone: bool,
     /// Its standard error has.
@@ -223,9 +229,14 @@ impl Link {
         let from = Arc::clone(&ends);
         thread("diet-mcp-said").spawn(move || {
             lines(errors, LONGEST_SAID, |line, _| {
-                let line = String::from_utf8_lossy(line).trim().to_owned();
+                let line = String::from_utf8_lossy(line).trim_end().to_owned();
                 if !line.is_empty() {
-                    from.hear(|heard| heard.said = Some(line));
+                    from.hear(|heard| {
+                        heard.said.push_back(line);
+                        if heard.said.len() > LAST_LINES {
+                            heard.said.pop_front();
+                        }
+                    });
                 }
             });
             from.hear(|heard| heard.silent = true);
@@ -301,16 +312,17 @@ impl Link {
         !heard.unwrap_or_else(PoisonError::into_inner).let_go
     }
 
-    /// The last line that the server wrote to its standard error. That of one
-    /// that is gone is waited for.
-    pub fn said(&self) -> Option<String> {
+    /// The last lines that the server wrote to its standard error, the empty
+    /// ones left out. Those of one that is gone are waited for.
+    pub fn said(&self) -> Vec<String> {
         let heard = self.ends.heard();
         let more = |heard: &mut Heard| heard.gone && !heard.silent;
         let heard = self
             .ends
             .changed
             .wait_timeout_while(heard, LAST_WORDS, more);
-        heard.unwrap_or_else(PoisonError::into_inner).0.said.clone()
+        let heard = heard.unwrap_or_else(PoisonError::into_inner).0;
+        heard.said.iter().cloned().collect()
     }
 
     /// How the server exited, once it is gone.

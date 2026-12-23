@@ -269,21 +269,22 @@
 //! earlier logs, the migration is nothing: no session declared one.
 //!
 //! v60 (#1184) carries the tools of MCP servers. The start's `mcp_servers`
-//! lists each server that the session was started with, in the operator's
-//! order: its `name`, as they named it, and the `program` and the
+//! lists each server that the session was started with, in the order of their
+//! names: its `name`, as the operator named it, and the `program` and the
 //! `program_version` that it gives for itself. One that started has the names
 //! of its `tools`, which stand in the start's `tools` after every other, and
 //! about how many tokens their definitions add to each request,
 //! `tools_tokens`. The definitions as they were offered are kept in the
 //! recording by `tools_sha256`, which every head here rebuilds from. One that
-//! did not start says why it `failed`, and what it `said`: the last line that
+//! did not start says why it `failed`, and what it `said`: the last lines that
 //! it wrote to its standard error. A call of such a tool is a `tool_call` like
 //! any other. An `mcp.ended` line says that a server stopped while the session
 //! ran, with its `exit` and what it `said`, and a call to it after that is
-//! refused `server_gone`. A server's arguments and its environment are in no
-//! line: where it repeats one, `[hidden]` stands in its place. Each is refused
-//! in a log that declares an earlier version. For a reader of earlier logs,
-//! the migration is nothing: no session offered such a tool.
+//! refused `server_gone`. No line has a place for a server's arguments or its
+//! environment. Where a server repeats a key of them, `[hidden]` stands in its
+//! place. Each is refused in a log that declares an earlier version. For a
+//! reader of earlier logs, the migration is nothing: no session offered such a
+//! tool.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -1782,7 +1783,7 @@ pub struct McpServer {
     pub program_version: Option<String>,
     /// What it offers, or why it did not start.
     pub offers: Result<McpTools, String>,
-    /// The last line that it wrote to its standard error, where it did not
+    /// The last lines that it wrote to its standard error, where it did not
     /// start.
     pub said: Option<String>,
 }
@@ -2036,8 +2037,8 @@ pub enum Event {
         /// conversation began (v55), by path to digest, kept in the recording:
         /// what a refill's changed-files line counts from.
         worktree_start_sha256: Option<String>,
-        /// The MCP servers that the session was started with, in the
-        /// operator's order.
+        /// The MCP servers that the session was started with, in the order
+        /// of their names.
         mcp_servers: Option<Vec<McpServer>>,
     },
     /// An ask was admitted.
@@ -2801,7 +2802,7 @@ pub enum Event {
         server: String,
         /// Its exit status, when it exited.
         exit: Option<u64>,
-        /// The last line that it wrote to its standard error.
+        /// The last lines that it wrote to its standard error.
         said: Option<String>,
     },
     /// A tool result the operator wrapped (v35, #1030): replaced on the
