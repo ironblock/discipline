@@ -5078,7 +5078,8 @@ mod tests {
                 "idle": true,
             })
         );
-        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=30");
+        // One that waited would not have answered yet when this gives up.
+        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=300");
         assert_eq!(code, 200);
         assert_eq!(waited["idle"], true);
         assert_eq!(waited["timed_out"], false);

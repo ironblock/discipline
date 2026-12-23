@@ -5617,9 +5617,11 @@ fn a_drive_mcp_ask_returns_early_on_a_pending_approval() {
     let url = format!("http://{}", served.listening);
     let mut mcp = Mcp::spawned(&["--url", &url, "--auth-file", &auth_path], &[]);
     let _ = mcp.request("initialize", serde_json::json!({}));
+    let started = Instant::now();
     let (asked, _) = waiting_ask(&mut mcp, serde_json::json!({"text": "go", "timeout": 120}));
     assert_eq!(asked["returned"], "approval", "{asked}");
     assert!(asked["state"]["approval"]["command"].is_string(), "{asked}");
+    assert!(started.elapsed() < PATIENCE, "it came only at the timeout");
     let call = asked["state"]["approval"]["id"].clone();
     let declined = mcp.call(
         "approve",
