@@ -38,10 +38,14 @@ export function Question({ title, label, children, answers, why, opened = false 
   readonly opened?: boolean;
 }) {
   const asked = useRef<HTMLElement>(null);
-  // Before it could be read, a press was meant for what stood there: another button, or the question before this one.
-  const cameAt = useRef(performance.now());
+  // Before it could be read, a press was meant for what stood there: another button, or the question before this one. Right
+  // after an answer, it is the second half of a double click. The time says both. The browser counts the clicks of someone
+  // who presses on and on as one long double click, so its count (`press`) would never let them answer.
+  const since = useRef(performance.now());
   const answered = (onPick: () => void) => () => {
-    if (performance.now() - cameAt.current >= CONFIRM_AFTER_MS) onPick();
+    if (performance.now() - since.current < CONFIRM_AFTER_MS) return;
+    since.current = performance.now();
+    onPick();
   };
   useEffect(() => {
     if (opened) asked.current?.querySelector<HTMLElement>('input:checked, button:enabled')?.focus({ preventScroll: true });
@@ -52,7 +56,7 @@ export function Question({ title, label, children, answers, why, opened = false 
       {children}
       <div className="ex-question__answers">
         {answers.map((answer) => (
-          <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} {...press(answered(answer.onPick))}>
+          <button key={answer.says} type="button" className="ex-push" title={answer.title} disabled={answer.disabled} data-apart={answer.apart ? '' : undefined} onMouseDown={(e) => e.preventDefault()} onClick={answered(answer.onPick)}>
             {answer.says}
           </button>
         ))}

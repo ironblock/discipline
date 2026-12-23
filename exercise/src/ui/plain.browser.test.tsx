@@ -253,6 +253,32 @@ test('a question takes no answer before it could be read, so a second click, fas
   await expect.poll(() => answered).toEqual(['first', 'second']);
 });
 
+test('someone who presses an answer again and again gives it once, as soon as the question could be read', async () => {
+  const answered: string[] = [];
+  const at: number[] = [];
+  const npm: Prompt = { request: 3, id: 'first', command: 'npm install', cwd: '~/projects/tally', reason: 'not_approved', segments: [{ shape: 'npm install', verdict: 'prompt', why: 'not_approved' }] };
+  const came = performance.now();
+  await session(flag(4).log, { approving: { waiting: npm, decide: async (call) => (answered.push(call), at.push(performance.now()), { ok: true }) } });
+  const once = page.getByRole('button', { name: 'Run it once' }).element();
+  // Ten presses, four in a second. To the browser that is one double click which goes on and on.
+  for (let press = 1; press <= 10; press += 1) {
+    act(() => void once.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: press })));
+    await settle(250);
+  }
+  expect(answered).toEqual(['first']);
+  expect(at[0]! - came).toBeGreaterThanOrEqual(CONFIRM_AFTER_MS);
+});
+
+test('the second half of a double click on an answer gives it no second time, while the question still stands there', async () => {
+  const sent = await session(PHASE_PROPOSED);
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.dblClick(page.getByRole('button', { name: 'Yes, go on' }));
+  await settle();
+  expect(sent.map(({ kind }) => kind)).toEqual(['ratify-phase', 'steer']);
+  // The mouse took the keyboard from nobody.
+  await expect.element(field()).toHaveFocus();
+});
+
 test('a second press of a button is no Enter in the box, where the first one has brought the keyboard', async () => {
   const enter = () => act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   // The message is in the box to be changed, and the keyboard with it.

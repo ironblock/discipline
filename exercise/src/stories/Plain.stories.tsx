@@ -717,6 +717,7 @@ export const MoveOn: Story = {
     sent.length = 0;
     await read();
     await userEvent.click(within(question).getByRole('button', { name: 'Not yet' }));
+    await read();
     await userEvent.click(within(question).getByRole('button', { name: 'Yes, go on' }));
     await waitFor(async () =>
       expect(sent).toEqual([
