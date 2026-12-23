@@ -375,6 +375,48 @@ fn a_served_drive_streams_a_real_servers_answer_over_sse() {
     );
 }
 
+/// #510: the thinking of a registered server is read from the field that the
+/// dialect in its entry declares. vLLM's is another one than llama.cpp's.
+#[test]
+fn a_served_drive_reads_thinking_from_the_field_of_its_substrates_dialect() {
+    let stub = Stub::serving(vec![
+        Act::Answer(r#"{"data":[{"id":"Inkling-2-Mini","max_model_len":524288}]}"#.to_owned()),
+        warm(),
+        Act::Raw(
+            include_bytes!("../client/fixtures/vllm-a43558787-reasoning-stream.http").to_vec(),
+        ),
+    ])
+    .expect("loopback");
+    let regimen = regimen_registered("ada48-vllm-inkling2mini-nvfp4");
+    let path = regimen.0.to_string_lossy().into_owned();
+    let served = start(&stub.url(), &["--regimen", &path]);
+    let address = served.listening.clone();
+    let reply = post(
+        &address,
+        &address,
+        r#"{"kind":"ask","text":"What is 17 * 23?"}"#,
+    );
+    assert_eq!(status(&reply), 200, "{reply}");
+    let stream = exchange(
+        &address,
+        &format!("GET /events?from=0 HTTP/1.1\r\nHost: {address}\r\n\r\n"),
+        |read| read.contains(r#""kind":"turn.settled""#),
+    );
+    let answered = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(log_line_object)
+        .find(|line| line["kind"] == "response")
+        .unwrap_or_else(|| panic!("no answer: {stream}"));
+    assert_eq!(answered["text"], "391", "{answered}");
+    assert!(
+        answered["reasoning"]
+            .as_str()
+            .is_some_and(|reasoning| reasoning.starts_with("The user wants 17 * 23.")),
+        "{answered}"
+    );
+}
+
 #[test]
 fn a_drive_server_binds_loopback_by_default_and_listen_takes_an_ip() {
     let stub = Stub::serving(Vec::new()).expect("loopback");
