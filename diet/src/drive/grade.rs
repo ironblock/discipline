@@ -175,9 +175,7 @@ fn run(
             }
             _ => {
                 // Its own group, by its own pid: never a pattern.
-                let _ = std::process::Command::new("/bin/kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .output();
+                crate::isolation::seatbelt::kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break (None, true);

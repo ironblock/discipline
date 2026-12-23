@@ -549,7 +549,7 @@ fn stop_child(child: &mut std::process::Child) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    signal("-KILL", child.id(), true);
+    crate::isolation::seatbelt::kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
     true
@@ -621,7 +621,7 @@ fn ran(
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             _ => {
-                signal("-KILL", child.id(), true);
+                crate::isolation::seatbelt::kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(None);

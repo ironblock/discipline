@@ -1405,9 +1405,7 @@ fn collected(
         // child exits cancels it, as one asked before it started does
         // (Pi and `OpenCode` check the abort before any work).
         if stop() {
-            let _ = seatbelt::kill()
-                .args(["-KILL", "--", &format!("-{group}")])
-                .output();
+            seatbelt::kill_group(group);
             let _ = child.kill();
             cancelled = true;
             break child.wait()?;
@@ -1435,7 +1433,7 @@ fn collected(
                 // The whole group, whether or not its leader went on
                 // `TERM`: a member that ignores it would outlive the call
                 // (#734). Pi and `OpenCode` 2 both end it.
-                let _ = seatbelt::kill().args(["-KILL", "--", &target]).output();
+                seatbelt::kill_group(group);
                 if ended.is_none() {
                     let _ = child.kill();
                 }
@@ -1727,6 +1725,36 @@ mod tests {
             "the background server was killed with the call"
         );
         kill_group(&group);
+    }
+
+    /// A stop also ends what its call was just starting. The call starts one
+    /// program after another when the stop comes.
+    #[test]
+    fn a_stop_ends_what_its_call_was_just_starting() {
+        let ground = Ground::make("stop-starting");
+        for round in 0..10 {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let asked = std::sync::Arc::clone(&stop);
+            let begun = ground.tree.join(format!("begun-{round}"));
+            std::thread::spawn(move || {
+                comes_true(|| begun.exists());
+                asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            let script = format!(
+                "echo $$; : > begun-{round}; \
+                 for n in $(seq 1 100); do /bin/sleep 600 & done; wait"
+            );
+            let ran = run_on_a_thread(&ground.tree, &script, stop).expect("it returned");
+            assert!(ran.cancelled, "{ran:?}");
+            let group = ran.stdout.lines().next().expect("the pid").to_owned();
+            // One that ended counts until it was waited for.
+            let gone = comes_true(|| !group_alive(&group));
+            kill_group(&group);
+            assert!(
+                gone,
+                "round {round}: a program that it was starting runs on"
+            );
+        }
     }
 
     /// The same shape under the Mac's own Seatbelt, which T1 runs under: the

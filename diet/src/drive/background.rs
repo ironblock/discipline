@@ -363,15 +363,12 @@ fn escaped(text: &str) -> String {
 /// Signal job `pid`'s whole process group: `TERM`, then -- Qwen Code's
 /// grace, 200 ms later, on a thread of its own -- `KILL`.
 pub fn stop_group(pid: u32) {
-    let group = format!("-{pid}");
     let _ = std::process::Command::new("/bin/kill")
-        .args(["-TERM", "--", &group])
+        .args(["-TERM", "--", &format!("-{pid}")])
         .output();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-KILL", "--", &group])
-            .output();
+        crate::isolation::seatbelt::kill_group(pid);
     });
 }
 
