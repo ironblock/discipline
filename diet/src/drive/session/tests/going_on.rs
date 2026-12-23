@@ -993,6 +993,65 @@ fn what_may_be_refused_by_the_server_leaves_an_open_tangents_beginning_too() {
     tidy(&[&tree, &dir]);
 }
 
+/// What was said in a tangent leaves the conversation with its close (#1200).
+/// No rebuild lists it: neither where the session that opened the tangent
+/// closed it, nor where the one that goes on from there does, nor in the
+/// session after that. Nor does it come back with a message that the server
+/// refuses later.
+#[test]
+fn a_closed_tangent_is_in_no_list_that_may_be_refused_by_the_server() {
+    let (tree, dir) = (scratch("closed-tree"), scratch("closed-recording"));
+    let second = scratch("closed-second");
+    let settles = |session: &Session<Canned>, turn: usize| {
+        wait_until(session, "the turn", |log| {
+            turns_settled(log) == turn && settled(log)
+        });
+    };
+    for closed_before in [true, false] {
+        let gate = Gate::new();
+        let mut step = reads(&tree, 1, 2_000);
+        step.insert(0, Step::Hold(gate.clone()));
+        let acts = vec![deltas(&["One."]), step, refuses(503), refuses(400)];
+        let session = at_work(&tree, &dir, acts, None);
+        session.ask("look", None).expect("accepted");
+        settles(&session, 1);
+        session.open_tangent("t/1").expect("opened");
+        session.ask("an aside", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        let _ = held(&session, "see that?");
+        gate.open();
+        settles(&session, 2);
+        let expected = if closed_before {
+            session.close_tangent(&BTreeMap::new()).expect("closed");
+            session.ask("not that", None).expect("accepted");
+            settles(&session, 3);
+            (vec!["look"], vec!["not that"])
+        } else {
+            (vec!["look", "an aside"], vec!["see that?"])
+        };
+        let read = read_as(&text_of(&session.events_from(0)), &dir).expect("it reads");
+        assert_eq!(said_and_returned(&read), expected);
+
+        let next = at_work(&tree, &second, vec![deltas(&["Yes."])], Some(read));
+        if !closed_before {
+            next.close_tangent(&BTreeMap::new()).expect("closed");
+        }
+        next.ask("go on", None).expect("accepted");
+        settles(&next, 1);
+        let state = next.shared.lock();
+        let listed: Vec<&str> = state.said().into_iter().map(|(_, text)| text).collect();
+        assert_eq!(listed, ["look", "go on"]);
+        drop(state);
+        let read = read_as(&text_of(&next.events_from(0)), &second).expect("it reads");
+        assert_eq!(
+            said_and_returned(&read),
+            (vec!["look", "go on"], Vec::new())
+        );
+        projects(&next.events_from(0), &second);
+    }
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// A message that the server refused is nothing that the person said in the
 /// conversation (#1200). A session that goes on from there does not list it
 /// at a rebuild either, where the server would refuse it again with every

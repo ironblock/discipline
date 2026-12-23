@@ -11,7 +11,7 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ### Changed
 
-- A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. The page marks it, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
+- A rebuild of the context lists the messages that the model had. A message that met a busy server, or that you stopped before the model said anything, is not among them. Neither is what you said in a tangent that you closed. The page marks each, and you can send it again. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 
 ### Fixed
 

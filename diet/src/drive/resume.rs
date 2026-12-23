@@ -303,7 +303,7 @@ pub(super) fn left(
         return Err("it does not begin with its session".to_owned());
     };
     let kept = |sha256: &str| kept_text(recording, sha256);
-    let before = match resumed_from {
+    let mut before = match resumed_from {
         None => Beside::default(),
         Some(from) => kept(&from.beside_sha256)
             .and_then(|text| Beside::read(&text))
@@ -322,7 +322,12 @@ pub(super) fn left(
     // conversation, so the next ask is that turn.
     let gone = standing.gone;
     let turns = gone.map_or(asked.unwrap_or(turns_before), |turn| turn - 1);
-    let mut words = Words::default();
+    let mut words = Words {
+        unheard: before.said.len(),
+        said: std::mem::take(&mut before.said),
+        opened: before.tangent.as_ref().map(|open| (open.at_turn(), 0)),
+        ..Words::default()
+    };
     for line in lines {
         words.line(line, &standing, recording);
     }
@@ -335,8 +340,7 @@ pub(super) fn left(
     notices.retain(|text| !words.noted.contains(text));
     notices.extend(ended);
     notices.extend(told_of_commands(lines, &standing));
-    let mut said = before.said;
-    said.append(&mut words.said);
+    let said = std::mem::take(&mut words.said);
     let still = |call: &Showing| {
         let messages = &mut standing.messages.iter();
         messages.any(|message| call.shown_in(message, &str::to_owned))
@@ -463,8 +467,12 @@ type Said = (String, Vec<log::RecordedFile>);
 #[derive(Default)]
 struct Words {
     /// What a turn that joined the conversation was asked, or took while it
-    /// ran, each with its turn, in order.
+    /// ran, each with its turn, in order: from the sessions before, and from
+    /// this log.
     said: Vec<(u32, String)>,
+    /// Where the open tangent began: the last turn before it, and its line, 0
+    /// for one that a session before had opened.
+    opened: Option<(u32, u64)>,
     /// What comes back to them, each by the line that they said it on: what
     /// the turn was asked and took that comes back whole, and what no answered
     /// request has held at the conversation's end.
@@ -576,8 +584,19 @@ impl Words {
                 self.refused = log::not_taken(&line.event);
             }
             Event::TurnSettled { .. } => self.settled(),
+            Event::TangentOpen { at_turn, .. } => self.opened = Some((*at_turn, line.seq)),
+            Event::TangentClose { .. } => self.closed(),
             _ => {}
         }
+    }
+
+    /// A tangent is closed, and what was said in it left the conversation.
+    fn closed(&mut self) {
+        let Some((turn, at)) = self.opened.take() else {
+            return;
+        };
+        self.said.retain(|(said, _)| *said <= turn);
+        self.joined.retain(|steer, _| *steer < at);
     }
 
     /// The server answered a request, which held all that they had said.

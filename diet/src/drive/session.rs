@@ -2921,8 +2921,8 @@ struct State {
     /// A turn that fails after a step keeps it on the trunk, as `max_steps`
     /// does, rather than losing the commands it ran.
     ran: Vec<Message>,
-    /// The turns that joined the conversation. Any other that is over left
-    /// nothing in it.
+    /// The turns that joined the conversation, and that no tangent's close
+    /// took. Any other that is over left nothing in it.
     joined: BTreeSet<u32>,
     /// The recording directory, when the session keeps one: where a meditation's
     /// `reference` saves an output's whole (#553).
@@ -5922,6 +5922,11 @@ impl<S: Streaming + 'static> Session<S> {
         state.resumed_at = state.resumed_at.min(fork_point.len());
         let trunk_before = std::mem::replace(&mut state.trunk, fork_point);
         state.shells.left_behind(&trunk_before);
+        // What was said in it left the conversation too, so no refill lists it
+        // (#1200).
+        let opened_at = tangent.at_turn();
+        state.joined.retain(|turn| *turn <= opened_at);
+        state.said_before.retain(|(turn, _)| *turn <= opened_at);
         // The trunk is the one measured before the tangent opened, so its next
         // request is sized from that measurement.
         state.set_sizing(sizing);
@@ -40493,20 +40498,14 @@ pub(in crate::drive) mod tests {
         }
     }
 
-    /// A session before a [`Filter`] whose `take a step` is over: its command
-    /// printed `output`, the operator did `meanwhile`, and the request after
-    /// it ended as `first` says, or was cancelled when that is `None`.
-    fn after_a_step(
-        tree: &Path,
-        (first, output): (Option<Step>, &str),
-        meanwhile: impl FnOnce(&Session<Filter>),
-    ) -> Session<Filter> {
+    /// A session before a [`Filter`] whose first request after a step goes as
+    /// `first` says, or stays open when that is `None`. The step's command
+    /// prints `output`.
+    fn before_a_filter(tree: &Path, (first, output): (Option<Step>, &str)) -> Session<Filter> {
         std::fs::write(tree.join("a.md"), output).expect("a note");
-        let cancelled = first.is_none();
-        let gate = Gate::new();
         let filter = Filter {
             first: Mutex::new(Some(vec![first.unwrap_or(Step::Hold(Gate::new()))])),
-            gate: gate.clone(),
+            gate: Gate::new(),
             sent: Mutex::default(),
         };
         let tools = tools(
@@ -40519,10 +40518,29 @@ pub(in crate::drive) mod tests {
         let interview = Some(interviewing(&[]));
         let session = Session::open_with(filter, looping(), None, Some(tools), None, interview);
         session.pin("use pnpm").expect("pinned");
+        session
+    }
+
+    /// `session` takes a step, and the operator does `meanwhile` as it runs.
+    fn takes_a_step(session: &Session<Filter>, meanwhile: impl FnOnce(&Session<Filter>)) {
+        let gate = &session.shared.transport.gate;
         session.ask("take a step", None).expect("accepted");
         assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
-        meanwhile(&session);
+        meanwhile(session);
         gate.open();
+    }
+
+    /// A session before a [`Filter`] whose `take a step` is over: its command
+    /// printed `output`, the operator did `meanwhile`, and the request after
+    /// it ended as `first` says, or was cancelled when that is `None`.
+    fn after_a_step(
+        tree: &Path,
+        (first, output): (Option<Step>, &str),
+        meanwhile: impl FnOnce(&Session<Filter>),
+    ) -> Session<Filter> {
+        let cancelled = first.is_none();
+        let session = before_a_filter(tree, (first, output));
+        takes_a_step(&session, meanwhile);
         if cancelled {
             wait_until(&session, "the request after it", |log| {
                 let last = log.last().map(|logged| &logged.event);
@@ -40694,6 +40712,33 @@ pub(in crate::drive) mod tests {
             heads_rebuild(&session.events_from(0));
             tidy(&[&tree]);
         }
+    }
+
+    /// #1200: a refill lists nothing of a tangent that was closed. What was
+    /// said there left the conversation with it, and the page says so. Listed,
+    /// it could have every message after the refill refused, where no answer
+    /// had followed it.
+    #[test]
+    fn a_refill_lists_nothing_of_a_closed_tangent_as_it_may_be_refused_by_the_server() {
+        let tree = scratch("a-closed-tangent");
+        let busy = Some(Step::Reject(503, "busy".to_owned()));
+        let session = before_a_filter(&tree, (busy, "a note"));
+        assert_eq!(answers(&session, &["hello"]), [true]);
+        session.open_tangent("t/1").expect("opened");
+        takes_a_step(&session, |session| {
+            let _ = held(session, "FLAGGED words");
+        });
+        wait_until(&session, "the turn", |log| {
+            turns_settled(log) == 2 && settled(log)
+        });
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        session.declare_meditation(None).expect("declared");
+        wait_until(&session, "the refill", meditated);
+        assert_eq!(answers(&session, &["and now?"]), [true]);
+        assert!(holds_last(&session, "hello") && !holds_last(&session, "take a step"));
+        reads_whole(&session);
+        heads_rebuild(&session.events_from(0));
+        tidy(&[&tree]);
     }
 
     /// #1200: an answer that a cancel cut short is an answer too. What its
