@@ -84,12 +84,13 @@ levers! {
     /// default, since each request spends money.
     pub MAX_API_REQUESTS = "max_api_requests";
 
-    /// The retries a request to a hosted API, or to the operator's own
-    /// server, gets after its first attempt (#555). It has no default.
+    /// The retries that a request which the server refused for its limit gets
+    /// after its first attempt (#555). It has no default. A hosted API's
+    /// regimen declares it, and on any other server none is made without it.
     pub API_RETRIES = "api_retries";
 
-    /// The longest `retry-after` a session on a hosted API, or on the
-    /// operator's own server, waits, in seconds (#555). It has no default.
+    /// The longest `retry-after` that a session waits, in seconds (#555). It
+    /// has no default, and goes with [`API_RETRIES`].
     pub API_RETRY_AFTER_MAX_SECONDS = "api_retry_after_max_seconds";
 }
 
@@ -140,8 +141,8 @@ pub fn request_limits(regimen: &crate::formats::regimen::Regimen) -> Result<Requ
     })
 }
 
-/// How `regimen` has a session on the operator's own server try a 429 or 529
-/// again: under a hosted API's policy (#555), and not at all when it
+/// How `regimen` has a session on any server but a hosted API try a 429 or
+/// 529 again: under a hosted API's policy (#555), and not at all when it
 /// declares neither of its two keys.
 ///
 /// # Errors

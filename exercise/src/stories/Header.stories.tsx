@@ -119,7 +119,7 @@ export const GaugeRebuild: Story = {
   render: () => <SessionHeader session={fold(placed(AUTHORED['kitchen-sink']))} surface={{ curtain: true, gaps: false }} />,
   play: async ({ canvasElement }) => {
     const gauge = canvasElement.querySelector('.ex-gauge') as HTMLElement;
-    await expect(gauge.querySelector('.ex-gauge__why')?.textContent).toContain('of the 37,615 the model can take. The context is rebuilt before a request would hold more than 4,000.');
+    await expect(gauge.querySelector('.ex-gauge__why')?.textContent).toContain('of the 37,615 the model can take. The context is rebuilt before a request would hold more than 16,084.');
     await expect(gauge.querySelector('.ex-gauge__tick')).not.toBeNull();
   },
 };

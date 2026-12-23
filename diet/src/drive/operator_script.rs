@@ -15,11 +15,11 @@
 //! answer. The header lists the fixed asks (`fixed_asks`), and a person who
 //! knows a later ask was written in advance adds its index.
 //!
-//! A move the format cannot express is refused, naming its line, and never
+//! A move with no step here is refused, naming its line, and never
 //! dropped: a stop, a call moved to the background, an approval answered
 //! call by call, a tangent closed with more than one ruling, a meditation
 //! declared with a phase move, a refused command that is not an ask, a keep
-//! from an ask, a pin, a message sent while a turn ran, a wrap that keeps
+//! from an ask, a message sent while a turn ran, a wrap that keeps
 //! nothing, a gesture whose line the runner would not find again, a chip
 //! answered out of order, a fork queued mid-turn that fired before the
 //! turn's next request (N4), and any other
@@ -272,18 +272,18 @@ fn line_pick(
     }
 }
 
-/// The step of an operator's keep, `entry` the operator entry it wrote: its
-/// span from the last call's result or answer holding it, as the runner
-/// finds it again.
+/// The step of an operator's pin or keep, `entry` the operator entry it
+/// wrote: a pin's own words, or a keep's span from the last call's result or
+/// answer holding it, as the runner finds it again.
 fn keep_step(
     before: &[Map<String, Value>],
     entry: &Map<String, Value>,
     gesture: &Map<String, Value>,
 ) -> Result<Value, Refusal> {
-    if entry.get("pinned").and_then(Value::as_bool) == Some(true) {
-        return Err(refused(gesture, "a pin has no step"));
-    }
     let span = text(entry, "text").unwrap_or_default();
+    if entry.get("pinned").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({"step": "pin", "text": span, "place": {"between": true}}));
+    }
     let from = match text(entry, "kept_from") {
         Some("tool-result") => before
             .iter()
@@ -594,7 +594,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
             "steer" => {
                 return Err(refused(
                     line,
-                    "a message sent mid-turn has no step: a scripted step runs between turns",
+                    "a message sent mid-turn is not written: each step here runs between turns",
                 ));
             }
             "model.changed" => {
@@ -887,7 +887,7 @@ fn derived(lines: &[Map<String, Value>], priming: Option<&str>) -> Result<Derive
             "stop.asked" => {
                 return Err(refused(
                     line,
-                    "a stop has no step: a scenario's steps run once the session has settled",
+                    "a stop is not written: each step here runs once the session has settled",
                 ));
             }
             "tool_call" => {
@@ -1346,6 +1346,29 @@ mod tests {
             (Some(1), Some("shell"))
         );
         assert!(refused.to_string().contains("no step"), "{refused}");
+    }
+
+    /// A pin derives as one, in the operator's own words, and an operator's
+    /// retire of it picks it by the name that the step binds.
+    #[test]
+    fn a_pin_derives_as_a_pin_and_its_retire_finds_it() {
+        let pinned = json!({"id": "user-pin-1", "text": "Never round.", "pinned": true});
+        let lines = log(
+            "h",
+            &[
+                json!({"kind": "patch", "lane": "operator", "op": "add", "entry": pinned}),
+                json!({"kind": "patch", "lane": "operator", "op": "retire", "entry": pinned}),
+            ],
+        );
+        let steps = derived(&lines, None).expect("derived").steps;
+        let place = json!({"between": true});
+        assert_eq!(
+            steps,
+            [
+                json!({"step": "pin", "text": "Never round.", "as": "user-pin-1", "place": place}),
+                json!({"step": "retire", "pick": "$user-pin-1", "place": place}),
+            ]
+        );
     }
 
     /// Audit 14: the model's proposal ruled derives as a ruling on the
