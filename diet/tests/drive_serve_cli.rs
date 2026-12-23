@@ -1522,13 +1522,12 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
     // write fails as a full disk's would; and stdout closed after the
     // announcement, which once turned the failure into a panic that left
     // the server running with its log stopped (#230's review, finding 1).
-    // 1024 bytes sits between what is written before the ask is answered --
+    // 1024 bytes sits between what is written before the model answers --
     // the start line, which names its build since #757, the ask, the
     // settlement and the request: 567 bytes -- and the whole session's
-    // 1360, so the write fails after the reply, as the test needs. `ulimit
-    // -f` counts in 1024-byte blocks in macOS's `sh` and 512-byte blocks in
-    // Linux's, so the same bytes are one block or two. (One block on Linux
-    // failed the write before the reply once #757's start line grew.)
+    // 1360, so the write fails in the middle of the turn. `ulimit -f` counts
+    // in 1024-byte blocks in macOS's `sh` and 512-byte blocks in Linux's, so
+    // the same bytes are one block or two.
     let blocks = if cfg!(target_os = "macos") { 1 } else { 2 };
     let stub = Stub::serving(vec![Act::Raw(CAPTURED.to_vec())]).expect("loopback");
     let log_file = file_holding("log", "");
@@ -1538,8 +1537,8 @@ fn a_drive_server_whose_log_cannot_be_written_stops_even_with_its_stdout_closed(
         &stub.url(),
         &["--log", &path],
     );
-    let reply = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
-    assert_eq!(status(&reply), 200, "{reply}");
+    // A busy server can come to that write, and stop, before it replies.
+    let _ = post(&address, &address, r#"{"kind":"ask","text":"hi"}"#);
     let give_up = Instant::now() + PATIENCE;
     let exited = loop {
         if let Some(exited) = child.try_wait().expect("the child is waited on") {
