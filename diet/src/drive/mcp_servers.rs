@@ -198,6 +198,7 @@ fn broken(text: &str, (whole, bare): (&str, bool), why: &serde_json::Error) -> U
         "trailing comma" => "nothing stands after a comma",
         "key must be a string" => "a name in straight double quotes is missing",
         "expected value" => "a value is missing, or a text has no straight double quotes",
+        "trailing characters" => "more stands after its end. One block holds every server",
         said => said,
     };
     Unread {
@@ -1325,6 +1326,12 @@ mod tests {
                 (2, 28),
                 "it ends too early",
                 "",
+            ),
+            (
+                "{\"notes\": {\"command\": \"x\"}}\n{\"web\": {\"command\": \"y\"}}",
+                (2, 1),
+                "more stands after its end. One block holds every server",
+                "{\"web\": {\"command\": \"y\"}}",
             ),
             // One without braces is counted as the person sees it.
             (

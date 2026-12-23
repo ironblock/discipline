@@ -303,9 +303,9 @@ const BLOCK = '{"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "NAME-m
 /** What the field for the MCP servers is for, and what an empty one stands for. */
 function serversHint({ keptServers }: Fields): string {
   const trust = 'Each server is a program that runs on this computer with your own rights, outside the sandbox. Add only servers that you trust.';
-  if (keptServers === null) return `An MCP server gives the model more tools. Paste the block that the page of a server gives, or leave this empty. ${trust}`;
+  if (keptServers === null) return `An MCP server gives the model more tools. Paste the block that the page of a server gives, or leave this empty. For more than one server, put all of them into one block. ${trust}`;
   const kept = keptServers.length === 0 ? 'A block that names no server' : `The block with ${keptServers.join(', ')}`;
-  return `${kept} is kept. Leave this empty to use it, or paste another block in its place. ${trust}`;
+  return `${kept} is kept. Leave this empty to use it. A block that you paste replaces the kept one, so it must hold every server that you want. ${trust}`;
 }
 
 /** What came of a try of the MCP servers: each one with what it offers, or why it did not start, and what all of them take. */

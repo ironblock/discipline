@@ -411,7 +411,7 @@ export const ServersKept: Story = {
     const page = within(canvasElement);
     const field = await page.findByLabelText('MCP servers');
     await expect(field).toHaveValue('');
-    await expect(field).toHaveAccessibleDescription(/^The block with notes, web is kept\. Leave this empty to use it, or paste another block in its place\./);
+    await expect(field).toHaveAccessibleDescription(/^The block with notes, web is kept\. Leave this empty to use it\. A block that you paste replaces the kept one, so it must hold every server that you want\./);
     await userEvent.click(page.getByRole('button', { name: 'Try the servers' }));
     await expect(args.shell.tryServers).toHaveBeenCalledWith(null, '131072');
     await userEvent.click(page.getByRole('button', { name: 'Remove the servers' }));

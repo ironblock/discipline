@@ -96,7 +96,7 @@ On Linux the first three are in `~/.config/app.discipline.exercise/`, and `sessi
 
 A session's folder holds `session.log`, `session.record.jsonl` and what `serve` keeps beside them. No start writes in the folder of another, and the app never deletes a session. A start that `serve` refused leaves no folder.
 
-The page sends the key to the shell and never gets it back. The shell gives `diet-drive` the path of the key's file. While you are still on the setup page the key is in no file yet, so the shell writes it to `diet-drive`'s stdin. The key goes only to the server that you typed it for. The app keeps one key, so a start with another server drops the key before it. The block of the MCP servers goes the same way. The page shows the names of the servers that are kept, and nothing else of their block.
+The page sends the key to the shell and never gets it back. The shell gives `diet-drive` the path of the key's file. While you are still on the setup page the key is in no file yet, so the shell writes it to `diet-drive`'s stdin. The key goes only to the server that you typed it for. The app keeps one key, so a start with another server drops the key before it. The block of the MCP servers goes the same way. The page shows the names of the servers that are kept, and nothing else of their block. A block that you paste replaces the kept one whole. So to add a server, paste a block with all of them.
 
 ## Where it drives
 
