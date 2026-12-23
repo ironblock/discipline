@@ -2486,6 +2486,17 @@ fn as_before_v58(
     text
 }
 
+/// The requests of the log `text` whose conversation does not rebuild from it
+/// and its recording in `dir`.
+fn unrebuilt(text: &str, dir: &Path) -> Vec<u64> {
+    let lines = log::parse(text).expect("it reads");
+    let projected = crate::drive::projection::project_in(&lines, &regime(), None, Some(dir));
+    let named = projected.expect("it projects").unspellable.into_iter();
+    let unrebuilt =
+        named.filter(|line| line.kind == "request" && line.why.contains("could not be rebuilt"));
+    unrebuilt.map(|line| line.seq).collect()
+}
+
 /// The model's answer, which the output cap cut off at once.
 fn cut_short() -> Vec<Step> {
     vec![Step::FinishReason("length".to_owned())]
@@ -2678,6 +2689,60 @@ fn a_carried_session_keeps_the_steps_of_a_cut_turn_whose_first_request_fails() {
         assert_eq!(said_and_returned(&read).0, said);
         tidy(&[&dir]);
     }
+}
+
+/// A cut turn goes on in a carried session, which rebuilds its context too. The
+/// step that rode is compacted, and an answer that was cut off (#1205) is kept
+/// alone. Where the turn then fails, its message stays (#1209), as it does where
+/// that step ran in the same session: the rebuild tells of what came of it.
+#[test]
+fn a_carried_session_keeps_the_message_of_a_cut_turn_whose_steps_it_compacted() {
+    let tree = scratch("rode-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("rode-{name}")));
+    let fact = "The tree holds logs.";
+    let build = |acts: Vec<Vec<Step>>| {
+        let served = crate::meditation::policy::Served {
+            tail_tokens: 0,
+            collapsed_tokens: 0,
+            ..crate::meditation::policy::Served::default()
+        };
+        windowed_tools(&tree, acts, served)
+    };
+    let full = |step: Vec<Step>| [step, vec![measured(70_000)]].concat();
+    let first = build(vec![
+        vec![Step::Delta(fact.to_owned()), record("note", "fact", fact)],
+        deltas(&["One."]),
+        full(vec![bash("ran", "touch made.txt")]),
+        refuses(503),
+    ]);
+    first.keep_recording_in(dirs[0].clone());
+    asked(&first, "look");
+    asked(&first, "write it");
+    let at = rebuilds(&first.events_from(0))[0].0;
+    let carry = carry_from(&first, &dirs[0], Some(at));
+    assert_eq!(steps_in(&carry.riding), 1);
+    let acts = vec![full(cut_off("cut")), refuses(503), deltas(&["Two."])];
+    let next = build(acts).with_carry(carry).expect("it is carried");
+    next.keep_recording_in(dirs[1].clone());
+    next.resume().expect("the cut turn resumes");
+    wait_until(&next, "the turn", settled);
+    assert_eq!(rebuilds(&next.events_from(0)).len(), 1);
+    let sent = asked(&next, "go on");
+    assert_eq!(calls_in(&sent.messages), Vec::<String>::new());
+    assert_eq!(holding(&sent, "write it"), 1);
+    assert_eq!(listed(&next), ["look", "write it", "go on"]);
+    reads_whole(&next);
+    projects(&next.events_from(0), &dirs[1]);
+    // A build from before log v58 left it out, and its log reads so.
+    let last = next.shared.transport.sent().len() - 1;
+    let older = as_before_v58((&next, &dirs[1]), |at, sent| {
+        if at == last {
+            sent.messages.retain(|said| said.content != "write it");
+        }
+    });
+    assert_eq!(unrebuilt(&older, &dirs[1]), Vec::<u64>::new());
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
 }
 
 /// A long turn over a small window, whose step before its first rebuild waits
@@ -2995,16 +3060,6 @@ fn a_clear_does_not_reach_a_later_call_under_the_same_id() {
 fn an_older_log_rebuilds_as_its_session_went_on() {
     let tree = scratch("older-tree");
     let dirs = ["1", "2"].map(|name| scratch(&format!("older-{name}")));
-    let rebuilds = |text: &str| {
-        let lines = log::parse(text).expect("it reads");
-        let projected =
-            crate::drive::projection::project_in(&lines, &regime(), None, Some(&dirs[1]));
-        let named = projected.expect("it projects").unspellable;
-        let unrebuilt = named
-            .iter()
-            .filter(|line| line.kind == "request" && line.why.contains("could not be rebuilt"));
-        unrebuilt.map(|line| line.seq).collect::<Vec<_>>()
-    };
     for (end, words) in [(cut_short(), true), (refuses(503), false)] {
         let first = stepped((&tree, &dirs[0]), vec![end], |session| {
             if words {
@@ -3017,7 +3072,7 @@ fn an_older_log_rebuilds_as_its_session_went_on() {
         asked(&next, "not this");
         asked(&next, "go on");
         let older = as_before_v58((&next, &dirs[1]), |_, _| ());
-        assert_eq!(rebuilds(&older), Vec::<u64>::new(), "{words}");
+        assert_eq!(unrebuilt(&older, &dirs[1]), Vec::<u64>::new(), "{words}");
     }
     let short = || vec![deltas(&["Yes."]), deltas(&[ROWS]), deltas(&["Yes."])];
     let first = at_work(&tree, &dirs[0], short(), None);
@@ -3034,7 +3089,7 @@ fn an_older_log_rebuilds_as_its_session_went_on() {
             sent.messages.insert(2, began_with.clone());
         }
     });
-    assert_eq!(rebuilds(&older), Vec::<u64>::new());
+    assert_eq!(unrebuilt(&older, &dirs[1]), Vec::<u64>::new());
     tidy(&[&tree]);
     tidy(&dirs.iter().collect::<Vec<_>>());
 }

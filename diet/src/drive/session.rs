@@ -3831,7 +3831,8 @@ impl State {
     }
 
     /// Whether the latest turn went on from a step that ran: a request of its
-    /// before the last one was answered with calls, and the answer was whole.
+    /// before the last one was answered with calls, and the answer was whole. Or
+    /// steps of the session before rode into it (#1151).
     fn went_on(&self) -> bool {
         let asked = |logged: &&Logged| matches!(logged.event, Event::Asked { .. });
         let last = |logged: &&Logged| {
@@ -3843,9 +3844,13 @@ impl State {
                 }
             )
         };
+        let rode = self.log.iter().rev().find(asked);
+        let rode = rode.is_some_and(|logged| {
+            matches!(&logged.event, Event::Asked { resumed: Some(rode), .. } if rode.turn_steps_kept > 0)
+        });
         let turn = self.log.iter().rev().take_while(|logged| !asked(logged));
-        turn.skip_while(|logged| !last(logged))
-            .any(|logged| matches!(logged.event, Event::Called { .. }))
+        let mut turn = turn.skip_while(|logged| !last(logged));
+        rode || turn.any(|logged| matches!(logged.event, Event::Called { .. }))
     }
 
     /// The turn that is over joins the conversation, with `exchange`: its ask,

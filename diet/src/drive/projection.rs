@@ -1367,6 +1367,8 @@ struct Walk<'a> {
     /// carried from (v50, #1151), by turn, as many as no refill has
     /// compacted yet: this log holds none of them.
     ridden: BTreeMap<u32, u64>,
+    /// The turns that steps of the session before rode into (#1209).
+    rode: BTreeSet<u32>,
     /// Each turn's steps a window meditation compacted out of its requests
     /// (#813, #884): the session's exchange keeps them, and they rejoin the
     /// trunk with the turn when it settles. An empty list is of a turn that is
@@ -1691,6 +1693,7 @@ impl<'a> Walk<'a> {
             joined_the_ask: BTreeMap::new(),
             joined: None,
             ridden: BTreeMap::new(),
+            rode: BTreeSet::new(),
             compacted: BTreeMap::new(),
             trunk_unrebuilt: None,
             refilled: false,
@@ -1865,6 +1868,10 @@ impl<'a> Walk<'a> {
                 // re-review): kept beside the log, its first steps; else
                 // only counted, as this log does not hold them.
                 if let Some(resumed) = resumed {
+                    // Before log v58 the session did not count them as its own.
+                    if self.version >= log::BESIDE_A_CARRY && resumed.turn_steps_kept > 0 {
+                        self.rode.insert(*turn);
+                    }
                     match self
                         .recording
                         .as_deref()
@@ -3173,13 +3180,16 @@ impl<'a> Walk<'a> {
     }
 
     /// Whether turn `turn` went on from a step that ran: a request of its
-    /// before the last one was answered, and the answer was whole.
+    /// before the last one was answered, and the answer was whole. Or steps of
+    /// the session before rode into it.
     fn went_on(&self, turn: u32) -> bool {
         let requests = self.turn_of.iter().filter(|(_, of)| **of == turn);
-        requests.rev().skip(1).any(|(request, _)| {
-            let answer = self.outcome.get(request);
-            matches!(answer, Some(Line::Response { .. })) && !self.capped.contains(request)
-        })
+        let mut requests = requests.rev().skip(1);
+        self.rode.contains(&turn)
+            || requests.any(|(request, _)| {
+                let answer = self.outcome.get(request);
+                matches!(answer, Some(Line::Response { .. })) && !self.capped.contains(request)
+            })
     }
 
     /// Turn `turn`'s exchange onto the trunk, as the session puts it there:
