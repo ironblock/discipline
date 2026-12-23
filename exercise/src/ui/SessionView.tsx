@@ -114,7 +114,7 @@ export function SessionView({ session, link = 'live', linkWhy, onReconnect, surf
   const slots = laneSlots(session);
   // The plain page draws none of what stands beside the trunk, and measures none of it.
   const { plain, onDetails } = usePlain();
-  const beside = useBeside(session);
+  const beside = useBeside(session, plain);
   const box = useRef<Box>(null);
   const putBack = useCallback((node: UserNode) => box.current?.put(node.text, node.files ?? []), []);
   const curtain = surface.curtain && room !== 'none' && !plain;

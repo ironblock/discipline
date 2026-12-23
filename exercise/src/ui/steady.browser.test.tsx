@@ -11,7 +11,7 @@ import { placed } from '../drive/recorded.ts';
 import { RECORDINGS } from '../drive/recordings.ts';
 import { Block } from './Block.tsx';
 import { detailed } from './detailed.tsx';
-import { deedOf } from './plain.ts';
+import { changedByTurn, deedOf } from './plain.ts';
 import { Prose } from './Prose.tsx';
 
 vi.mock(import('./Block.tsx'), { spy: true });
@@ -97,6 +97,8 @@ test('while a model writes, the page draws the blocks that it writes again, and 
   say([{ kind: 'delta', seq: seq + 2, t, request, tool_call: { index: 0, arguments: '"ls"}' } } as LogLine]);
   await expect.poll(() => block(seq + 1)).toContain('$ ls');
   expect(drawn()).toEqual([String(request), String(seq + 1)]);
+  // What only the plain page shows is not worked out here, on any line of the log.
+  expect(changedByTurn).not.toHaveBeenCalled();
 });
 
 test('nor does the plain page draw anything again but what the model writes, and nor does its clock', async () => {

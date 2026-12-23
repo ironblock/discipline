@@ -105,15 +105,18 @@ export interface Change {
 }
 
 /**
- * What an edit's strings come to, kept by the strings: the header folds the list again on every event of a session, and
- * the same calls come back each time. Few calls repeat, so the memory is held to a few hundred.
+ * How many edits have their count kept: more than a session has. Were it fewer, a longer session would find none of its own
+ * there. Its edits are counted in one order each time, and the store would be emptied before it came round.
  */
+const KEPT = 20_000;
+
+/** What an edit's strings come to, kept by the strings: the list is made again on every event of a session, and the same calls come back each time. */
 const counted = new Map<string, Map<string, { readonly added: number; readonly removed: number }>>();
 
 function tallyOf(before: string, after: string): { readonly added: number; readonly removed: number } {
   let row = counted.get(before);
   if (!row) {
-    if (counted.size > 300) counted.clear();
+    if (counted.size > KEPT) counted.clear();
     counted.set(before, (row = new Map()));
   }
   let found = row.get(after);

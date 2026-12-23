@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../session/fold.ts';
+import { diffLines } from './diff.ts';
 import { changesOf, editOf, landing, overwrote, pathOf, samePath, writeOf } from './work.ts';
+
+vi.mock(import('./diff.ts'), { spy: true });
 
 const EDITED = (path: string) => `The file: ${path} has been updated. Here is the relevant snippet…`;
 
@@ -56,6 +59,17 @@ describe('whether a file call landed', () => {
     expect(overwrote('Successfully overwrote file: a.ts.')).toBe(true);
     expect(overwrote('Successfully created and wrote to new file: a.ts.')).toBe(false);
     expect(overwrote('Error writing')).toBeUndefined();
+  });
+});
+
+describe('the count of an edit’s lines', () => {
+  it('is made once, however many edits a session has: its list is made again on every line of the log', () => {
+    const many = Array.from({ length: 1_000 }, (_, i) => call(`t/${i}`, 'edit', { file_path: `f-${i % 90}.ts`, old_string: `old ${i}`, new_string: `new ${i}\nand more` }, EDITED(`f-${i % 90}.ts`)));
+    vi.mocked(diffLines).mockClear();
+    expect(changesOf(session(...many))).toHaveLength(90);
+    expect(vi.mocked(diffLines)).toHaveBeenCalledTimes(1_000);
+    changesOf(session(...many));
+    expect(vi.mocked(diffLines)).toHaveBeenCalledTimes(1_000);
   });
 });
 

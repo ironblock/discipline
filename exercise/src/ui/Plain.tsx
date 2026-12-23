@@ -623,7 +623,10 @@ export function Status({ session, link, why, asks, now, onReconnect }: {
   );
 }
 
-/** What stands on the plain page beside the nodes of the trunk: the files that each turn changed, by its last node, and the next step after a turn that ended short. */
-export function useBeside(session: Session): { readonly changed: ReadonlyMap<string, readonly Change[]>; readonly next: Next | undefined } {
-  return useMemo(() => ({ changed: changedByTurn(session), next: nextOf(session) }), [session.memory, session.state]);
+/** Beside the nodes, with the details open: nothing of this. */
+const NOTHING_BESIDE: { readonly changed: ReadonlyMap<string, readonly Change[]>; readonly next: Next | undefined } = { changed: new Map(), next: undefined };
+
+/** What stands on the plain page beside the nodes of the trunk: the files that each turn changed, by its last node, and the next step after a turn that ended short. The other page does not wait for it. */
+export function useBeside(session: Session, plain: boolean): typeof NOTHING_BESIDE {
+  return useMemo(() => (plain ? { changed: changedByTurn(session), next: nextOf(session) } : NOTHING_BESIDE), [session.memory, session.state, plain]);
 }
