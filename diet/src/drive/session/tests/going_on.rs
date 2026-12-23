@@ -2863,6 +2863,57 @@ fn a_carried_session_goes_on_without_the_end_of_a_cut_turn_that_had_no_answer() 
     tidy(&[&dir, &second]);
 }
 
+/// What was said in a cut turn rides into the session that goes on with it. A
+/// third one, carried from a rebuild in that turn, holds neither the turn's
+/// message nor that. Both come back to the operator (#1209), though the log of
+/// the second one has no line of the words.
+#[test]
+fn what_was_said_in_a_cut_turn_comes_back_with_its_message() {
+    let tree = scratch("both-tree");
+    let dirs = ["1", "2"].map(|name| scratch(&format!("both-{name}")));
+    let fact = "The tree holds logs.";
+    let build = |acts: Vec<Vec<Step>>| {
+        let served = crate::meditation::policy::Served {
+            tail_tokens: 0,
+            collapsed_tokens: 0,
+            ..crate::meditation::policy::Served::default()
+        };
+        windowed_tools(&tree, acts, served)
+    };
+    let full = |id: &str| vec![bash(id, "touch made.txt"), measured(70_000)];
+    let gate = Gate::new();
+    let mut step = full("ran");
+    step.insert(0, Step::Hold(gate.clone()));
+    let first = build(vec![
+        vec![Step::Delta(fact.to_owned()), record("note", "fact", fact)],
+        deltas(&["One."]),
+        step,
+        deltas(&["Two."]),
+    ]);
+    first.keep_recording_in(dirs[0].clone());
+    asked(&first, "look");
+    first.ask("write it", None).expect("accepted");
+    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    let _ = held(&first, "see that?");
+    gate.open();
+    wait_until(&first, "the turn", |log| {
+        turns_settled(log) == 2 && settled(log)
+    });
+    let at = rebuilds(&first.events_from(0))[0].0;
+    let carry = carry_from(&first, &dirs[0], Some(at));
+    assert_eq!(steps_in(&carry.riding), 1);
+    let acts = vec![full("more"), deltas(&["Two."])];
+    let next = build(acts).with_carry(carry).expect("it is carried");
+    next.keep_recording_in(dirs[1].clone());
+    next.resume().expect("the cut turn resumes");
+    wait_until(&next, "the turn", settled);
+    let carry = carry_from(&next, &dirs[1], None);
+    let given: Vec<&str> = carry.returned.iter().map(|back| &*back.text).collect();
+    assert_eq!(given, ["write it", "see that?"]);
+    tidy(&[&tree]);
+    tidy(&dirs.iter().collect::<Vec<_>>());
+}
+
 /// So do words that had joined the cut turn before its rebuild: the request
 /// with them was longer than the window, and the one after the rebuild met a
 /// busy server. The command that they told of is told of again.
@@ -2897,7 +2948,12 @@ fn a_carried_session_gives_back_what_had_joined_a_cut_turn_with_no_answer() {
     assert_eq!(given_back(&next), ["see that?"]);
     next.resume().expect("the cut turn resumes");
     wait_until(&next, "the turn", settled);
+    // The operator has said nothing yet, so a third session gives it back too.
+    let returns = |next: &Session<Canned>| left_by(next, &second).returned;
+    let texts: Vec<String> = returns(&next).into_iter().map(|back| back.text).collect();
+    assert_eq!(texts, ["see that?"]);
     let sent = asked(&next, "go on");
+    assert_eq!(returns(&next), Vec::new());
     assert_eq!(holding(&sent, "see that?"), 0);
     let mut notes = sent.messages.last().expect("the message").notes.iter();
     assert!(notes.any(|note| note.contains("printed by hand")));

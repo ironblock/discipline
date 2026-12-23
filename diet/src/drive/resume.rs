@@ -604,6 +604,9 @@ struct Words {
     back: BTreeMap<u64, Said>,
     /// The same, of what an earlier session gave back.
     given_back: Vec<Said>,
+    /// What they had said in a resumed turn (#1151) that comes back whole. It
+    /// follows the turn's ask, the first of its log, which holds no line of it.
+    rode: Vec<Said>,
     /// The notes told with what the conversation holds.
     noted: BTreeSet<String>,
     /// Whether a turn that finished a step kept what the server refused in
@@ -657,33 +660,35 @@ impl Words {
                 resumed,
                 ..
             } => {
-                // An ask that was a held message is nothing they said since.
-                match steer {
-                    Some(steer) => {
-                        self.held.remove(steer);
-                    }
-                    None => self.said_since(),
+                // An ask that was a held message is nothing they said since,
+                // and neither is one that goes on by itself.
+                if let Some(steer) = steer {
+                    self.held.remove(steer);
+                } else if resumed.is_none() {
+                    self.said_since();
                 }
+                // What they had said in a resumed turn (#1151), of which this
+                // log has no line. An answer had followed it, or it came back.
+                let rode = resumed.as_ref().and_then(|resumed| {
+                    let rode = kept_text(recording, &resumed.steps_sha256)?;
+                    crate::client::shape::messages_of_json(&rode).ok()
+                });
+                let rode = rode.into_iter().flatten();
+                let rode = rode.filter(|message| message.role == crate::client::shape::Role::User);
                 if gone == Some(*turn) {
                     let at = steer.unwrap_or(line.seq);
                     self.unsaid.insert(at, with(text, files.as_ref()));
+                    self.rode = rode.map(|message| (message.content, Vec::new())).collect();
+                    return;
                 }
                 // A turn that left nothing had the page's mark (#1200).
                 if !standing.joined.contains(turn) {
                     return;
                 }
                 self.said.push((*turn, text.clone()));
-                // What they had said in a resumed turn (#1151), of which this
-                // log has no line. An answer had followed it, or it came back.
-                if let Some(resumed) = resumed {
-                    let rode = kept_text(recording, &resumed.steps_sha256)
-                        .and_then(|text| crate::client::shape::messages_of_json(&text).ok());
-                    self.said.extend(
-                        rode.into_iter()
-                            .flatten()
-                            .filter(|message| message.role == crate::client::shape::Role::User)
-                            .map(|message| (*turn, message.content)),
-                    );
+                if resumed.is_some() {
+                    self.said
+                        .extend(rode.map(|message| (*turn, message.content)));
                     self.unheard = self.said.len();
                 }
             }
@@ -787,9 +792,13 @@ impl Words {
         let mut unsent = self.unsaid;
         unsent.extend(self.back);
         unsent.extend(self.held);
+        let mut unsent = unsent.into_values();
+        let resumed = (!self.rode.is_empty()).then(|| unsent.next());
         self.given_back
             .into_iter()
-            .chain(unsent.into_values())
+            .chain(resumed.flatten())
+            .chain(self.rode)
+            .chain(unsent)
             .map(|(text, files)| Returned {
                 text,
                 files: files

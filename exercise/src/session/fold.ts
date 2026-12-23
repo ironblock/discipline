@@ -934,7 +934,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   // What the operator said while a turn ran (v53): every message by its `steer` line, and those still held.
   const steers = new Map<number, LineOf<'steer'>>();
   const waiting = new Map<number, LineOf<'steer'>>();
-  const returned: Returned[] = [];
+  let returned: Returned[] = [];
+  /** They said something here, so what an earlier session gave back is what they sent, or is what they made of it. */
+  const saidHere = () => {
+    returned = returned.filter((back) => back.given === undefined);
+  };
   // The operator's last change of model (#1182), and the model that the conversation last went to. A session that goes on
   // from another's end has a conversation before its first request, which goes to its own model unless that is changed.
   let changed: LineOf<'model.changed'> | undefined;
@@ -1049,6 +1053,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (e.to === 'ended') queuedFork = undefined;
         break;
       case 'steer':
+        saidHere();
         steers.set(e.seq, e);
         waiting.set(e.seq, e);
         break;
@@ -1091,6 +1096,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
       case 'ask':
+        // A cut turn that goes on by itself (#1151) is nothing that they said here.
+        if (e.resumed_meditation_seq === undefined) saidHere();
         asks.set(e.turn, e);
         if (e.steer !== undefined) waiting.delete(e.steer);
         joined = undefined;
@@ -1938,7 +1945,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
     ...(openTurn !== undefined ? { openTurn } : {}),
     ...(queuedFork !== undefined ? { queuedFork } : {}),
     waiting: [...waiting.values()].map((e) => brand<Waiting>({ steer: e.seq, text: e.text, ...(e.files && e.files.length > 0 ? { files: e.files } : {}), ...provenance(e) })),
-    returned: asks.size === 0 && steers.size === 0 ? returned : returned.filter((back) => back.given === undefined),
+    returned,
     ...(start.resumed_from ? { goesOnFrom: { opened: start.resumed_from.opened, turns: start.resumed_from.turns } } : {}),
     gaps,
     opened: start.opened,

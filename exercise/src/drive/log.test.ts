@@ -486,6 +486,15 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(fold(log.filter((line) => line.seq <= 5)).returned).toEqual([]);
   });
 
+  it('still gives that back where a cut turn goes on by itself, since nobody has said anything here (#1209)', () => {
+    const [start, given] = logOf('a-carried-session-that-gives-words-back.jsonl');
+    const goesOn = { seq: 2, t: 10, kind: 'ask', turn: 1, text: 'Build it.', resumed_meditation_seq: 9, resumed_turn_steps_kept: 1, resumed_steps_sha256: 'a'.repeat(64) };
+    const texts = (...more: object[]) => fold([start!, given!, ...(more as LogLine[])]).returned.map((back) => back.text);
+    expect(texts()).toHaveLength(1);
+    expect(texts(goesOn)).toEqual(texts());
+    expect(texts(goesOn, { seq: 3, t: 15, kind: 'steer', turn: 1, text: 'Use pnpm.' })).toEqual([]);
+  });
+
   it('folds the operator’s pins as theirs, an edit of one too, and every notice a turn’s ask carried (v52)', () => {
     const session = fold(logOf('a-v52-the-operators-pin-told-edited-and-retired.jsonl'));
     expect([...session.unknown.keys()]).toEqual([]);
