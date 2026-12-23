@@ -41,7 +41,7 @@ use crate::formats::record::Count;
 use crate::formats::record::json::Decimal;
 
 use super::compatible::{Compatible, Level, Refused, Takes};
-use super::shape::RequestShape;
+use super::shape::{Dialect, RequestShape};
 use super::transport::{
     self, Dechunker, Endpoint, Framing, TransportFailure, framing, header_end, is_timeout,
     status_of,
@@ -296,13 +296,14 @@ impl Progress {
 
 /// One piece of a streamed answer: answer text, or the reasoning a thinking
 /// model streams before it. Kept apart from the first byte, because the two
-/// go back to the server differently (`reasoning_content` beside `content`,
-/// #117 Q10) and are shown differently.
+/// go back to the server differently (in a field beside `content`, #117 Q10)
+/// and are shown differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece<'a> {
     /// Answer text: `delta.content`.
     Text(&'a str),
-    /// Reasoning: `delta.reasoning_content`, or vLLM's `delta.reasoning`.
+    /// Reasoning: the field of `delta` that the server's dialect declares
+    /// ([`Dialect::reasoning`]).
     Reasoning(&'a str),
     /// The server's prefill progress: not answer text, and never sent back.
     Progress(Progress),
@@ -415,6 +416,8 @@ pub struct HttpStream {
     trust: super::tls::Trust,
     proxy: Option<super::proxy::Proxy>,
     wire: Wire,
+    /// The fields the server puts reasoning in ([`Dialect::reasoning`]).
+    reasoning: &'static [&'static str],
     budget: Option<Arc<RequestBudget>>,
     retry: Option<RetryPolicy>,
     /// A server nobody registered, and what it has been seen to take.
@@ -641,7 +644,8 @@ impl HttpStream {
     }
 
     /// A streaming transport pointed at `endpoint`, reading at most
-    /// [`transport::MAX_REPLY_BYTES`].
+    /// [`transport::MAX_REPLY_BYTES`], for a server that speaks
+    /// llama-server's dialect.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
         Self {
@@ -652,10 +656,19 @@ impl HttpStream {
             trust: super::tls::Trust::default(),
             proxy: None,
             wire: Wire::OpenAi,
+            reasoning: Dialect::llama_cpp().reasoning,
             budget: None,
             retry: None,
             compatible: None,
         }
+    }
+
+    /// The same, for a server that speaks `dialect`: reasoning is read from
+    /// the fields that it declares.
+    #[must_use]
+    pub fn speaking(mut self, dialect: &Dialect) -> Self {
+        self.reasoning = dialect.reasoning;
+        self
     }
 
     /// The same, for an OpenAI-compatible server nobody registered: each
@@ -669,7 +682,7 @@ impl HttpStream {
         if self.endpoint.tls {
             self.trust = super::tls::Trust::with_the_systems();
         }
-        self
+        self.speaking(&Dialect::openai_compatible())
     }
 
     /// The same, for a session that begins at this level of effort: where that
@@ -819,6 +832,7 @@ impl HttpStream {
         let mut reading = Reading {
             anthropic: matches!(self.wire, Wire::Anthropic(_))
                 .then(super::anthropic::Decoder::default),
+            reasoning: self.reasoning,
             compatible: self
                 .compatible
                 .clone()
@@ -1074,16 +1088,8 @@ impl HttpStream {
     #[must_use]
     pub fn with_reply_cap(endpoint: Endpoint, reply_cap: usize) -> Self {
         Self {
-            endpoint,
             reply_cap,
-            bearer: None,
-            headers: Headers::default(),
-            trust: super::tls::Trust::default(),
-            proxy: None,
-            wire: Wire::OpenAi,
-            budget: None,
-            retry: None,
-            compatible: None,
+            ..Self::new(endpoint)
         }
     }
 
@@ -1341,6 +1347,8 @@ struct Reading {
     /// Anthropic's events, when the wire is its Messages API (#555): read
     /// by its own decoder, the framing above shared.
     anthropic: Option<super::anthropic::Decoder>,
+    /// The fields the server puts reasoning in.
+    reasoning: &'static [&'static str],
     /// The server nobody registered whose reply this is, and the model that
     /// was asked: told which field its thinking comes in.
     compatible: Option<(Arc<Compatible>, String)>,
@@ -1509,19 +1517,13 @@ impl Reading {
             .and_then(|choices| choices.first())
         {
             // Measured on e7051ef (#117, Q10): with no `--reasoning-format`,
-            // a thinking model streams `reasoning_content` deltas first and
-            // `content` deltas after, one field per event. Both are read, and
-            // each is delivered as what it is. vLLM names the field
-            // `reasoning` (0.35.0rc1.dev278, a live stream, 2026-12-10). A
-            // server that sends both says the same in each, so the first
-            // that holds anything is read, and the other is not.
-            if let Some((field, piece)) =
-                ["reasoning_content", "reasoning"]
-                    .into_iter()
-                    .find_map(|field| {
-                        let piece = choice.get("delta")?.get(field)?.as_str()?;
-                        (!piece.is_empty()).then_some((field, piece))
-                    })
+            // a thinking model streams its reasoning first and its `content`
+            // after, one field per event. Both are read, and each is
+            // delivered as what it is.
+            if let Some((field, piece)) = choice
+                .get("delta")
+                .and_then(|delta| Dialect::reasoning_in(self.reasoning, delta))
+                && !piece.is_empty()
             {
                 if let Some((server, model)) = &self.compatible {
                     server.thinks_in(model, field);
@@ -2389,7 +2391,8 @@ mod tests {
         let stub =
             Stub::serving(vec![Act::Raw(VLLM_REASONING_CAPTURE.to_vec())]).expect("loopback");
         let (mut reasoning, mut answer, mut counts) = (String::new(), String::new(), None);
-        let ended = HttpStream::new(endpoint(&stub)).stream(
+        let transport = HttpStream::new(endpoint(&stub)).speaking(&Dialect::vllm());
+        let ended = transport.stream(
             &shape(),
             deadline(),
             &Cancel::new(),
@@ -2425,6 +2428,48 @@ mod tests {
         // 29 prompt tokens and 42 generated; the server was not started to
         // report the cached share, so none is named.
         assert_eq!(counts, Some((Some(29), Some(42), None)));
+    }
+
+    /// #510: a streamed piece's reasoning is read from the field that the
+    /// server's dialect declares, and from no other. `SGLang`'s chunk is as its
+    /// source writes one (`sse_utils.py` at `5169df70f`), and vLLM's as the
+    /// capture above has it.
+    #[test]
+    fn each_dialect_reads_its_reasoning_from_the_field_that_it_declares() {
+        const SGLANG: &str = concat!(
+            r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":["#,
+            r#"{"index":0,"delta":{"reasoning_content":"Compute"},"logprobs":null,"#,
+            r#""finish_reason":null,"matched_stop":null}]}"#
+        );
+        const VLLM: &str = concat!(
+            r#"{"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":["#,
+            r#"{"index":0,"delta":{"reasoning":"Compute"},"logprobs":null,"#,
+            r#""finish_reason":null,"token_ids":null}]}"#
+        );
+        let read = |dialect: &Dialect, chunk: &str| {
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n");
+            let stub = Stub::serving(vec![Act::Raw(reply.into_bytes())]).expect("loopback");
+            let mut reasoning = String::new();
+            HttpStream::new(endpoint(&stub))
+                .speaking(dialect)
+                .stream(&shape(), deadline(), &Cancel::new(), &mut |piece| {
+                    if let Piece::Reasoning(piece) = piece {
+                        reasoning.push_str(piece);
+                    }
+                })
+                .expect("the server answered");
+            reasoning
+        };
+        for (dialect, in_sglangs, in_vllms) in [
+            (Dialect::llama_cpp(), "Compute", ""),
+            (Dialect::tabbyapi(), "Compute", ""),
+            (Dialect::sglang(), "Compute", ""),
+            (Dialect::vllm(), "", "Compute"),
+            (Dialect::openai_compatible(), "Compute", "Compute"),
+        ] {
+            assert_eq!(read(&dialect, SGLANG), in_sglangs, "{}", dialect.name);
+            assert_eq!(read(&dialect, VLLM), in_vllms, "{}", dialect.name);
+        }
     }
 
     /// How a stream of these events' data ends, read by the transport's own

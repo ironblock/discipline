@@ -381,10 +381,10 @@ fn answer(text: &str, timings: &str) -> String {
 
 /// A reply that says what it thought as well as what it answered.
 ///
-/// The field is `reasoning_content`, which is where both dialects this client
-/// carries declare it -- see `client::shape::Dialect::reasoning`. NOT folded
-/// into `content`: a server that put its thinking in the answer would be a
-/// different server, and #94's negative control reads the two apart.
+/// The field is `reasoning_content`, which the llama.cpp dialect declares --
+/// see `client::shape::Dialect::reasoning`. NOT folded into `content`: a
+/// server that put its thinking in the answer would be a different server, and
+/// #94's negative control reads the two apart.
 ///
 /// NOT in [`acts`], and that is load-bearing. `acts_digest()` is the canned
 /// substrate's whole identity, it is cited in `substrates/registry.toml` and

@@ -596,8 +596,10 @@ pub struct Dialect {
     pub cached_tokens: Option<String>,
     /// Where the server reports why it stopped.
     pub finish_reason: Option<String>,
-    /// Where the server puts the reasoning it did, separately from the
-    /// answer.
+    /// The fields in which the server puts the reasoning it did, separately
+    /// from the answer: of the `message` of a whole reply, and of the `delta`
+    /// of each streamed piece. The first that says anything is read
+    /// ([`Self::reasoning_in`]). Empty where nobody declared one.
     ///
     /// DECLARED like every other path here, and it earns the declaration
     /// twice over. A client that guessed and found nothing cannot tell "the
@@ -606,14 +608,24 @@ pub struct Dialect {
     /// whether template kwargs are reaching the template. Guessing the path
     /// would make the control pass by construction on any server whose field
     /// this client cannot find.
-    pub reasoning: Option<String>,
+    pub reasoning: &'static [&'static str],
     /// Where the server reports what it measured of the request: llama.cpp's
     /// `timings` object (#117 R3, D1), read with its own keys and digits.
     pub timings: Option<String>,
 }
 
+/// The field that most servers of this surface put reasoning in. An earlier
+/// answer's goes back in it to every registered server: vLLM takes it there,
+/// and sends its own in [`REASONING`] (#510).
+pub const REASONING_CONTENT: &str = "reasoning_content";
+
+/// vLLM's.
+const REASONING: &str = "reasoning";
+
 impl Dialect {
-    /// The OpenAI-compatible surface as vLLM and `SGLang` serve it.
+    /// The OpenAI-compatible surface as a server that nobody registered
+    /// serves it: which of the two fields it puts reasoning in is not known,
+    /// so both are looked in. One that sends both says the same in each.
     ///
     /// **Unverified against a live server.** These paths are read from the
     /// published shape of the surface, not measured; the data seat owns
@@ -629,7 +641,7 @@ impl Dialect {
             prompt_tokens: Some("usage.prompt_tokens".to_owned()),
             cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning_content".to_owned()),
+            reasoning: &[REASONING_CONTENT, REASONING],
             // Not a key the published surface sends.
             timings: None,
         }
@@ -655,7 +667,7 @@ impl Dialect {
             // reused from the slot, in every capture and in the Q10 rows.
             cached_tokens: Some("timings.cache_n".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning_content".to_owned()),
+            reasoning: &[REASONING_CONTENT],
             // C5 carries it, as the stream's last chunk does.
             timings: Some("timings".to_owned()),
         }
@@ -693,20 +705,54 @@ impl Dialect {
             prompt_tokens: Some("usage.prompt_tokens".to_owned()),
             cached_tokens: Some("usage.prompt_tokens_details.cached_tokens".to_owned()),
             finish_reason: Some("choices.0.finish_reason".to_owned()),
-            reasoning: Some("choices.0.message.reasoning".to_owned()),
+            reasoning: &[REASONING],
             timings: None,
         }
     }
 
+    /// `SGLang`'s OpenAI-compatible chat endpoint (#510).
+    ///
+    /// **Read from `SGLang`'s source at `5169df70f`, not from a reply:** the
+    /// reasoning in `reasoning_content`, whole (`ChatMessage`,
+    /// `python/sglang/srt/entrypoints/openai/protocol.py`) and streamed
+    /// (`StreamDelta`, `sse_utils.py` beside it), no `timings`, and
+    /// `usage`'s `prompt_tokens_details.cached_tokens` only from a server
+    /// started with `--enable-cache-report`.
+    #[must_use]
+    pub fn sglang() -> Self {
+        Self {
+            name: "sglang".to_owned(),
+            reasoning: &[REASONING_CONTENT],
+            ..Self::openai_compatible()
+        }
+    }
+
+    /// The reasoning in `message`, a whole reply's or a streamed piece's
+    /// `delta`, and which of `fields` holds it: the first that says anything,
+    /// else one that is there and says nothing.
+    #[must_use]
+    pub fn reasoning_in<'a>(
+        fields: &[&'static str],
+        message: &'a serde_json::Value,
+    ) -> Option<(&'static str, &'a str)> {
+        let mut held = fields
+            .iter()
+            .filter_map(|field| Some((*field, message.get(field)?.as_str()?)))
+            .peekable();
+        let first = held.peek().copied();
+        held.find(|(_, said)| !said.is_empty()).or(first)
+    }
+
     /// The dialect a registry entry names by `dialect`: `llama.cpp`,
-    /// `tabbyapi`, `vllm`, `openai-compatible` or `anthropic-messages`.
-    /// `None` for any other name.
+    /// `tabbyapi`, `vllm`, `sglang`, `openai-compatible` or
+    /// `anthropic-messages`. `None` for any other name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::llama_cpp(),
             Self::tabbyapi(),
             Self::vllm(),
+            Self::sglang(),
             Self::openai_compatible(),
             Self::anthropic_messages(),
         ]
@@ -725,7 +771,7 @@ impl Dialect {
             prompt_tokens: None,
             cached_tokens: None,
             finish_reason: None,
-            reasoning: None,
+            reasoning: &[],
             timings: None,
         }
     }

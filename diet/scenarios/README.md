@@ -66,7 +66,7 @@ A run may need things beside serve: a dev server, a browser daemon, a grader's o
 - **Ports:** each named port is reserved for the run on loopback, so runs side by side never collide.
 - **A service is one of two kinds:**
   - `run`: a command that stays in the foreground. Its process group is stopped with TERM, then KILL after 10 s.
-  - `start` and `stop`: a daemon that detaches. `start` writes the PIDs it leaves, one per word, to `$DIET_SERVICE_DIR/pids`. After the run the runner runs `stop`, then ends any of those PIDs still alive, TERM then KILL. Nothing is stopped by a pattern.
+  - `start` and `stop`: a daemon that detaches. `start` writes the PIDs it leaves, one per word, to `$DIET_SERVICE_DIR/pids`. After the run the runner runs `stop`, then ends any of those PIDs still alive in the same way, and goes on when they have ended. Nothing is stopped by a pattern.
 - **Ready:** `{"tcp": PORT}` (the port accepts a connection) or `{"command": TEXT}` (polled until it exits 0), within `ready_timeout_s` (60 unless given). A service not ready in time, or one that exits first, voids the run as `services`, and serve never starts.
 - **Values:** a service may write `$DIET_SERVICE_DIR/provides.json`, an object of strings: a socket's path, a session id.
 - **What each is told,** beside the runner's environment:
@@ -220,7 +220,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
   - no ask step of the feedback asks, which the step sends.
 
   The log keeps the check's digest, not the check, so the derived `check` fails, naming the digest, until it is written.
-- **`table`** gains two rows per task:
+- **`table`** gains two rows per task, and each arm's pass rates (below, in **A batch's table**):
   - attempts to right: the first right grade's `attempt`, none when none is;
   - never right: 1 when no grade is right, 0 when one is.
 
@@ -438,6 +438,12 @@ This reads a `pair` or `arms` batch and writes `DIR/table.md` and `DIR/table.jso
   - The interval's ends are the 250th and 9,750th sorted draws.
   - The seed is 0 unless `--seed` is given, and both files print it.
   - **At small N the interval describes the runs; it is not a test.** A median over five runs is lumpy, and a mean is pulled by one outlier, so both are shown.
+- **The pass rates** (#965), under the rows, where the batch graded a task. They sum up its repeats in two ways:
+  - **`pass@k`** is the chance that at least one of k runs of a task is right: whether an arm can do it at all.
+  - **`pass^k`** is the chance that all k are right: whether it does it each time. An arm can gain in one and lose in the other.
+  - A run is right on a task when one of its grades is. Of n runs that were graded on it, c are right, and k of them are drawn without putting one back: `pass@k` is 1 − C(n−c, k) / C(n, k), and `pass^k` is C(c, k) / C(n, k).
+  - k is 1 and 3. For one run both are the share of runs that are right.
+  - `table.md` gives each arm's mean over the tasks, and `table.json` gives every task's value too, under `pass_rates`. A task with fewer than k graded runs has none: it is left out of the mean, `null` in the JSON, and an arm with no such task reads `n/a`, never 0.
 - **The rows, and each one's source:**
   - the primary measure (#932): `not declared`, with no numbers, until the maintainer writes it;
   - failed commands: `tool_call` with `name: bash`, `outcome: ran` and `exit` ≠ 0, plus `background.ended` with `exit` ≠ 0;

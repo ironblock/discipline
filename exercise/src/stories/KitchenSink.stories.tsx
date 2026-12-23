@@ -8,6 +8,7 @@ import { placed, recordedAt } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
 import { cableOf } from './cables.ts';
+import { settled } from './settled.ts';
 
 interface Args {
   /** Session time, ms. */
@@ -49,21 +50,16 @@ export const Whole: Story = {
     await expect(canvasElement.querySelectorAll('.ex-era')).toHaveLength(session.eras.length);
     const ids = [...canvasElement.querySelectorAll('.ex-branchcell')].map((c) => c.getAttribute('data-branch') ?? '');
     await expect(ids).toHaveLength(forks.length);
-    await waitFor(async () => expect(ids.filter((id) => cableOf(canvasElement, id) === undefined)).toEqual([]));
     // The layout is a fixed point (#862): a meditation's pad resizes the page, which lays it out again, so pads that a
     // pass changes are padded again on the next -- the trunk ran off the page that way. Once settled, another pass gives
     // the same pads; and none is more than every side call stacked, which a pass pinned at the browser's limit is.
     const pads = () => [...canvasElement.querySelectorAll<HTMLElement>('.ex-era__meditation')].map((m) => parseFloat(m.style.paddingTop) || 0);
-    const settled = await waitFor(async () => {
-      const first = pads();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      await expect(pads()).toEqual(first);
-      return first;
-    });
+    const laidOut = await settled(pads);
+    await expect(ids.filter((id) => cableOf(canvasElement, id) === undefined)).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    await expect(pads()).toEqual(settled);
+    await expect(pads()).toEqual(laidOut);
     const stacked = [...canvasElement.querySelectorAll<HTMLElement>('.ex-branchcell')].reduce((sum, cell) => sum + cell.offsetHeight, 0);
-    await expect(settled.filter((pad) => pad > stacked)).toEqual([]);
+    await expect(laidOut.filter((pad) => pad > stacked)).toEqual([]);
     // And it is a barrier: every side call settled before a meditation is drawn above it -- its audit's chunks among them,
     // stacked in their slot below one another (#854). One still running when a window meditation refilled runs across it.
     const settledAt = new Map(log.flatMap((line) => (line.kind === 'fork.settled' ? [[String(line.fork), line.seq] as const] : [])));

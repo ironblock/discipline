@@ -82,6 +82,7 @@ import hashlib
 import pathlib
 import re
 import sys
+import traceback
 
 EXIT_DIRTY = 1
 EXIT_BROKEN = 2
@@ -295,4 +296,10 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    # A traceback exits 1, which is EXIT_DIRTY here: a crash is no match (#242).
+    try:
+        code = main(sys.argv[1:])
+    except Exception:
+        traceback.print_exc()
+        code = EXIT_BROKEN
+    raise SystemExit(code)

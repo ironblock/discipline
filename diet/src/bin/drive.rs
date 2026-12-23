@@ -1410,6 +1410,7 @@ fn serve(args: &[String]) -> ExitCode {
         Ok(dialect) => dialect.unwrap_or_else(Dialect::llama_cpp),
         Err(why) => return fail(EXIT_INPUT, &why),
     };
+    transport = transport.speaking(&dialect);
     // What the announcement prints and the log's `session.start` claims,
     // built once from the same values (#292): the substrate, the registry's
     // digest, and the engine the check passed.
@@ -1974,7 +1975,7 @@ fn served_dialect(id: &str) -> Result<Dialect, String> {
         Some(name) => Dialect::named(name).ok_or_else(|| {
             format!(
                 "the registry names `{name}` as `{id}`'s dialect, which this client does not \
-                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `openai-compatible` or \
+                 speak: `llama.cpp`, `tabbyapi`, `vllm`, `sglang`, `openai-compatible` or \
                  `anthropic-messages`"
             )
         }),

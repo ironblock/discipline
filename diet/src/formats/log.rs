@@ -1670,8 +1670,9 @@ pub struct OperatorChange {
 pub struct PassedOver {
     /// One of [`PASSED_OVER_WHYS`]: `untagged`, prose or a tag the grammar
     /// does not accept; `declined`, a decline such as `NONE`, its reason
-    /// with it; `no-value`, a tag with nothing after it; `refused`, an
-    /// answer the grammar refused whole.
+    /// with it; `no-value`, a tag with nothing after it, or a row that only
+    /// repeats its question's example (#20); `refused`, an answer the grammar
+    /// refused whole.
     pub why: String,
     /// The tag as written, when the region carried one the grammar read.
     pub tag: Option<String>,

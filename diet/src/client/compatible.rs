@@ -61,11 +61,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
-use super::shape::{EFFORT, RequestShape};
+use super::shape::{EFFORT, REASONING_CONTENT, RequestShape};
 use super::stream::{Ended, Rejection};
-
-/// The field a server that says neither yet is sent thinking back in.
-const REASONING_CONTENT: &str = "reasoning_content";
 
 /// Under which name the output cap goes, if any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -154,7 +151,8 @@ impl Takes {
         }
     }
 
-    /// The field an earlier answer's thinking goes back in, or none.
+    /// The field an earlier answer's thinking goes back in, or none: the one
+    /// that most servers take, until this one has sent some.
     #[must_use]
     pub fn thinking_field(&self) -> Option<&'static str> {
         (self.thinking_back != ThinkingBack::Never)

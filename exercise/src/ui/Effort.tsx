@@ -1,5 +1,5 @@
 import type { Session } from '../session/fold.ts';
-import { DEFAULT_EFFORT, levels } from './levels.ts';
+import { ADVICE, DEFAULT_EFFORT, levels } from './levels.ts';
 import type { Picking } from './Models.tsx';
 import { Picker } from './Picker.tsx';
 
@@ -32,6 +32,7 @@ export function EffortLevel({ session, picking }: { readonly session: Pick<Sessi
             list: 'Levels of effort',
             asking: (id) => `Changing to ${id === '' ? DEFAULT_EFFORT : id}…`,
             running: 'You can change the effort when it is your turn again.',
+            advice: ADVICE,
           }}
         >
           {shown}
