@@ -1319,14 +1319,15 @@ fn script_under(
     )
 }
 
-/// #908: the round trip. The kitchen sink's log -- every step a scenario
-/// holds -- is derived into an operator script, which replays on the canned
-/// substrate with the kitchen sink's replies and seed; the replay's operator
-/// lines are the original's, line for line, apart from `seq` and `t`, and
-/// its trunk starts from the same head.
+/// #908: the round trip. The kitchen sink's log -- every step that a
+/// scenario makes between turns -- is derived into an operator script, which
+/// replays on the canned substrate with the kitchen sink's replies and seed;
+/// the replay's operator lines are the original's, line for line, apart from
+/// `seq` and `t`, and its trunk starts from the same head.
 #[test]
 fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
-    let before_lines = round_trip("operator-script", "kitchen-sink");
+    let dir = scratch("operator-script");
+    let before_lines = round_trip(&dir, &between_turns(&dir, "kitchen-sink"), "kitchen-sink");
     assert!(
         before_lines.len() > 30,
         "the kitchen sink's moves: {}",
@@ -1334,12 +1335,53 @@ fn an_operator_script_derived_from_a_log_replays_its_operator_lines() {
     );
 }
 
+/// Scenario `name` in `dir` without what a derived script does not hold:
+/// each ask that the runner goes on from, through the step that ends its
+/// turn, and the grade, whose check no log keeps. Its expectations go too,
+/// since they speak of the whole.
+fn between_turns(dir: &Path, name: &str) -> PathBuf {
+    let from = root().join("diet/scenarios");
+    let whole = std::fs::read_to_string(from.join(format!("{name}.jsonl"))).expect("the scenario");
+    let mut kept: Vec<serde_json::Value> = Vec::new();
+    let mut in_turn = false;
+    for line in whole.lines() {
+        let line: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        let step = line["step"].as_str();
+        if step.is_some_and(|step| step == "ask") {
+            in_turn = line["wait"] == false;
+        }
+        let left_out =
+            line.get("expect").is_some() || step == Some("grade") || (in_turn && step.is_some());
+        if matches!(step, Some("stop" | "fork")) {
+            in_turn = false;
+        }
+        if !left_out {
+            kept.push(line);
+        }
+    }
+    let header = &mut kept[0];
+    for key in ["regimen", "head"] {
+        let file = from.join(header[key].as_str().expect("a file"));
+        header[key] = serde_json::json!(file);
+    }
+    for source in header["seed"].as_object().into_iter().flatten() {
+        let source = source.1.as_str().expect("a file");
+        std::fs::copy(from.join(source), dir.join(source)).expect("a seeded file");
+    }
+    let path = dir.join(format!("{name}.jsonl"));
+    let lines: String = kept.iter().map(|line| line.to_string() + "\n").collect();
+    std::fs::write(&path, lines).expect("the scenario");
+    path
+}
+
 /// The round trip over the operator's gestures (the app audit's page walk,
 /// F20): the gestures scenario's keep, fork, wrap, suggestion, correction
 /// and retire derive as steps, and their replay logs them again.
 #[test]
 fn an_operator_script_replays_the_operators_gestures() {
-    let lines = round_trip("operator-script-gestures", "gestures");
+    let dir = scratch("operator-script-gestures");
+    let scenario = root().join("diet/scenarios/gestures.jsonl");
+    let lines = round_trip(&dir, &scenario, "gestures");
     for kind in ["fork", "wrap.accepted", "suggestion", "correction"] {
         assert!(
             lines.iter().any(|line| line["kind"] == kind),
@@ -1356,21 +1398,19 @@ fn an_operator_script_replays_the_operators_gestures() {
     }
 }
 
-/// #908's round trip over scenario `name`, under its own regimen: run, derive
-/// an operator script from its log, replay it on the canned substrate with
-/// the scenario's replies and seed. The replay's operator lines are the
+/// #908's round trip in `dir` over `scenario`, under the regimen `name`: run,
+/// derive an operator script from its log, replay it on the canned substrate
+/// with the scenario's replies and seed. The replay's operator lines are the
 /// original's, line for line, apart from `seq` and `t`, and its trunk starts
 /// from the same head. The original's operator lines.
-fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
-    let dir = scratch(scratch_name);
+fn round_trip(dir: &Path, scenario: &Path, name: &str) -> Vec<serde_json::Value> {
     let original = dir.join("original");
-    let scenario = root().join(format!("diet/scenarios/{name}.jsonl"));
-    let (code, said) = run(&scenario, &original);
+    let (code, said) = run(scenario, &original);
     assert_eq!(code, Some(0), "{said}");
     let (code, stdout, stderr) = script_under(
         &original.join("session.log"),
         &dir.join("script"),
-        Some(&scenario),
+        Some(scenario),
         &root().join(format!("diet/scenarios/{name}.toml")),
     );
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -1400,7 +1440,7 @@ fn round_trip(scratch_name: &str, name: &str) -> Vec<serde_json::Value> {
         head(&after),
         "the trunk starts from the same head"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir);
     before_lines
 }
 

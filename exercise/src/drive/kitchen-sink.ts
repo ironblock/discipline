@@ -19,7 +19,7 @@ type Previous = { readonly migration?: readonly string[]; readonly log?: readonl
 export function kitchenSinkExample(log: readonly LogLine[], previous: Previous | undefined, images: readonly string[], scenarioSha256: string) {
   const { log: clocked, carried, own } = clockCarried(previous?.log ?? [], log);
   return {
-    title: 'The kitchen sink: every lever, written by a scenario',
+    title: 'The kitchen sink: one of everything, written by a scenario',
     migration: [
       `Authored: ${EXAMPLE_LABEL}`,
       `written by diet-drive scenario ${KITCHEN_SINK_SCENARIO} (sha256 ${scenarioSha256}) on the canned scenario substrate: every line is diet's own, the model's replies are the scenario's`,
