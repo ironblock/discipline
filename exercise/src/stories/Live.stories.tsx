@@ -1043,7 +1043,8 @@ export const ServedMeditationReconcile: Story = {
 
 /**
  * `?drive` (BEGIN's dry run): a session that runs no commands and asks no interviews says so -- no "approvals gate"
- * over commands that never run, and no promise of side calls that will not come.
+ * over commands that never run, no promise of side calls that will not come, and no mark for a scope answer, which
+ * nothing would ask about.
  */
 export const ServedNoCommands: Story = {
   name: '?drive: a session with no commands and no interviews promises neither',
@@ -1056,6 +1057,17 @@ export const ServedNoCommands: Story = {
     });
     await expect(lever.textContent).toBe('approvals no commands');
     await expect(canvasElement.querySelector('.ex-hint')?.textContent).toBe('Your turn. Ask for something, and the answer lands here.');
+    await expect(canvasElement.querySelector('.ex-composer__scope')).not.toBeVisible();
+  },
+};
+
+/** `?drive` (#453): where the start row names a scoping message among what warrants a side question, its mark is offered. */
+export const ServedScopeOffered: Story = {
+  name: '?drive: the mark for a scope answer is offered where a question follows it',
+  args: { drive: true, web: serving(NO_COMMANDS.map((l) => JSON.stringify({ ...l, levers: { fork_warrant: 'one-per-gap-gated:scoping' } })).join('\n')) },
+  play: async ({ canvasElement }) => {
+    await waitFor(async () => expect(canvasElement.querySelector('.ex-hint')).not.toBeNull());
+    await expect(canvasElement.querySelector('.ex-composer__scope')).toBeVisible();
   },
 };
 
@@ -1542,7 +1554,7 @@ export const ServedCommandList: Story = {
       expect(offered(canvasElement)).toEqual([
         '/commit Commit what is staged',
         '/team/review from the project · Review a file for the team',
-        '/refill rebuilds the context from working memory, as the refill button does',
+        '/refill rebuilds the context from working memory and the newest turns, as the refill button does',
       ]),
     );
     const list = canvasElement.querySelector('.ex-choices')!;
