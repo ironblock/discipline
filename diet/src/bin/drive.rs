@@ -183,8 +183,8 @@ fn own_server_usage(out: &mut String) {
     out.push_str("--context-window is how many tokens the model holds at once; the context\n");
     out.push_str("is rebuilt before it fills. It beats the regimen's `context_window`. A\n");
     out.push_str("number above the one the server reports is lowered to that. With neither,\n");
-    out.push_str("the server's GET /v1/models says, and failing that 128000 is assumed, and\n");
-    out.push_str("the first line says which.\n");
+    out.push_str("the server's GET /v1/models says, up to 131072, and failing that 128000 is\n");
+    out.push_str("assumed, and the first line says which. So name a larger one to take it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
     out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
@@ -1315,21 +1315,16 @@ fn serve(args: &[String]) -> ExitCode {
     let declared_window = declared
         .map(|(tokens, by, _)| (*tokens, *by))
         .or_else(|| context_window.map(|tokens| (tokens, "flag")));
-    let (window, in_force_word) = diet::drive::served::in_force(
-        declared_window,
-        confirmed.as_ref().and_then(|confirmed| confirmed.window),
-    );
-    // The operator's own server, silent on its window: one is assumed, and
-    // said to be, since the context is rebuilt before a window fills.
-    let (window, in_force_word) = match window {
-        None if unregistered => (
-            Some((own_server::DEFAULT_CONTEXT_WINDOW, "assumed")),
-            Some(format!(
-                "none:in_force:{}:assumed;served:none",
-                own_server::DEFAULT_CONTEXT_WINDOW
-            )),
-        ),
-        window => (window, in_force_word),
+    let served = confirmed.as_ref().and_then(|confirmed| confirmed.window);
+    let (window, in_force_word) = if unregistered && declared_window.is_none() {
+        // The operator's own server, and no word of theirs for the window.
+        let offers = served.map(|(tokens, _)| tokens);
+        (
+            Some(own_server::undeclared(offers)),
+            own_server::undeclared_lever(offers),
+        )
+    } else {
+        diet::drive::served::in_force(declared_window, served)
     };
     // The derived meditations read their window when the regimen was read;
     // a declared one is read again against the window in force.
@@ -1444,6 +1439,7 @@ fn serve(args: &[String]) -> ExitCode {
                         estimate_pad: window
                             .filter(|_| unregistered)
                             .map(|(tokens, _)| own_server::estimate_pad(tokens)),
+                        window_by: window.map(|(_, by)| by),
                         pins_nothing: regime.as_ref().is_some_and(|regime| {
                             diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
                         }),
@@ -2905,7 +2901,8 @@ fn announcement(
     }
     // The operator's own server: that nothing about it is declared, and the
     // window the session runs in, with who said so -- the operator (`flag` or
-    // `regimen`), the server (`reported`), or nobody (`assumed`).
+    // `regimen`), the server (`reported`), this program where the server offers
+    // more (`default`), or nobody (`assumed`).
     if let Some((tokens, from)) = assumed_of {
         fields.extend([
             (
@@ -4342,9 +4339,11 @@ fn models_usage() -> String {
     String::from(
         "usage: diet-drive models --endpoint URL [--key-file FILE] [--header-file FILE]\n\
          The models that the OpenAI-compatible server at URL lists, as one JSON line:\n\
-         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 131072}]}, `context` its\n\
-         context window in tokens, or null where the server gives none. URL is the\n\
-         server's base URL (http://localhost:8000/v1). --key-file names a file\n\
+         {\"ok\": true, \"models\": [{\"id\": \"my-model\", \"context\": 262144,\n\
+         \"session\": 131072}]}, `context` its context window in tokens, or null where\n\
+         the server gives none, and `session` the one that a session takes when no\n\
+         --context-window names another. URL is the server's base URL\n\
+         (http://localhost:8000/v1). --key-file names a file\n\
          holding its key, and --header-file one of `Name: value` lines to send, as for\n\
          `diet-drive serve`. When there is no list it exits 1 and prints\n\
          {\"ok\": false, \"error\": WHY, \"kind\": KIND}, KIND being unreachable,\n\

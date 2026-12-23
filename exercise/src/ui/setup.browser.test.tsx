@@ -40,8 +40,8 @@ async function mount(listModels: Shell['listModels']): Promise<Entered[]> {
 const LISTED: Models = {
   ok: true,
   models: [
-    { id: 'my-model', context: 131_072 },
-    { id: 'my-other-model', context: null },
+    { id: 'my-model', context: 131_072, session: 131_072 },
+    { id: 'my-other-model', context: null, session: 128_000 },
   ],
 };
 /** What has the focus, by its id or its words. */
@@ -67,7 +67,7 @@ test('the keyboard alone goes from the first launch to a session', async () => {
   expect(focused()).toBe('ex-setup-context');
   expect((document.activeElement as HTMLInputElement).value).toBe('131072');
   await userEvent.keyboard('{Enter}');
-  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '131072' }]);
+  await expect.poll(() => started).toEqual([{ endpoint: 'http://localhost:8000/v1', key: 'a-key', model: 'my-model', contextWindow: '' }]);
 });
 
 test('a list that comes while the person is elsewhere does not take the focus', async () => {

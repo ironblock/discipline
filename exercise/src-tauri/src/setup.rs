@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn the_page_is_told_what_diet_drive_printed_or_a_sentence() {
-        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 131072}]}"#;
+        let listed = r#"{"ok": true, "models": [{"id": "my-model", "context": 262144, "session": 131072}]}"#;
         assert_eq!(
             models_answer(listed.as_bytes())["models"][0]["id"],
             "my-model"
