@@ -26270,6 +26270,89 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
+    /// The operator clears or wraps any result that the conversation holds,
+    /// the drive's word on a call that it refused, and on one that a stop
+    /// reached, among them. The log reads, and its heads rebuild.
+    #[test]
+    fn the_result_of_a_call_that_did_not_run_is_cleared_or_wrapped_like_any() {
+        let tree = scratch("wrap-refused");
+        let (shape, tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        let session = Session::open_with(
+            Canned::new([
+                vec![
+                    Step::call(0, "call-1", "bash", "no JSON"),
+                    Step::call(1, "call-2", "bash", "none here"),
+                ],
+                vec![bash("call-3", "sleep 60")],
+                deltas(&["ok"]),
+            ]),
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(interviewing(&[])),
+        );
+        session.ask("run it", None).expect("accepted");
+        wait_until(&session, "the command", |log| {
+            log.iter()
+                .filter(|logged| matches!(logged.event, Event::Called { .. }))
+                .count()
+                == 2
+        });
+        session.cancel(1, None).expect("stop asked");
+        let log = wait_until(&session, "the turn", settled);
+        let became: Vec<log::ToolOutcome> = lines(&log).iter().map(|line| line.outcome).collect();
+        let (refused, stopped) = (log::ToolOutcome::Refused, log::ToolOutcome::Cancelled);
+        assert_eq!(became, [refused, refused, stopped]);
+        let [one, two, last] = ["call-1", "call-2", "call-3"].map(|id| call_seq(&log, id));
+        session.wrap_without_span(one).expect("cleared");
+        session.wrap(two, two, "did not run").expect("wrapped");
+        session.wrap_without_span(last).expect("cleared");
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the next turn", two_settled);
+        let shown: Vec<String> = results_sent(&session);
+        let cleared = crate::dogma::compaction::QWEN_CODE_CLEARED;
+        assert_eq!(shown, [cleared, "did not run", cleared]);
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        tidy(&[&tree]);
+    }
+
+    /// What the operator does before their first message is in no turn yet: a
+    /// line that counts the turns so far says 0. The log reads, and another
+    /// session goes on from it once something was asked.
+    #[test]
+    fn what_the_operator_does_before_the_first_message_leaves_a_log_that_reads() {
+        let session = Session::open_with(
+            Canned::new([deltas(&["ok"]), deltas(&["ok again"])]),
+            template(),
+            None,
+            None,
+            None,
+            Some(in_the_starter_library_at("plan")),
+        );
+        let pin = session.pin("The port is 5182.").expect("pinned");
+        session.flag_entry(&pin, "still so?").expect("flagged");
+        session
+            .edit_entry(&pin, "The port is 5183.")
+            .expect("edited");
+        session.start_phase("build").expect("begun");
+        session.move_phase("test", false).expect("moved");
+        session.open_tangent("t/1").expect("opened");
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        session.open_tangent("t/2").expect("opened");
+        let before = session.events_from(0);
+        let text: String = before.iter().map(|logged| render(logged) + "\n").collect();
+        log::parse(&text).unwrap_or_else(|why| panic!("{why}:\n{text}"));
+        session.ask("and this?", None).expect("accepted");
+        wait_until(&session, "the turn", settled);
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        reads_whole(&session);
+        session.ask("hello", None).expect("accepted");
+        wait_until(&session, "the next turn", two_settled);
+        reads_whole(&session);
+    }
+
     /// #1149: a file `bash` creates is marked, since `bash` output never
     /// shows a file, and stays marked until a `read` shows it.
     #[test]
