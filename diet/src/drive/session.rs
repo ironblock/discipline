@@ -1756,10 +1756,11 @@ pub struct Interview {
     /// concurrent requests (#797): its entry's `served_prefix_shared`.
     /// [`crate::drive::registry::served_prefix_shared`] reads it at start.
     pub prefix_pages: PrefixPages,
-    /// The chunk the trunk's server allocates its pool in: its entry's
-    /// `served_chunk_size`, else [`POOL_CHUNK_DEFAULT`]. Every job on it is
-    /// counted rounded up to whole chunks, and two more ([`footprint`]).
-    pub pool_chunk: u64,
+    /// The chunk the trunk's server allocates its pool in, when its entry
+    /// declares one (`served_chunk_size`): [`POOL_CHUNK_DEFAULT`] is counted
+    /// where none does. Every job on it is counted rounded up to whole
+    /// chunks, and two more ([`footprint`]).
+    pub pool_chunk: Option<u64>,
     /// The requests the trunk's server batches at once: its entry's
     /// `served_max_batch_size`, when declared. An audit's chunks overlap no
     /// further ([`crate::meditation::policy::Served::audit_concurrency`]).
@@ -15769,9 +15770,17 @@ fn fire_on<S>(
         model,
     });
     // Beside the forks cut during the turn still in flight (#782), each
-    // prompt holds its own part of the pool.
+    // prompt holds its own part of the pool. A meditation's interview is held
+    // to the pool alone too, where the server's entry declares its chunk: it
+    // is asked where a step ended past the window's line, however far, and on
+    // such a server a job past the pool fails every job ([`footprint`]).
+    let held = why == log::Warrant::Meditation
+        && state
+            .interview
+            .as_ref()
+            .is_some_and(|interview| interview.pool_chunk.is_some());
     let (room, cap, crowded) = pool_room(state, shape.limits.context_window, (0, prompt), ceiling);
-    let room = room.filter(|room| room.beside > 0);
+    let room = room.filter(|room| held || room.beside > 0);
     let crowded = crowded && room.is_some();
     let ceiling = capped_to(ceiling, cap.filter(|_| room.is_some()));
     if refused || crowded {
@@ -16807,7 +16816,8 @@ fn pool_chunk(state: &State) -> u64 {
     state
         .interview
         .as_ref()
-        .map_or(POOL_CHUNK_DEFAULT, |interview| interview.pool_chunk)
+        .and_then(|interview| interview.pool_chunk)
+        .unwrap_or(POOL_CHUNK_DEFAULT)
         .max(1)
 }
 
@@ -27071,7 +27081,7 @@ pub(in crate::drive) mod tests {
             fork_slots: 0,
             fork_backlog: FORK_BACKLOG_DEFAULT,
             prefix_pages: PrefixPages::Counted,
-            pool_chunk: POOL_CHUNK_DEFAULT,
+            pool_chunk: None,
             timing: Timing::Gap,
             step: crate::drive::warrants::StepWarrants::DEFAULTS,
             shadow: Vec::new(),
@@ -40044,60 +40054,95 @@ pub(in crate::drive) mod tests {
         assert_eq!(window_line(&shape, Some(&interview)), Some(67_000));
     }
 
+    /// The interview before a rebuild over a `window`, on a server whose
+    /// entry declares its `chunk` or none, after a step that ends about
+    /// `past` tokens beyond the window's line: how far beyond it the step
+    /// ended, the prompt the interview is asked on, and its output cap, or
+    /// `None` when it is refused unsent. The context is rebuilt either way.
+    fn asked_past_the_line(
+        (window, chunk): (u64, Option<u64>),
+        past: u64,
+    ) -> (u64, u64, Option<u64>) {
+        let tree = scratch(&format!("interview-room-{window}-{past}"));
+        let lines = usize::try_from(past / 25).expect("a small file");
+        std::fs::write(
+            tree.join("big.txt"),
+            format!("{:<99}\n", "a line").repeat(lines),
+        )
+        .expect("written");
+        let mut interview = interviewing(&[]);
+        interview.meditations.interview = true;
+        interview.pool_chunk = chunk;
+        let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+        tools.output_cap = crate::drive::output::OutputCap::Keep;
+        shape.limits.context_window = Some(window);
+        shape.limits.max_output_tokens = 64_000;
+        let line = window_line(&shape, Some(&interview)).expect("a line");
+        let ask = reserve_of(window, &shape, Some(&interview))
+            .1
+            .expect("its room")
+            - 8_192;
+        // Where the interview is refused, its answer is the turn's own.
+        let session = Session::open_with(
+            Canned::new(vec![
+                step_measured("call-1", 1_000),
+                vec![bash("call-2", "cat big.txt"), measured(line)],
+                deltas(&["NONE\n\nPLAN\n1. go on"]),
+                deltas(&["done"]),
+            ]),
+            shape,
+            None,
+            Some(tools),
+            None,
+            Some(interview),
+        );
+        session.ask("build it", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let fired = window_meditations(&log)[0].2.expect("its sizes");
+        let cap = log.iter().find_map(|logged| match &logged.event {
+            Event::Requested {
+                lane: Lane::Interview,
+                max_tokens,
+                ..
+            } => Some(u64::from(*max_tokens)),
+            _ => None,
+        });
+        reads_whole(&session);
+        tidy(&[&tree]);
+        (fired.prompt_tokens - line, fired.prompt_tokens + ask, cap)
+    }
+
     /// The interview has room for its answer, whose cap would otherwise cut
     /// it and keep nothing: its whole 8,192 tokens after a step that ends
     /// well past the line, and after a longer one what the window has left
     /// less 1,024.
     #[test]
     fn the_interview_may_write_up_to_1_024_short_of_the_window() {
-        let asked_after = |past: u64| -> (u64, u64) {
-            let tree = scratch(&format!("interview-room-{past}"));
-            let lines = usize::try_from(past / 25).expect("a small file");
-            std::fs::write(
-                tree.join("big.txt"),
-                format!("{:<99}\n", "a line").repeat(lines),
-            )
-            .expect("written");
-            let mut interview = interviewing(&[]);
-            interview.meditations.interview = true;
-            let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
-            tools.output_cap = crate::drive::output::OutputCap::Keep;
-            shape.limits.context_window = Some(131_072);
-            shape.limits.max_output_tokens = 64_000;
-            let line = window_line(&shape, Some(&interview)).expect("a line");
-            let session = Session::open_with(
-                Canned::new(vec![
-                    step_measured("call-1", 1_000),
-                    vec![bash("call-2", "cat big.txt"), measured(line)],
-                    deltas(&["NONE\n\nPLAN\n1. go on"]),
-                    deltas(&["done"]),
-                ]),
-                shape,
-                None,
-                Some(tools),
-                None,
-                Some(interview),
-            );
-            session.ask("build it", None).expect("accepted");
-            let log = wait_until(&session, "the turn", settled);
-            let fired = window_meditations(&log)[0].2.expect("its sizes");
-            let cap = log.iter().find_map(|logged| match &logged.event {
-                Event::Requested {
-                    lane: Lane::Interview,
-                    max_tokens,
-                    ..
-                } => Some(u64::from(*max_tokens)),
-                _ => None,
-            });
-            tidy(&[&tree]);
-            (fired.prompt_tokens - line, cap.expect("the interview"))
-        };
+        let asked_after = |past| asked_past_the_line((131_072, None), past);
         for past in [500, 7_200, 11_900] {
-            assert_eq!(asked_after(past).1, 8_192, "{past}");
+            assert_eq!(asked_after(past).2, Some(8_192), "{past}");
         }
-        let (past, cap) = asked_after(14_000);
+        let (past, _, cap) = asked_after(14_000);
         assert!((14_000..14_100).contains(&past), "{past}");
-        assert_eq!(cap, 8_192 - (past - 11_976), "{past}");
+        assert_eq!(cap, Some(8_192 - (past - 11_976)), "{past}");
+    }
+
+    /// On a server whose entry declares its chunk, the floor's, the interview
+    /// ends two chunks short of the window: a job that comes nearer fails
+    /// every job there. A step of 11,300 tokens, a long file read, leaves it
+    /// what is below 159,744 of the 163,840. After one that leaves it less
+    /// than the clamp's floor it is not asked, and the context is rebuilt
+    /// without it.
+    #[test]
+    fn the_interview_ends_two_chunks_short_where_the_server_declares_its_chunk() {
+        let asked_after = |past| asked_past_the_line((163_840, Some(2_048)), past);
+        let (_, prompt, cap) = asked_after(11_300);
+        assert!((153_700..154_100).contains(&prompt), "{prompt}");
+        assert_eq!(cap, Some(159_744 - prompt));
+        let (_, prompt, cap) = asked_after(14_000);
+        assert!(prompt + CLAMP_FLOOR > 159_744, "{prompt}");
+        assert_eq!(cap, None);
+        assert_eq!(asked_after(8_000).2, Some(8_192));
     }
 
     /// Where the interview is asked, the 20,000 of a native summary's output
