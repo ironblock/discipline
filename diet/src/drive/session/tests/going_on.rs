@@ -2381,6 +2381,59 @@ fn what_an_older_carried_session_began_with_comes_back_too() {
     tidy(&[&dir]);
 }
 
+/// A clear or a wrap holds after the close of a tangent that was open when a
+/// request first carried it (#1214), made before the tangent or inside it: the
+/// close goes back to the conversation as the operator had it. Before log v58 it brought the output back. Such a log
+/// reads as it was sent, and the session that goes on from it holds the wrap
+/// again.
+#[test]
+fn a_wrap_before_a_tangent_stays_after_its_close() {
+    let (tree, dir) = (scratch("wrap-tree"), scratch("wrap-recording"));
+    for (span, inside) in [
+        (None, false),
+        (Some("marker_of_log_1"), false),
+        (None, true),
+    ] {
+        let mut acts = vec![reads(&tree, 1, 2_000)];
+        acts.extend((0..3).map(|_| deltas(&["Yes."])));
+        let session = at_work(&tree, &dir, acts, None);
+        asked(&session, "look");
+        let call = call_seq(&session.events_from(0), "call-1");
+        let whole = session.shared.transport.sent()[1].clone();
+        let whole = result_in(&whole.messages, "call-1").expect("the output");
+        if inside {
+            session.open_tangent("t/1").expect("opened");
+        }
+        match span {
+            None => session.wrap_without_span(call).expect("cleared"),
+            Some(span) => drop(session.wrap(call, call, span).expect("wrapped")),
+        }
+        let text = span.unwrap_or(crate::dogma::compaction::QWEN_CODE_CLEARED);
+        let output = |sent: &RequestShape| result_in(&sent.messages, "call-1");
+        if !inside {
+            session.open_tangent("t/1").expect("opened");
+        }
+        assert_eq!(output(&asked(&session, "an aside")).as_deref(), Some(text));
+        session.close_tangent(&BTreeMap::new()).expect("closed");
+        let sent = asked(&session, "go on");
+        assert_eq!(output(&sent).as_deref(), Some(text));
+        projects(&session.events_from(0), &dir);
+
+        let last = session.shared.transport.sent().len() - 1;
+        let older = as_before_v58((&session, &dir), |at, sent| {
+            let results = sent.messages.iter_mut();
+            let mut results = results.filter(|message| message.role == Role::Tool);
+            if let Some(result) = results.next().filter(|_| at == last) {
+                result.content.clone_from(&whole);
+            }
+        });
+        let read = read_as(&older, &dir).expect("it reads");
+        let held = result_in(&read.standing.messages, "call-1");
+        assert_eq!(held.as_deref(), Some(text));
+    }
+    tidy(&[&tree, &dir]);
+}
+
 /// A log from before log v58 reads as its session sent it. What was said at the
 /// end that a session went on from counted as answered, and an output there did
 /// not. And the next refill of a carried session kept the one that it had

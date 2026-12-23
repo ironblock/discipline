@@ -275,9 +275,11 @@
 //! answer to it is no part of the conversation that the session starts from,
 //! which `variant_sha256` then names, and an `ask.returned` line gives it back.
 //! The session's next refill takes the place of the one that it started from.
-//! The key, and an `ask.returned` in a carried session, are refused in an older
-//! log. For a reader of earlier logs: a carried session's next refill kept the
-//! one before it as a turn.
+//! And a `wrapped` result is wrapped as well in the conversation that an open
+//! tangent's close goes back to (#1214). The key, and an `ask.returned` in a
+//! carried session, are refused in an older log. For a reader of earlier logs:
+//! a carried session's next refill kept the one before it as a turn, and a
+//! tangent's close brought back the result as it was before its wrap.
 //!
 //! v57 (#1182) changes how much the model is asked to think within a session,
 //! on a server that nobody registered. An `effort.changed` line names the
@@ -705,7 +707,7 @@ const SHELL: i64 = 56;
 const CHANGED_EFFORT: i64 = 57;
 
 /// The version in which a carried session names what stood beside its
-/// conversation (#1209).
+/// conversation (#1209), and a wrap holds after a tangent's close (#1214).
 pub(crate) const BESIDE_A_CARRY: i64 = 58;
 
 /// How recent an input event must be, at the moment a turn settles, for the

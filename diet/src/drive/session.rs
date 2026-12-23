@@ -13027,8 +13027,9 @@ fn wrap_refusal(
 
 /// Each wrap waiting for a trunk request (#1030), applied to `shape`, the
 /// request about to be sent, and to every copy of the trunk the session
-/// holds -- the settled trunk, the running turn's steps and, mid-turn, its
-/// `exchange` -- each logged `wrapped` with `shape`'s head before and after.
+/// holds -- the settled trunk, the one that an open tangent's close goes back
+/// to (#1214), the running turn's steps and, mid-turn, its `exchange` -- each
+/// logged `wrapped` with `shape`'s head before and after.
 /// A wrap whose result `shape` no longer carries waits.
 fn apply_wraps(
     state: &mut State,
@@ -13066,6 +13067,9 @@ fn apply_wraps(
         shape.messages.iter_mut().for_each(wrapped);
         state.trunk.iter_mut().for_each(wrapped);
         state.ran.iter_mut().for_each(wrapped);
+        if let Some((_, fork_point, _)) = state.tangent.as_mut() {
+            fork_point.iter_mut().for_each(wrapped);
+        }
         if let Some(exchange) = exchange.as_deref_mut() {
             exchange.iter_mut().for_each(wrapped);
         }

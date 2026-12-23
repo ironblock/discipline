@@ -2281,28 +2281,27 @@ impl<'a> Walk<'a> {
     /// replaced it before the next trunk request.
     fn wrapped_line(&mut self, line: &log::Line) {
         if let Line::Wrapped { call, text, .. } = &line.event {
+            // Before log v58 a tangent's close brought the result back.
+            let older = self.version < log::BESIDE_A_CARRY;
+            let fork_point = self.tangent_trunk.take_if(|_| older);
             self.wrap(*call, text);
+            self.tangent_trunk = fork_point.or_else(|| self.tangent_trunk.take());
         }
     }
 
-    /// The operator's wraps that no request had carried yet where the log
-    /// stops, each as the next request would have carried it: the words of
-    /// the entry it names in the result's place, or the cleared stub.
+    /// The operator's wraps where the log stops, each as the next request
+    /// carries it: the words of the entry it names in the result's place, or
+    /// the cleared stub. No request had carried some of them yet. Another may
+    /// stand in the way it was before its wrap, since a tangent's close brought
+    /// it back in a log from before v58.
     fn waiting_wraps(&mut self, lines: &[log::Line]) {
-        let applied: BTreeSet<u64> = lines
-            .iter()
-            .filter_map(|line| match &line.event {
-                Line::Wrapped { call, .. } => Some(*call),
-                _ => None,
-            })
-            .collect();
         let mut written: BTreeMap<&str, &str> = BTreeMap::new();
         for line in lines {
             match &line.event {
                 Line::Patch { entry, .. } => {
                     written.insert(&entry.id, &entry.text);
                 }
-                Line::WrapAccepted { call, entry, .. } if !applied.contains(call) => {
+                Line::WrapAccepted { call, entry, .. } => {
                     let text = match entry {
                         Some(entry) => written.get(entry.as_str()).copied(),
                         None => Some(crate::dogma::compaction::QWEN_CODE_CLEARED),
