@@ -30,6 +30,8 @@ pub struct Setup {
     pub model: String,
     /// In tokens. None leaves it to `serve`.
     pub context_window: Option<u64>,
+    /// How much the model is asked to think. None leaves it to the server.
+    pub effort: Option<String>,
     /// A file of the headers that a gateway in front of the server asks for
     /// (`--header-file`). The page has no field for it: a person writes it into
     /// settings.json by hand.
@@ -45,6 +47,7 @@ impl Setup {
             endpoint: text("endpoint")?,
             model: text("model")?,
             context_window: serve.get("context_window").and_then(Value::as_u64),
+            effort: text("effort"),
             header_file: text("header_file"),
         })
     }
@@ -59,6 +62,9 @@ impl Setup {
         });
         if let Some(tokens) = self.context_window {
             serve["context_window"] = json!(tokens);
+        }
+        if let Some(level) = &self.effort {
+            serve["effort"] = json!(level);
         }
         if let Some(file) = &self.header_file {
             serve["header_file"] = json!(file);
@@ -79,6 +85,7 @@ impl Setup {
         endpoint: &str,
         model: &str,
         context_window: &str,
+        effort: &str,
     ) -> Result<Self, String> {
         let folder = folder.ok_or("Choose a project folder.")?;
         let endpoint = address(endpoint)?;
@@ -106,6 +113,7 @@ impl Setup {
             endpoint,
             model: model.to_owned(),
             context_window,
+            effort: Some(effort.trim().to_owned()).filter(|level| !level.is_empty()),
         })
     }
 
@@ -139,6 +147,10 @@ impl Setup {
         args.extend(["--model", &self.model, "--worktree", &self.folder]);
         if let Some(window) = &window {
             args.extend(["--context-window", window]);
+        }
+        // A session that goes on asks for the level that the earlier one had.
+        if let (Some(level), None) = (&self.effort, &resume) {
+            args.extend(["--effort", level]);
         }
         args.extend(["--auth-stdin", "--allow-origin", origin, "--port", "0"]);
         args.extend(["--log", &log, "--record", &record]);
@@ -324,6 +336,7 @@ mod tests {
             endpoint: "http://localhost:8000/v1".to_owned(),
             model: "my-model".to_owned(),
             context_window: Some(131_072),
+            effort: Some("low".to_owned()),
             header_file: None,
         }
     }
@@ -369,6 +382,8 @@ mod tests {
                 "/projects/my app",
                 "--context-window",
                 "131072",
+                "--effort",
+                "low",
                 "--auth-stdin",
                 "--allow-origin",
                 "tauri://localhost",
@@ -382,10 +397,16 @@ mod tests {
         );
         let least = Setup {
             context_window: None,
+            effort: None,
             ..setup()
         };
         let args = least.serve_args(None, "tauri://localhost", Path::new("/s"), None);
-        for absent in ["--key-file", "--context-window", "--header-file"] {
+        for absent in [
+            "--key-file",
+            "--context-window",
+            "--effort",
+            "--header-file",
+        ] {
             assert!(!args.iter().any(|arg| arg == absent), "{absent}");
         }
     }
@@ -465,7 +486,7 @@ mod tests {
         );
         let started = |endpoint| {
             let folder = Some("/projects/another".to_owned());
-            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "");
+            let entered = Setup::entered(Some(&kept), folder, endpoint, "my-model", "", "");
             let written: serde_json::Value =
                 serde_json::from_str(&entered.expect("a setup").settings()).expect("it reads");
             written["serve"]["header_file"].clone()
@@ -527,6 +548,7 @@ mod tests {
             setup(),
             Setup {
                 context_window: None,
+                effort: None,
                 ..setup()
             },
         ] {
@@ -549,6 +571,7 @@ mod tests {
             " http://localhost:8000/v1 ",
             " my-model ",
             "131,072",
+            " low ",
         );
         assert_eq!(entered, Ok(setup()));
         let server = "http://localhost:8000/v1";
@@ -559,7 +582,7 @@ mod tests {
             (folder(), server, "my-model", "128k", "context window"),
             (folder(), server, "my-model", "0", "context window"),
         ] {
-            let why = Setup::entered(None, folder, endpoint, model, window).expect_err(part);
+            let why = Setup::entered(None, folder, endpoint, model, window, "").expect_err(part);
             assert!(why.contains(part), "{why}");
         }
     }

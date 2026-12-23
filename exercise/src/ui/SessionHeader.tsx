@@ -6,6 +6,7 @@ import logoLight from '../../../logo/logo-light.svg?url';
 import type { Link } from '../drive/transport.ts';
 import type { Levers, Session } from '../session/fold.ts';
 import { ChangedFiles } from './Changed.tsx';
+import { EffortLevel } from './Effort.tsx';
 import { ContextGauge } from './Gauge.tsx';
 import { ModelName } from './Models.tsx';
 import type { Picking } from './Models.tsx';
@@ -28,7 +29,7 @@ export interface SessionHeaderProps {
   /** What the row has room for beside the trunk (SessionView): the curtain can draw no more than that. */
   readonly room?: Room;
   readonly onSurface?: (next: Surface) => void;
-  /** How the operator changes to another of the server's models (#1182). Absent: the model is only a name. */
+  /** How the operator changes to another of the server's models, and to another level of effort (#1182). Absent: each is only a name. */
   readonly picking?: Picking;
 }
 
@@ -74,6 +75,7 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
         </span>
       ) : null}
       <ModelName session={session} {...(picking ? { picking } : {})} />
+      <EffortLevel session={session} {...(picking ? { picking } : {})} />
       {/* Every lever's state, as the session's first line declares the table (#623): the whole of it, on asking. */}
       {session.levers.table ? (
         <details className="ex-header__item ex-header__levers">
@@ -89,8 +91,9 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
           </dl>
         </details>
       ) : null}
-      {/* The lever states the session ran under, as its first line declares them (#573); what it does not declare says so. */}
-      {LEVERS.map(({ lever, label, title }) => (
+      {/* The lever states the session ran under, as its first line declares them (#573); what it does not declare says so.
+          Where the level of effort has its own place, there is reasoning to name only when thinking was turned on or off. */}
+      {LEVERS.filter(({ lever }) => lever !== 'reasoning' || !session.effort || session.levers.reasoning !== undefined).map(({ lever, label, title }) => (
         <span key={lever} className="ex-header__item ex-header__lever" data-lever={lever} data-undeclared={session.levers[lever] === undefined ? '' : undefined} title={title(session.levers[lever])}>
           <span className="ex-header__k">{label}</span> {session.levers[lever] ?? 'undeclared'}
         </span>

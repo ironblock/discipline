@@ -68,6 +68,7 @@ const KEYS: &[(&str, Shape)] = &[
     ("allow_origin", Shape::List),
     ("max_output_tokens", Shape::Count),
     ("context_window", Shape::Count),
+    ("effort", Shape::Text),
     ("worktree", Shape::Path),
     ("ui", Shape::Path),
 ];
@@ -265,7 +266,8 @@ mod tests {
         endpoint = \"http://127.0.0.1:8000/v1\"\n\
         model = \"m\"\n\
         worktree = \"~/projects/my-app\"\n\
-        context_window = 32768\n";
+        context_window = 32768\n\
+        effort = \"low\"\n";
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -314,6 +316,8 @@ mod tests {
                 "m",
                 "--context-window",
                 "32768",
+                "--effort",
+                "low",
                 "--worktree",
                 "/the-home/projects/my-app",
             ])

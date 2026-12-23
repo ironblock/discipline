@@ -159,6 +159,14 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   start. The model in use can be taken again. The session then reads again how
   much it can take. While a turn runs the list says when a model can be taken.
   On any other session, and on a replay, the name is only a name.
+- **The level of effort** stands beside the model in a session on a person's
+  own server. It is how much the model is asked to think. It opens a list in
+  the same way: the server's own default, `low`, `medium` and `high`, and any
+  other level that a person types. The next message asks for the level that is
+  taken. The page marks where the level was changed, and says until a message
+  has gone that the server may read the whole conversation again. When a server
+  refuses a level, the page says so before the answer that came without it, and
+  repeats what the server said.
 - **`@` in the box completes the name of a project file.** Typed at the start
   of the text or after a space, it opens a list of the project's files and
   folders, and the letters after it narrow the list. Enter or Tab takes the

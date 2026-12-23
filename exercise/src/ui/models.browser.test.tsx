@@ -8,7 +8,8 @@ import type { Model } from '../drive/shell.ts';
 import type { Ack, Command } from '../drive/transport.ts';
 import type { SessionState } from '../session/fold.ts';
 import { Composer } from './Composer.tsx';
-import { ModelChange } from './Message.tsx';
+import { EffortLevel } from './Effort.tsx';
+import { EffortChange, ModelChange } from './Message.tsx';
 import { ModelName } from './Models.tsx';
 import { PHASES } from './phases.ts';
 
@@ -92,6 +93,30 @@ test('while a change is asked for the list stays, and says how it went to a pers
   await userEvent.click(elsewhere);
   await expect.poll(() => document.querySelector('[role="listbox"]')).toBe(null);
   expect(taken).toHaveLength(2);
+});
+
+test('typing leaves the line that Enter takes while the list has it, but for a name that is typed in full', async () => {
+  const names = ['a-vendor/model-0', 'vendor-0/model-0', 'model', 'vendor-0/model-01'];
+  const taken = await mount(names.map((id) => ({ id, context: null })));
+  await userEvent.click(name());
+  await userEvent.keyboard('mod');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(4);
+  // The one in use, though another that holds what is typed stands before it.
+  expect(active()).toBe('vendor-0/model-0');
+  await userEvent.keyboard('el');
+  await expect.poll(active).toBe('model');
+  // From there the arrows move, and more letters leave the line that they moved to.
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.poll(active).toBe('vendor-0/model-01');
+  await userEvent.keyboard('-0');
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(3);
+  expect(active()).toBe('vendor-0/model-01');
+  await userEvent.clear(field());
+  await expect.poll(() => document.querySelectorAll('[role="option"]').length).toBe(4);
+  expect(active()).toBe('vendor-0/model-01');
+  // Where the line is gone, it is the first that is left.
+  await userEvent.keyboard('a-vendor{Enter}');
+  await expect.poll(() => taken).toEqual(['a-vendor/model-0']);
 });
 
 test('by the mouse: a press takes a model, and a press outside closes the list and takes none', async () => {
@@ -198,6 +223,81 @@ test('the mark of a change says who gave the window, and states no guess', async
   expect(await said('kept')).toBe('the server does not say how much it can take, so the session goes on with 128,000 tokens');
   expect(await said('default')).toBe('this session sends it 128,000 tokens at most, which is the default, and the server offers more');
   for (const bound of ['flag', 'regimen']) expect(await said(bound)).toBe('this session sends it 128,000 tokens at most');
+});
+
+/** Mount the level IN USE, in STATE; what is taken, each answered with ANSWER. */
+async function mountLevel(level: string | undefined, state: SessionState = 'awaiting', answer: Ack = { ok: true }): Promise<(string | undefined)[]> {
+  const taken: (string | undefined)[] = [];
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const picking = { list: async () => [], change: async (): Promise<Ack> => ({ ok: true }), effort: async (to: string | undefined) => (taken.push(to), answer) };
+  await act(async () => root!.render(<EffortLevel session={{ effort: level === undefined ? {} : { level }, state }} picking={picking} />));
+  return taken;
+}
+const effort = (level: string) => page.getByRole('button', { name: `effort ${level}: change how much the model is asked to think` });
+const named = () => [...document.querySelectorAll('.ex-models__name')].map((it) => it.textContent);
+
+test('the level of effort is a button that opens the usual levels, the server’s default first, and any other can be typed', async () => {
+  const taken = await mountLevel(undefined);
+  await userEvent.click(effort('the server’s default'));
+  await expect.poll(focused).toBe('Find a level of effort');
+  expect(named()).toEqual(['the server’s default', 'low', 'medium', 'high']);
+  expect(active()).toBe('the server’s default');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.poll(() => taken).toEqual(['low']);
+  await userEvent.click(effort('the server’s default'));
+  await userEvent.keyboard('xhigh{Enter}');
+  await expect.poll(() => taken).toEqual(['low', 'xhigh']);
+  // A part of a usual one takes that one, and what was typed is a step away.
+  await userEvent.click(effort('the server’s default'));
+  await userEvent.keyboard('med');
+  await expect.poll(named).toEqual(['medium', 'med']);
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => taken).toEqual(['low', 'xhigh', 'medium']);
+});
+
+test('from a level of its own a person goes to a usual one that is part of its name, and back to the server’s default', async () => {
+  const taken = await mountLevel('xhigh');
+  await userEvent.click(effort('xhigh'));
+  await expect.poll(active).toBe('xhigh');
+  await userEvent.keyboard('high{Enter}');
+  await expect.poll(() => taken).toEqual(['high']);
+  await userEvent.click(effort('xhigh'));
+  await userEvent.keyboard('default{Enter}');
+  await expect.poll(() => taken).toEqual(['high', undefined]);
+});
+
+test('while a turn runs the levels only read, and a session that keeps its level shows its name', async () => {
+  const taken = await mountLevel('low', 'turn');
+  await userEvent.click(effort('low'));
+  await expect.element(page.getByText('You can change the effort when it is your turn again.')).toBeVisible();
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  expect(taken).toEqual([]);
+  await act(async () => root!.render(<EffortLevel session={{ effort: { level: 'low' }, state: 'awaiting' }} />));
+  await expect.element(page.getByText('effort low')).toBeVisible();
+  expect(document.querySelector('button')).toBe(null);
+  // On a registered server the levers name it.
+  await act(async () => root!.render(<EffortLevel session={{ state: 'awaiting' }} />));
+  expect(document.body.textContent).not.toContain('effort');
+});
+
+test('the mark of a change of effort says what comes after it, what it can cost, and what a server refused in its own words', async () => {
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const said = async (more: object) => {
+    const node = { kind: 'effort', id: '1', endedAt: 0, from: [1], needs: [], ...more } as never;
+    await act(async () => root!.render(<EffortChange node={node} />));
+    return host.textContent;
+  };
+  expect(await said({ to: 'high' })).toBe('the effort is high from here on');
+  expect(await said({ was: 'high' })).toBe('the effort is the server’s default from here on');
+  expect(await said({ to: 'high', unread: true })).toBe(
+    'the effort is high from here onFor the next message, the server may read the whole conversation again, because some models are told the effort at its start.',
+  );
+  expect(await said({ was: 'high', to: 'low', refused: { said: 'No such level.' } })).toBe('the server refused the effort highThe session goes on at low. The server said: No such level.');
+  expect(await said({ was: 'high', refused: {} })).toBe('the server refused the effort highThe session goes on at the server’s default.');
+  expect(await said({ was: 'high', refused: { by: 'small-model', said: 'No.' } })).toBe('small-model refused the effort highIt was asked again at the server’s default. The server said: No.');
 });
 
 test('with no model but the one in use, the model is only a name', async () => {

@@ -4,6 +4,10 @@ This file says what changed in each version for a person who uses it, newest fir
 
 ## [Unreleased]
 
+### Added
+
+- **How much the model is asked to think.** You choose a level of effort on the setup page or beside the model's name in a session, and it holds from the next message on. ([#1182](https://github.com/ironblock/discipline/issues/1182))
+
 ## [0.4.0] - 2026-12-22
 
 This is the first version with an app to download. The app is called `exercise`, and it runs on a Mac with macOS 14 or newer. Until now it was tried on macOS 26 alone.

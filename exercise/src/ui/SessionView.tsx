@@ -23,7 +23,7 @@ import type { Picking } from './Models.tsx';
 import { wiringOf } from './prefs.ts';
 import { usePrefs } from './Prefs.tsx';
 import { hold } from './inHand.ts';
-import { AssistantMessage, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
+import { AssistantMessage, EffortChange, ModelChange, SystemMessage, TurnEnd, UserMessage, WaitingMessage } from './Message.tsx';
 import { Receipt } from './Receipt.tsx';
 import { Meditation } from './Meditation.tsx';
 import { SessionHeader } from './SessionHeader.tsx';
@@ -842,6 +842,8 @@ function TrunkBlock({ node, era }: { readonly node: TrunkNode; readonly era: rea
       return <TurnEnd node={node} />;
     case 'model':
       return <ModelChange node={node} />;
+    case 'effort':
+      return <EffortChange node={node} />;
     default: {
       // Node kinds are the surface's own, a closed set: a new one must be drawn here.
       const unhandled: never = node;

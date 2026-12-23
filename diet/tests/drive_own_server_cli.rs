@@ -1042,6 +1042,305 @@ fn a_drive_servers_conversation_is_rebuilt_for_a_model_with_a_smaller_window() {
     assert!(last.to_string().contains("the port is 5182"), "{last}");
 }
 
+/// vLLM with a model whose chat template knows three levels of effort, and
+/// raises for another, in the words of Qwen's.
+fn with_levels(asked: &Asked) -> Answered {
+    if asked.head.starts_with("POST ") {
+        let request = asked.json();
+        let level = &request["chat_template_kwargs"]["reasoning_effort"];
+        if let Some(level) = level
+            .as_str()
+            .filter(|level| !["low", "medium", "xhigh"].contains(level))
+        {
+            let said = format!(
+                "Unexpected reasoning effort {level}. Supported types are xhigh (default), \
+                 medium, and low."
+            );
+            return answer_json(400, &json!({"error": {"message": said, "code": 400}}));
+        }
+    }
+    like_vllm(asked)
+}
+
+/// The record of the session that logged LOG, and one written from the log
+/// alone. Each is whole, and states the level that was asked for at the start.
+/// Each names the requests that asked for another one than the request before.
+fn the_records_name_the_levels(desk: &Desk, log: &str, record: &str) {
+    let offline = desk.kept.at("offline.jsonl");
+    let regimen = concat!(env!("CARGO_MANIFEST_DIR"), "/drive/own-server.toml");
+    let from_the_log = [
+        "record",
+        "--log",
+        log,
+        "--regimen",
+        regimen,
+        "--out",
+        &offline,
+    ];
+    let (said, code) = ran(DRIVE, &from_the_log);
+    assert_eq!(code, Some(0), "{said}");
+    for record in [record, offline.as_str()] {
+        let (said, code) = ran(DIET, &["check-record", record]);
+        assert_eq!(code, Some(0), "{said}");
+        let text = std::fs::read_to_string(record).expect("the record");
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .collect();
+        assert_eq!(
+            rows[0]["regime"]["substrates"][0]["reasoning_control"],
+            json!({"effort": "low", "budget_tokens": {"kind": "none"}}),
+            "{record}"
+        );
+        // Each request at another level than the one before it.
+        let moved: Vec<Value> = rows
+            .iter()
+            .filter(|row| row["reason"] == "effort")
+            .map(|row| json!([row["diff"][0]["was"], row["diff"][0]["now"]]))
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                json!(["\"high\"", "\"low\""]),
+                json!(["\"low\"", "\"medium\""]),
+                json!(["\"medium\"", Value::Null])
+            ],
+            "{record}: {text}"
+        );
+    }
+}
+
+/// The operator names a level of effort at the start and others between turns.
+/// Each goes with the next request, in the two fields that servers read. One
+/// that the model does not know costs one request: the turn and its later steps
+/// go on at the level before it, here the one that the session began at, and
+/// the log says what the server said. The server's own default sends nothing.
+/// The record states what was asked for.
+#[test]
+fn a_drive_servers_change_of_effort_applies_to_the_next_request_and_is_logged() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(with_levels);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let (log, record) = (desk.kept.at("session.log"), desk.kept.at("record.jsonl"));
+    let kept = ["--log", &log, "--record", &record, "--effort", "low"];
+    let session = Served::start(&desk, &endpoint, &kept);
+    let change = |level: Option<&str>| {
+        let mut command = json!({"kind": "change-effort"});
+        if let Some(level) = level {
+            command["effort"] = json!(level);
+        }
+        let reply = session.command(&command);
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    };
+    change(Some("high"));
+    session.ask("one", &log);
+    change(Some("medium"));
+    session.ask("two", &log);
+    change(None);
+    let lines = session.ask("three", &log);
+    let start = &lines[0];
+    assert_eq!(
+        start["template_kwargs"],
+        json!({"reasoning_effort": "low"}),
+        "{start}"
+    );
+    assert_eq!(
+        start["levers"]["reasoning_state"], "off:effort:low:flag",
+        "{start}"
+    );
+    let sent: Vec<[Value; 2]> = server
+        .chats()
+        .iter()
+        .map(|request| {
+            let template = &request["chat_template_kwargs"]["reasoning_effort"];
+            [template.clone(), request["reasoning_effort"].clone()]
+        })
+        .collect();
+    let both = |level: &str| [json!(level), json!(level)];
+    // The first turn is three steps.
+    assert_eq!(
+        sent[..4],
+        [both("high"), both("low"), both("low"), both("low")]
+    );
+    assert_eq!(sent[4..], [both("medium"), [Value::Null, Value::Null]]);
+    let changed: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "effort.changed")
+        .collect();
+    let asked = |line: &Value| [line["from"].clone(), line["to"].clone()];
+    assert_eq!(
+        changed.iter().map(|line| asked(line)).collect::<Vec<_>>(),
+        [
+            [json!("low"), json!("high")],
+            [json!("high"), json!("low")],
+            [json!("low"), json!("medium")],
+            [json!("medium"), Value::Null],
+        ]
+    );
+    let refused = changed[1];
+    assert_eq!(
+        refused["said"],
+        "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."
+    );
+    let request = lines
+        .iter()
+        .find(|line| line["seq"] == refused["request"])
+        .expect("the request that it names");
+    assert_eq!(
+        (&request["kind"], &request["turn"]),
+        (&json!("request"), &json!(1))
+    );
+    let settled = |line: &&Value| line["kind"] == "turn.settled";
+    assert!(
+        lines
+            .iter()
+            .filter(settled)
+            .all(|line| line["reason"] == "final"),
+        "{lines:#?}"
+    );
+    assert_eq!(session.end(), Some(0));
+    let (said, code) = ran(DIET, &["check-log", &log]);
+    assert_eq!(code, Some(0), "{said}");
+    the_records_name_the_levels(&desk, &log, &record);
+}
+
+/// `--effort` with a typo, and where the regimen's own substrate names the
+/// level: the first costs a request and is then not sent, and the second
+/// refuses the start in a sentence.
+#[test]
+fn a_drive_server_goes_on_without_an_effort_that_is_no_level() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(with_levels);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let log = desk.kept.at("session.log");
+    let session = Served::start(&desk, &endpoint, &["--log", &log, "--effort", "lwo"]);
+    let lines = session.ask("one", &log);
+    let settled = lines.iter().find(|line| line["kind"] == "turn.settled");
+    assert_eq!(settled.expect("it ended")["reason"], "final", "{lines:#?}");
+    let asked: Vec<Value> = server
+        .chats()
+        .iter()
+        .map(|request| request["reasoning_effort"].clone())
+        .collect();
+    assert_eq!(asked[0], "lwo");
+    assert!(
+        asked.len() > 1 && asked[1..].iter().all(Value::is_null),
+        "{asked:?}"
+    );
+    assert_eq!(session.end(), Some(0));
+    let head = desk.kept.at("head.md");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    let registered = concat!(env!("CARGO_MANIFEST_DIR"), "/drive/replay.toml");
+    for (more, code, says) in [
+        (
+            &["--regimen", registered, "--head", &head, "--effort", "low"][..],
+            Some(2),
+            "--effort asks a server that nobody registered.",
+        ),
+        (&["--effort", " "], Some(2), "usage: diet-drive serve"),
+    ] {
+        let out = desk
+            .command(&desk.flags(&endpoint, more))
+            .output()
+            .expect("diet-drive runs");
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert_eq!(out.status.code(), code, "{said}");
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+/// An older vLLM, which takes three levels of effort at the top of a request
+/// and hands its chat template any.
+fn with_three_levels_at_the_top(asked: &Asked) -> Answered {
+    if asked.head.starts_with("POST ") {
+        let request = asked.json();
+        let level = request["reasoning_effort"].as_str();
+        if let Some(level) = level.filter(|level| !["low", "medium", "high"].contains(level)) {
+            let said = format!(
+                "[{{'type': 'literal_error', 'loc': ('body', 'reasoning_effort'), 'msg': \"Input \
+                 should be 'low', 'medium' or 'high'\", 'input': '{level}'}}]"
+            );
+            return answer_json(400, &json!({"error": {"message": said, "code": 400}}));
+        }
+    }
+    like_vllm(asked)
+}
+
+/// The built-in regimen, asking for `level` of effort.
+fn naming_a_level(level: &str) -> String {
+    let off = "substrate_reasoning = \"off\"";
+    let built_in = diet::drive::own_server::regimen();
+    assert!(built_in.contains(off), "{built_in}");
+    let on = built_in.replace(off, "substrate_reasoning = \"on\"");
+    format!("{on}\n[reasoning]\neffort = \"{level}\"\nbudget_tokens = \"none\"\n")
+}
+
+/// A level that the server refuses at the top of a request alone, whoever named
+/// it: its chat template is handed it by every request. One request goes twice,
+/// and the level stands, so the log has no change of it.
+#[test]
+fn a_drive_server_keeps_an_effort_that_is_refused_at_the_top_of_a_request() {
+    if !sandboxed() {
+        return;
+    }
+    let desk = Desk::new();
+    let (mine, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.md"));
+    std::fs::write(&mine, naming_a_level("xhigh")).expect("the regimen");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    for (at, more) in [
+        &["--effort", "xhigh"][..],
+        &["--regimen", mine.as_str(), "--head", &head],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server = StandIn::answering(with_three_levels_at_the_top);
+        let endpoint = format!("http://{}/v1", server.address);
+        let log = desk.kept.at(&format!("{at}.log"));
+        let session = Served::start(&desk, &endpoint, &[&["--log", &log], more].concat());
+        session.ask("one", &log);
+        let lines = session.ask("two", &log);
+        assert_eq!(session.end(), Some(0));
+        let sent = server.chats();
+        assert!(sent.len() > 2, "{at}: {sent:#?}");
+        let template =
+            |request: &Value| request["chat_template_kwargs"]["reasoning_effort"].clone();
+        assert!(
+            sent.iter().all(|request| template(request) == "xhigh"),
+            "{at}: {sent:#?}"
+        );
+        let at_the_top: Vec<&Value> = sent.iter().map(|sent| &sent["reasoning_effort"]).collect();
+        assert_eq!(at_the_top[0], "xhigh", "{at}");
+        assert!(
+            at_the_top[1..].iter().all(|level| level.is_null()),
+            "{at}: {at_the_top:?}"
+        );
+        let count = |kind: &str| lines.iter().filter(|line| line["kind"] == kind).count();
+        assert_eq!(
+            (count("request.retried"), count("effort.changed")),
+            (1, 0),
+            "{at}"
+        );
+        let settled = |line: &&Value| line["kind"] == "turn.settled";
+        assert!(
+            lines
+                .iter()
+                .filter(settled)
+                .all(|line| line["reason"] == "final"),
+            "{at}: {lines:#?}"
+        );
+        let (said, code) = ran(DIET, &["check-log", &log]);
+        assert_eq!(code, Some(0), "{said}");
+    }
+}
+
 /// A model refuses a message as too long, and there is no other model to ask
 /// the question before a rebuild: the operator came back to the one model that
 /// read the conversation, or that one is nearly full itself. The question is
@@ -2365,6 +2664,85 @@ fn a_drive_server_goes_on_in_the_window_that_the_earlier_session_had() {
     let session = Served::start(&desk, &endpoint, &["--resume", &second, "--log", &third]);
     assert_eq!(session.announced["context_window"], 262_144);
     assert_eq!(session.announced["context_window_from"], "resumed");
+}
+
+/// The level of effort of a session that goes on, where its person names none:
+/// the one that the earlier session asked for last, which is not one that the
+/// server refused. The log says `resumed`. A level that is named now stands, by
+/// the flag or by the regimen, as the help says, and where the earlier one was at
+/// the server's own default, none is sent.
+#[test]
+fn a_drive_server_goes_on_at_the_effort_that_the_earlier_session_had() {
+    if !sandboxed() {
+        return;
+    }
+    let server = StandIn::answering(with_levels);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let log = |name: &str| {
+        std::fs::create_dir_all(desk.kept.0.join(name)).expect("a folder");
+        desk.kept.at(&format!("{name}/session.log"))
+    };
+    let change = |session: &Served, command: &Value| {
+        let reply = session.command(command);
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    };
+    let first = log("1");
+    let session = Served::start(&desk, &endpoint, &["--effort", "low", "--log", &first]);
+    session.ask("one", &first);
+    change(
+        &session,
+        &json!({"kind": "change-effort", "effort": "high"}),
+    );
+    session.ask("two", &first);
+    assert_eq!(session.end(), Some(0));
+    let at_the_default = log("2");
+    let more = ["--resume", &first, "--log", &at_the_default];
+    let session = Served::start(&desk, &endpoint, &more);
+    change(&session, &json!({"kind": "change-effort"}));
+    session.ask("three", &at_the_default);
+    assert_eq!(session.end(), Some(0));
+    let (mine, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.md"));
+    std::fs::write(&mine, naming_a_level("medium")).expect("the regimen");
+    std::fs::write(&head, "Be brief.\n").expect("the head");
+    let (help, _) = ran(DRIVE, &["serve", "--help"]);
+    let says = "With no --effort, and none in the regimen, it asks for the level that\nLOG's";
+    assert!(help.contains(says), "{help}");
+    for (at, (from, more, level, by)) in [
+        (&first, &[][..], json!("low"), "off:effort:low:resumed"),
+        (
+            &first,
+            &["--regimen", mine.as_str(), "--head", &head][..],
+            json!("medium"),
+            "on:effort:medium",
+        ),
+        (
+            &first,
+            &["--effort", "medium"][..],
+            json!("medium"),
+            "off:effort:medium:flag",
+        ),
+        (&at_the_default, &[][..], Value::Null, "off"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let next = log(&format!("next-{at}"));
+        let goes_on = ["--resume", from.as_str(), "--log", &next];
+        let session = Served::start(&desk, &endpoint, &[&goes_on, more].concat());
+        let lines = session.ask("and now?", &next);
+        let start = &lines[0];
+        assert_eq!(start["template_kwargs"]["reasoning_effort"], level, "{at}");
+        assert_eq!(start["levers"]["reasoning_state"], by, "{at}");
+        assert_eq!(
+            server.chats().last().expect("a request")["reasoning_effort"],
+            level,
+            "{at}"
+        );
+        assert_eq!(session.end(), Some(0));
+        let (said, code) = ran(DIET, &["check-log", &next]);
+        assert_eq!(code, Some(0), "{said}");
+    }
 }
 
 /// What a session cannot go on from, it says in a sentence before anything

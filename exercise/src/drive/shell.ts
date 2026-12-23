@@ -13,6 +13,8 @@ export interface Kept {
   readonly endpoint: string | null;
   readonly model: string | null;
   readonly contextWindow: number | null;
+  /** How much the model is asked to think, in the server's own words; null leaves it to the server. */
+  readonly effort: string | null;
   /** The server that a key is kept for, in the key's place; null when none is. */
   readonly keyFor: string | null;
   /** There is a session, or what its start came to, for Cancel to go back to. */
@@ -43,6 +45,8 @@ export interface Entered {
   readonly model: string;
   /** In tokens, as it was typed; '' leaves it to the session, which then says itself who gave the number. */
   readonly contextWindow: string;
+  /** '' leaves it to the server. */
+  readonly effort: string;
 }
 
 /** A kept session, as the list shows it. */

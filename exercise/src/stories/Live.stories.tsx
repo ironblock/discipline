@@ -33,6 +33,7 @@ import gestures from '../../../diet/formats/log/fixtures/valid/a-v32-operator-ke
 import suggestions from '../../../diet/formats/log/fixtures/valid/a-v34-shadow-suggestions.jsonl?raw';
 import pins from '../../../diet/formats/log/fixtures/valid/a-v52-the-operators-pin-told-edited-and-retired.jsonl?raw';
 import steered from '../../../diet/formats/log/fixtures/valid/a-v53-messages-sent-while-a-turn-ran.jsonl?raw';
+import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl?raw';
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
 import corrections from '../../../diet/formats/log/fixtures/valid/a-v41-a-refused-change-accepted-and-one-left-open.jsonl?raw';
 import wrapped from '../../../diet/formats/log/fixtures/valid/a-v35-operator-wrap.jsonl?raw';
@@ -1355,15 +1356,18 @@ export const ServedMessageAtItsPlace: Story = {
   },
 };
 
-/** The fixture's session up to its first change of model, behind a server that lists two. The change that the page asks
- * for is logged, as serve logs it, and the lines after it come when the story lets them. */
-function changing(): { readonly web: Web; readonly rest: () => void } {
-  const lines = changedModel.trimEnd().split('\n');
-  const at = lines.findIndex((line) => line.includes('"kind":"model.changed"'));
-  const { EventSource: Served } = serving(lines.slice(0, at).join('\n'));
+/** The session of LOG up to its first line of KIND, behind a server that lists two models. The change that the page asks
+ * for is logged, as serve logs it. The lines after it come when the story lets them: all, or those before the line of that
+ * kind that it counts to. */
+function changing(log: string, kind: string): { readonly web: Web; readonly rest: (before?: number) => void } {
+  const lines = log.trimEnd().split('\n');
+  const changes = lines.flatMap((line, at) => (line.includes(`"kind":"${kind}"`) ? [at] : []));
+  let told = changes[0]!;
+  const { EventSource: Served } = serving(lines.slice(0, told).join('\n'));
   const sources: EventSourceLike[] = [];
-  const more = (from: number, to: number) => {
-    for (const data of lines.slice(from, to)) sources.at(-1)?.onmessage?.(new MessageEvent('message', { data }));
+  const more = (to: number) => {
+    for (const data of lines.slice(told, to)) sources.at(-1)?.onmessage?.(new MessageEvent('message', { data }));
+    told = to;
   };
   const web: Web = {
     EventSource: class extends Served {
@@ -1376,14 +1380,14 @@ function changing(): { readonly web: Web; readonly rest: () => void } {
       if (/(^|\/)models$/.test(url)) return new Response('{"ok": true, "models": [{"id": "my-model", "context": 65536}, {"id": "small-model", "context": 16384}]}');
       if (typeof init?.body === 'string') {
         posted.push(JSON.parse(init.body));
-        more(at, at + 1);
+        more(told + 1);
       }
       return new Response('{}', { status: 200 });
     },
   };
-  return { web, rest: () => more(at + 1, lines.length) };
+  return { web, rest: (before) => more(before === undefined ? lines.length : changes[before]!) };
 }
-const CHANGING = changing();
+const CHANGING = changing(changedModel, 'model.changed');
 
 /** `?drive` (#1182): another of the server's models, taken from the header. The name changes when the log says so. The
  * page says once what the change costs, until a message has gone to the new model, and marks where the change was made. */
@@ -1418,6 +1422,37 @@ export const ServedChangeOfModel: Story = {
     ]);
     // The question before the rebuild went to the model that had read the conversation, and says so.
     await expect(canvasElement.querySelector('.ex-branch__model')?.textContent).toBe('asked my-model');
+  },
+};
+
+const ASKING_MORE = changing(changedEffort, 'effort.changed');
+
+/** `?drive` (#1182): another level of effort, taken from the header. The page says what it can cost until a message has gone.
+ * The server refuses that level: the page says so in its words, before the answer that came without it, and the session is
+ * at the level that it had. */
+export const ServedChangeOfEffort: Story = {
+  name: '?drive: another level of effort, which the server refuses',
+  args: { drive: true, web: ASKING_MORE.web },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const slow = { timeout: 5_000 };
+    const level = (name: string) => page.findByRole('button', { name: `effort ${name}: change how much the model is asked to think` }, slow);
+    posted.length = 0;
+    await userEvent.click(await level('low'));
+    await userEvent.type(await page.findByRole('combobox', { name: 'Find a level of effort' }), 'high{Enter}');
+    await waitFor(async () => expect(posted).toEqual([{ kind: 'change-effort', effort: 'high' }]), slow);
+    await expect(await level('high')).toBeTruthy();
+    const marks = () => [...canvasElement.querySelectorAll('.ex-model-change')].map((mark) => mark.textContent);
+    const cost = 'For the next message, the server may read the whole conversation again, because some models are told the effort at its start.';
+    await expect(marks()).toEqual([`the effort is high from here on${cost}`]);
+    ASKING_MORE.rest(2);
+    await expect(await level('low')).toBeTruthy();
+    await expect(marks()).toEqual([
+      'the effort is high from here on',
+      'the server refused the effort highThe session goes on at low. The server said: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.',
+    ]);
+    const kinds = [...canvasElement.querySelectorAll('.ex-trunk__node')].map((node) => node.getAttribute('data-kind'));
+    await expect(kinds.slice(-3)).toEqual(['user', 'effort', 'assistant']);
   },
 };
 

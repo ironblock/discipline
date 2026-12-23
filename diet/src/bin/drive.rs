@@ -188,7 +188,11 @@ fn resume_usage(out: &mut String) {
         "the window that was named for LOG's. When none was, it takes LOG's last window\n",
     );
     out.push_str("or the one of a new session, whichever is larger, up to what the server\n");
-    out.push_str("reports. When LOG cannot be gone on with, serve says why and starts nothing.\n");
+    out.push_str(
+        "reports. With no --effort, and none in the regimen, it asks for the level that\n",
+    );
+    out.push_str("LOG's asked for last.\n");
+    out.push_str("When LOG cannot be gone on with, serve says why and starts nothing.\n");
     out.push_str("`diet-drive sessions FOLDER` lists the logs of a folder.\n\n");
 }
 
@@ -204,6 +208,10 @@ fn own_server_usage(out: &mut String) {
     out.push_str("number above the one the server reports is lowered to that. With neither,\n");
     out.push_str("the server's GET /v1/models says, up to 131072, and failing that 128000 is\n");
     out.push_str("assumed, and the first line says which. So name a larger one to take it.\n");
+    out.push_str("--effort is how much the model is asked to think, in the server's own words,\n");
+    out.push_str("most often low, medium or high. It beats the regimen's `[reasoning]`. With\n");
+    out.push_str("neither, no level is sent and the server's default applies. A level that the\n");
+    out.push_str("server refuses costs a request or two, and the session goes on without it.\n");
     out.push_str("--header-file names a file of `Name: value` lines sent with every request to\n");
     out.push_str("the endpoint, for a gateway that asks for more than a key. Its values are\n");
     out.push_str("secrets, as the key is: none is logged, and no command reads the file.\n\n");
@@ -213,8 +221,8 @@ fn serve_usage() -> String {
     let mut out = String::from(
         "usage: diet-drive serve --endpoint URL --model NAME --worktree DIR\n\
          \x20                       (--auth-file FILE | --auth-stdin) [--key-file FILE]\n\
-         \x20                       [--header-file FILE] [--context-window N] [--resume LOG]\n\
-         \x20                       [any flag below]\n\
+         \x20                       [--header-file FILE] [--context-window N] [--effort LEVEL]\n\
+         \x20                       [--resume LOG] [any flag below]\n\
          \x20      diet-drive serve --endpoint URL --model NAME --head FILE [--key-file FILE]\n\
          \x20                       [--listen IP] [--port N] [--auth-file FILE | --auth-stdin]\n\
          \x20                       [--regimen FILE]\n\
@@ -340,6 +348,8 @@ struct ServeArgs {
     max_output_tokens: Option<u32>,
     /// `--context-window`, when given: it beats the regimen's.
     context_window: Option<u64>,
+    /// `--effort`, when given (#1182): it beats the regimen's.
+    effort: Option<String>,
     worktree: Option<String>,
     /// `--ui`, the surface's built bundle to serve (#716).
     ui: Option<String>,
@@ -475,6 +485,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
     let mut allowed_origins = Vec::new();
     let mut max_output_tokens = None;
     let mut context_window = None;
+    let mut effort = None;
     let mut worktree = None;
     let mut ui = None;
     let mut shown_roots = Vec::new();
@@ -610,6 +621,9 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
                 .filter(|tokens| *tokens > 0)
                 .map(|tokens| context_window = Some(tokens))
                 .is_some()
+        } else if flag == "--effort" {
+            effort = Some(value.trim().to_owned());
+            !value.trim().is_empty()
         } else if flag == "--worktree" {
             // Absolute, as the gym's is resolved before anything runs: a
             // relative one would be resolved again inside a sandbox.
@@ -648,6 +662,7 @@ fn serve_args(args: &[String]) -> Option<ServeArgs> {
         allowed_origins,
         max_output_tokens,
         context_window,
+        effort,
         worktree,
         ui,
         shown_roots,
@@ -730,6 +745,7 @@ fn serve(args: &[String]) -> ExitCode {
         allowed_origins,
         max_output_tokens,
         context_window,
+        effort,
         worktree,
         ui,
         shown_roots,
@@ -1019,6 +1035,13 @@ fn serve(args: &[String]) -> ExitCode {
     // The operator's own server is one nobody records a setting of, which
     // its start says.
     let unregistered = regime.as_ref().is_some_and(on_own_server);
+    if effort.is_some() && !unregistered {
+        return fail(
+            EXIT_USAGE,
+            "--effort asks a server that nobody registered. On a registered substrate, the \
+             regimen's `[reasoning]` table names the level.",
+        );
+    }
     if let Some(regime) = regime.as_ref().filter(|regime| {
         diet::drive::regimen::pins_nothing(&regime.substrates[0].sampler_card)
             && !unregistered
@@ -1130,6 +1153,20 @@ fn serve(args: &[String]) -> ExitCode {
                 return fail(EXIT_USAGE, &format!("{path}: {why}"));
             }
         }
+    }
+    // The level alone: whether the model thinks is not said by it (#1182). The
+    // flag's, else the regimen's, else the last of the session that this one
+    // goes on with.
+    let effort = match (effort, &going_on) {
+        (Some(level), _) => Some((level, "flag")),
+        (None, Some(earlier)) if unregistered && shape.effort().is_none() => earlier
+            .effort
+            .clone()
+            .map(|level| (level, own_server::RESUMED)),
+        _ => None,
+    };
+    if let Some((level, _)) = &effort {
+        shape.at_effort(Some(level));
     }
     if record_file.is_some() && regime.is_none() {
         return fail(EXIT_USAGE, RECORD_NEEDS_A_REGIMEN);
@@ -1263,7 +1300,8 @@ fn serve(args: &[String]) -> ExitCode {
                 own.with_retries(policy)
             }
             Err(why) => return fail(EXIT_INPUT, &why),
-        };
+        }
+        .beginning_at(shape.effort());
     }
     for (flag, file) in [
         ("--key-file", key_file.as_deref()),
@@ -1430,6 +1468,10 @@ fn serve(args: &[String]) -> ExitCode {
             });
         if let Some(word) = in_force_word {
             levers.insert(diet::drive::served::CONTEXT_WINDOW.to_owned(), word);
+        }
+        if let Some(((level, by), word)) = effort.as_ref().zip(levers.get_mut("reasoning_state")) {
+            let state = word.split(":effort:").next().unwrap_or_default();
+            *word = format!("{state}:effort:{level}:{by}");
         }
         // How many of the operator's paths its commands are denied (#1014),
         // never the paths: `unset`, `waived`, or the count.
@@ -2662,12 +2704,9 @@ fn written_record(
         .iter()
         .map(diet::drive::session::line_of)
         .collect();
-    // Its operator may have changed the model since the start (#1182).
-    let regime = &own_server::naming(
-        regime.clone(),
-        registry(),
-        &own_server::models_asked(&lines),
-    );
+    // Its operator may have named an effort, and changed the model since the
+    // start (#1182).
+    let regime = &own_server::as_asked(regime.clone(), registry(), &lines);
     let mut projected = projection::project_in(&lines, regime, engine, recording)?;
     // The levers come from the log's `session.start` (#573), so the record
     // and the log say the same.
@@ -3921,7 +3960,7 @@ fn record_from_log(args: &[String]) -> ExitCode {
         Ok(two) => two,
         Err(why) => return fail(EXIT_INPUT, &why),
     };
-    let regime = own_server::naming(regime, registry(), &own_server::models_asked(&lines));
+    let regime = own_server::as_asked(regime, registry(), &lines);
     let recording = recording.map_or_else(
         || {
             std::path::Path::new(&log_path)

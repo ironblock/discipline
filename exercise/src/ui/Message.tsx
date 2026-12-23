@@ -1,12 +1,13 @@
 import { useState } from 'react';
 
-import type { AssistantNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
+import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, SettledNode, SystemNode, ToolNode, UserNode, Waiting } from '../session/fold.ts';
 import { Block } from './Block.tsx';
 import { count, tokens, took } from './format.ts';
 import { Copy } from './Copy.tsx';
 import { CorrectionChips, ForkAction, KeepAction, ShadowMarks } from './Gestures.tsx';
 import { edgeOf, readingOf, warmOf, writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
+import { DEFAULT_EFFORT } from './levels.ts';
 import { FileResults } from './Files.tsx';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
@@ -334,6 +335,41 @@ export function ModelChange({ node }: { readonly node: Folded<ModelNode> }) {
       </div>
       {node.unread ? (
         <p className="ex-model-change__cost">The next message is read from the start by {node.to}, because the server has nothing of the conversation ready for it.</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Where the level of effort changed (#1182), drawn across the trunk. What the operator's own change can cost is said under
+ * it until a message has gone. Under a refusal is what became of the request, and the server's own words.
+ */
+export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
+  const { was, to, refused } = node;
+  const after = to ?? DEFAULT_EFFORT;
+  return (
+    <div className="ex-model-change" role="note" id={node.id} data-id={node.id} data-from={node.from.join(' ')} data-needs={node.needs.join(' ')}>
+      <div className="ex-turnend" data-known="">
+        <span className="ex-turnend__rule" aria-hidden="true" />
+        {refused ? (
+          <span>
+            {refused.by ?? 'the server'} refused the effort <strong>{was}</strong>
+          </span>
+        ) : (
+          <span>
+            the effort is <strong>{after}</strong> from here on
+          </span>
+        )}
+        <span className="ex-turnend__rule" aria-hidden="true" />
+      </div>
+      {refused ? (
+        <p className="ex-model-change__cost">
+          {refused.by === undefined ? `The session goes on at ${after}.` : `It was asked again at ${after}.`}
+          {refused.said !== undefined ? ` The server said: ${refused.said}` : ''}
+        </p>
+      ) : null}
+      {node.unread ? (
+        <p className="ex-model-change__cost">For the next message, the server may read the whole conversation again, because some models are told the effort at its start.</p>
       ) : null}
     </div>
   );

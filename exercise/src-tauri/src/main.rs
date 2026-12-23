@@ -673,6 +673,7 @@ fn kept_setup(app: AppHandle) -> serde_json::Value {
         "endpoint": kept.as_ref().map(|kept| &kept.endpoint),
         "model": kept.as_ref().map(|kept| &kept.model),
         "contextWindow": kept.as_ref().and_then(|kept| kept.context_window),
+        "effort": kept.as_ref().and_then(|kept| kept.effort.as_ref()),
         "keyFor": kept.filter(|_| key).and_then(|kept| setup::server(&kept.endpoint)),
         "back": back,
         "instead": instead,
@@ -765,10 +766,18 @@ async fn start_session(
     key: Option<String>,
     model: String,
     context_window: String,
+    effort: String,
 ) -> Result<bool, String> {
     let folder = page.now(&app)?.chosen()?;
     let kept = kept(&app);
-    let setup = Setup::entered(kept.as_ref(), folder, &endpoint, &model, &context_window)?;
+    let setup = Setup::entered(
+        kept.as_ref(),
+        folder,
+        &endpoint,
+        &model,
+        &context_window,
+        &effort,
+    )?;
     spawn_blocking(move || {
         if !may_end(&app) {
             return Ok(false);
@@ -2033,6 +2042,7 @@ mod tests {
             endpoint: "http://localhost:8000/v1".to_owned(),
             model: "my-model".to_owned(),
             context_window: None,
+            effort: None,
             header_file: None,
         }
     }
