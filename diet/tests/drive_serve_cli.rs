@@ -3474,13 +3474,21 @@ fn sampler_fields(body: &str) -> serde_json::Map<String, serde_json::Value> {
 
 /// The dev loop's regimen with its `[sampler]` table replaced by `sampler`,
 /// and `top` added at the top level: one source for the substrate, the
-/// engine check and the confinement, so only the sampler differs.
+/// engine check and the confinement, so only the sampler differs. A
+/// meditation asks nothing first, as each of the stub's replies answers one
+/// request, and it is the total refill. So working memory is kept only where
+/// `top` says something that keeps it.
 fn dev_loop_sampling(top: &str, sampler: &str) -> HeadFile {
     let whole = std::fs::read_to_string(dev_loop()).expect("the dev loop's regimen");
     let (before, _) = whole
         .split_once("\n[sampler]\n")
         .expect("the dev loop declares a sampler table last");
-    file_holding("regimen", &format!("{before}\n{top}\n[sampler]\n{sampler}"))
+    let refill = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n\
+                  meditation_collapsed_tokens = 0\n";
+    file_holding(
+        "regimen",
+        &format!("{before}\n{refill}{top}\n[sampler]\n{sampler}"),
+    )
 }
 
 #[test]

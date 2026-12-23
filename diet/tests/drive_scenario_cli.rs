@@ -7,6 +7,12 @@ use std::process::Command;
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
 
+/// A regimen's lines for the total refill with nothing asked before it, as
+/// `diet/scenarios/canned.toml` has it: each scripted reply answers one
+/// request, and a refill leaves no turn.
+const TOTAL_REFILL: &str = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n\
+                            meditation_collapsed_tokens = 0\n";
+
 /// The repository root: where `diet-drive scenario` resolves `scripts/`.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -204,14 +210,16 @@ fn a_windowed_canned_substrate_fires_the_budget_and_the_window_meditations() {
     let dir = scratch("windowed");
     std::fs::write(
         dir.join("windowed.toml"),
-        "arm = \"rehearsal\"\ndogma_version = 0\n\
-         substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
-         substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
-         isolation = \"none\"\napproval = \"none\"\n\
-         approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-         interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
-         max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
-         [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n",
+        format!(
+            "arm = \"rehearsal\"\ndogma_version = 0\n\
+             substrate = \"canned-scenario-windowed\"\nsubstrate_reasoning = \"off\"\n\
+             substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
+             isolation = \"none\"\napproval = \"none\"\n\
+             approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
+             max_output_tokens = 512\nmeditation_at_context_fraction = 0.1276\n\
+             [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
+        ),
     )
     .expect("the regimen");
     let header = serde_json::json!({
@@ -257,7 +265,7 @@ fn a_declared_context_window_moves_the_refill_point_and_one_above_is_clamped() {
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
         )
@@ -352,7 +360,7 @@ fn a_declared_context_window_sizes_the_budget_meditation_and_stands_alone_withou
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n\
+             interview_warrant = [\"scoping\"]\ncapture_modality = \"fields\"\n{TOTAL_REFILL}\
              max_output_tokens = 512\n{extra}\
              [limits]\nmax_steps = 4\n[sampler]\ntemperature = 0.6\n"
         )
@@ -2296,7 +2304,7 @@ fn a_pair_batchs_table_holds_the_numbers_its_scenario_set() {
 }
 
 /// A canned regimen that runs commands, with at most `max_steps` steps a
-/// turn, written as `name` in `dir`.
+/// turn and the total refill, written as `name` in `dir`.
 fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(
@@ -2307,7 +2315,7 @@ fn commanding(dir: &Path, name: &str, max_steps: u32) -> PathBuf {
              substrate_hardware = \"b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513\"\n\
              isolation = \"none\"\napproval = \"none\"\n\
              approval_policy = \"approvals are off: every command runs without a gate decision or a prompt\"\n\
-             tool_surface = \"standard\"\n[limits]\nmax_steps = {max_steps}\n\
+             tool_surface = \"standard\"\n{TOTAL_REFILL}[limits]\nmax_steps = {max_steps}\n\
              [sampler]\ntemperature = 0.6\nseed = 7\n"
         ),
     )
@@ -5083,7 +5091,18 @@ fn a_session_that_never_meditates_skips_a_declared_meditation_and_never_refills(
         r#"{"step":"ask","text":"who files them"}"#,
         r#"{"step":"end"}"#,
     );
-    let never = canned_with(&dir, "never.toml", "meditation_tail_tokens = \"none\"");
+    // In place of the canned regimen's depth and interview: `none` refuses
+    // the interview's key.
+    let canned = std::fs::read_to_string(root().join("diet/scenarios/canned.toml"))
+        .expect("the canned regimen");
+    let depth = "meditation_interview = \"off\"\nmeditation_tail_tokens = 0\n";
+    assert!(canned.contains(depth), "{canned}");
+    let never = dir.join("never.toml");
+    std::fs::write(
+        &never,
+        canned.replace(depth, "meditation_tail_tokens = \"none\"\n"),
+    )
+    .expect("the regimen");
     let file = scenario(&dir, "never", &body);
     let out = dir.join("never");
     let ran = Command::new(DRIVE)

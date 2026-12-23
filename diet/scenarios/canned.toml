@@ -11,6 +11,12 @@ substrate_reasoning = "off"
 # `substrates/registry.toml`.
 substrate_hardware = "b6bc80e9e8e4bc2342219f064dab89a8d17c02535600b32b84895fc0b9ba6513"
 
+# A meditation asks nothing first, because each scripted reply answers one
+# request. It keeps no turn and no step, so it is the total refill.
+meditation_interview = "off"
+meditation_tail_tokens = 0
+meditation_collapsed_tokens = 0
+
 [sampler]
 temperature = 0.6
 top_p = 0.95
