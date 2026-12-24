@@ -1,4 +1,5 @@
 import type { Preview } from '@storybook/react-vite';
+import { configure } from 'storybook/test';
 
 import '../src/theme/tokens.css';
 import '../src/theme/themes/index.ts';
@@ -20,6 +21,9 @@ const names = Object.keys(PREFS) as PrefName[];
 // at whatever the viewer's window is. A story that needs a narrower column
 // renders into one (Session: narrow).
 const TESTED_ON = { desktop: { name: 'Desktop', styles: { width: '1900px', height: '1100px' } } };
+
+// What a story waits for gets the time to come, as in the browser tests (vite.config.ts).
+configure({ asyncUtilTimeout: 10_000 });
 
 const preview: Preview = {
   parameters: {

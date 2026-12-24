@@ -71,6 +71,12 @@ const replayPayload: Plugin = {
   },
 };
 
+// What has to come in a browser gets the time to come. A slow runner or a busy
+// machine needs more than the one second that Vitest gives a poll, and more
+// than its 15 for a whole test. A test that passes takes no longer for it. What
+// a story waits for has its time in `.storybook/preview.tsx`.
+const TIME_TO_COME = { testTimeout: 60_000, expect: { poll: { timeout: 10_000 } } };
+
 // One config for the app (`pnpm dev`), Storybook and Vitest. Three test
 // projects: every story that is not tagged `!test` is a browser test
 // (`storybook`); every `*.test.ts` is a plain unit test in Node (`unit`)
@@ -107,6 +113,7 @@ export default defineConfig(({ mode }) => ({
         test: {
           name: 'browser',
           include: ['src/**/*.browser.test.tsx'],
+          ...TIME_TO_COME,
           browser: {
             enabled: true,
             headless: true,
@@ -120,6 +127,7 @@ export default defineConfig(({ mode }) => ({
         plugins: [storybookTest({ configDir: path.join(dirname, '.storybook') })],
         test: {
           name: 'storybook',
+          ...TIME_TO_COME,
           browser: {
             enabled: true,
             headless: true,

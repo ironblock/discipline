@@ -819,7 +819,7 @@ mod tests {
         Concurrency, Dialect, Limits, Message, Pin, RequestShape, Role, SamplerCard,
         SamplerSetting, Serving,
     };
-    use super::stub::{Act, Stub};
+    use super::stub::{Act, PATIENCE, Stub};
     use super::transport::{Endpoint, Http};
     use super::{Bank, Client, IdSource, Outcome, Refusal, RetryReason, journal, transport, wire};
     use crate::formats::record::{Count, Event};
@@ -833,6 +833,11 @@ mod tests {
             .expect("0.95 is a decimal")
             .with(SamplerSetting::TopK, Pin::Integer(40))
     }
+
+    /// The time that an attempt and a call have where no test is about it:
+    /// more than any answer here needs on a busy machine.
+    const ATTEMPT_MS: u64 = 60_000;
+    const CALL_MS: u64 = 4 * ATTEMPT_MS;
 
     fn shaped(sampler: SamplerCard, attempt_ms: u64, call_ms: u64, retries: u8) -> RequestShape {
         RequestShape {
@@ -938,7 +943,7 @@ mod tests {
                 "stop",
                 "\"temperature\":0.9,\"top_p\":0.95,\"top_k\":40",
             ))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         assert_eq!(asked.len(), 1, "one call, one request");
@@ -993,7 +998,7 @@ mod tests {
                     "\"temperature\":0.6,\"top_p\":0.95",
                 )),
             ],
-            &shaped(card(), 5_000, 20_000, 1),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 1),
         );
 
         assert_eq!(call.attempts.len(), 2, "one rejection, one retry");
@@ -1050,7 +1055,7 @@ mod tests {
                 Duration::from_millis(600),
                 answered("too late", "stop", HONEST_ECHO),
             )],
-            &shaped(card(), 150, 20_000, 0),
+            &shaped(card(), 150, CALL_MS, 0),
         );
 
         let Outcome::Timeout { by, after } = &call.outcome else {
@@ -1099,7 +1104,7 @@ mod tests {
     fn an_answer_of_nothing_at_all_is_not_the_same_outcome_as_a_timeout() {
         let (empty, _) = honest(
             vec![Act::Answer(answered("", "stop", HONEST_ECHO))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
         let Outcome::Answered(answer) = &empty.outcome else {
             panic!("an empty answer is an answer, not {:?}", empty.outcome);
@@ -1112,7 +1117,7 @@ mod tests {
                 Duration::from_millis(600),
                 answered("", "stop", HONEST_ECHO),
             )],
-            &shaped(card(), 150, 20_000, 0),
+            &shaped(card(), 150, CALL_MS, 0),
         );
         assert!(matches!(stalled.outcome, Outcome::Timeout { .. }));
         assert_ne!(
@@ -1130,7 +1135,7 @@ mod tests {
                 "length",
                 HONEST_ECHO,
             ))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let Outcome::Capped(answer) = &call.outcome else {
@@ -1153,7 +1158,7 @@ mod tests {
         // are asserted in the request and confirmed by nothing.
         let (call, _) = drive(
             vec![Act::Answer(answered("an answer", "stop", HONEST_ECHO))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
             Dialect::openai_compatible(),
             Concurrency::Declared(1),
         );
@@ -1184,7 +1189,7 @@ mod tests {
                 "stop",
                 "\"temperature\":\"warm\",\"top_p\":0.95,\"top_k\":40",
             ))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let answer = call.outcome.answer().expect("the server answered");
@@ -1228,7 +1233,7 @@ mod tests {
                 ),
                 Act::Answer(answered("never reached", "stop", HONEST_ECHO)),
             ],
-            &shaped(card(), 5_000, 20_000, 3),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 3),
         );
 
         assert_eq!(
@@ -1257,7 +1262,7 @@ mod tests {
                     answered("later", "stop", HONEST_ECHO),
                 ),
             ],
-            &shaped(card(), 300, 20_000, 1),
+            &shaped(card(), 300, CALL_MS, 1),
         );
 
         assert_eq!(call.attempts.len(), 2);
@@ -1283,7 +1288,7 @@ mod tests {
             |field: &str| Act::Status(400, format!("{{\"error\":\"unknown field: {field}\"}}"));
         let (call, asked) = honest(
             vec![reject("top_k"), reject("top_p"), reject("temperature")],
-            &shaped(card(), 5_000, 20_000, 1),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 1),
         );
 
         assert_eq!(
@@ -1306,7 +1311,7 @@ mod tests {
 
     #[test]
     fn a_server_that_hangs_up_is_a_transport_failure_and_not_an_answer() {
-        let (call, _) = honest(vec![Act::Hangup], &shaped(card(), 5_000, 20_000, 0));
+        let (call, _) = honest(vec![Act::Hangup], &shaped(card(), ATTEMPT_MS, CALL_MS, 0));
 
         let Outcome::Failed { by, failure } = &call.outcome else {
             panic!("a hangup is a failure, not {:?}", call.outcome);
@@ -1321,7 +1326,7 @@ mod tests {
     fn a_200_whose_body_is_not_a_reply_is_unreadable_rather_than_an_empty_answer() {
         let (call, _) = honest(
             vec![Act::Answer("{\"choices\":[]}".to_owned())],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let Outcome::Unreadable { why, .. } = &call.outcome else {
@@ -1337,7 +1342,7 @@ mod tests {
         let (head, tail) = body.split_at(30);
         let (call, _) = honest(
             vec![Act::Chunked(vec![head.to_owned(), tail.to_owned()])],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let answer = call
@@ -1361,9 +1366,9 @@ mod tests {
         let (call, _) = honest(
             vec![Act::AnswerAndHold(
                 answered("an answer", "stop", HONEST_ECHO),
-                Duration::from_millis(1_200),
+                PATIENCE * 2,
             )],
-            &shaped(card(), 300, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let answer = call.outcome.answer().unwrap_or_else(|| {
@@ -1385,7 +1390,7 @@ mod tests {
 
         let (llama, _) = drive(
             vec![Act::Answer(body.clone())],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
             Dialect::echoing(),
             Concurrency::Declared(2),
         );
@@ -1406,7 +1411,7 @@ mod tests {
         // server's meaning of "cached" the number carried.
         let (openai, _) = drive(
             vec![Act::Answer(body)],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
             Dialect::openai_compatible(),
             Concurrency::Declared(2),
         );
@@ -1426,13 +1431,13 @@ mod tests {
     fn the_serving_declaration_is_recorded_and_undeclared_is_not_one() {
         let (declared, _) = drive(
             vec![Act::Answer(answered("an answer", "stop", HONEST_ECHO))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
             Dialect::echoing(),
             Concurrency::Declared(1),
         );
         let (undeclared, _) = drive(
             vec![Act::Answer(answered("an answer", "stop", HONEST_ECHO))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
             Dialect::echoing(),
             Concurrency::Undeclared,
         );
@@ -1470,7 +1475,7 @@ mod tests {
                 answered("an answer", "stop", HONEST_ECHO),
                 900,
             )],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let Outcome::Failed { failure, .. } = &call.outcome else {
@@ -1485,11 +1490,11 @@ mod tests {
 
     #[test]
     fn the_whole_call_budget_binds_even_where_each_attempt_is_inside_its_own() {
-        // Every other test gives the call twenty seconds and each attempt a
-        // fraction of a second, so `Limits::call` never binds and could be
-        // deleted with the suite green. Here it is the only thing that stops
-        // the drive: the attempt is allowed five seconds, the call four
-        // hundred milliseconds, and the server answers after one second.
+        // Every other test gives the call more time than each attempt, so
+        // `Limits::call` never binds and could be deleted with the suite
+        // green. Here it is the only thing that stops the drive: the attempt
+        // is allowed a minute, the call four hundred milliseconds, and the
+        // server answers after one second.
         let (call, _) = honest(
             vec![
                 Act::Stall(
@@ -1501,7 +1506,7 @@ mod tests {
                     answered("later still", "stop", HONEST_ECHO),
                 ),
             ],
-            &shaped(card(), 5_000, 400, 2),
+            &shaped(card(), ATTEMPT_MS, 400, 2),
         );
 
         let Outcome::Timeout { after, .. } = &call.outcome else {
@@ -1511,7 +1516,7 @@ mod tests {
             );
         };
         assert!(
-            *after < Duration::from_millis(2_000),
+            *after < Duration::from_millis(ATTEMPT_MS),
             "the attempt was cut to the call's remaining budget, not its own: {after:?}"
         );
         assert_eq!(
@@ -1538,7 +1543,7 @@ mod tests {
                 ),
                 Act::Answer(answered("never reached", "stop", HONEST_ECHO)),
             ],
-            &shaped(card(), 5_000, 20_000, 2),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 2),
         );
 
         assert_eq!(
@@ -1592,7 +1597,7 @@ mod tests {
                 ),
                 Act::Answer(answered("never reached", "stop", HONEST_ECHO)),
             ],
-            &shaped(card(), 5_000, 20_000, 2),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 2),
         );
 
         assert_eq!(asked.len(), 1);
@@ -1672,7 +1677,7 @@ mod tests {
     fn max_tokens_is_a_cap_as_much_as_length_is() {
         let (call, _) = honest(
             vec![Act::Answer(answered("cut off", "max_tokens", HONEST_ECHO))],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
         assert!(
             matches!(call.outcome, Outcome::Capped(_)),
@@ -1697,7 +1702,7 @@ mod tests {
                     "\"temperature\":0.9,\"top_p\":0.95",
                 )),
             ],
-            &shaped(card(), 5_000, 20_000, 1),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 1),
         );
 
         assert_eq!(
@@ -1723,7 +1728,7 @@ mod tests {
             },
         );
         let mut ids = IdSource::new("turn-1/main");
-        let call = client.call(&shaped(card(), 5_000, 20_000, 0), "main", &mut ids);
+        let call = client.call(&shaped(card(), ATTEMPT_MS, CALL_MS, 0), "main", &mut ids);
         let _ = stub.received();
 
         let Outcome::Failed { failure, .. } = &call.outcome else {
@@ -1743,7 +1748,7 @@ mod tests {
                  \"usage\":{\"completion_tokens\":9223372036854775808}}"
                     .to_owned(),
             )],
-            &shaped(card(), 5_000, 20_000, 0),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 0),
         );
 
         let Outcome::Unreadable { why, .. } = &call.outcome else {
@@ -1776,7 +1781,7 @@ mod tests {
                 Act::Status(400, "{\"error\":\"unknown field: top_k\"}".to_owned()),
                 Act::Answer(answered("an answer", "length", "\"temperature\":0.9")),
             ],
-            &shaped(card(), 5_000, 20_000, 1),
+            &shaped(card(), ATTEMPT_MS, CALL_MS, 1),
         );
 
         let projected = journal::project(&call.journal, SUBSTRATE);

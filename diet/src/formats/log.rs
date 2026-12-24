@@ -754,6 +754,17 @@ const MCP: i64 = 60;
 /// later session can change it as data rather than as a reading.
 pub const PRESENCE_WINDOW_MS: u64 = 2000;
 
+/// The most bytes of one output stream of a command that a file holds, from
+/// the stream's beginning. A `tool_call` whose streams have more bytes than
+/// its file, which has as many as this, is one of whose output the recording
+/// holds the beginning. Declared here so that the page can say so.
+pub const OUTPUT_FILE_MOST: u64 = 256 * 1024 * 1024;
+
+/// The most bytes that the output file of a background command may have. One
+/// that has more is stopped, and its `background.ended` is `cancelled` and
+/// names a larger file. Declared here so that the page can say why.
+pub const BACKGROUND_OUTPUT_MOST: u64 = 1024 * 1024 * 1024;
+
 vocabulary! {
     /// What each line is.
     Kind {
@@ -9996,7 +10007,9 @@ pub fn typescript() -> String {
     let _ = writeln!(out, "export const READS = [{}] as const;", reads.join(", "));
     let _ = write!(
         out,
-        "export const PRESENCE_WINDOW_MS = {PRESENCE_WINDOW_MS};\n\n"
+        "export const PRESENCE_WINDOW_MS = {PRESENCE_WINDOW_MS};\n\
+         export const OUTPUT_FILE_MOST = {OUTPUT_FILE_MOST};\n\
+         export const BACKGROUND_OUTPUT_MOST = {BACKGROUND_OUTPUT_MOST};\n\n"
     );
     // The sets a reader must cover, as values too (the app audit): a test
     // over them fails when the format gains a member its reader does not

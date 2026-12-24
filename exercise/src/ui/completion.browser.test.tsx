@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import type { Command, Paths } from '../drive/transport.ts';
@@ -14,6 +14,7 @@ import { detailed } from './detailed.tsx';
 
 let root: Root | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
@@ -45,6 +46,15 @@ const value = () => document.querySelector('textarea')?.value;
 const says = () => document.querySelector('.ex-composer__state')?.textContent;
 const status = () => document.querySelector('.ex-choices [role="status"]')?.textContent;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+/**
+ * The clock of the page stands still from here on, and goes on by as much as a test says. So the letters may take as long as
+ * they like: a drive's answer to them comes after the last, and not between two of them.
+ */
+function still(): (ms: number) => Promise<void> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  return (ms) => act(async () => void vi.advanceTimersByTime(ms));
+}
 
 test('typing @ lists the files of the project, and by the keyboard alone one of them stands in the message', async () => {
   const { sent } = await mount();
@@ -153,21 +163,26 @@ test('the list closes when the caret leaves the word, or the focus the box; an @
 });
 
 test('an Enter that comes before the answer takes the best of what was typed, and never of an older answer', async () => {
+  const pass = still();
   const { sent } = await mount('awaiting', async (typed) => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     return like(typed);
   });
   await userEvent.keyboard('@');
+  await pass(300);
   await expect.poll(listed).toEqual(FILES);
   await userEvent.keyboard('serve{Enter}');
   // The older list still stands.
   expect(value()).toBe('@serve');
+  await pass(300);
   await expect.poll(value).toBe('src/drive/serve.rs ');
   await userEvent.keyboard('@nobody{Enter}');
+  await pass(300);
   await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'src/drive/serve.rs @nobody' }]);
 });
 
 test('an Enter over a list whose next answer is slow never sends the half of a word', async () => {
+  const pass = still();
   const { sent } = await mount('awaiting', async (typed) => {
     if (typed !== '') await new Promise((resolve) => setTimeout(resolve, 700));
     return like(typed);
@@ -175,7 +190,7 @@ test('an Enter over a list whose next answer is slow never sends the half of a w
   await userEvent.keyboard('Read @');
   await expect.poll(listed).toEqual(FILES);
   await userEvent.keyboard('s{Enter}');
-  await new Promise((resolve) => setTimeout(resolve, 900));
+  await pass(900);
   expect(sent).toEqual([]);
   expect(value()).toBe('Read @s');
 });
@@ -279,6 +294,7 @@ test('a project too large to read whole: the list says that files are missing, w
 });
 
 test('an answer that does not come holds no message, and the next word is asked for', async () => {
+  const pass = still();
   let slow = true;
   const signals: AbortSignal[] = [];
   const { sent, asked } = await mount('awaiting', (typed, signal) => {
@@ -286,9 +302,9 @@ test('an answer that does not come holds no message, and the next word is asked 
     return slow ? new Promise(() => undefined) : like(typed);
   });
   await userEvent.keyboard('Read @main{Enter}');
-  const pressed = performance.now();
-  await expect.poll(() => sent, { timeout: 3_000 }).toEqual([{ kind: 'ask', text: 'Read @main' }]);
-  expect(performance.now() - pressed).toBeLessThan(1_500);
+  expect(sent).toEqual([]);
+  await pass(1_500);
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: 'Read @main' }]);
   // Nobody waits for the letters before the last, nor now for the last.
   expect(signals.map((signal) => signal.aborted)).toEqual(asked.map(() => true));
   slow = false;

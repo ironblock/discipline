@@ -3270,7 +3270,7 @@ fn services_start_before_serve_fill_the_run_and_stop_after_it() {
     // A socket's address holds at most 103 bytes: the scratch dir's is too long.
     let socket = PathBuf::from(format!("/private/tmp/diet-svc-{}.sock", std::process::id()));
     let daemon_start = format!(
-        "bash -c 'trap \"echo term > $DIET_SERVICE_DIR/termed; exit 0\" TERM; while true; do sleep 0.1; done' \
+        "bash -c 'trap \"echo term > $DIET_SERVICE_DIR/termed; exit 0\" TERM; for n in $(seq 1200); do sleep 0.1; done' \
          > /dev/null 2>&1 & echo $! > \"$DIET_SERVICE_DIR/pids\"; \
          printf '{{\"token\": \"t-42\", \"socket\": \"{}\"}}' > \"$DIET_SERVICE_DIR/provides.json\"",
         socket.display()

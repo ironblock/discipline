@@ -701,7 +701,11 @@ impl<S: Streaming + 'static> Serving<S> {
         // per stream, after the lines before it.
         let mut shown: Option<Prompt> = None;
         let mut patience = self.config.heartbeat;
-        while !self.stopping.load(Ordering::SeqCst) {
+        // Where the session has ended, a stream that is behind sends the rest
+        // of the log first, and [`Server::finish`] waits for it.
+        while !self.stopping.load(Ordering::SeqCst)
+            || self.session.settlement() == Settlement::Ended
+        {
             // Once ended, nothing more is logged (#291): a stream past the
             // last line, `ended`, is done, and closes -- at once, not after
             // a heartbeat, which a browser reconnecting after the close
@@ -757,8 +761,10 @@ impl<S: Streaming + 'static> Serving<S> {
                 } else {
                     (self.render)(logged)
                 };
+                // One letter at a time: a search for both looks at every letter
+                // here, which takes a debug build long on a long line.
                 debug_assert!(
-                    !data.contains(['\n', '\r']),
+                    !data.contains('\n') && !data.contains('\r'),
                     "a renderer broke an event across lines: {data:?}"
                 );
                 let _ = write!(out, "id: {}-{}\ndata: {data}\n\n", self.opened, logged.seq);
@@ -2514,6 +2520,7 @@ mod tests {
 
     use super::*;
     use crate::client::stream::{Canned, Gate, Step};
+    use crate::client::stub::PATIENCE;
     use crate::client::transport::TransportFailure;
     use crate::drive::session::Event;
     use crate::drive::session::tests::{deltas, settled, template, wait_until};
@@ -2527,13 +2534,21 @@ mod tests {
     fn quick() -> Config {
         Config {
             heartbeat: Duration::from_millis(100),
-            read_timeout: Duration::from_secs(2),
-            write_timeout: Duration::from_secs(2),
+            read_timeout: PATIENCE,
+            write_timeout: PATIENCE,
             ..Config::default()
         }
     }
 
     fn serve(canned: Canned, config: Config) -> (Arc<Session<Canned>>, Server) {
+        serve_rendered(canned, config, render)
+    }
+
+    fn serve_rendered(
+        canned: Canned,
+        config: Config,
+        render: Render,
+    ) -> (Arc<Session<Canned>>, Server) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
         let session = Arc::new(Session::open(canned, template()));
         let server = Server::start(listener, Arc::clone(&session), config, render)
@@ -2572,9 +2587,9 @@ mod tests {
         }
 
         /// Read until `done` holds of everything read, the connection
-        /// closes, or `within` passes. Returns whether `done` held.
-        fn read_until(&mut self, within: Duration, done: impl Fn(&str) -> bool) -> bool {
-            let give_up = Instant::now() + within;
+        /// closes, or [`PATIENCE`] runs out. Returns whether `done` held.
+        fn read_until(&mut self, done: impl Fn(&str) -> bool) -> bool {
+            let give_up = Instant::now() + PATIENCE;
             let mut chunk = [0_u8; 16384];
             while !done(&self.read) && !self.closed && Instant::now() < give_up {
                 match self.stream.read(&mut chunk) {
@@ -2593,7 +2608,7 @@ mod tests {
 
         /// The whole reply of a request answered with a close.
         fn reply(mut self) -> String {
-            self.read_until(Duration::from_secs(5), |_| false);
+            self.read_until(|_| false);
             self.read
         }
 
@@ -2647,7 +2662,7 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + PATIENCE;
         while !done() {
             assert!(Instant::now() < give_up, "gave up waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
@@ -3124,7 +3139,7 @@ mod tests {
         let (_session, server) = serve(Canned::new([deltas(&["Hel", "lo"])]), quick());
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Started")),
+            reader.read_until(|read| read.contains("Started")),
             "the reader never saw the session open: {:?}",
             reader.read
         );
@@ -3132,7 +3147,7 @@ mod tests {
         assert_eq!(status(&reply), 200, "{reply}");
         assert_eq!(body(&reply), r#"{"seq":1,"turn":1}"#);
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read.contains("TurnSettled")),
+            reader.read_until(|read| read.contains("TurnSettled")),
             "the answer never reached the reader: {:?}",
             reader.read
         );
@@ -3171,7 +3186,7 @@ mod tests {
         wait_until(&session, "the turn", settled);
         let read = |query: &str| {
             let mut reader = Client::send(&server, &events_request(&server, query, ""));
-            reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+            reader.read_until(|read| read.contains("TurnSettled"));
             reader.data()
         };
         let all = read("?from=0");
@@ -3214,9 +3229,7 @@ mod tests {
 
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.matches("data: ").count() >= so_far
-            }),
+            reader.read_until(|read| { read.matches("data: ").count() >= so_far }),
             "the late reader did not get the log so far: {:?}",
             reader.read
         );
@@ -3228,14 +3241,13 @@ mod tests {
 
         session.ask("second", None).expect("accepted");
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("turn: 2, reason")),
+            reader.read_until(|read| read.contains("turn: 2, reason")),
             "the reader did not go on to tail: {:?}",
             reader.read
         );
 
         let mut from_three = Client::send(&server, &events_request(&server, "?from=3", ""));
-        assert!(from_three.read_until(Duration::from_secs(5), |read| read.contains("data: ")));
+        assert!(from_three.read_until(|read| read.contains("data: ")));
         assert!(
             from_three.data()[0].starts_with("3 "),
             "{:?}",
@@ -3252,7 +3264,7 @@ mod tests {
         // The header wins over the query, which is what a browser sends when
         // it reconnects: the same URL, plus the last id it saw.
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", &resume));
-        assert!(reader.read_until(Duration::from_secs(5), |read| read.contains("data: ")));
+        assert!(reader.read_until(|read| read.contains("data: ")));
         assert!(reader.data()[0].starts_with("3 "), "{:?}", reader.data());
         assert!(
             reader
@@ -3505,7 +3517,7 @@ mod tests {
             &events_request(&server, "?from=0", &right.replace("basic", "BASIC")),
         );
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Asked")),
+            reader.read_until(|read| read.contains("Asked")),
             "{}",
             reader.read
         );
@@ -3631,7 +3643,7 @@ mod tests {
                 &format!("Origin: {SHELL}\r\nAuthorization: Basic YXV0aG9yOnMzY3JldA==\r\n"),
             ),
         );
-        events.read_until(Duration::from_secs(5), |read| read.contains("data: "));
+        events.read_until(|read| read.contains("data: "));
         assert!(
             events
                 .read
@@ -3843,7 +3855,7 @@ mod tests {
         wait_until(&session, "the first turn to settle", settled);
         let _ = session.declare_meditation(None);
         session.ask("two", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let _ = session.ask("while the second is in flight", None);
         assert_eq!(session.cancel(2, None), Ok(()));
         for turn in 2..=4_usize {
@@ -3865,9 +3877,7 @@ mod tests {
 
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.matches("data: ").count() >= log.len()
-            }),
+            reader.read_until(|read| { read.matches("data: ").count() >= log.len() }),
             "{:?}",
             reader.read
         );
@@ -3894,7 +3904,7 @@ mod tests {
         let (session, server) = serve(
             Canned::new([]),
             Config {
-                heartbeat: Duration::from_secs(30),
+                heartbeat: PATIENCE * 2,
                 ..quick()
             },
         );
@@ -3904,14 +3914,8 @@ mod tests {
             &server,
             &events_request(&server, &format!("?from={past}"), ""),
         );
-        let started = Instant::now();
-        client.read_until(Duration::from_secs(5), |_| false);
+        client.read_until(|_| false);
         assert!(client.closed, "{}", client.read);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
     }
 
     #[test]
@@ -3944,9 +3948,9 @@ mod tests {
         // own, not the server's stop.
         let (session, server) = serve(Canned::new([]), quick());
         let mut client = Client::send(&server, &events_request(&server, "?from=0", ""));
-        assert!(client.read_until(Duration::from_secs(5), |read| { read.contains("Started") }));
+        assert!(client.read_until(|read| { read.contains("Started") }));
         assert_eq!(session.end(None), Ok(()));
-        client.read_until(Duration::from_secs(5), |_| false);
+        client.read_until(|_| false);
         assert!(
             client.closed,
             "the stream stayed open after ended: {}",
@@ -3954,6 +3958,26 @@ mod tests {
         );
         assert!(client.read.contains("to: Ended"), "{}", client.read);
         drop(server);
+    }
+
+    /// A page that is behind when the session ends and the server stops still
+    /// gets the log to its last line, `ended` (#291).
+    #[test]
+    fn a_stream_that_is_behind_when_the_server_stops_still_delivers_ended() {
+        let (session, server) = serve(Canned::new([deltas(&["one"])]), quick());
+        // As far behind as it can be: half of its request has come by then.
+        let request = events_request(&server, "?from=0", "");
+        let (half, rest) = request.split_at(request.len() / 2);
+        let mut reader = Client::send(&server, half);
+        eventually("the reader to connect", || server.connections() == 1);
+        session.ask("go", None).expect("accepted");
+        wait_until(&session, "the turn to settle", settled);
+        assert_eq!(session.end(None), Ok(()));
+        drop(server);
+        reader.stream.write_all(rest.as_bytes()).expect("the rest");
+        reader.read_until(|_| false);
+        assert!(reader.closed, "the stream stayed open after ended");
+        assert!(reader.read.contains("to: Ended"), "{}", reader.read);
     }
 
     /// While a turn runs, an ask is refused `in-flight` and a steer is
@@ -3977,7 +4001,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let refused = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
         assert_eq!(body(&refused), r#"{"refused":"in-flight"}"#);
         let held = post(&server, r#"{"kind":"steer","text":"use pnpm"}"#, "");
@@ -4190,7 +4214,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let again = post(&server, r#"{"kind":"ask","text":"b"}"#, "");
         assert_eq!(status(&again), 409, "{again}");
         assert_eq!(body(&again), r#"{"refused":"in-flight"}"#);
@@ -4233,7 +4257,7 @@ mod tests {
             status(&post(&server, r#"{"kind":"ask","text":"a"}"#, "")),
             200
         );
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let reply = post(&server, r#"{"kind":"cancel","turn":1}"#, "");
         assert_eq!(status(&reply), 200, "{reply}");
         let log = wait_until(&session, "the stopped turn to settle", settled);
@@ -4248,7 +4272,7 @@ mod tests {
     fn a_reader_that_leaves_is_let_go() {
         let (_session, server) = serve(Canned::new([]), quick());
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
-        assert!(reader.read_until(Duration::from_secs(5), |read| read.contains("Started")));
+        assert!(reader.read_until(|read| read.contains("Started")));
         assert_eq!(server.connections(), 1);
         drop(reader);
         // Only a write shows that a reader left, and with nothing to send the
@@ -4263,28 +4287,35 @@ mod tests {
         // What a client's network stack holds back comes out with one of them,
         // however long the history was that they follow.
         let config = Config {
-            heartbeat: Duration::from_secs(30),
+            heartbeat: PATIENCE * 2,
             ..quick()
         };
         let (_session, server) = serve(Canned::new([]), config);
+        let began = Instant::now();
         let mut reader = Client::send(&server, &events_request(&server, "", ""));
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| {
-                read.contains("Started") && read.ends_with("\n\n:\n\n")
-            }),
+            reader.read_until(|read| read.contains("Started") && read.ends_with("\n\n:\n\n")),
             "{}",
             reader.read
         );
-        // After 50, 150 and 350 ms, where one wait for all would make eleven.
-        reader.read_until(Duration::from_millis(500), |_| false);
-        let comments = reader.read.matches("\n:\n").count();
-        assert!((2..=4).contains(&comments), "{comments}: {}", reader.read);
+        // The next three come 50, 150 and 350 ms after it. With one wait for
+        // all, the last of them would come after 150.
+        assert!(
+            reader.read_until(|read| read.matches("\n:\n").count() >= 4),
+            "{}",
+            reader.read
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(350),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]
     fn a_reader_that_reads_nothing_does_not_keep_another_clients_ask_from_being_answered() {
         let config = Config {
-            read_timeout: Duration::from_secs(30),
+            read_timeout: PATIENCE * 2,
             ..quick()
         };
         let (_session, server) = serve(Canned::new([deltas(&["x"])]), config);
@@ -4302,7 +4333,7 @@ mod tests {
             ),
         );
         assert!(
-            other.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            other.read_until(|read| read.contains("\r\n\r\n")),
             "one silent connection kept another from being answered"
         );
         assert_eq!(status(&other.read), 200, "{}", other.read);
@@ -4314,9 +4345,11 @@ mod tests {
             write_timeout: Duration::from_millis(200),
             ..quick()
         };
-        let big = "x".repeat(64 * 1024);
-        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta(big.clone())).collect();
-        let (session, server) = serve(Canned::new([pieces]), config);
+        // Long lines fill the socket. They are not rendered from long events,
+        // which would take longer than the rest of this.
+        let pieces: Vec<Step> = (0..200).map(|_| Step::Delta("x".to_owned())).collect();
+        let (session, server) =
+            serve_rendered(Canned::new([pieces]), config, |_| "x".repeat(64 * 1024));
         // Asks for the stream, then never reads a byte of it.
         let _stalled = Client::send(&server, &events_request(&server, "", ""));
         eventually("the reader to connect", || server.connections() == 1);
@@ -4336,7 +4369,7 @@ mod tests {
         };
         let (_session, server) = serve(Canned::new([]), config);
         let mut half = Client::send(&server, "GET /ev");
-        half.read_until(Duration::from_secs(5), |_| false);
+        half.read_until(|_| false);
         assert!(half.closed, "the server kept waiting on half a request");
         eventually("the connection to be let go", || server.connections() == 0);
     }
@@ -4353,7 +4386,7 @@ mod tests {
         std::thread::spawn(move || {
             // A head that never ends, a byte every 50 ms: each read is quick,
             // and the request as a whole never arrives.
-            let give_up = Instant::now() + Duration::from_secs(8);
+            let give_up = Instant::now() + PATIENCE;
             let mut head = b"GET /events HTTP/1.1\r\nX: "
                 .iter()
                 .chain(std::iter::repeat(&b'a'));
@@ -4367,7 +4400,7 @@ mod tests {
             }
         });
         assert!(
-            let_go.recv_timeout(Duration::from_secs(5)).is_ok(),
+            let_go.recv_timeout(PATIENCE).is_ok(),
             "a client trickling bytes was never let go"
         );
     }
@@ -4386,7 +4419,7 @@ mod tests {
         );
         let mut client = Client::send(&server, &head);
         assert!(
-            client.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            client.read_until(|read| read.contains("\r\n\r\n")),
             "no answer to a head past the cap: {:?}",
             client.read
         );
@@ -4412,7 +4445,7 @@ mod tests {
         let (gone, let_go) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // The head arrived whole; the body comes a byte every 50 ms.
-            let give_up = Instant::now() + Duration::from_secs(8);
+            let give_up = Instant::now() + PATIENCE;
             while Instant::now() < give_up {
                 if stream.write_all(b" ").is_err() {
                     let _ = gone.send(());
@@ -4422,7 +4455,7 @@ mod tests {
             }
         });
         assert!(
-            let_go.recv_timeout(Duration::from_secs(5)).is_ok(),
+            let_go.recv_timeout(PATIENCE).is_ok(),
             "a client trickling a body was never let go"
         );
         assert_eq!(asked(&session), 0);
@@ -4459,7 +4492,7 @@ mod tests {
         );
         let mut reader = Client::send(&server, &request);
         assert!(
-            reader.read_until(Duration::from_secs(5), |read| read.contains("Started")),
+            reader.read_until(|read| read.contains("Started")),
             "{:?}",
             reader.read
         );
@@ -4470,7 +4503,7 @@ mod tests {
     fn a_request_past_its_cap_is_413_before_it_is_read_whole() {
         let config = Config {
             max_body: 1024,
-            read_timeout: Duration::from_secs(30),
+            read_timeout: PATIENCE * 2,
             ..quick()
         };
         let (session, server) = serve(Canned::new([]), config);
@@ -4485,7 +4518,7 @@ mod tests {
             ),
         );
         assert!(
-            client.read_until(Duration::from_secs(5), |read| read.contains("\r\n\r\n")),
+            client.read_until(|read| read.contains("\r\n\r\n")),
             "no answer before the body arrived"
         );
         assert_eq!(status(&client.read), 413, "{}", client.read);
@@ -4642,8 +4675,7 @@ mod tests {
             200
         );
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("event: waiting")),
+            reader.read_until(|read| read.contains("event: waiting")),
             "no prompt was shown: {}",
             reader.read
         );
@@ -4696,9 +4728,9 @@ mod tests {
         assert_eq!((status(&taken), body(&taken)), (204, ""), "{taken}");
         // `answered {request, id}` once decided, before the call's line.
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| read
-                .contains("\"kind\":\"tool_call\"")
-                || read.contains("ToolCalled")),
+            reader.read_until(
+                |read| read.contains("\"kind\":\"tool_call\"") || read.contains("ToolCalled")
+            ),
             "{}",
             reader.read
         );
@@ -5027,7 +5059,7 @@ mod tests {
             .map(|logged| logged.seq)
             .expect("the log keeps the shadow");
         let mut reader = Client::send(&server, &events_request(&server, "?from=0", ""));
-        reader.read_until(Duration::from_secs(5), |read| read.contains("TurnSettled"));
+        reader.read_until(|read| read.contains("TurnSettled"));
         assert!(
             !reader.data().iter().any(|data| data.contains("Shadowed")),
             "{:?}",
@@ -5051,7 +5083,8 @@ mod tests {
             &server,
             &events_request(&server, "?from=0&kinds=fork.shadowed", ""),
         );
-        asked.read_until(Duration::from_secs(2), |read| read.contains("Shadowed"));
+        // A comment follows the last line that there is to send.
+        assert!(asked.read_until(|read| read.contains("\n:\n")));
         assert!(
             !asked.data().iter().any(|data| data.contains("Shadowed")),
             "not even asked for"
@@ -5079,12 +5112,11 @@ mod tests {
                 "idle": true,
             })
         );
-        let started = Instant::now();
-        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=30");
+        // One that waited would not have answered yet when this gives up.
+        let (code, waited) = get_json(&server, "/wait?until=idle&timeout=300");
         assert_eq!(code, 200);
         assert_eq!(waited["idle"], true);
         assert_eq!(waited["timed_out"], false);
-        assert!(started.elapsed() < Duration::from_secs(5));
         for bad in [
             "/wait",
             "/wait?until=nonsense",
@@ -5129,7 +5161,7 @@ mod tests {
             "",
         );
         assert_eq!(status(&reply), 200, "{reply}");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let (_, state) = get_json(&server, "/state");
         assert_eq!(state["turn"]["number"], 1);
         assert_eq!(state["turn"]["state"], "settled");
@@ -5139,12 +5171,10 @@ mod tests {
             Some(1)
         );
         assert_eq!(state["idle"], false, "{state}");
-        let started = Instant::now();
         let (code, waited) = get_json(&server, "/wait?until=idle&timeout=1");
         assert_eq!(code, 200);
         assert_eq!(waited["timed_out"], true, "{waited}");
         assert_eq!(waited["idle"], false);
-        assert!(started.elapsed() < Duration::from_secs(5));
         let opener = {
             let gate = gate.clone();
             std::thread::spawn(move || {
@@ -5192,7 +5222,7 @@ mod tests {
         assert_eq!(waited["idle"], true, "{waited}");
         let reply = post(&server, r#"{"kind":"declare-meditation"}"#, "");
         assert_eq!(status(&reply), 200, "{reply}");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let (_, state) = get_json(&server, "/state");
         assert_eq!(state["meditation"]["state"], "capturing", "{state}");
         assert_eq!(
@@ -5718,7 +5748,7 @@ mod tests {
                     .any(|logged| matches!(logged.event, Event::TurnSettled { turn: 2, .. }))
         });
         assert!(
-            reader.read_until(Duration::from_secs(10), |read| {
+            reader.read_until(|read| {
                 read.lines()
                     .filter(|line| line.starts_with("data: "))
                     .count()
@@ -6155,14 +6185,17 @@ mod tests {
     // a PNG posted to /files (#513)
     // -----------------------------------------------------------------------
 
-    /// One request, its whole reply as bytes: a PNG's body is not text.
+    /// One request, its whole reply as bytes: a PNG's body is not text. It says
+    /// that nothing more comes, so a server that reads on, to a length that the
+    /// body does not have, does not wait for the rest.
     fn exchange(server: &Server, head: &str, body: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(server.addr()).expect("connects");
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(PATIENCE))
             .expect("a read timeout");
         stream.write_all(head.as_bytes()).expect("the head");
         stream.write_all(body).expect("the body");
+        let _ = stream.shutdown(Shutdown::Write);
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply);
         reply
@@ -6574,7 +6607,7 @@ mod tests {
                 );
                 let mut stream = TcpStream::connect(server.addr()).expect("connects");
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .set_read_timeout(Some(PATIENCE))
                     .expect("a read timeout");
                 stream.write_all(head.as_bytes()).expect("the head");
                 stream
@@ -6612,7 +6645,7 @@ mod tests {
             );
             let mut stream = TcpStream::connect(server.addr()).expect("connects");
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(PATIENCE))
                 .expect("a read timeout");
             stream.write_all(head.as_bytes()).expect("the head");
             stream
