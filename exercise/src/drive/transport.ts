@@ -108,10 +108,10 @@ export type Disposition = 'keep' | 'drop' | 'park';
 export type Decision = 'once' | 'session' | 'workspace' | 'decline';
 
 /**
- * One segment of a command as the gate read it: the gate module's own value space (`judge_argv`, #402;
- * `diet/src/drive/shell_gate.rs`), which the waiting event carries (#389 5982826097) and the replay re-derives
- * (`gate/judge.ts`). `shape` is what an approval of it would cover, absent when it is dynamic or unreadable;
- * `why` and `reason` are on a prompting segment, `entry` on a refused one.
+ * One segment of a command as the gate read it: the gate module's own value space
+ * (`diet/src/drive/shell_gate.rs`), which the waiting event carries (#389 5982826097). `shape` is what an approval
+ * of it would cover, absent when it is dynamic or unreadable; `why` and `reason` are on a prompting segment,
+ * `entry` on a refused one.
  */
 export interface Segment {
   readonly shape?: string;

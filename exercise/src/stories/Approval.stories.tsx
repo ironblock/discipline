@@ -7,10 +7,6 @@ import { snapshot } from '../drive/canned.ts';
 import type { Beat } from '../drive/specimen.ts';
 import { fold } from '../session/fold.ts';
 import { SessionView } from '../ui/SessionView.tsx';
-import { JudgedSegments } from '../ui/GateSegments.tsx';
-import { judge } from '../gate/judge.ts';
-import { verdictOf } from '../ui/sets.ts';
-import corpus from '../../../diet/wasm/tests/shell_gate_cases.jsonl?raw';
 
 /**
  * The approval prompt (#389): a command the gate holds waits on the operator,
@@ -95,51 +91,5 @@ export const Replayed: StoryObj<{ readonly beats: readonly Beat[] }> = {
     await expect(ran?.textContent).toContain('held: no approval covers it yet');
     await expect(refused?.querySelector('.ex-call-outcome')?.textContent).toBe('refused · on the denylist');
     await expect(refused?.textContent).toContain(`in ${T1_CWD}`);
-    // What the gate read, re-derived from the logged argv by diet's own reader, as the live prompt showed it.
-    await waitFor(async () => expect(rows(ran)).toEqual([['npm install', 'asks you · no approval covers it yet']]));
-    await waitFor(async () => expect(rows(refused)).toEqual([['git status', 'free'], ['git push', 'refused · on the denylist as git push']]));
-  },
-};
-
-/** A block's gate rows: each segment's shape (or entry) and what became of it. */
-const rows = (block: HTMLElement | undefined) => [...(block?.querySelectorAll('.ex-approval__segment') ?? [])].map((li) => [li.querySelector('code')?.textContent, li.querySelector('.ex-approval__verdict')?.textContent]);
-
-/** The conformance corpus's judged requests (#402): every argv the gate will read. */
-const CASES = corpus
-  .trimEnd()
-  .split('\n')
-  .flatMap((line) => {
-    try {
-      const request = JSON.parse(line) as { readonly argv?: unknown; readonly denylist?: unknown };
-      return Array.isArray(request.argv) && request.argv.length > 0 && request.argv.every((w) => typeof w === 'string') ? [request.argv as string[]] : [];
-    } catch {
-      return [];
-    }
-  });
-
-/** Every case of the corpus, drawn: each row is the gate's segment, in order -- never the command's text split. */
-export const Corpus: StoryObj = {
-  name: 'the conformance corpus, each command drawn as the gate judged it',
-  render: () => (
-    <ol>
-      {CASES.map((argv, i) => (
-        <li key={i} data-case={i}>
-          <JudgedSegments argv={argv} />
-        </li>
-      ))}
-    </ol>
-  ),
-  play: async ({ canvasElement }) => {
-    await expect(CASES.length).toBeGreaterThan(20);
-    for (const [i, argv] of CASES.entries()) {
-      const said = await judge(argv);
-      if (!said.ok) continue;
-      const block = canvasElement.querySelector<HTMLElement>(`[data-case="${i}"]`) ?? undefined;
-      await waitFor(async () => expect(rows(block).map(([shape]) => shape)).toEqual(said.judgement.segments.map((s) => s.shape ?? s.entry ?? 'no shape')));
-      // The gate's own word is the row's, and the row reads it as the surface draws that word.
-      const drawn = [...(block?.querySelectorAll<HTMLElement>('.ex-approval__segment') ?? [])];
-      await expect(drawn.map((li) => li.dataset['verdict'])).toEqual(said.judgement.segments.map((s) => s.verdict));
-      await expect(rows(block).map(([, verdict]) => verdict?.split(' · ')[0]?.split(':')[0])).toEqual(said.judgement.segments.map((s) => verdictOf(s.verdict).label));
-    }
   },
 };

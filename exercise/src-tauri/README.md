@@ -9,23 +9,20 @@ This crate is its own Cargo workspace, outside the repository's, so CI's cargo n
 `exercise/src-tauri/build.sh` is this list. It looks for each tool first, and for each one that is missing it prints a sentence that says how to get it. Then it stops. It installs none of the tools.
 
 1. On a Mac, install Apple's command line tools: `xcode-select --install`.
-2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin.** When Homebrew's comes first on your `PATH`, the wasm step below fails, so the script puts rustup's folder first for itself.
-3. Add the wasm target, in the checkout: `rustup target add wasm32-unknown-unknown`.
-4. Install the `wasm-bindgen` command line at the exact version that `diet/wasm/Cargo.toml` pins: `cargo install wasm-bindgen-cli --version 0.2.100 --locked`.
-5. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
-6. Install [Node](https://nodejs.org) 24 or newer.
-7. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
+2. Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version of Rust, and rustup's `cargo` fetches that version by itself. **Homebrew's Rust ignores the pin,** so the script puts rustup's folder first on your `PATH` for itself.
+3. Install the Tauri command line: `cargo install tauri-cli --version 2.12.3 --locked`.
+4. Install [Node](https://nodejs.org) 24 or newer.
+5. Run `exercise/src-tauri/build.sh`. It runs these commands from the repository root:
 
    ```
    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npx --yes pnpm@11.20.0 --dir exercise install --frozen-lockfile
-   npx --yes pnpm@11.20.0 --dir exercise gate
    npx --yes pnpm@11.20.0 --dir exercise build:drive
    exercise/src-tauri/sidecar.sh
    cd exercise/src-tauri && cargo tauri build --bundles app
    ```
 
-   `gate` builds the shell gate to wasm for the page. `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
-8. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
+   `sidecar.sh` builds `diet-drive` and places it at `binaries/diet-drive-<host triple>`, where Tauri's `externalBin` looks.
+6. Open the app, whose path the script prints: `open exercise/src-tauri/target/release/bundle/macos/exercise.app`. You can move it to your Applications folder.
 
 The app is signed ad hoc, and it is not notarized. A copy that you made on the same Mac opens at once, and so does one that you fetched with `gh run download`. macOS holds back a copy that a browser downloaded. To open that copy, try it once, then open System Settings, go to Privacy & Security, and choose **Open Anyway**.
 

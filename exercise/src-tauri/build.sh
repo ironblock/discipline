@@ -15,7 +15,6 @@ if [ -x "$rustup/cargo" ]; then export PATH="$rustup:$PATH"; fi
 
 # The versions, each from the file that pins it.
 rust="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-bindgen="$(sed -n 's/^wasm-bindgen = { version = "=\([0-9.]*\)".*/\1/p' diet/wasm/Cargo.toml)"
 node="$(sed -n 's/^ *"node": ">=\([0-9]*\)\..*/\1/p' exercise/package.json)"
 pnpm="$(sed -n 's/^ *"packageManager": "\(.*\)",$/\1/p' exercise/package.json)"
 tauri="$(sed -n 's/.*cargo install tauri-cli --version \([0-9.]*\) --locked.*/\1/p' exercise/src-tauri/README.md | head -n 1)"
@@ -33,11 +32,6 @@ if ! command -v cargo >/dev/null; then
   lacks "Rust is missing. Install rustup from https://rustup.rs, and open a new terminal."
 elif has="$(cargo --version | cut -d' ' -f2)" && [ "$has" != "$rust" ]; then
   lacks "This build needs Rust $rust, and $(command -v cargo) is Rust $has. Homebrew's Rust ignores the version that this repository pins. Install rustup from https://rustup.rs."
-elif ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
-  lacks "Rust's wasm target is missing. Run, in this checkout: rustup target add wasm32-unknown-unknown"
-fi
-if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $bindgen" ]; then
-  lacks "wasm-bindgen $bindgen is missing. Run: cargo install wasm-bindgen-cli --version $bindgen --locked"
 fi
 if [ "$(cargo tauri --version 2>/dev/null)" != "tauri-cli $tauri" ]; then
   lacks "The Tauri command line $tauri is missing. Run: cargo install tauri-cli --version $tauri --locked"
@@ -53,7 +47,6 @@ step() {
   "$@"
 }
 step "installing the page's packages" npx --yes "$pnpm" --dir exercise install --frozen-lockfile
-step "building the shell gate that the page reads commands with" npx --yes "$pnpm" --dir exercise gate
 step "building the page" npx --yes "$pnpm" --dir exercise build:drive
 step "building diet-drive, which runs the sessions" exercise/src-tauri/sidecar.sh
 cd "$here"

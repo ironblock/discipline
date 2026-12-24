@@ -11,7 +11,6 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
 import { OUTPUT_LIMIT, hadBegun, servedBadly } from './plain.ts';
 import { usePromptOf } from './Approval.tsx';
-import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
 import { Flowing } from './Flowing.tsx';
 import { FileResults } from './Files.tsx';
@@ -224,8 +223,6 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
     >
       {node.cwd !== undefined || prompt ? <div className="ex-tool__cwd">in {node.cwd ?? prompt?.cwd}</div> : null}
       {node.approval?.why !== undefined ? <div className="ex-tool__held" title={`held: ${node.approval.why}`}>held: {heldOf(node.approval.why).label}</div> : null}
-      {/* What the gate read, re-derived from the logged argv: the live prompt's rows, in a replay (#389). */}
-      {node.argv && !prompt && (node.approval?.why !== undefined || node.refusal === 'denylist' || node.refusal === 'declined') ? <JudgedSegments argv={node.argv} /> : null}
       {edit ? (
         <Diff rows={diffRows} shown={open ? Infinity : FILE_PEEK} path={edit.path} {...(undone ? { notApplied: true } : {})} />
       ) : write ? (
