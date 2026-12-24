@@ -256,10 +256,11 @@ pub fn servers_args(folder: Option<&str>, window: Option<u64>) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-/// The BLOCK as `diet-drive mcp-tools` reads it from its stdin: with a NUL after it,
-/// so that the servers are tried for as long as its stdin is open.
-pub fn held_open(block: &str) -> Vec<u8> {
-    [block.as_bytes(), &[0]].concat()
+/// TEXT as `diet-drive` reads it from an stdin that the app holds open: with a NUL
+/// after it. `mcp-tools` then tries the servers of the block for as long as its stdin
+/// is open, and `serve` runs the session of the credential for as long.
+pub fn held_open(text: &str) -> Vec<u8> {
+    [text.as_bytes(), &[0]].concat()
 }
 
 /// What the page is told of the MCP servers: the line `diet-drive mcp-tools`
