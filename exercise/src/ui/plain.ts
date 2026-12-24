@@ -352,6 +352,8 @@ export interface Undoable {
   readonly text: string;
   readonly files: readonly FileRef[];
   readonly last: string;
+  /** The MCP servers whose tools ran in it, by their names. */
+  readonly servers: readonly string[];
   /** The person has taken back the turn after it, and has asked nothing since. */
   readonly again: boolean;
 }
@@ -370,12 +372,19 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
     text: said.map(({ text }) => text).join('\n\n'),
     files: said.flatMap(({ files = [] }) => files),
     last: own.at(-1)!.id,
+    servers: [...new Set(own.flatMap((node) => (node.kind === 'tool' && node.served && node.outcome !== 'refused' && node.outcome !== 'capped' ? [node.served.server] : [])))],
     again: nodes.slice(asked).some((node) => node.kind === 'undone'),
   };
 }
 
 /** What an undo passes over, where a command or a server's tool ran: the page has to say it, since it cannot say which files these were. */
 export const NOT_LOOKED_AT = 'Files that git ignores, such as .env or node_modules, are not looked at. They stay as they are.';
+
+/** What an undo cannot take back where the tools of SERVERS ran, by the servers' names: nobody here knows what these did elsewhere. Nothing where none ran. */
+export function staysElsewhere(servers: readonly string[]): string | undefined {
+  if (servers.length === 0) return undefined;
+  return `What the tools of ${new Intl.ListFormat('en').format(servers)} did outside the project folder, such as making a ticket, stays as it is.`;
+}
 
 /** Why a file stays as it is though the turn that changed it is taken back. */
 const STAYS: Readonly<Record<FileStays, string>> = {

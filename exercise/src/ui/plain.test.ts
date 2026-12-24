@@ -10,7 +10,7 @@ import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import type { TurnChanges } from './plain.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, staysElsewhere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 import { refusalOf } from './sets.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
@@ -322,6 +322,23 @@ describe('what an undo takes back', () => {
     expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, again: true });
     expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
     expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
+  });
+
+  it('is not what a server’s tool did elsewhere, and names the servers whose tools ran', () => {
+    const add = { name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' };
+    const day = new Day(SERVERS).asks('Note it, twice.').step({ calls: [add, add, { name: 'bash', args: { command: 'ls' }, gave: 'a.ts' }] }).step({ says: 'Noted.' }).ends();
+    expect(undoableIn(day.session())).toMatchObject({ servers: ['notes'] });
+    expect(nodes(day.undoes().session())[0]).toMatchObject({ kind: 'undone', servers: ['notes'] });
+    // One that never ran did nothing.
+    const refused = { ...add, gave: { outcome: 'refused', refusal: 'server_gone', shown: 'It has stopped.' } };
+    day.asks('Once more.').step({ calls: [refused] }).step({ says: 'It has stopped.' }).ends();
+    expect(undoableIn(day.session())).toMatchObject({ servers: [] });
+    expect(nodes(day.undoes().session()).at(-1)).toMatchObject({ kind: 'undone', servers: [] });
+    expect([[], ['notes'], ['notes', 'tickets']].map(staysElsewhere)).toEqual([
+      undefined,
+      'What the tools of notes did outside the project folder, such as making a ticket, stays as it is.',
+      'What the tools of notes and tickets did outside the project folder, such as making a ticket, stays as it is.',
+    ]);
   });
 
   it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command or a server’s tool ran', () => {

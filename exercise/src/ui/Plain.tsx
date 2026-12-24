@@ -13,7 +13,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -214,7 +214,8 @@ function inOneLine(command: string): string {
 /**
  * A turn that the person took back, in one line. It opens to what they had said, to the model's answer, and to what became of
  * the files. A file that is not as it was before the turn is named under the line, also while that is closed. So is a command
- * that the undo stopped, and the folder that has what the turn had written, where the person may have saved some of it.
+ * that the undo stopped, and the folder that has what the turn had written, where the person may have saved some of it. Where
+ * a server's tool ran, it says there that what this did elsewhere stays: the drive may have asked nothing before.
  */
 export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNode>; readonly onPutBack?: PutBack }) {
   const target = useTarget() === node.id;
@@ -222,6 +223,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
   const open = chosen ?? target;
   const back = node.back.length + node.backMore;
   const asked = leftAsAsked(node);
+  const elsewhere = staysElsewhere(node.servers);
   return (
     <div className="ex-undone" role="group" aria-label="you took this back" id={node.id} data-id={node.id} data-target={target ? '' : undefined}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
@@ -255,6 +257,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
         </p>
       ))}
       {asked !== undefined ? <p className="ex-mark">{asked}</p> : null}
+      {elsewhere !== undefined ? <p className="ex-mark">{elsewhere}</p> : null}
       {node.stopped.map((command, i) => (
         <p key={i} className="ex-mark">
           <span>

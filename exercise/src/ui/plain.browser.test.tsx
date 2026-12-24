@@ -718,6 +718,25 @@ test('where no file can go back, the question is whether the conversation goes a
   await expect.poll(() => document.querySelector('.ex-undone > .ex-under')?.textContent).toContain('Not as before the turn:a.tsb.tsc.tsd.ts3 more');
 });
 
+test('where the tool of a server ran, the question and the line of the turn say that what it did elsewhere stays', async () => {
+  const notes = { name: 'notes', tools: ['mcp__notes__add'], titles: ['Add a note'], tools_sha256: 'a'.repeat(64), tools_tokens: 240 };
+  const day = new Day({ version: 60, mcp_servers: [notes] }).asks('Note it.').step({ calls: [{ name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' }] }).step({ says: 'Noted.' }).ends();
+  const { at, undone, press, question } = await asking(day);
+  const stays = 'What the tools of notes did outside the project folder, such as making a ticket, stays as it is.';
+  for (const asks of [FEW, { left: [{ path: 'a.ts' }], more: 0 }] as const) {
+    await press(asks);
+    await expect.element(question).toHaveAccessibleDescription(new RegExp(`${stays}$`));
+    await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  }
+  // The drive asks nothing where the turn changed no file.
+  await settle(CONFIRM_AFTER_MS);
+  await userEvent.click(undoButton());
+  day.undoes();
+  await at();
+  undone();
+  await expect.poll(() => [...document.querySelectorAll('.ex-undone > .ex-mark')].map((mark) => mark.textContent)).toEqual([stays]);
+});
+
 /** Does IN a window of WIDTH what the test is about, and gives it its size back. */
 async function inWindow(width: number, does: () => Promise<void>) {
   const was = [window.innerWidth, window.innerHeight] as const;

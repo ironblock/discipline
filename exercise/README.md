@@ -219,7 +219,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   turn had written. Under the line stands each file that is not as it was
   before, with the reason: the person changed it since, for example, or git
   ignores it. So does a command that the undo stopped. So does the folder,
-  where a file went back that the person may have saved. While the model
+  where a file went back that the person may have saved. Where the tool of an
+  MCP server ran, it says that what the tool did outside the project folder
+  stays, such as a ticket that it made. While the model
   works, nothing is taken back, and the box says to stop it first. A press on
   `Undo` counts from half a second after the button came, since it comes
   under the turn before as soon as one is gone.
@@ -228,7 +230,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     them: the person may have saved one of them then, and nobody can tell.
     They can take the turn back with these files or without them. It says too
     that nobody looks at the files which git ignores, and so does the opened
-    line of such a turn.
+    line of such a turn. What a server's tool did elsewhere stays, and the
+    question says that as well.
     Where no file can go back, it names them, says why, and asks whether to
     take back only the conversation. The keyboard is at the question and at
     none of its answers, so that nobody answers it with the next word that

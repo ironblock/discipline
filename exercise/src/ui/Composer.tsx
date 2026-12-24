@@ -621,6 +621,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const undoing = asking ? (
     <UndoQuestion
       {...asking}
+      servers={undo?.servers ?? []}
       out={taking}
       onUndo={(files) => void takeBack(files)}
       onCancel={() => {
