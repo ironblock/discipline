@@ -1408,6 +1408,10 @@ fn between_turns(dir: &Path, name: &str) -> PathBuf {
         let file = from.join(header[key].as_str().expect("a file"));
         header[key] = serde_json::json!(file);
     }
+    // A server starts beside its scenario, where its program is.
+    for server in header["mcp_servers"].as_object_mut().into_iter().flatten() {
+        server.1["cwd"] = serde_json::json!(from);
+    }
     for source in header["seed"].as_object().into_iter().flatten() {
         let source = source.1.as_str().expect("a file");
         std::fs::copy(from.join(source), dir.join(source)).expect("a seeded file");
