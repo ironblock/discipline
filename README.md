@@ -85,6 +85,6 @@ These smaller models tend to perform better on less “mainstream” inference s
 ## Getting started
 To drive a session, read [`diet/drive/BEGIN.md`](diet/drive/BEGIN.md). Its **No model at hand** section runs a session end to end against a captured model reply, with no model server and no GPU.
 
-For the desktop app, run [`exercise/src-tauri/build.sh`](exercise/src-tauri/README.md). The app asks for a project folder and a model server when it first opens.
+For the desktop app on a Mac, download the [latest release](https://github.com/ironblock/discipline/releases/latest). Its notes say how to open it. To build the app yourself, run [`exercise/src-tauri/build.sh`](exercise/src-tauri/README.md). The app asks for a project folder and a model server when it first opens.
 
 To change the code, read [`CONTRIBUTING.md`](CONTRIBUTING.md).

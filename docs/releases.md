@@ -8,7 +8,7 @@
 
 The maintainer, 2026-10-09: "Working prototype _with every theorized lever present_ → controls and reproducible tests → rigor, test matrix, data collection → publish." Each is an initiative, run in that order, and holds as many milestones as it needs; nothing in a later initiative is an obstacle to an earlier one.
 
-1. **The prototype:** every theorized lever (`program.md`, The levers) present and working. v0.1.0 is its first milestone, v0.2.0 the remainder of the levers, v0.3.0 sessions an agent can drive end to end, v0.4.0 phased operation (both the maintainer, 2026-10-11), and v0.5.0 the hosted API (approved by the maintainer, 2026-10-10).
+1. **The prototype:** every theorized lever (`program.md`, The levers) present and working. v0.1.0 is its first milestone, v0.2.0 the remainder of the levers, v0.3.0 sessions an agent can drive end to end, v0.4.0 phased operation (both the maintainer, 2026-10-11), and the hosted API, which was v0.5.0 then (approved by the maintainer, 2026-10-10).
 2. **Controls and reproducible tests:** v0.8.0, runs re-fire, and v0.9.0, every lever has its control (drafted by Dispatch; approved by the maintainer, 2026-10-14).
 3. **Rigor:** the test matrix and data collection.
 4. **Publish.**
@@ -55,7 +55,7 @@ One working state per lever, a non-default one where the default is off, none or
 | isolation | `sandbox` | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven): a Seatbelt refusal at 12815 |
 | approval | none | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
 | reasoning state | on, `xhigh` | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven) and [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
-| cache lifetime (hosted) | — | v0.5.0's: every paid call needs the maintainer's approval |
+| cache lifetime (hosted) | — | the hosted API's: every paid call needs the maintainer's approval |
 | substrate rung | the floor | [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) |
 | tool surface | standard | [`seam-smoke-run-1`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-1-agent-driven), [`seam-smoke-run-3`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-seam-smoke-run-3-agent-driven) and [`image-smoke`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-image-smoke-agent-driven) |
 | instruction files | on, an AGENTS.md in the worktree | [`levers-run-a`](https://github.com/ironblock/discipline/tree/d2e26c2453e99a024664333986b80637942d0734/runs/2026-10-10-levers-run-a-agent-driven): all 8 trunk answers followed it |
@@ -128,7 +128,13 @@ Structure for an autonomous model, enforced classically: Superpowers-like ground
 
 **v0.4.0** (2026-12-22): the milestone's issues, and everything else that `develop` had merged since v0.3.0. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It is the first release on GitHub, and the first with the desktop app.
 
-## v0.5.0 — the hosted API live
+## v0.5.0 — a plain page, and tools from MCP servers
+
+**v0.5.0** (2026-12-24): what `develop` had merged since v0.4.0, most of it for a person who works in the desktop app. [`CHANGELOG.md`](../CHANGELOG.md) says what of it a person can see. It had no milestone.
+
+## The hosted API live
+
+This milestone was v0.5.0 until 2026-12-24, when the maintainer gave that number to the release above. It has no number now.
 
 The hosted API kind driven live (#555, #556): the first paid calls, the cache lifetime lever, and the per-fork cache-read share, on Haiku 5.5 (the nearest to the 27B floor) and Sonnet 5.5 (the maintainer, 2026-10-10). Every live call needs the maintainer's approval.
 
@@ -160,7 +166,7 @@ For each lever row of v0.2.0, the same script run with the lever at its shown st
 | piece | shown when | evidence |
 | --- | --- | --- |
 | Paired runs | one command fires a script under two regimens that differ in one lever, *N* times each, and writes both records | — |
-| A control per lever | each v0.2.0 lever has a pair on the floor, or a stated reason it can't, such as the hosted cache lifetime, which is v0.5.0's | — |
+| A control per lever | each v0.2.0 lever has a pair on the floor, or a stated reason it can't, such as the hosted cache lifetime, which is the hosted API's | — |
 | The delta | a receipt-level comparison per pair: tokens, turns, captures, refusals, settles. A table, not a claim | — |
 | Maintainer against agent | at least one script driven by the maintainer and re-fired by an agent, as the delta the maintainer asked for ("Deltas between what I do and what agents do will be interesting data") | — |
 
