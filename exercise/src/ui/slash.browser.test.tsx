@@ -213,7 +213,7 @@ test('/undo is refused while a turn runs, with the way out, and where there is n
 
 test('/undo asks at the box what the drive asks first, and after a no the keyboard is in the box', async () => {
   const asks = (command: Command): Ack => (command.kind === 'undo' && command.files === undefined ? { ok: false, refused: 'asks-first', asks: { byCommand: ['a.ts'], more: 0 } } : { ok: true });
-  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', ran: true, again: false });
+  const { sent } = await mount(OWN, 'awaiting', [], '', undefined, asks, { turn: 2, text: 'Format it.', files: [], last: 't/9', again: false });
   await userEvent.keyboard('/undo{Enter}');
   const question = page.getByRole('alertdialog', { name: 'undo the last turn' });
   await expect.element(question).toBeVisible();
@@ -226,7 +226,10 @@ test('/undo asks at the box what the drive asks first, and after a no the keyboa
   await userEvent.keyboard('/undo{Enter}');
   await expect.element(question).toBeVisible();
   await read();
-  await userEvent.keyboard('{Enter}');
+  // The keyboard is at the question, and at none of its answers.
+  await userEvent.keyboard(' {Enter}');
+  expect(sent).toHaveLength(2);
+  await userEvent.keyboard('{Tab}{Enter}');
   await expect.poll(() => sent).toEqual([{ kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2 }, { kind: 'undo', turn: 2, files: 'back' }]);
   await expect.poll(value).toBe('Format it.');
 });

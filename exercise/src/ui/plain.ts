@@ -297,8 +297,6 @@ export interface Undoable {
   readonly text: string;
   readonly files: readonly FileRef[];
   readonly last: string;
-  /** Whether a command of it ran ({@link NOT_LOOKED_AT}). */
-  readonly ran: boolean;
   /** The person has taken back the turn after it, and has asked nothing since. */
   readonly again: boolean;
 }
@@ -317,7 +315,6 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
     text: said.map(({ text }) => text).join('\n\n'),
     files: said.flatMap(({ files = [] }) => files),
     last: own.at(-1)!.id,
-    ran: own.some((node) => node.kind === 'tool' && node.tool === 'bash' && node.outcome !== 'refused'),
     again: nodes.slice(asked).some((node) => node.kind === 'undone'),
   };
 }

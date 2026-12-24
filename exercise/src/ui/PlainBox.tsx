@@ -51,10 +51,11 @@ export function Question({ title, label, children, answers, why, opened = false 
     onPick();
   };
   useEffect(() => {
-    if (opened) asked.current?.querySelector<HTMLElement>('input:checked, button:enabled')?.focus({ preventScroll: true });
+    // To a choice, or to the question itself, and never to an answer: whoever begins to type would press that with a space.
+    if (opened) (asked.current?.querySelector<HTMLElement>('input:checked') ?? asked.current)?.focus({ preventScroll: true });
   }, []);
   return (
-    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label} aria-describedby={about}>
+    <section ref={asked} className="ex-question" role="alertdialog" aria-label={label} aria-describedby={about} tabIndex={-1}>
       <h2>{title}</h2>
       <div id={about} className="ex-question__about">
         {children}
@@ -103,9 +104,9 @@ export function HeldQuestion({ unaddressed, idle, onAnyway }: { readonly unaddre
 }
 
 /** How many files a question names. */
-export const NAMED = 5;
+const NAMED = 5;
 
-/** The first of FILES, a line each, and how many MORE there are. */
+/** The first of FILES, a line each, and how many MORE there are. One that has a WHY stays as it is because of that. */
 function Named({ files, more }: { readonly files: readonly { readonly path: string; readonly why?: string }[]; readonly more: number }) {
   const others = Math.max(0, files.length - NAMED) + more;
   if (files.length + more === 0) return null;
@@ -115,7 +116,7 @@ function Named({ files, more }: { readonly files: readonly { readonly path: stri
         <li key={path}>
           <span>
             <code>{path}</code>
-            {why !== undefined ? `, because ${why}` : null}
+            {why !== undefined ? ` stays as it is, because ${why}` : null}
           </span>
         </li>
       ))}
@@ -126,12 +127,11 @@ function Named({ files, more }: { readonly files: readonly { readonly path: stri
 
 /**
  * What the drive asks FIRST of a person who takes the last turn back, and what they answer: that the turn goes, with the
- * files that a command may not have changed alone or without them, or that nothing is done. RAN: a command ran in the turn.
- * OUT: they said yes, and the drive is at it.
+ * files that a command may not have changed alone or without them, or that nothing is done. OUT: they said yes, and the
+ * drive is at it.
  */
-export function UndoQuestion({ first, ran, opened, out, onUndo, onCancel }: {
+export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
   readonly first: AsksFirst;
-  readonly ran: boolean;
   readonly opened: boolean;
   readonly out: boolean;
   readonly onUndo: (files: 'back' | 'leave') => void;
@@ -147,29 +147,36 @@ export function UndoQuestion({ first, ran, opened, out, onUndo, onCancel }: {
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
   });
-  const undo = { says: out ? 'Undoing the turn…' : 'Undo the turn', disabled: out };
   const cancel = { says: 'Cancel', apart: true, disabled: out, onPick: onCancel } as const;
-  const notLookedAt = ran ? <p>{NOT_LOOKED_AT}</p> : null;
-  if ('left' in first)
+  if ('left' in first) {
+    const files = first.left.length + first.more;
     return (
-      <Question title="Take back only the conversation?" label="take back only the conversation" opened={opened} answers={[{ ...undo, onPick: () => onUndo('leave') }, cancel]}>
-        <p>{first.allStay === undefined ? 'No file can go back:' : `No file can go back. ${first.allStay}`}</p>
+      <Question
+        title="Take back only the conversation?"
+        label="take back only the conversation"
+        opened={opened}
+        answers={[{ says: out ? 'Taking back the conversation…' : 'Take back the conversation', disabled: out, onPick: () => onUndo('leave') }, cancel]}
+      >
+        <p>
+          No file can go back.{first.allStay === undefined ? null : ` ${first.allStay}`}
+          {first.allStay === undefined || files === 0 ? null : files === 1 ? ' This file stays as it is:' : ' These files stay as they are:'}
+        </p>
         <Named files={first.left.map(({ path, why }) => ({ path, ...(why !== undefined ? { why: staysBecause(why) } : {}) }))} more={first.more} />
-        {notLookedAt}
       </Question>
     );
+  }
   const [file, these, one] = first.byCommand.length + first.more === 1 ? ['This file', 'this file', 'it'] : ['These files', 'these files', 'one of them'];
   return (
     <Question
       title="Undo the last turn?"
       label="undo the last turn"
       opened={opened}
-      answers={[{ ...undo, onPick: () => onUndo('back') }, { says: `Undo, but leave ${these}`, disabled: out, onPick: () => onUndo('leave') }, cancel]}
+      answers={[{ says: out ? 'Undoing the turn…' : 'Undo the turn', disabled: out, onPick: () => onUndo('back') }, { says: `Undo, but leave ${these}`, disabled: out, onPick: () => onUndo('leave') }, cancel]}
     >
       <p>{file} changed while a command ran:</p>
       <Named files={first.byCommand.map((path) => ({ path }))} more={first.more} />
       <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
-      {notLookedAt}
+      <p>{NOT_LOOKED_AT}</p>
     </Question>
   );
 }

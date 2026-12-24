@@ -54,7 +54,7 @@ export function ModelName({ session, picking }: { readonly session: Pick<Session
       over = true;
     };
   }, [picking, open, session.model]);
-  if (!picking || !others || session.state === 'ended') return <span className="ex-header__item ex-header__model">{session.model}</span>;
+  if (!picking || !others || session.state === 'ended') return <span className="ex-header__item ex-header__model" title={session.model}>{session.model}</span>;
   return (
     <span className="ex-header__item ex-header__model">
       <Picker

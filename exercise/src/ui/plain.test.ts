@@ -263,10 +263,9 @@ describe('what an undo takes back', () => {
     day.asks('Now the README.').step({ says: 'Done.' }).ends();
     // A command of their own stands under the turn, and is not of it.
     day.put({ kind: 'shell', command: 'ls', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
-    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', ran: false, again: false });
-    expect(undoableIn(flag().session()), 'a command ran').toMatchObject({ ran: true });
+    expect(undoableIn(day.session())).toMatchObject({ turn: 2, text: 'Now the README.', again: false });
     // After an undo it is one more, until they ask something new.
-    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, ran: false, again: true });
+    expect(undoableIn(day.undoes().session())).toMatchObject({ turn: 1, again: true });
     expect(undoableIn(day.asks('And now?').step({ says: 'Done.' }).ends().session())).toMatchObject({ turn: 2, again: false });
     expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
   });

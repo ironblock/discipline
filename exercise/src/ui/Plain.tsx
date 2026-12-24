@@ -12,7 +12,7 @@ import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
-import { NAMED, press } from './PlainBox.tsx';
+import { press } from './PlainBox.tsx';
 import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NOT_LOOKED_AT, STAYS_SHOWN, staysBecause, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
@@ -210,14 +210,13 @@ function inOneLine(command: string): string {
 /**
  * A turn that the person took back, in one line. It opens to what they had said, to the model's answer, and to what became of
  * the files. A file that is not as it was before the turn is named under the line, also while that is closed. So is a command
- * that the undo stopped, and with many files the folder that has what the turn had written.
+ * that the undo stopped, and the folder that has what the turn had written, where the person may have saved some of it.
  */
 export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNode>; readonly onPutBack?: PutBack }) {
   const target = useTarget() === node.id;
   const [chosen, choose] = useState<boolean>();
   const open = chosen ?? target;
   const back = node.back.length + node.backMore;
-  const many = back > NAMED;
   const asked = leftAsAsked(node);
   return (
     <div className="ex-undone" role="group" aria-label="you took this back" id={node.id} data-id={node.id} data-target={target ? '' : undefined}>
@@ -241,7 +240,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
             ) : null}
           </p>
           <Paths says="As before the turn:" paths={node.back} more={node.backMore} />
-          {node.keptIn !== undefined && !many ? <Paths says={KEPT_IN} paths={[node.keptIn]} more={0} /> : null}
+          {node.keptIn !== undefined && !node.mayBeTheirs ? <Paths says={KEPT_IN} paths={[node.keptIn]} more={0} /> : null}
           {node.left.length > STAYS_SHOWN || asked !== undefined ? <Paths says="Not as before the turn:" paths={node.left.map(({ path, why }) => (why === undefined ? path : `${path}, because ${staysBecause(why)}`))} more={node.leftMore} /> : null}
           {node.ran ? <p className="ex-mark">{NOT_LOOKED_AT}</p> : null}
         </div>
@@ -259,7 +258,7 @@ export function TakenBack({ node, onPutBack }: { readonly node: Folded<UndoneNod
           </span>
         </p>
       ))}
-      {node.keptIn !== undefined && many ? (
+      {node.keptIn !== undefined && node.mayBeTheirs ? (
         <p className="ex-mark">
           <span>
             {KEPT_IN} <code>{node.keptIn}</code>

@@ -208,20 +208,22 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   `Undo this turn too`, until something new is asked. The page keeps a line
   where the turn stood, which opens to what they had said, to the model's
   answer, to what became of the files, and to the folder that holds what the
-  turn had written. With more than five files the folder stands under the
-  line. So does each file that is not as it was before, with the reason: the
-  person changed it since, for example, or git ignores it. And so does a
-  command that the undo stopped. While the model works, nothing is taken
-  back, and the box says to stop it first. A press on `Undo` counts from half
-  a second after the button came, since it comes under the turn before as
-  soon as one is gone.
+  turn had written. Under the line stands each file that is not as it was
+  before, with the reason: the person changed it since, for example, or git
+  ignores it. So does a command that the undo stopped. So does the folder,
+  where a file went back that the person may have saved. While the model
+  works, nothing is taken back, and the box says to stop it first. A press on
+  `Undo` counts from half a second after the button came, since it comes
+  under the turn before as soon as one is gone.
   - **The drive can ask first,** and the question stands over the box. Where
     files changed while a command ran, it names them: the person may have
     saved one of them then, and nobody can tell. They can take the turn back
-    with these files or without them. Where no file can go back, it says why,
-    and asks whether to take back only the conversation. `Cancel` and Esc
-    leave everything. Where a command ran, the question and the opened line
-    say that nobody looks at the files which git ignores.
+    with these files or without them. It says too that nobody looks at the
+    files which git ignores, and so does the opened line of such a turn.
+    Where no file can go back, it names them, says why, and asks whether to
+    take back only the conversation. The keyboard is at the question and at
+    none of its answers, so that nobody answers it with the next word that
+    they type. Tab and Enter answer. `Cancel` and Esc leave everything.
   - **The first command or edit of a session can wait** for the first copy of
     the project's files, which takes seconds in a large project. After one
     second the page says so. After twenty it goes on, and then the files of

@@ -310,8 +310,8 @@ export const AsksWithNoFile: Story = {
     await read();
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Undo' }));
     const asks = await within(canvasElement).findByRole('alertdialog', { name: 'take back only the conversation' });
-    await expect(asks.textContent).toMatch(/^Take back only the conversation\?No file can go back\. The turn switched the project to another branch, old\.README\.mdsrc\/cli\.ts/);
-    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Cancel']);
+    await expect(asks.textContent).toMatch(/^Take back only the conversation\?No file can go back\. The turn switched the project to another branch, old\. These files stay as they are:README\.mdsrc\/cli\.ts/);
+    await expect(within(asks).getAllByRole('button').map((answer) => answer.textContent)).toEqual(['Take back the conversation', 'Cancel']);
     await plainly(canvasElement);
   },
 };

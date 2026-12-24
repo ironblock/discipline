@@ -571,7 +571,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   // What an undo put in the box last.
   const undid = useRef<Undoable>(undefined);
   // What the drive asks the person before it takes the last turn back; and whether it is at it.
-  const [asking, setAsking] = useState<{ readonly first: AsksFirst; readonly ran: boolean; readonly opened: boolean }>();
+  const [asking, setAsking] = useState<{ readonly first: AsksFirst; readonly opened: boolean }>();
   const [taking, setTaking] = useState(false);
   // Another turn is the last one now, or one runs: the question is over.
   const lastNow = useRef(undo?.last);
@@ -597,8 +597,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     });
     if (!ack.ok && ack.asks) {
       setRefusal(undefined);
-      // The keyboard goes to the question, unless they write on: a space would answer it.
-      if (lastNow.current === undo.last) setAsking({ first: ack.asks, ran: undo.ran, opened: box.current === typed });
+      // The keyboard goes to the question, unless they write on in the box.
+      if (lastNow.current === undo.last) setAsking({ first: ack.asks, opened: box.current === typed });
       return;
     }
     setAsking(undefined);
@@ -765,11 +765,6 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
       return pictures > 0 ? picturesGiven(pictures) : undefined;
     };
-    const says = (
-      <p className="ex-box__says" role="status">
-        {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
-      </p>
-    );
     return (
       <form
         className="ex-box"
@@ -825,9 +820,6 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
               placeholder={held ? 'Answer the question first' : asks && steering ? 'The model gets what you say here after your answer' : steering ? 'Say something while it works' : state === 'turn' ? '' : 'Ask for something'}
               rows={1}
             />
-            {/* It has a row of its own. What it says of a connection that is down comes by itself, and stands between the
-                buttons instead: there it moves nothing. */}
-            {link === 'live' ? says : null}
             <div className="ex-box__bar">
               {upload ? (
                 <>
@@ -835,7 +827,9 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                   <Round field={input} type="button" shape="attach" label="Attach a picture" title="Attach a PNG picture: or paste or drop one here" disabled={!attachable} onClick={() => picker.current?.click()} />
                 </>
               ) : null}
-              {link === 'live' ? <span className="ex-box__space" /> : says}
+              <span className="ex-box__says" role="status">
+                {[words(), hides ? 'The box holds more than it shows.' : undefined].filter((part) => part !== undefined).join(' ')}
+              </span>
               {model}
               {/* Each of the two has a place of its own, also while it is away. In one place they would change under the pointer,
                   and whoever clicks twice, fast or slowly, would stop what they just sent, or send again what they just stopped. */}

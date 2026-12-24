@@ -269,6 +269,12 @@
   pointer-events: auto;
 }
 
+/* Undo would stand alone there else, and not where a line begins. */
+.ex-trunk__node:has(> .ex-came[data-alone]) .ex-answer__copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .ex-session[data-plain] .ex-answer__copy > .ex-action {
   margin-left: -0.4rem;
   padding: 0 0.4rem;
@@ -728,6 +734,11 @@ p.ex-wrong {
   margin: 0;
 }
 
+/* How wide it is says where its note stands. */
+.ex-box {
+  container-type: inline-size;
+}
+
 /* The list at the box and the models' list are placed against it. */
 .ex-box__field {
   position: relative;
@@ -783,21 +794,43 @@ p.ex-wrong {
 }
 
 .ex-box__says {
-  margin: 0;
-  color: var(--ink-muted);
+  flex: 1 1 0;
+  min-width: 0;
+  /* Two lines of it are no taller than the buttons. */
+  line-height: 1.2;
   /* It may name a file. */
   overflow-wrap: anywhere;
 }
 
-/* While it says nothing, its row is not there. */
-.ex-box__field > .ex-box__says:empty {
-  position: absolute;
+/* A long name gives way to what the box says. The list that it opens has all of it, and where there is none its hint does. */
+.ex-box__bar > .ex-header__model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Between the button on the left and the ones on the right. */
-.ex-box__bar > :is(.ex-box__says, .ex-box__space) {
-  flex: 1 1 0;
-  min-width: 0;
+.ex-box__bar > .ex-header__effort {
+  flex: none;
+}
+
+/* Between the buttons it moves nothing as it comes and goes. Where there is no room for it there, it has a row of its own over them. */
+@container (max-width: 36rem) {
+  .ex-box__bar {
+    flex-wrap: wrap;
+  }
+
+  .ex-box__bar > .ex-box__says:not(:empty) {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .ex-box__bar > .ex-header__model {
+    max-width: 8rem;
+    margin-left: auto;
+  }
 }
 
 .ex-box__files {

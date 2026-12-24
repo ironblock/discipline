@@ -417,6 +417,8 @@ export interface UndoneNode extends Provenance {
   readonly commit?: string;
   /** The folder that holds what the turn had written, where the undo changed it or took it away. */
   readonly keptIn?: string;
+  /** Whether it holds something that the person may have saved, while a command of the turn ran. They were told of the folder then. */
+  readonly mayBeTheirs: boolean;
   /** Why every file stays as it is, where none went back. */
   readonly allStay?: string;
   /** The commands that it had left running, and that the undo stopped. */
@@ -1944,7 +1946,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
           });
         }
         case 'undone': {
-          const { undone, said, answer, ran } = slot;
+          const { undone, said, answer, ran, mayBeTheirs } = slot;
           const files = said.flatMap((own) => own.files ?? []);
           return brand<UndoneNode>({
             kind: 'undone',
@@ -1953,6 +1955,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(files.length > 0 ? { files } : {}),
             answer,
             ran,
+            mayBeTheirs,
             back: undone.back ?? [],
             backMore: undone.back_more ?? 0,
             left: undone.left ?? [],

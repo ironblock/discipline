@@ -493,6 +493,8 @@ export interface TakenBack {
   readonly answer: string;
   /** Whether a command of the model's ran in it. */
   readonly ran: boolean;
+  /** Whether a file went back that changed while a command ran. The person may have saved it then, and was asked first. */
+  readonly mayBeTheirs: boolean;
 }
 
 /** What the model said last on the trunk in TURN, the lines of one. */
@@ -536,7 +538,9 @@ export function heldAndTakenBack(lines: readonly LogLine[]): { readonly held: re
         if (own.kind === 'steer' && joined.has(own.seq)) steers.unshift(own);
       }
       const ran = turn.some((own) => own.kind === 'tool_call' && own.name === 'bash' && own.outcome !== 'refused');
-      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...steers], answer: answerIn(turn), ran });
+      const byCommand = new Set(turn.flatMap((own) => (own.kind === 'files.changed' ? own.changes.filter((file) => file.by_command).map(({ path }) => path) : [])));
+      const mayBeTheirs = line.back?.some((path) => byCommand.has(path)) === true;
+      takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...steers], answer: answerIn(turn), ran, mayBeTheirs });
       held.push(...since.filter(({ seq }) => stays.has(seq) && !joined.has(seq)));
     }
     held.push(line);

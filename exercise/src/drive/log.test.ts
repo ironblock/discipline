@@ -917,6 +917,8 @@ describe('a turn that was taken back (#1180)', () => {
     expect(undone.map(({ text }) => text)).toEqual(['Start the dev server.', 'Now open the page.', 'Open it on port 5182.']);
     expect(undone[0]).toMatchObject({ left: [{ path: 'app.js', why: 'as-asked' }], stopped: ['npm run dev'] });
     expect(undone.map(({ answer }) => answer)).toEqual(['Started.', 'It is open.', 'It is open there.']);
+    // A command had changed one of the files that went back with the second one.
+    expect(undone.map(({ mayBeTheirs }) => mayBeTheirs)).toEqual([false, true, false]);
     expect(undone[1]).toMatchObject({
       stopped: [],
       back: ['docs/page.md', 'old.md'],
