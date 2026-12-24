@@ -993,34 +993,41 @@ fn a_question_is_asked_at_a_step_that_was_cut_off() {
     tidy(&[&tree, &dir]);
 }
 
-/// A log from before #1205 has digests of requests that held a call's
-/// arguments as the model wrote them, also where they are no JSON. It is gone
-/// on from all the same, and each of its heads rebuilds.
+/// A log from before #1205 has digests of requests that held a call as the
+/// model wrote it, also where its arguments are no JSON. One from before #1228
+/// has them of a call's name as it was written. Each is gone on from all the
+/// same, and each of its heads rebuilds.
 #[test]
-fn a_log_of_arguments_that_went_back_as_they_were_written_goes_on() {
-    use crate::client::{head::Head, wire};
+fn a_log_of_calls_that_went_back_as_they_were_written_goes_on() {
+    use crate::client::{head::Head, wire, wire::Calls};
     let (tree, dir) = (scratch("as-written-tree"), scratch("as-written-recording"));
     let no_json = "{\"command\":\"echo one\n\"}";
     let acts = vec![
-        vec![Step::call(0, "call-1", "bash", no_json)],
+        vec![
+            Step::call(0, "call-1", "bash", no_json),
+            Step::call(1, "call-2", "functions.bash", "{}"),
+        ],
         deltas(&["done"]),
     ];
     let session = at_work(&tree, &dir, acts, None);
     session.ask("count", None).expect("accepted");
     let log = wait_until(&session, "the turn", settled);
     let now = text_of(&log);
-    let mut earlier = now.clone();
-    for sent in session.shared.transport.sent() {
-        let head = wire::head_with_arguments_as_written(
-            (&sent.model, &sent.tools),
-            &sent.template_kwargs,
-            &sent.messages[..sent.messages.len() - 1],
-        );
-        let digest = crate::digest::sha256_hex(head.as_bytes());
-        earlier = earlier.replace(Head::of(&sent).digest(), &digest);
-    }
-    assert_ne!(earlier, now, "the second request held the call");
-    for text in [now, earlier] {
+    let earlier = [Calls::NamesAsWritten, Calls::AsWritten].map(|calls| {
+        let sent = session.shared.transport.sent();
+        sent.iter().fold(now.clone(), |text, sent| {
+            let head = wire::head_with_calls(
+                calls,
+                (&sent.model, &sent.tools),
+                &sent.template_kwargs,
+                &sent.messages[..sent.messages.len() - 1],
+            );
+            let digest = crate::digest::sha256_hex(head.as_bytes());
+            text.replace(Head::of(sent).digest(), &digest)
+        })
+    });
+    assert!(earlier[0] != now && earlier[1] != now && earlier[0] != earlier[1]);
+    for text in [now].into_iter().chain(earlier) {
         let lines = log::parse(&text).expect("the log reads");
         let projected = crate::drive::projection::project_in(&lines, &regime(), None, Some(&dir));
         let named = format!("{:?}", projected.expect("it projects").unspellable);

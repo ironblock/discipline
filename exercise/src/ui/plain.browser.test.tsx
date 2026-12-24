@@ -782,6 +782,70 @@ test('the scrollbar in someone’s hand leaves the end at once, and back at the 
   window.dispatchEvent(new PointerEvent('pointerup'));
 });
 
+/** A session some windows long, whose last thing so far is a command that printed twenty lines. */
+const ranAtTheEnd = () => flag().asks('Go on.').step({ says: 'A line of the answer.\n\n'.repeat(60), calls: [{ name: 'bash', args: { command: 'npm test' }, gave: Array.from({ length: 20 }, (_, i) => `ok ${i + 1}`).join('\n') }] });
+const topOf = (el: Element) => Math.round(el.getBoundingClientRect().top);
+
+test.each([
+  ['the plain page', false, '.ex-did > .ex-line'],
+  ['the details', true, '.ex-block--tool .ex-more'],
+])('what a person opens at the end of %s stays where they pressed it, and closed there the page goes on with its end', async (_, details, selector) => {
+  const day = ranAtTheEnd();
+  await session(day.log);
+  if (details) await userEvent.click(document.querySelector('[data-details]')!);
+  await expect.poll(overTheEnd).toBe(0);
+  const opens = [...document.querySelectorAll(selector)].at(-1)!;
+  // With the details open, the button stands under what it opens.
+  const block = opens.closest('.ex-trunk__node')!;
+  const at = topOf(block);
+  await userEvent.click(opens);
+  await settle();
+  expect(opens.getAttribute('aria-expanded')).toBe('true');
+  expect(overTheEnd()).toBeGreaterThan(100);
+  expect(topOf(block)).toBe(at);
+  await userEvent.click(opens);
+  await expect.poll(overTheEnd).toBe(0);
+  await session(day.step({ says: 'One more line.\n\n'.repeat(6), calls: [] }).log);
+  await expect.poll(overTheEnd).toBe(0);
+});
+
+test('someone who reads what they opened at the end is left there as the model writes on, and is taken to what they send', async () => {
+  const day = ranAtTheEnd();
+  const { show } = await live(day, asDriven(day));
+  await expect.poll(overTheEnd).toBe(0);
+  const line = [...document.querySelectorAll('.ex-did > .ex-line')].at(-1)!;
+  const at = topOf(line);
+  // By the keyboard too.
+  (line as HTMLElement).focus({ preventScroll: true });
+  await userEvent.keyboard('{Enter}');
+  day.step({ says: 'One more line.\n\n'.repeat(6) }).ends();
+  await show();
+  await settle();
+  expect(topOf(line)).toBe(at);
+  expect(overTheEnd()).toBeGreaterThan(200);
+  await userEvent.click(field());
+  await userEvent.keyboard('And now?{Enter}');
+  await expect.poll(() => document.querySelectorAll('.ex-said').length).toBe(day.log.filter((line) => line.kind === 'ask').length);
+  await expect.poll(overTheEnd).toBe(0);
+});
+
+test('someone who had scrolled up, and opens something there, is left there also when they send something', async () => {
+  const day = ranAtTheEnd().step({ says: 'More of the answer.\n\n'.repeat(60) }).ends();
+  await live(day, asDriven(day));
+  await expect.poll(overTheEnd).toBe(0);
+  await scroll(-1000);
+  const line = [...document.querySelectorAll('.ex-did > .ex-line')].at(-1)!;
+  line.scrollIntoView({ block: 'center' });
+  await frame();
+  const at = topOf(line);
+  await userEvent.click(line);
+  await userEvent.click(field());
+  await userEvent.keyboard('And now?{Enter}');
+  await expect.poll(() => day.log.at(-1)!.kind).toBe('settlement');
+  await settle();
+  expect(topOf(line)).toBe(at);
+});
+
 test('when the connection drops, the page says so where it says what goes on, and nothing moves, now or when it is back', async () => {
   const day = flag();
   await session(day.log);
