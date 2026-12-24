@@ -4,7 +4,9 @@ import fromNotes from '../../../diet/formats/log/fixtures/valid/a-session-that-g
 import stoppedBefore from '../../../diet/formats/log/fixtures/valid/a-v3-call-cancelled-before-it-started.jsonl?raw';
 import stoppedInAScript from '../../../diet/formats/log/fixtures/valid/a-v3-placed-cancelled-bash-call.jsonl?raw';
 import stoppedAtIt from '../../../diet/formats/log/fixtures/valid/a-v3-tool-call-cancelled.jsonl?raw';
+import { AUTHORED } from '../drive/examples.ts';
 import type { LogLine, McpServer } from '../drive/log.ts';
+import { placed } from '../drive/recorded.ts';
 import { fold } from '../session/fold.ts';
 import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode } from '../session/fold.ts';
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
@@ -138,6 +140,15 @@ describe('what a call did, in one line', () => {
     // A name that no server has is as the model wrote it, and only a server's tool is read for such words.
     expect(said('mcp__notes__fnd', { outcome: 'refused', reason: 'unknown_tool' })[0]).toBe('Did not use mcp__notes__fnd there is no such tool');
     expect(line({ name: 'bash', args: { command: 'cat log' }, gave: 'MCP tool \'find\' reported an error: no.' })).toBe('Ran cat log');
+  });
+
+  it('shows a part of a long output without the notice on it, which tells the model how to read the rest', () => {
+    // As a drive wrote it: the recorded example has one.
+    const [cut] = placed(AUTHORED['kitchen-sink']).flatMap((line) => (line.kind === 'tool_call' && line.shown?.startsWith('Tool output was too large') ? [line.shown] : []));
+    const gave = gaveOf(called({ name: 'read', args: { path: 'shifts.csv' }, gave: cut! }));
+    expect(gave).toMatch(/^Worker 1;Mon;1,5\n[^]*\n\n… A part is left out here\. …\n\n[^]*\n/);
+    expect(gave).not.toMatch(/truncated/i);
+    expect(gaveOf(called({ name: 'read', args: { path: 'a.txt' }, gave: 'Tool output was too large.' }))).toBe('Tool output was too large.');
   });
 
   it('shows of a failure where a command says it, which is at its end, and where a server’s tool does, which is at the beginning', () => {

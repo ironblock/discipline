@@ -1366,6 +1366,15 @@ test('when the connection drops, the page says so where it says what goes on, an
   await expect.element(field()).toHaveValue('A draft.');
 });
 
+test('what a person’s own command printed stands there without the notice that the model gets with a long output', async () => {
+  const day = new Day();
+  const shell = day.put({ kind: 'shell', command: 'seq 1 3000', cwd: '~/projects/tally', isolation: 'sandbox', network: 'host' });
+  const notice = 'Tool output was too large and has been truncated.\nThe full output has been saved to: ~/logs/files/abc\n\nTruncated part of the output:\n';
+  day.put({ kind: 'shell.ended', shell, outcome: 'exited', exit: 0, shown: `${notice}1\n2\n3\n` });
+  await session(day.log);
+  expect(document.querySelector('.ex-output')?.textContent).toBe('1\n2\n3');
+});
+
 test('a request that fails says so once, also where it fails in the middle of a call', async () => {
   const day = flag(3);
   const request = day.put({ kind: 'request', lane: 'trunk', turn: 1 });

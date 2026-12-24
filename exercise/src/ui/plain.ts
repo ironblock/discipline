@@ -204,11 +204,25 @@ export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>):
 }
 
 /**
+ * How the notice begins and ends that the drive puts before an output of which it shows a part, and what stands where the rest
+ * was (`diet/src/drive/output.rs`).
+ */
+const CUT_BEGINS = 'Tool output was too large and has been truncated.\n';
+const CUT_ENDS = 'Truncated part of the output:\n';
+const CUT_HERE = '\n\n---\n... [CONTENT TRUNCATED] ...\n---\n\n';
+
+/** OUTPUT without that notice, which tells the model how to read the rest, and with a word of the page's own where that was. */
+export function withoutNotice(output: string): string {
+  const end = output.startsWith(CUT_BEGINS) ? output.indexOf(CUT_ENDS) : -1;
+  return end < 0 ? output : output.slice(end + CUT_ENDS.length).replace(CUT_HERE, '\n\n… A part is left out here. …\n\n');
+}
+
+/**
  * All that a call gave: its output, and then what it wrote to the error stream. An error of a server's tool stands in the
  * tool's own words, and what the model is told where no result came is a sentence.
  */
 export function gaveOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
-  let output = node.output;
+  let output = node.output === undefined ? undefined : withoutNotice(node.output);
   if (node.served && output !== undefined) output = output.startsWith(NO_RESULT) ? asSentence(output.trim().replace(/^\(|\)$/g, '').replaceAll('`', '')) : output.replace(REPORTED, '');
   return [output, node.stderr].filter((text) => text !== undefined && text !== '').join('\n');
 }
