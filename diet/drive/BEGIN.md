@@ -412,6 +412,7 @@ After `end`, the stream closes, `serve` exits `0`, and `session.log` holds the s
   - `in_flight`: the `forks` and `audits` running, by their lines' `seq`, the forks `queued` behind them, and whether a pre-warm is `warming`;
   - `meditation`: `state` — `none`, `capturing`, or `held` with its `unaddressed`;
   - `approval`: the prompt waiting on you, in `event: waiting`'s shape;
+  - `shells`: how many commands of your own run, which end with the session;
   - `mcp_servers`: how many of its MCP servers have not ended, which takes them up to a few seconds once the session has;
   - `refusal`: the last refused command, its `seq`, `command` and `because`;
   - `last_seq`, and `idle`: no turn running, nothing in flight or queued, no prompt waiting, and the files that the last turn changed named in the log.
