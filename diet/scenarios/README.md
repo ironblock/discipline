@@ -27,13 +27,14 @@ A local rung's dry run (#942) rehearses on `canned-scenario`, its substrate alon
   - `files.awaited`: it takes a project whose first copy takes over a second.
 - **These are not in it either:**
   - The sandbox. It refuses in other words on each system, and this runs on Linux and on macOS.
-  - A question before a command, and a limit on the steps of a turn. The app has neither.
+  - A limit on the steps of a turn. The app has none.
   - The older questions, after an error and after every ten steps (`trouble` and `open` in `interview_warrant`). The one after a long output (`evidence`) is asked once, because no other question runs beside the working model. The model answers it with `NONE`.
   - Answers through the record tools (`capture_modality = "tools"`), because a session answers in one way.
   - Two things that a person can do while the model works: move a running command to the background, and take back a message that the model has not read yet. A scenario has no step for them.
   - A picture that the model server refuses (`image_refused` in `request.retried`). Only a server that nobody registered is sent the message again without it.
   - A rebuild after a number of turns or at a share of the window, and a native summary (`native-summary.jsonl`).
   - What only an experiment turns on, such as `refill_session`, `sealed` and `call_changes`.
+- **The session asks before the model does something,** and three calls of turn 5 wait. The person says no to a command, yes to a new file, and yes to everything at the next command. After that no call waits, whether it changes a file or uses the MCP server's tool.
 - **Its replies are routed by `when`,** one for each request. A request that nobody wrote a reply for fails the run, and takes no other's.
 - **The prompt sizes are the script's own** (`prompt_tokens` and `cache_read_tokens`). They fill the window in the middle of turn 5, so that the context is rebuilt under the turn. In turn 10 they leave the model less room beside a question, and then too little, so that it waits.
 - **A few replies are held back** (`delay_ms`), so that something else happens before they come. The question beside the model in turn 10 takes 6 s, so that the model has to wait for it. The model's first reply takes 5 s in turn 21, in which the person speaks and asks, and up to 20 s in turn 23, which the person stops.

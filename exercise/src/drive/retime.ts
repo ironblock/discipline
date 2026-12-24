@@ -68,6 +68,9 @@ function operatorTime(line: Line, before: Line | undefined): number | undefined 
   return acted(line) ? COMMAND_MS : undefined;
 }
 
+/** When the person said yes to a call, by the run's clock. */
+const decidedAt = (line: Line) => (line['approval'] as { readonly decided_at?: number } | undefined)?.decided_at;
+
 /** What a delta carries, as text, for the time that it takes to write. */
 function deltaText(line: Line): string {
   const call = line['tool_call'] as { arguments?: string } | undefined;
@@ -94,7 +97,17 @@ export function retime(lines: readonly LogLine[]): LogLine[] {
   };
   // Where each queued question was placed, by when the run logged it: its fork says that time again.
   const queued = new Map<number, number>();
+  // Where each yes was placed, by when the run logged it: a yes to everything stands on the line of each call after it.
+  const decided = new Map<number, number>();
   let last = 0;
+  /** Where a call begins: once the person has answered, where it waited for them, and when its lane is due otherwise. */
+  const begins = (line: Line, own: number): number => {
+    const said = decidedAt(line);
+    if (line['reason'] !== 'declined' && (said === undefined || decided.has(said))) return own;
+    const answered = Math.round(Math.max(own, last) + COMMAND_MS);
+    if (said !== undefined) decided.set(said, answered);
+    return answered;
+  };
   return lines.map((original, index) => {
     const line = original as Line;
     const lane = laneOf.get(line.seq) ?? 'session';
@@ -111,7 +124,7 @@ export function retime(lines: readonly LogLine[]): LogLine[] {
     else if (line.kind === 'delta' || line.kind === 'response') due = request?.written ?? own;
     else if (line.kind === 'timeout.near') due = own + TIMEOUT_SEEN_MS;
     else if (line.kind === 'shell.ended') due = (placed.get(line['shell'] as number) ?? own) + RUN_MS.bash;
-    else if (line.kind === 'tool_call') due = own + (typeof line['timeout_ms'] === 'number' ? TIMEOUT_SEEN_MS : line['name'] === 'bash' ? RUN_MS.bash : RUN_MS.other);
+    else if (line.kind === 'tool_call') due = begins(line, own) + (typeof line['timeout_ms'] === 'number' ? TIMEOUT_SEEN_MS : line['name'] === 'bash' ? RUN_MS.bash : RUN_MS.other);
     else if (line.kind === 'fork') due = last + 5;
     const t = Math.round(Math.max(last, due));
     if (line.kind === 'request') sent(line.seq, t);
@@ -124,6 +137,7 @@ export function retime(lines: readonly LogLine[]): LogLine[] {
     last = t;
     if (line.kind === 'fork.queued') queued.set(line.t, t);
     const at = queued.get(line['queued_at'] as number);
-    return { ...original, t, ...(at === undefined ? {} : { queued_at: at }) } as LogLine;
+    const said = decided.get(decidedAt(line) as number);
+    return { ...original, t, ...(at === undefined ? {} : { queued_at: at }), ...(said === undefined ? {} : { approval: { ...(line['approval'] as object), decided_at: said } }) } as LogLine;
   });
 }

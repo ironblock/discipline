@@ -131,10 +131,28 @@ export const AuditChunks: Story = {
 export const ServersTool: Story = {
   name: '6 · a tool of an MCP server: an error, an answer, and the end of the server',
   play: async ({ canvasElement }) => {
-    const calls = [...canvasElement.querySelectorAll('[data-kind="tool"]')].map((call) => call.textContent ?? '').filter((text) => text.includes('mcp__rates__rate('));
-    await expect(calls.map((text) => /reported an error$|gave no result$/.exec(text)?.[0])).toEqual(['reported an error', undefined, 'gave no result']);
-    await expect(calls[1]).toContain('An hour of Ada costs 40 euros.');
+    const calls = [...canvasElement.querySelectorAll('[data-kind="tool"]')].filter((call) => call.textContent?.includes('mcp__rates__rate('));
+    await expect(calls.map((call) => call.querySelector('.ex-call-outcome')?.textContent)).toEqual(['reported an error', undefined, 'gave no result']);
+    await expect(calls[1]?.textContent).toContain('An hour of Ada costs 40 euros.');
     await expect(canvasElement.querySelector('[role="note"][data-server="rates"]')?.textContent).toContain('The MCP server rates has stopped');
+  },
+};
+
+/** Three calls waited for the person (#1251). What they said is on each, and a yes to everything on all that came after. */
+export const Answered: Story = {
+  name: '7 · a no to a command, a yes to a file, and then a yes to everything',
+  play: async ({ canvasElement }) => {
+    const tools = [...canvasElement.querySelectorAll('[data-kind="tool"]')];
+    const declined = tools.find((call) => call.textContent?.includes('git init'));
+    await expect(declined?.querySelector('.ex-call-outcome')?.textContent).toBe('refused · declined by the operator');
+    const calls = tools.filter((call) => call.querySelector('.ex-approval-chip'));
+    const said = calls.map((call) => call.querySelector('.ex-approval-chip')?.textContent);
+    await expect(said[0]).toMatch(/^approved once · .+ to decide$/);
+    await expect(calls[0]?.querySelector('.ex-tool__path')?.textContent).toBe('test_hours.py');
+    await expect(said[1]).toMatch(/^approved for this session · .+ to decide$/);
+    // Nobody was asked again, about a change to a file or a tool of the MCP server either.
+    await expect(new Set(said.slice(2))).toEqual(new Set(['approved for this session']));
+    await expect(calls.at(-1)?.textContent).toContain('mcp__rates__rate(');
   },
 };
 
