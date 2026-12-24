@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::client::compatible::without_images;
 use crate::client::shape::{Message, ToolDefinition};
 use crate::client::stream::{hiding, repeated};
 use crate::formats::log;
@@ -1488,10 +1489,22 @@ fn said(part: &Value, tool: &str) -> String {
 /// call again. A server's tool may do more than show something: the call would
 /// write a second note. So the line for its result names the file that holds
 /// it, in the folder `kept_in` where the session keeps one ([`kept_at`]).
+///
+/// Where a result is `unseen`, the server refused its image, and no line says that
+/// the model has seen it: the words stay that it was sent.
 #[must_use]
-pub fn collapsed(tool: &str, message: &Message, kept_in: Option<&str>) -> Message {
+pub fn collapsed(
+    tool: &str,
+    message: &Message,
+    (kept_in, unseen): (Option<&str>, bool),
+) -> Message {
     if !is_a_servers(tool) {
-        return crate::meditation::render::collapsed(message);
+        let own = crate::meditation::render::collapsed;
+        return if unseen {
+            own(&without_images(message))
+        } else {
+            own(message)
+        };
     }
     let mut rides = message.clone();
     let shown = &message.content;
@@ -2543,16 +2556,17 @@ mod tests {
             )
         };
         let tool = "mcp__notes__add";
-        let there = collapsed(tool, &result(&long), Some("/sessions/one/files"));
+        let there = collapsed(tool, &result(&long), (Some("/sessions/one/files"), false));
         let named = format!(" It is kept whole in /sessions/one/files/{digest}.");
         assert_eq!(there.content, line(&named));
-        assert_eq!(collapsed(tool, &result(&long), None).content, line(""));
+        let nowhere = (None, false);
+        assert_eq!(collapsed(tool, &result(&long), nowhere).content, line(""));
         let deep = format!("/{}", "deep/".repeat(80));
-        let once = collapsed(tool, &result(&long), Some(&deep));
-        assert_eq!(collapsed(tool, &once, Some(&deep)), once);
-        assert_eq!(collapsed(tool, &result("short"), None), result("short"));
+        let once = collapsed(tool, &result(&long), (Some(&deep), false));
+        assert_eq!(collapsed(tool, &once, (Some(&deep), false)), once);
+        assert_eq!(collapsed(tool, &result("short"), nowhere), result("short"));
 
-        let own = collapsed("read", &result(&long), Some("/sessions/one/files"));
+        let own = collapsed("read", &result(&long), (Some("/sessions/one/files"), false));
         assert_eq!(own.content, line(" The same call shows it again."));
 
         let cut = |kept| capped(&"a line\n".repeat(3_000), OutputCap::DEFAULT, kept);
@@ -2560,7 +2574,7 @@ mod tests {
             path: "/sessions/one/files/whole",
             read_tool: Some("read"),
         }));
-        let shown = collapsed(tool, &saved, Some("/sessions/one/files"));
+        let shown = collapsed(tool, &saved, (Some("/sessions/one/files"), false));
         assert!(
             shown
                 .content

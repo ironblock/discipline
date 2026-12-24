@@ -554,6 +554,8 @@ pub enum Event {
         attempt: u64,
         /// The wait before the next attempt, in milliseconds.
         wait_ms: u64,
+        /// What the server said, when it refused images that `request` carried.
+        image_refused: Option<String>,
     },
     /// The settlement moved.
     Settled {
@@ -2892,6 +2894,9 @@ struct State {
     mcp_ended: BTreeSet<String>,
     mcp_tokens: u64,
     mcp_results: Option<String>,
+    /// The calls whose images the model never got, by id: the server refused them in
+    /// the first request that carried their results ([`Self::never_got`]).
+    unseen: BTreeSet<String>,
     /// The request never sent because the session's `max_api_requests` was
     /// reached (#555): every later ask is refused, and nothing more is sent.
     api_capped: Option<u64>,
@@ -3288,6 +3293,7 @@ impl State {
             mcp_ended: BTreeSet::new(),
             mcp_tokens: 0,
             mcp_results: None,
+            unseen: BTreeSet::new(),
             api_capped: None,
             cache_written: None,
             phase_note_due: None,
@@ -4190,6 +4196,23 @@ impl State {
             }
         );
         trunk.then_some(request)
+    }
+
+    /// The server refused the images that came since the model's last message in
+    /// `sent`, a request on the trunk: the model never got the ones of a call.
+    fn never_got(&mut self, sent: &[Message]) {
+        let since = sent.iter().rev();
+        let since = since.take_while(|message| message.role != Role::Assistant);
+        let calls = since.filter(|message| !message.images.is_empty());
+        self.unseen
+            .extend(calls.filter_map(|message| message.tool_call_id.clone()));
+    }
+
+    /// What the steps that ride collapsed are written by ([`collapsed_steps`]): the
+    /// folder where the results of the tools of MCP servers are kept, and
+    /// [`Self::unseen`].
+    fn collapses_by(&self) -> CollapsesBy<'_> {
+        (self.mcp_results.as_deref(), &self.unseen)
     }
 
     /// How many messages at the end of the conversation no answered request has
@@ -8046,12 +8069,14 @@ pub fn line_of(logged: &Logged) -> log::Line {
             retry_after,
             attempt,
             wait_ms,
+            image_refused,
         } => log::Event::RequestRetried {
             request: *request,
             status: *status,
             retry_after: *retry_after,
             attempt: *attempt,
             wait_ms: *wait_ms,
+            image_refused: image_refused.clone(),
         },
         Event::Settled { from, to } => log::Event::Settlement {
             from: state_of(*from),
@@ -9239,14 +9264,19 @@ fn step<S: Streaming + 'static>(
                     attempt,
                     wait_ms,
                     level,
+                    images,
                 } => {
                     level_refused(shared, (&shape.model, request), level);
+                    if images.is_some() {
+                        shared.lock().never_got(&shape.messages);
+                    }
                     Event::Retried {
                         request,
                         status,
                         retry_after,
                         attempt,
                         wait_ms,
+                        image_refused: images.map(str::to_owned),
                     }
                 }
                 Piece::Signature(_) | Piece::Redacted(_) | Piece::Usage(_) => return,
@@ -9687,6 +9717,8 @@ fn run_calls<S: Streaming + 'static>(
         }
         let mut state = shared.lock();
         line.recovered_from = state.recovered.remove(&line.id);
+        // An id that a rebuild dropped may come again.
+        state.unseen.remove(&line.id);
         // Its touches, patched in as it settles (#784), logged after it.
         let mechanical = mechanically_captured(shared, &mut state, &line, (turn, request, steps));
         last_line = state.push(Event::ToolCalled(Box::new(line)));
@@ -14757,6 +14789,7 @@ fn summarize<'a, S: Streaming>(
                     attempt,
                     wait_ms,
                     level,
+                    images,
                 } => {
                     level_refused(shared, (&shape.model, request), level);
                     shared.lock().push(Event::Retried {
@@ -14765,6 +14798,7 @@ fn summarize<'a, S: Streaming>(
                         retry_after,
                         attempt,
                         wait_ms,
+                        image_refused: images.map(str::to_owned),
                     });
                     shared.changed.notify_all();
                 }
@@ -14870,6 +14904,7 @@ fn prewarm<'a, S: Streaming>(
                     attempt,
                     wait_ms,
                     level,
+                    images,
                 } => {
                     level_refused(shared, (&shape.model, request), level);
                     shared.lock().push(Event::Retried {
@@ -14878,6 +14913,7 @@ fn prewarm<'a, S: Streaming>(
                         retry_after,
                         attempt,
                         wait_ms,
+                        image_refused: images.map(str::to_owned),
                     });
                     shared.changed.notify_all();
                 }
@@ -15432,6 +15468,7 @@ fn aside<S: Streaming>(
                     attempt,
                     wait_ms,
                     level,
+                    images,
                 } => {
                     level_refused(shared, (&shape.model, request), level);
                     Event::Retried {
@@ -15440,6 +15477,7 @@ fn aside<S: Streaming>(
                         retry_after,
                         attempt,
                         wait_ms,
+                        image_refused: images.map(str::to_owned),
                     }
                 }
                 Piece::ToolCall {
@@ -15871,14 +15909,14 @@ fn window_split(
         Forced::Overflow => (0, 0),
         Forced::No | Forced::Asked => riding_budgets(template, interview, state.mcp_tokens),
     };
-    let split = split_turn(own, budgets, state.mcp_results.as_deref());
+    let split = split_turn(own, budgets, state.collapses_by());
     // Nothing to drop: no turn before this one past the tail, none of this
     // turn's steps before those it keeps (#813, #931), and no output that
     // the ones it keeps collapsed still carry.
     let collapsing = &own[split.collapse_from..split.keep_from];
     if super::refused::tail(turns, budgets.0, state.unheard_here(false)).len() == turns.len()
         && split.collapse_from <= split.ask
-        && collapsed_steps(collapsing, state.mcp_results.as_deref()) == collapsing
+        && collapsed_steps(collapsing, state.collapses_by()) == collapsing
     {
         return None;
     }
@@ -15966,7 +16004,7 @@ fn phase_meditation(
         riding_budgets(template, interview, state.mcp_tokens)
     });
     let own = &shape.messages[state.trunk.len()..];
-    let split = split_turn(own, budgets, state.mcp_results.as_deref());
+    let split = split_turn(own, budgets, state.collapses_by());
     refill_mid_turn(
         template,
         state,
@@ -16047,7 +16085,7 @@ fn refill_mid_turn(
         compacted: steps_in(&dropped),
         collapsed: steps_in(&collapsing),
     };
-    let mut kept = collapsed_steps(&collapsing, state.mcp_results.as_deref());
+    let mut kept = collapsed_steps(&collapsing, state.collapses_by());
     keep_results(state, &collapsing, &kept);
     kept.extend(whole);
     let lost: Vec<Message> = collapsing
@@ -16131,10 +16169,14 @@ fn cut_off_calls(log: &[Logged]) -> BTreeSet<&str> {
     calls.into_keys().collect()
 }
 
+/// What [`State::collapses_by`] says.
+type CollapsesBy<'a> = (Option<&'a str>, &'a BTreeSet<String>);
+
 /// `steps`, whole ones, as a refill that keeps them collapsed carries them
 /// ([`super::mcp_servers::collapsed`]), what the tools of MCP servers returned
-/// being kept in the folder `kept_in`.
-fn collapsed_steps(steps: &[Message], kept_in: Option<&str>) -> Vec<Message> {
+/// being kept in the folder `kept_in`, and the images of the `unseen` calls being
+/// ones that the model never got.
+fn collapsed_steps(steps: &[Message], (kept_in, unseen): CollapsesBy<'_>) -> Vec<Message> {
     let mut calls: &[ToolCall] = &[];
     let mut collapsed = Vec::with_capacity(steps.len());
     for message in steps {
@@ -16144,7 +16186,9 @@ fn collapsed_steps(steps: &[Message], kept_in: Option<&str>) -> Vec<Message> {
         let id = message.tool_call_id.as_ref();
         let call = calls.iter().find(|call| Some(&call.id) == id);
         let tool = call.map_or("", |call| call.name.as_str());
-        collapsed.push(super::mcp_servers::collapsed(tool, message, kept_in));
+        let unseen = id.is_some_and(|id| unseen.contains(id));
+        let by = (kept_in, unseen);
+        collapsed.push(super::mcp_servers::collapsed(tool, message, by));
     }
     collapsed
 }
@@ -16191,7 +16235,7 @@ struct TurnSplit {
 /// and `OpenCode` 2 (a flat 15,000,
 /// `oc:packages/core/src/session/compaction.ts:197` at `v2.0.32`) keep more
 /// (#931). A call is never parted from its result.
-fn split_turn(own: &[Message], (tail, collapsed): (u64, u64), kept_in: Option<&str>) -> TurnSplit {
+fn split_turn(own: &[Message], (tail, collapsed): (u64, u64), by: CollapsesBy<'_>) -> TurnSplit {
     let starts: Vec<usize> = own
         .iter()
         .enumerate()
@@ -16216,7 +16260,7 @@ fn split_turn(own: &[Message], (tail, collapsed): (u64, u64), kept_in: Option<&s
     let mut collapse_from = keep_from;
     let mut spent = 0_u64;
     for &start in starts.iter().rev().filter(|start| **start < keep_from) {
-        let step = collapsed_steps(&own[start..collapse_from], kept_in);
+        let step = collapsed_steps(&own[start..collapse_from], by);
         spent = spent.saturating_add(tokens(&step));
         if spent > collapsed {
             break;
@@ -19424,6 +19468,7 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
                 attempt,
                 wait_ms,
                 level,
+                images,
             } => {
                 level_refused(shared, (&shape.model, request), level);
                 Event::Retried {
@@ -19432,6 +19477,7 @@ fn stream_fork<S: Streaming>(shared: &Shared<S>, forked: &Fired) -> ForkRun {
                     retry_after,
                     attempt,
                     wait_ms,
+                    image_refused: images.map(str::to_owned),
                 }
             }
             // Every call is logged on either route (#806): a fork cut from
@@ -24196,6 +24242,7 @@ pub(in crate::drive) mod tests {
                 retry_after: Some(7),
                 attempt: 1,
                 wait_ms: 7_000,
+                image_refused: None,
             },
             Event::MeditationSkipped {
                 at_turn: 1,
@@ -24984,6 +25031,7 @@ pub(in crate::drive) mod tests {
                 retry_after: Some(7),
                 attempt: 1,
                 wait_ms: 7_000,
+                image_refused: None,
             },
             log::Event::MeditationSkipped {
                 at_turn: 1,
@@ -42621,7 +42669,7 @@ pub(in crate::drive) mod tests {
             result("c"),
         ];
         let split = |own: &[Message], tail: u64| {
-            let split = split_turn(own, (tail, 0), None);
+            let split = split_turn(own, (tail, 0), (None, &BTreeSet::new()));
             assert_eq!(split.collapse_from, split.keep_from, "none collapsed");
             (split.ask, split.steps, split.keep_from)
         };
@@ -42680,7 +42728,7 @@ pub(in crate::drive) mod tests {
             "{short} of {whole}"
         );
         let split = |tail: u64, collapsed: u64| {
-            let split = split_turn(&own, (tail, collapsed), None);
+            let split = split_turn(&own, (tail, collapsed), (None, &BTreeSet::new()));
             assert_eq!((split.ask, split.steps), (1, 5));
             (split.collapse_from, split.keep_from)
         };
@@ -44264,6 +44312,142 @@ pub(in crate::drive) mod tests {
             assert_eq!(session.change_effort(Some("medium")), Ok(()));
             reads_whole(&session);
             tidy(&[&tree]);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // an image that the server refuses (log v60)
+    // -----------------------------------------------------------------------
+
+    /// What a server said as it refused an image.
+    const NO_IMAGE: &str = "At most 0 image(s) may be provided in one prompt.";
+
+    /// Whichever request meets the refusal of an image, the log has it with the
+    /// server's words: a turn's own request, a side question, an audit, a native
+    /// summary and the pre-warm.
+    #[test]
+    fn a_refusal_of_an_image_is_logged_whichever_request_met_it() {
+        for native in [false, true] {
+            let mut interview = interviewing(&[log::Warrant::Scoping]);
+            interview.meditations.audit = !native;
+            interview.meditations.warm = true;
+            let mut acts = [SCOPED, DECIDED, "1. KEEP\n2. KEEP\n3. KEEP\n", "."];
+            let mut lanes = [Lane::Trunk, Lane::Interview, Lane::Audit, Lane::Warm];
+            if native {
+                interview.meditations.carry = log::MeditationCarry::NativeSummary;
+                (acts[2], lanes[2]) = ("They want a tracker.", Lane::Summary);
+            }
+            let model = Canned::new(acts.map(|act| {
+                let refuses = vec![Step::RefuseImages(NO_IMAGE.to_owned())];
+                [refuses, deltas(&[act])].concat()
+            }));
+            let session = Session::open_with(model, template(), None, None, None, Some(interview));
+            session
+                .ask_marked("what are we building?", None, true)
+                .expect("accepted");
+            wait_until(&session, "the fork to settle", |log| {
+                settled(log) && !fork_outcomes(log).is_empty()
+            });
+            session.declare_meditation(None).expect("admitted");
+            let log = wait_until(&session, "the meditation", meditated);
+            let told = log.iter().filter_map(|logged| match &logged.event {
+                Event::Retried {
+                    request,
+                    image_refused: Some(said),
+                    ..
+                } => match line_at(&log, *request).map(|asked| &asked.event) {
+                    Some(Event::Requested { lane, .. }) => Some((*lane, said.as_str())),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let expected = lanes.map(|lane| (lane, NO_IMAGE));
+            assert_eq!(told.collect::<Vec<_>>(), expected);
+            reads_whole(&session);
+        }
+    }
+
+    /// Under a running turn, a rebuild keeps an older step collapsed, and the line
+    /// for an image in it says that the model has seen it. Where the server refused
+    /// that image, the words stay that the model was sent. What it refused before the
+    /// model read the image, or after, is another one. So is what it refused of a call
+    /// with the same id, which has left the conversation since, and so is a level of
+    /// effort. The log's reader has the same words there.
+    #[test]
+    fn a_rebuild_does_not_say_that_the_model_has_seen_an_image_it_never_got() {
+        let png = b"\x89PNG\r\n\x1a\nsome pixels";
+        for refused in [None, Some(0), Some(1), Some(2)] {
+            let (tree, dir) = (scratch("unseen-tree"), scratch("unseen-recording"));
+            std::fs::write(tree.join("shot.png"), png).expect("written");
+            // It reads the image, and then five files. A rebuild follows the last.
+            let read = Step::call(0, "call-0", "read", r#"{"path":"shot.png"}"#);
+            let mut acts = one_reading_turn(&tree, 1..6, &[5]);
+            acts.insert(0, vec![read.clone()]);
+            let refuses = || Step::RefuseImages(NO_IMAGE.to_owned());
+            let earlier = refused.is_none();
+            if let Some(request) = refused {
+                acts[request].insert(0, refuses());
+            } else {
+                acts[1].insert(0, Step::RefuseLevel(UNKNOWN.to_owned(), None));
+                let long = Step::Delta("word ".repeat(3_000));
+                acts.splice(0..0, [vec![read], vec![refuses(), long]]);
+            }
+            let (mut shape, mut tools) = counting(&tree, tool_loop::ToolSurface::Standard, false);
+            shape.limits.context_window = Some(100_000);
+            tools.recording = Some(dir.clone());
+            let mut interview = interviewing(&[]);
+            interview.self_capture = Some(crate::capture::tools::Cadence::DEFAULT);
+            interview.meditations = crate::meditation::policy::Served {
+                tail_tokens: 3_000,
+                collapsed_tokens: SIX_COLLAPSED,
+                ..crate::meditation::policy::Served::default()
+            };
+            declare_self_capture(&mut shape, Some(&interview));
+            let (model, asked) = (Canned::new(acts), Some(interview));
+            let session = Session::open_with(model, shape, None, Some(tools), None, asked);
+            if earlier {
+                session.pin("the port is 5182").expect("pinned");
+                session.ask("look", None).expect("accepted");
+                wait_until(&session, "the first turn", settled);
+                session.declare_meditation(None).expect("declared");
+                wait_until(&session, "the rebuild", meditated);
+            }
+            session.ask("read them", None).expect("accepted");
+            let log = wait_until(&session, "the turn", |log| {
+                settled(log) && !mid_turn_refills(log).is_empty()
+            });
+            assert_eq!(settled_as(&log), Some(SettleReason::Final), "{log:#?}");
+            let [rebuilt] = mid_turn_refills(&log)[..] else {
+                panic!("one rebuild: {log:#?}");
+            };
+            let sent = session.shared.transport.sent();
+            let shown = |shape: &RequestShape| {
+                let of = |message: &&Message| message.tool_call_id.as_deref() == Some("call-0");
+                let result = shape.messages.iter().find(of).expect("its result");
+                (result.content.clone(), result.images.len())
+            };
+            let read = 1 + if earlier { 2 } else { 0 };
+            assert_eq!(shown(&sent[read]), (String::new(), 1));
+            let line = if refused == Some(1) {
+                crate::client::compatible::UNSEEN
+            } else {
+                "(You have seen this image. It is no longer shown here. The same call shows it \
+                 again.)"
+            };
+            let after = &sent[sent_before(&log, rebuilt)];
+            assert_eq!(shown(after), (line.to_owned(), 0), "{refused:?}");
+            reads_whole(&session);
+            let lines: Vec<_> = log.iter().map(line_of).collect();
+            let project = crate::drive::projection::project_in;
+            let projected = project(&lines, &regime(), None, Some(&dir)).expect("projected");
+            let not_rebuilt = |named: &crate::drive::projection::Unspellable| {
+                named.why.contains("could not be rebuilt")
+            };
+            assert!(
+                !projected.unspellable.iter().any(not_rebuilt),
+                "{refused:?}"
+            );
+            tidy(&[&tree, &dir]);
         }
     }
 

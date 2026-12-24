@@ -1265,6 +1265,7 @@ export type RequestRetriedLine = {
   retry_after?: number;
   attempt: number;
   wait_ms: number;
+  image_refused?: string;
 };
 
 export type GradeLine = {

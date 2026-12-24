@@ -107,7 +107,7 @@ pub struct Message {
 /// One image a message carries, as the wire sends it: its media type and
 /// its bytes in standard base64, padded (RFC 4648 section 4). Built only by
 /// [`attach`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Image {
     media_type: String,
     base64: String,
@@ -154,6 +154,15 @@ impl Image {
             base64,
             pixels,
         }
+    }
+
+    /// What tells it from another image while this program runs.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The `data:` URI the wire carries it as:

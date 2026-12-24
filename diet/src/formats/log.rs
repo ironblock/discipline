@@ -294,6 +294,19 @@
 //! an earlier version. For a reader of earlier logs, the migration is nothing:
 //! no session offered such a tool.
 //!
+//! v60 also says which images the model did not get. A server that nobody
+//! registered may refuse a request for an image in it, because its model takes
+//! none, or not this one. The request goes again with words in the place of each
+//! image that came since the model's last answer, and of every image where none had
+//! come since. An image that was refused is words in every later request to that
+//! model, and a new one is tried. The `request.retried` line of the refusal carries
+//! `image_refused`: what the server said, or an empty text where nothing of it can
+//! be read. On the trunk, such a line is about the images that came since the
+//! trunk's last answer, with an ask, with a message that joined the turn or out of a
+//! call. The model never got those. The key is refused in a log that declares an
+//! earlier version, and beside a status that only limits the rate. For a reader of
+//! earlier logs: an image that went as words is not told from one that went.
+//!
 //! v59 (#1180) says which files each turn changed, and lets a turn be taken
 //! back. A `files.changed` line follows a turn that ran a call, once the state
 //! of the project's files after it has been compared with the state before it.
@@ -786,6 +799,9 @@ pub(crate) const BESIDE_A_CARRY: i64 = 58;
 /// `mcp_servers`, the line of a server that stopped, and the refusal of a call
 /// to it.
 const MCP: i64 = 60;
+
+/// The version in which a refused request says that its images were why.
+const IMAGE_REFUSED: i64 = 60;
 
 /// Why a line that leaves out what an earlier session had is refused in a
 /// session that goes on from none.
@@ -2843,11 +2859,12 @@ pub enum Event {
     /// next attempt of `request` is sent, which counts against the session's
     /// `max_api_requests` as the first did. On a server nobody registered, the
     /// same, and a 400 or 422 that refused an optional field, sent again
-    /// without it (`crate::client::compatible`).
+    /// without it (`crate::client::compatible`). An image can be refused with a
+    /// 404, a 415 or a 500 too.
     RequestRetried {
         /// The `request` retried.
         request: u64,
-        /// The refused attempt's HTTP status: 429 or 529, or 400 or 422.
+        /// The refused attempt's HTTP status: 429 or 529, or one of a refusal.
         status: u16,
         /// Its `retry-after`, in seconds, when it sent one.
         retry_after: Option<u64>,
@@ -2855,6 +2872,10 @@ pub enum Event {
         attempt: u64,
         /// How long the next attempt waits, in milliseconds.
         wait_ms: u64,
+        /// What the server said, where it refused an image in the request (v60).
+        /// Words go from here on in the place of each one that came since the
+        /// model's last answer, and of every one where none had.
+        image_refused: Option<String>,
     },
     /// A trunk request held until the forks in flight settled (v8): its
     /// prompt and the clamp's floor did not fit beside them. Logged before
@@ -5582,6 +5603,17 @@ fn check_held(lines: &[Line], declared: i64) -> Result<(), LogError> {
             | Event::Cancelled { .. }
             | Event::RequestFailed { .. }) => {
                 cites(event, &requests, &mut ended).map_err(|why| at(index, why))?;
+                if let Event::RequestRetried {
+                    status: status @ (429 | 529),
+                    image_refused: Some(_),
+                    ..
+                } = event
+                {
+                    return Err(at(
+                        index,
+                        format!("an image refused with {status}, which only limits the rate"),
+                    ));
+                }
                 if let Event::Delta {
                     request,
                     piece: Piece::ToolCall { index: call, .. },
@@ -6991,6 +7023,7 @@ fn from_object(object: &BTreeMap<String, Value>) -> Result<Line, String> {
             retry_after: fields.optional_count("retry_after")?,
             attempt: fields.count("attempt")?,
             wait_ms: fields.count("wait_ms")?,
+            image_refused: fields.optional_string("image_refused")?,
         },
         Kind::TrunkWaited => Event::TrunkWaited {
             turn: fields.turn("turn")?,
@@ -10169,6 +10202,12 @@ pub fn schema(kind: Kind) -> &'static [Field] {
                 may_v13("retry_after", Count),
                 must_v13("attempt", Count),
                 must_v13("wait_ms", Count),
+                Field {
+                    key: "image_refused",
+                    holds: Text,
+                    required: false,
+                    since: IMAGE_REFUSED,
+                },
             ];
             F
         }
@@ -12175,6 +12214,7 @@ fn to_value(line: &Line) -> Value {
             retry_after,
             attempt,
             wait_ms,
+            image_refused,
         } => {
             put("request", count(*request));
             put("status", count(u64::from(*status)));
@@ -12183,6 +12223,9 @@ fn to_value(line: &Line) -> Value {
             }
             put("attempt", count(*attempt));
             put("wait_ms", count(*wait_ms));
+            if let Some(said) = image_refused {
+                put("image_refused", text(said));
+            }
             Kind::RequestRetried
         }
         Event::TrunkWaited {
@@ -14560,8 +14603,8 @@ mod tests {
                 text: "The session is now in the build phase.".to_owned(),
             },
         ]);
-        // A request in flight, retried twice (v13, #555): with a
-        // `retry-after`, and without.
+        // A request in flight, retried three times (v13, #555): with a
+        // `retry-after`, without, and without its images (v60).
         let warm = events.len() as u64;
         events.push(Event::Request {
             turn: 5,
@@ -14578,6 +14621,7 @@ mod tests {
             retry_after: Some(7),
             attempt: 1,
             wait_ms: 7_000,
+            image_refused: None,
         });
         events.push(Event::RequestRetried {
             request: warm,
@@ -14585,6 +14629,15 @@ mod tests {
             retry_after: None,
             attempt: 2,
             wait_ms: 4_000,
+            image_refused: None,
+        });
+        events.push(Event::RequestRetried {
+            request: warm,
+            status: 400,
+            retry_after: None,
+            attempt: 3,
+            wait_ms: 0,
+            image_refused: Some("a-model is not a multimodal model".to_owned()),
         });
         events.push(Event::MeditationSkipped {
             at_turn: 5,
