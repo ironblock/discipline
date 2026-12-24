@@ -184,6 +184,10 @@ pub struct Policy {
     pub run_secrets: Vec<String>,
 }
 
+/// How the name of a session's temporary directory begins
+/// ([`Policy::session_tmpdir`]).
+pub const TMPDIR_NAMED: &str = "diet-commands-";
+
 impl Policy {
     /// A temporary directory of the session's own, made and named as its
     /// commands' `TMPDIR`, and added to what they may write.
@@ -194,7 +198,8 @@ impl Policy {
     /// scratch directories in whatever it could write instead. Never the
     /// shared `/tmp`: a directory under the drive's own temporary directory,
     /// named for this process and the moment, so concurrent sessions cannot
-    /// see each other's files. Made owner-only. Returns its canonical path.
+    /// see each other's files. Made owner-only. Returns its canonical path. It
+    /// goes with the process ([`super::remove_own`]).
     ///
     /// # Errors
     ///
@@ -203,7 +208,8 @@ impl Policy {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
-        let dir = std::env::temp_dir().join(format!("diet-session-{}-{nanos}", std::process::id()));
+        let named = format!("{TMPDIR_NAMED}{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(named);
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
