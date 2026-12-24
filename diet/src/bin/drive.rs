@@ -1018,9 +1018,11 @@ fn serve(args: &[String]) -> ExitCode {
         .iter()
         .flat_map(|earlier| &earlier.returned)
         .flat_map(|returned| &returned.files)
-        .map(|(file, bytes)| diet::drive::attach::Upload {
-            file: file.clone(),
-            bytes: std::sync::Arc::new(bytes.clone()),
+        .filter_map(|(file, bytes)| {
+            Some(diet::drive::attach::Upload {
+                file: file.clone(),
+                bytes: std::sync::Arc::new(bytes.clone()?),
+            })
         })
         .collect();
     // The flag, else the regimen's, else the default (#569).

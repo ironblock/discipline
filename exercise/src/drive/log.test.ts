@@ -424,6 +424,10 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(waits(7)).toEqual(['Use pnpm.', 'Never mind that.']);
     // One taken back, and the other joined after the call's result.
     expect(at(8).returned).toEqual([{ steer: 7, text: 'Never mind that.' }]);
+    // The page may not have the pictures that its line names, when it was loaded since it was said.
+    const files = [{ path: `files/${'f'.repeat(64)}`, sha256: 'f'.repeat(64), media_type: 'image/png', bytes: 48_213 }];
+    const pictured = log.filter((line) => line.seq <= 8).map((line) => (line.seq === 7 ? ({ ...line, files } as LogLine) : line));
+    expect(fold(pictured).returned).toEqual([{ steer: 7, text: 'Never mind that.', files }]);
     expect(waits(10)).toEqual(['Use pnpm.']);
     const joined = at(13);
     expect(joined.waiting).toEqual([]);
@@ -502,7 +506,9 @@ describe("diet's valid v0 logs, as the surface reads them", () => {
     expect(ends(upTo(5))).toEqual([[2, undefined]]);
     expect(upTo(5).returned).toEqual([]);
     expect(ends(upTo(12))).toEqual([[2, undefined], [3, 1]]);
-    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [] } }]);
+    const sha256 = 'f'.repeat(64);
+    const picture = { path: `files/${sha256}`, sha256, media_type: 'image/png', bytes: 48213 };
+    expect(upTo(12).returned).toEqual([{ steer: 11, text: 'see that?', given: { session: 1790000000000, files: [picture] } }]);
     expect(upTo(14).returned).toEqual([]);
     expect([...fold(log).unknown.keys()]).toEqual([]);
     const carried = fold(logOf('a-carried-session-that-goes-on-without-two-outputs.jsonl'));

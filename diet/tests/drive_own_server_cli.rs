@@ -2821,10 +2821,25 @@ fn made_in(messages: &[Value]) -> Vec<Value> {
     calls.flatten().cloned().collect()
 }
 
+/// Why a server that takes a tool's name only as `OpenAI`'s API does refuses
+/// `request`: a call in it, or a tool, has another.
+fn misnamed(request: &Value) -> Option<String> {
+    let tools = request["tools"].as_array().into_iter().flatten().cloned();
+    let named = made_in(&messages(request)).into_iter().chain(tools);
+    let taken = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    named
+        .map(|one| one["function"]["name"].as_str().expect("a name").to_owned())
+        .find(|name| !(1..=64).contains(&name.len()) || !name.chars().all(taken))
+        .map(|name| {
+            format!("Invalid function name {name:?}: it must match ^[a-zA-Z0-9_-]{{1,64}}$")
+        })
+}
+
 /// A server like vLLM that gives `answers` in turn, each the pieces that it
 /// streams and why it stopped, and then says `ok` to whatever it is asked. It
 /// refuses a request with a call whose arguments do not parse, as llama.cpp
-/// does (`common/chat.cpp`, `func_args_not_string`).
+/// does (`common/chat.cpp`, `func_args_not_string`), and one that is
+/// [`misnamed`].
 fn giving(answers: Vec<(Vec<Value>, &'static str)>) -> StandIn {
     let uncounted = |(pieces, stopped)| (pieces, stopped, None);
     counting(answers.into_iter().map(uncounted).collect())
@@ -2847,6 +2862,10 @@ fn counting(answers: Vec<(Vec<Value>, &'static str, Option<u64>)>) -> StandIn {
             let message = format!("Failed to parse tool call arguments as JSON: {why}");
             let error = json!({"code": 500, "message": message, "type": "server_error"});
             return answer_json(500, &json!({"error": error}));
+        }
+        if let Some(message) = misnamed(&request) {
+            let error = json!({"message": message, "type": "invalid_request_error"});
+            return answer_json(400, &json!({"error": error}));
         }
         let next = left.lock().expect("the answers").next();
         let (pieces, stopped, short) =
@@ -3415,4 +3434,70 @@ fn a_drive_servers_calls_with_no_id_or_the_same_one_again_each_get_their_own() {
     session.ask("go on", &second);
     let next = messages(server.chats().last().expect("a request"));
     assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// A call of a tool that is not there, under a name that a strict server
+/// refuses, or a longer one than it takes. The call stays in the conversation,
+/// and its name goes out as every server takes it, the same in each request.
+/// So the next message is answered, also once the context was rebuilt, and in
+/// another session that goes on. The log keeps the name as it was written.
+#[test]
+fn a_drive_server_goes_on_after_a_call_whose_name_a_strict_server_refuses() {
+    if !sandboxed() {
+        return;
+    }
+    let long = "search_the_whole_web_and_".repeat(3);
+    let server = giving(vec![(
+        vec![
+            a_call(
+                0,
+                Some("call-1"),
+                "functions.bash",
+                r#"{"command":"touch no"}"#,
+            ),
+            a_call(1, Some("call-2"), &long, "{}"),
+        ],
+        "tool_calls",
+    )]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ((first, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &first, "--record", &record]);
+    session.ask("look it up", &first);
+    let rebuild = session.command(&json!({"kind": "declare-meditation"}));
+    assert!(rebuild.starts_with("HTTP/1.1 200 "), "{rebuild}");
+    logged_once(&first, |lines| {
+        lines.iter().any(|line| line["kind"] == "meditation")
+    });
+    let lines = session.ask("go on", &first);
+    assert_eq!(session.end(), Some(0));
+    let settled: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "turn.settled")
+        .map(|line| &line["reason"])
+        .collect();
+    assert_eq!(settled, ["final", "final"]);
+    let written: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "tool_call")
+        .map(|line| &line["name"])
+        .collect();
+    assert_eq!(written, [&json!("functions.bash"), &json!(long)]);
+    can_be_gone_on_from(&desk, (&first, &record));
+
+    let session = Served::start(&desk, &endpoint, &["--resume", &first, "--log", &second]);
+    let lines = session.ask("and now?", &second);
+    let over = lines.iter().find(|line| line["kind"] == "turn.settled");
+    assert_eq!(over.expect("it is over")["reason"], "final");
+    let sent = server.chats();
+    let with_it: Vec<Vec<Value>> = sent
+        .iter()
+        .map(|request| made_in(&messages(request)))
+        .filter(|made| !made.is_empty())
+        .collect();
+    assert!(with_it.len() >= 3, "{sent:#?}");
+    for made in with_it {
+        let names: Vec<&Value> = made.iter().map(|call| &call["function"]["name"]).collect();
+        assert_eq!(names, [&json!("functions_bash"), &json!(long[..64])]);
+    }
 }

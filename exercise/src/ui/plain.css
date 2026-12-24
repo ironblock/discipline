@@ -455,6 +455,8 @@ pre.ex-under {
 
 .ex-mark[data-lost] {
   color: var(--bad);
+  /* It may name a file. */
+  overflow-wrap: anywhere;
 }
 
 .ex-wrong {

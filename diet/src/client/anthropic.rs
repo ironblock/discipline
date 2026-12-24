@@ -365,7 +365,8 @@ fn assistant_blocks(message: &Message) -> Vec<Value> {
         // A `tool_use` input is an object.
         let input: Value = serde_json::from_str(&super::arguments::as_an_object(&call.arguments))
             .unwrap_or_default();
-        blocks.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input}));
+        let name = super::arguments::a_name(&call.name);
+        blocks.push(json!({"type": "tool_use", "id": call.id, "name": name, "input": input}));
     }
     blocks
 }

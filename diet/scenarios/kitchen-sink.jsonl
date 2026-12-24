@@ -58,9 +58,10 @@
 {"reply":{"when":"Worker 1 643,5","text":"It adds up all three thousand rows, for seven people.","prompt_tokens":10600,"cache_read_tokens":10500}}
 {"step":"ask","text":"Run the linter on it.","idle":{"notice":100,"read":500,"compose":600}}
 {"reply":{"when":"Run the linter on it","text":"Running it.","calls":[{"id":"call-lint","name":"run_linter","arguments":"{\"path\": \"hours.py\"}"}],"prompt_tokens":9200,"cache_read_tokens":9100}}
-{"step":"ask","text":"There is no linter here. Look for lines over 80 characters."}
-{"reply":{"when":"There is no linter here","text":"Searching.","calls":[{"id":"call-grep","name":"grep","arguments":"{\"pattern\": \".{81,}\", \"path\": \".\"}"},{"id":"call-glob","name":"glob","arguments":"{\"pattern\": \"*.py\"}"}],"prompt_tokens":9300,"cache_read_tokens":9200}}
-{"reply":{"when":"Found 2 file(s) matching","text":"Only the test has long lines. The script has none.","prompt_tokens":9500,"cache_read_tokens":9300}}
+{"reply":{"when":"Tool \"run_linter\" not found","text":"I have no tool for that.","prompt_tokens":9300,"cache_read_tokens":9200}}
+{"step":"ask","text":"Then look for lines over 80 characters."}
+{"reply":{"when":"Then look for lines over 80 characters","text":"Searching.","calls":[{"id":"call-grep","name":"grep","arguments":"{\"pattern\": \".{81,}\", \"path\": \".\"}"},{"id":"call-glob","name":"glob","arguments":"{\"pattern\": \"*.py\"}"}],"prompt_tokens":9350,"cache_read_tokens":9300}}
+{"reply":{"when":"Found 2 file(s) matching","text":"Only the test has long lines. The script has none.","prompt_tokens":9500,"cache_read_tokens":9350}}
 {"step":"open-tangent","id":"excel"}
 {"step":"ask","text":"By the way: could it read an Excel file? Put it in ideas.md."}
 {"reply":{"when":"could it read an Excel file","text":"It could, with openpyxl. I look where the file is opened.","calls":[{"id":"call-look","name":"read","arguments":"{\"path\": \"hours.py\"}"}],"prompt_tokens":9600,"cache_read_tokens":9500}}
@@ -179,7 +180,7 @@
 {"expect":"meditation.held","name":"held","where":{"reason":"operator","unaddressed~":"$flagged"},"after":"flag"}
 {"expect":"refused","where":{"because":"meditation-held"},"after":"held"}
 {"expect":"patch","where":{"op":"retire","entry.text~":"the first line of hours.csv is a header"},"after":"held"}
-{"expect":"meditation","where":{"reason":"operator","refilled_anyway":"true","unaddressed~":"$flagged","carried_turns":"8","render_reduced":"1"},"after":"held"}
+{"expect":"meditation","where":{"reason":"operator","refilled_anyway":"true","unaddressed~":"$flagged","carried_turns":"9","render_reduced":"1"},"after":"held"}
 {"expect":"capture","where":{"tool":"update_record","outcome":"recorded"}}
 {"expect":"patch","where":{"lane":"self-capture","entry.authority":"user-stated"}}
 {"expect":"patch","where":{"lane":"self-capture","entry.authority":"observed"}}
@@ -220,8 +221,8 @@
 {"expect":"notice","where":{"text~":"task-notification"},"after":"built"}
 {"expect":"tool_call","name":"big","where":{"id":"call-big","shown~":"Tool output was too large"}}
 {"expect":"tool_call","where":{"id":"call-case","shown~":"File test_hours.py has not been read in this context."}}
-{"expect":"tool_call","name":"no-tool","where":{"id":"call-lint","outcome":"refused","reason":"unknown_tool"}}
-{"expect":"turn.settled","where":{"turn":"11","reason":"failed"},"after":"no-tool"}
+{"expect":"tool_call","name":"no-tool","where":{"id":"call-lint","outcome":"refused","reason":"unknown_tool","shown~":"Did you mean one of"}}
+{"expect":"turn.settled","where":{"turn":"11","reason":"final"},"after":"no-tool"}
 {"expect":"fork","name":"beside","where":{"why":"evidence","trigger":"evidence:call-big","timing":"during_turn"},"after":"big"}
 {"expect":"trunk.clamped","name":"clamped","where":{"turn":"10"},"after":"beside"}
 {"expect":"request","where":{"lane":"trunk","beside":"1"},"after":"clamped"}

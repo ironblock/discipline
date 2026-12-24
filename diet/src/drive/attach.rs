@@ -282,12 +282,7 @@ pub fn attached_with(
         };
         let (file, bytes) =
             checked(named, attaching).map_err(|(check, why)| refused(check, why))?;
-        if uploads
-            .iter()
-            .all(|upload| upload.file.sha256 != file.sha256)
-        {
-            found.push((named, file, bytes));
-        }
+        found.push((named, file, bytes));
     }
     let mut message = Message::new(Role::User, text);
     for upload in uploads {
@@ -299,12 +294,20 @@ pub fn attached_with(
             }
         })?;
     }
-    for (named, file, bytes) in &found {
-        message = crate::client::attach(message, file, bytes).map_err(|why| Unattachable {
-            path: (*named).to_owned(),
+    let mut named_alone = Vec::new();
+    for (named, file, bytes) in found {
+        message = crate::client::attach(message, &file, &bytes).map_err(|why| Unattachable {
+            path: named.to_owned(),
             check: Check::Unreadable,
             why: why.to_string(),
         })?;
+        // Told by what the model is sent: one that came back may be scaled down.
+        let (uploaded, of_text) = message.images.split_at(uploads.len());
+        if of_text.last().is_some_and(|it| uploaded.contains(it)) {
+            message.images.pop();
+        } else {
+            named_alone.push((named, file, bytes));
+        }
     }
     let mut files = Vec::new();
     // An upload is named on the line with or without a recording: serve
@@ -321,7 +324,7 @@ pub fn attached_with(
         files.push(upload.file.clone());
     }
     if let Some(recording) = &attaching.recording {
-        for (named, file, bytes) in &found {
+        for (named, file, bytes) in &named_alone {
             kept(recording, file, bytes).map_err(|(check, why)| Unattachable {
                 path: (*named).to_owned(),
                 check,
@@ -541,6 +544,18 @@ pub fn referenced(bytes: &[u8], media_type: &str) -> RecordedFile {
         media_type: media_type.to_owned(),
         ..reference(bytes)
     }
+}
+
+/// The pictures of `message` as files, for one whose line is not at hand: as
+/// the model was sent them.
+#[must_use]
+pub fn pictures(message: &Message) -> Vec<(RecordedFile, Vec<u8>)> {
+    let images = message.images.iter();
+    let files = images.map(|image| {
+        let bytes = image.bytes();
+        (referenced(&bytes, image.media_type()), bytes)
+    });
+    files.collect()
 }
 
 /// The reference an `ask` line carries for `bytes`: its copy's path under
@@ -877,8 +892,8 @@ pub(in crate::drive) mod tests {
     use std::time::Duration;
 
     use super::{
-        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, attached, attached_with,
-        candidates, read_through, uploaded,
+        Attached, Attaching, Check, FILES, MAX_BYTES, MEDIA_TYPE, Upload, attached, attached_with,
+        candidates, pictures, read_through, uploaded,
     };
     use crate::client::stub::PATIENCE;
     use crate::drive::tool_loop::tests::scratch;
@@ -1119,6 +1134,20 @@ pub(in crate::drive) mod tests {
         let upload = uploaded(one, Some(&fixture.recording)).expect("kept");
         let again = attached_with(text, &[upload], &attaching).expect("attached");
         assert_eq!(again, sent);
+
+        // A large one may come back as it was sent, which is scaled down.
+        let mut large = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1_700, 17)
+            .write_to(&mut large, image::ImageFormat::Png)
+            .expect("a picture");
+        write(&fixture.tree.join("one.png"), &large.into_inner());
+        let sent = attached(text, &attaching).expect("attached");
+        let (file, bytes) = pictures(&sent.message).swap_remove(0);
+        assert_ne!(file, sent.files[0]);
+        let bytes = std::sync::Arc::new(bytes);
+        let back = [Upload { file, bytes }];
+        let again = attached_with(text, &back, &attaching).expect("attached");
+        assert_eq!(again.message, sent.message);
     }
 
     #[test]

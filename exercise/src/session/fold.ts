@@ -607,6 +607,8 @@ export interface Returned {
   readonly steer: number;
   readonly text: string;
   readonly given?: { readonly session: number; readonly files: readonly FileRef[] };
+  /** The pictures attached to what was said here, as its `steer` line names them. */
+  readonly files?: readonly FileRef[];
 }
 
 export interface Session {
@@ -1085,7 +1087,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         break;
       case 'steer.returned': {
         const back = steers.get(e.steer);
-        if (back) returned.push({ steer: e.steer, text: back.text });
+        if (back) returned.push({ steer: e.steer, text: back.text, ...(back.files ? { files: back.files } : {}) });
         waiting.delete(e.steer);
         break;
       }
@@ -1116,7 +1118,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         returned.push({ steer: e.seq, text: e.text, given: { session: start.opened, files: e.files ?? [] } });
         break;
       case 'earlier.left_out':
-        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: [] } });
+        if (e.said) returned.push({ steer: e.seq, text: e.said.join('\n\n'), given: { session: start.opened, files: e.files ?? [] } });
         earlierOutputs = e.outputs;
         break;
       case 'ask':
