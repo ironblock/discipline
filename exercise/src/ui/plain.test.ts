@@ -60,7 +60,12 @@ describe('what a call did, in one line', () => {
     const args = { file_path: 'a.ts', old_string: 'x', new_string: 'y' };
     expect(line({ name: 'edit', args })).toBe('Editing a.ts');
     expect(line({ name: 'edit', args, gave: EDITED('a.ts') })).toBe('Edited a.ts');
-    expect(line({ name: 'edit', args, gave: 'Failed to edit, 0 occurrences found for old_string in a.ts.' })).toBe('Could not edit a.ts');
+    // Why not is said on the line, in other words than the tool has for the model, and nothing stands under it then.
+    const failed = (gave: string) => [line({ name: 'edit', args, gave }), failureOf(called({ name: 'edit', args, gave }))];
+    expect(failed('Failed to edit, 0 occurrences found for old_string in a.ts. No edits made.')).toEqual(['Could not edit a.ts the text to change is not in the file', '']);
+    expect(failed('Failed to edit. Found 2 occurrences for old_string in a.ts but replace_all was not enabled.')).toEqual(['Could not edit a.ts the text to change is there more than once', '']);
+    expect(failed('No changes to apply. The old_string and new_string are identical in file: a.ts')).toEqual(['Could not edit a.ts the new text is the same as the old one', '']);
+    expect(failed('Error executing edit: File not found: a.ts')).toEqual(['Could not edit a.ts', 'Error executing edit: File not found: a.ts']);
     expect(line({ name: 'write', args: { path: 'b.ts', content: 'x' }, gave: MADE('b.ts') })).toBe('Wrote b.ts');
     expect(line({ name: 'bash', args: { command: 'ls' } })).toBe('Running ls');
     expect(line({ name: 'bash', args: { command: 'ls' }, gave: 'a.ts' })).toBe('Ran ls');
@@ -157,6 +162,10 @@ describe('what a call did, in one line', () => {
     const under = (name: string, gave: Call['gave']) => failureOf(tools(new Day(SERVERS).asks('Go on.').step({ calls: [{ name, args: { command: 'npm test' }, gave: gave! }] }).session())[0]!);
     const error = (text: string) => under('mcp__notes__add', `MCP tool 'add' reported an error: ${text}`);
     expect(under('bash', { exit: 1, stdout: 'one\ntwo\n', stderr: '\nthree\nfour\n' })).toBe('two\nthree\nfour');
+    // After an error in JavaScript comes where it was thrown from, which nobody asks for first.
+    const thrown = 'test.mjs:5\n  throw new Error(why);\n        ^\n\nError: one line for each file\n    at run (test.mjs:5:9)\n    at async node:internal/modules/esm/loader:639:26\n\nNode.js v26.15.1\n';
+    expect(under('bash', { exit: 1, stdout: '', stderr: thrown })).toBe('test.mjs:5\n  throw new Error(why);\nError: one line for each file');
+    expect(under('bash', { exit: 1, stdout: '', stderr: '    at run (test.mjs:5:9)\n' })).toBe('    at run (test.mjs:5:9)');
     expect(error('You are not signed in.\n\nOpen tickets.test first.')).toBe('You are not signed in.\nOpen tickets.test first.');
     // As the most used library of such servers says it, where the model gave wrong arguments.
     expect(error(`Invalid arguments for tool add: ${JSON.stringify([{ code: 'invalid_type', path: ['text'], message: 'Required' }], null, 2)}`)).toBe('Invalid arguments for tool add: [\n  {\n    "code": "invalid_type",…');

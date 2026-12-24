@@ -166,13 +166,26 @@ function saidOf(node: ToolNode, asks: boolean): Deed {
       return { did: done, what, ended: 'what it gave was too large to keep', failed: true };
     default:
   }
-  if (file && landing(node) === 'failed') return { did: `Could not ${verb}`, what, failed: true };
+  if (file && landing(node) === 'failed') {
+    const why = notEdited(node);
+    return { did: `Could not ${verb}`, what, ...(why !== undefined ? { ended: why } : {}), failed: true };
+  }
   const wrong = servedBadly(node);
   if (wrong !== undefined) return { did: done, what, ended: `it ${wrong}`, failed: true };
   if (node.timedOutMs !== undefined) return { did: done, what, ended: `it was stopped after ${lasted(node.timedOutMs)}, the longest it may run`, failed: true };
   if (node.exit !== undefined && node.exit !== 0) return { did: done, what, ended: `failed, exit ${node.exit}`, failed: true };
   return { did: done, what, failed: false };
 }
+
+/** How the tool begins that tells the model why it changed nothing (`diet/src/drive/standard.rs`), and that for a person. */
+const NOT_EDITED: readonly (readonly [begins: RegExp, says: string])[] = [
+  [/^Failed to edit, 0 occurrences found /, 'the text to change is not in the file'],
+  [/^Failed to edit\. Found \d+ occurrences /, 'the text to change is there more than once'],
+  [/^No changes to apply\. /, 'the new text is the same as the old one'],
+];
+
+/** Why an edit was not made, where that is said in a few words. */
+const notEdited = ({ tool, output = '' }: Pick<ToolNode, 'tool' | 'output'>): string | undefined => (tool === 'edit' ? NOT_EDITED.find(([begins]) => begins.test(output))?.[1] : undefined);
 
 /**
  * The words that `diet` puts before an error that a server's tool reports, and how each sentence begins that it gives in the
@@ -192,13 +205,20 @@ export function servedBadly({ served, output = '' }: Pick<ToolNode, 'served' | '
 const FAILURE_SHOWN = 3;
 const FAILURE_LONGEST = 300;
 
+/** Where an error came from, which JavaScript and Java write after the error, the line that Node ends with, and the mark under a place in the code. */
+const TRACED = /^\s+at .+(?:\)|:\d+)$|^Node\.js v\d|^\s*[\^~]+\s*$/;
+
 /**
- * What stands of a failure under its line, from all that the call gave. A command says what went wrong at its end, where the
- * error stream is. A server's tool says it first, and often in one long line.
+ * What stands of a failure under its line, from all that the call gave: nothing where the line says why. A command says what
+ * went wrong at its end, where the error stream is. A server's tool says it first, and often in one long line.
  */
-export function failureOf(node: Pick<ToolNode, 'output' | 'stderr' | 'served'>): string {
+export function failureOf(node: Pick<ToolNode, 'tool' | 'output' | 'stderr' | 'served'>): string {
+  if (notEdited(node) !== undefined) return '';
   const lines = gaveOf(node).split('\n').filter((line) => line.trim() !== '');
-  if (!node.served) return lines.slice(-FAILURE_SHOWN).join('\n');
+  if (!node.served) {
+    const said = lines.filter((line) => !TRACED.test(line));
+    return (said.length > 0 ? said : lines).slice(-FAILURE_SHOWN).join('\n');
+  }
   const first = [...lines.slice(0, FAILURE_SHOWN).join('\n')];
   return first.length > FAILURE_LONGEST || lines.length > FAILURE_SHOWN ? `${first.slice(0, FAILURE_LONGEST).join('').trimEnd()}…` : first.join('');
 }
