@@ -3783,7 +3783,7 @@ fn a_drive_server_goes_on_without_an_mcp_server_that_is_gone() {
         let of = |line: &Value| json!({"server": line["server"], "exit": line["exit"]});
         lines.iter().any(|line| of(line) == bare)
     });
-    assert!(!runs(child), "what it left is ended");
+    gone(&[child.to_owned()]);
     assert_eq!(session.end(), Some(0));
     can_be_gone_on_from(&desk, (&log, &record));
 }
@@ -4383,7 +4383,8 @@ fn a_drive_lists_the_tools_of_a_block_of_mcp_servers_or_says_why_not_in_one_line
     let server = giving(Vec::new());
     let (log, _) = kept_in(&desk, "1");
     let endpoint = format!("http://{}/v1", server.address);
-    let session = Served::start(&desk, &endpoint, &["--mcp", &block, "--log", &log]);
+    let more = ["--mcp", &block, "--log", &log];
+    let session = Served::start_with(&desk, &endpoint, &more, &[("TMPDIR", &temporary)]);
     let logged = logged(&log)[0]["mcp_servers"].clone();
     drop(session);
     assert_eq!(logged[1], servers[1]);
@@ -4458,7 +4459,7 @@ fn a_drive_servers_last_step_calls_no_mcp_server() {
         &json!({"notes": mcp_stand_in(&[], &json!({"HEARD": reached}))}),
     );
     let (regimen, head) = (desk.kept.at("mine.toml"), desk.kept.at("head.txt"));
-    let built_in = include_str!("../drive/own-server.toml");
+    let built_in = diet::drive::own_server::regimen();
     std::fs::write(&regimen, format!("max_steps = 1\n{built_in}")).expect("a regimen");
     std::fs::write(&head, "you are the trunk").expect("a head");
     let log = desk.kept.at("session.log");
