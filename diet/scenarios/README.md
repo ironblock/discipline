@@ -238,7 +238,7 @@ A `grade` step comes right after the admitted `ask` of its task. That ask asks t
   - `answer`, its last trunk response's text;
   - `calls`, each `tool_call` with its `seq`, `name`, `arguments` (its arguments text, as the model wrote it), `outcome`, `exit`, and its `stdout` and `stderr` as `{text, bytes}`.
 
-  A stream past what a call holds in memory (#734) is in the log as its head and tail alone. Its `bytes` then exceed its text's: it is not whole. Its whole in the recording is joined with its other stream, as the model saw them, so the file can't carry it apart.
+  A stream past what a call holds in memory (#734) is in the log as its head and tail alone. Its `bytes` then exceed its text's: it is not whole. Its whole in the recording is joined with its other stream, as the model saw them, so the file can't carry it apart. Of a stream longer than 256 MB the recording holds the beginning, with a line that says so.
 - **The check never changes what the model sees.**
   - The runner lists the worktree's entries before and after each check, by path, mode, size and modification time in nanoseconds. A check that added, removed or changed one fails the run, void as `grader`, naming the paths.
   - **What it costs:** one `lstat` per entry, twice per attempt, and no bytes read, so a worktree holding a dependency tree stays cheap.

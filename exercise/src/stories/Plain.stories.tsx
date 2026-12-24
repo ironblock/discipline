@@ -29,7 +29,7 @@ import { SessionView } from '../ui/SessionView.tsx';
 import type { SessionViewProps } from '../ui/SessionView.tsx';
 import { Titlebar } from '../ui/titlebar.ts';
 import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
-import { Day, flag } from './day.ts';
+import { Day, flag, muchPrinted } from './day.ts';
 import { plainly } from './plainly.ts';
 
 /** What the page asked the drive for, in order. */
@@ -443,6 +443,17 @@ export const InTheBackground: Story = {
     const link = canvasElement.querySelector<HTMLAnchorElement>('.ex-status a')!;
     await expect(link.textContent).toBe('A command runs in the background');
     await expect(document.getElementById(link.hash.slice(1))?.textContent).toContain('sleep 600');
+    await plainly(canvasElement);
+  },
+};
+
+/** A command that prints very much: the session keeps the beginning, and one that does so in the background is stopped. */
+export const MuchPrinted: Story = {
+  name: 'a command that printed more than is kept, and one that was stopped for it',
+  args: { session: () => muchPrinted().session() },
+  play: async ({ canvasElement }) => {
+    await expect(line(canvasElement, './count --all').closest('.ex-did')?.textContent).toContain('It printed 3.1 GB. The session keeps the beginning of that, 256.0 MB.');
+    await expect(line(canvasElement, './watch').textContent).toBe('Started./watchwas stopped in the background, because it had printed more than 1 GB');
     await plainly(canvasElement);
   },
 };

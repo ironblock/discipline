@@ -255,7 +255,7 @@ impl Person {
                 *self.model.waits.lock().expect("no panic") = waits.clone();
                 self.session.ask(text, None).expect("accepted");
                 if let Some(meanwhile) = meanwhile {
-                    assert!(waits.wait_for_a_waiter(Duration::from_secs(60)), "a step");
+                    assert!(waits.wait_for_a_waiter(), "a step");
                     self.session
                         .steer(Attached::plain(meanwhile))
                         .expect("held");
@@ -752,7 +752,7 @@ fn an_undo_that_cannot_be_made_says_why_and_changes_nothing() {
     session
         .ask(&Told::to(3, "listens"), None)
         .expect("accepted");
-    assert!(waits.wait_for_a_waiter(Duration::from_secs(60)), "a step");
+    assert!(waits.wait_for_a_waiter(), "a step");
     assert_eq!(refused_undo(&session, 3), (Refusal::InFlight, None));
     waits.open();
     rested(&session);
@@ -1112,7 +1112,7 @@ fn what_the_operator_changed_between_two_calls_stays() {
         .iter()
         .zip([&["notes.md"][..], &["old.md", "plan.md"]])
     {
-        assert!(wait.wait_for_a_waiter(Duration::from_secs(60)), "a step");
+        assert!(wait.wait_for_a_waiter(), "a step");
         for file in files {
             std::fs::write(tree.join(file), "mine\n").expect("written");
         }
@@ -1189,7 +1189,7 @@ fn an_undo_waits_until_the_files_of_the_turn_are_copied() {
         session
             .ask(&Told::to(message, "makes listens"), None)
             .expect("accepted");
-        assert!(waits.wait_for_a_waiter(Duration::from_secs(60)), "a step");
+        assert!(waits.wait_for_a_waiter(), "a step");
         let kept = copies.lock().expect("no panic");
         waits.open();
         let give_up = Instant::now() + Duration::from_secs(60);

@@ -846,11 +846,8 @@ mod tests {
             kind(Act::Answer("<html></html>".to_owned())),
             NoList::NotAModelServer
         );
-        // A port nothing listens on: bound, then let go.
-        let gone = Stub::serving(Vec::new()).expect("loopback");
-        let url = gone.url();
-        drop(gone.received());
-        let endpoint = Endpoint::parse(&url).expect("an endpoint");
+        // Nobody is ever given this port, so nobody answers there.
+        let endpoint = Endpoint::parse("http://127.0.0.1:9/v1").expect("an endpoint");
         let (kind, why) = models(&HttpStream::new(endpoint)).expect_err("no server");
         assert_eq!(kind, NoList::Unreachable, "{why}");
         assert!(why.contains("did not answer"), "{why}");

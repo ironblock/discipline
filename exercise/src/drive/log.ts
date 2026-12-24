@@ -43,6 +43,13 @@ export type Open<Known extends string> = Known | (string & {});
 // ------------------------------------------------------------------ v0's sets, from `diet`
 
 export type { GapEnd, HeadMessage, Role, State } from '../../../diet/formats/log/log.ts';
+
+/**
+ * The most bytes of one of a command's two output streams that a file of the recording holds, and the most that the file
+ * of a command in the background may have before the drive stops it: diet's own numbers (`drift.test.ts`).
+ */
+export const OUTPUT_FILE_MOST = 256 * 1024 ** 2;
+export const BACKGROUND_OUTPUT_MOST = 1024 ** 3;
 export type CommandKind = V0.Command;
 export type RefusalReason = V0.Refusal;
 /** How a turn ended: v0's, open to a newer drive's for the registries that draw them. */

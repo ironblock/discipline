@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as V0 from '../../../diet/formats/log/log.ts';
 import { fold } from '../session/fold.ts';
 import { authorityOf, refusalOf } from '../ui/sets.ts';
+import { BACKGROUND_OUTPUT_MOST, OUTPUT_FILE_MOST } from './log.ts';
 import type { LogLine } from './log.ts';
 import { respelled } from './spelling.ts';
 
@@ -41,6 +42,10 @@ describe('every kind diet writes, the fold reads', () => {
       expect(unknown, `${kind}: a kind the fold does not know`).toBe(false);
     });
   }
+});
+
+it("the page has diet's limits of a command's output", () => {
+  expect([OUTPUT_FILE_MOST, BACKGROUND_OUTPUT_MOST]).toEqual([V0.OUTPUT_FILE_MOST, V0.BACKGROUND_OUTPUT_MOST]);
 });
 
 /**

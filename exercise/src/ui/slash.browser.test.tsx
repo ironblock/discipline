@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 import type { Ack, Command, SlashCommand, SlashCommands } from '../drive/transport.ts';
@@ -15,6 +15,7 @@ import type { Undoable } from './plain.ts';
 
 let root: Root | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
@@ -145,15 +146,17 @@ test('Cmd-Z takes back a command’s text, all at once', async () => {
 });
 
 test('files that do not come hold no message, and a refusal goes as a text comes', async () => {
+  // The clock of the page stands still but where the test moves it, so it makes no difference how fast the text is typed.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   let slow = true;
   const { sent } = await mount(OWN, 'awaiting', [], '', async () => (slow ? new Promise(() => undefined) : { commands: OWN, left_out: [] }));
   await userEvent.keyboard('/refill now{Enter}');
   await expect.poll(says).toBe('not taken: /refill takes no words after it');
   await userEvent.clear(page.getByLabelText('your ask'));
-  const begun = performance.now();
   await userEvent.keyboard('/usr/bin/env is missing{Enter}');
-  await expect.poll(() => sent, { timeout: 4_000 }).toEqual([{ kind: 'ask', text: '/usr/bin/env is missing' }]);
-  expect(performance.now() - begun).toBeLessThan(3_000);
+  expect(sent).toEqual([]);
+  await act(async () => void vi.advanceTimersByTime(3_000));
+  await expect.poll(() => sent).toEqual([{ kind: 'ask', text: '/usr/bin/env is missing' }]);
   slow = false;
   await userEvent.keyboard('/refill now{Enter}');
   await expect.poll(says).toBe('not taken: /refill takes no words after it');

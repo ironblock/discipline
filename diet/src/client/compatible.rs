@@ -745,7 +745,7 @@ mod tests {
 
     use super::super::shape::{Image, Limits, Message, RequestShape, Role, SamplerCard};
     use super::super::stream::{Cancel, HttpStream, Piece, RetryPolicy, Streaming as _};
-    use super::super::stub::{Act, Stub};
+    use super::super::stub::{Act, PATIENCE, Stub};
     use super::super::transport::Endpoint;
     use super::*;
     use crate::drive::canned::hosted_error;
@@ -908,8 +908,8 @@ mod tests {
             messages: vec![Message::new(Role::System, "s"), ask],
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: Duration::from_secs(10),
-                call: Duration::from_secs(10),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 64,
                 retries: 0,
                 context_window: None,
@@ -975,7 +975,7 @@ mod tests {
                 transport
                     .stream(
                         shape,
-                        Instant::now() + Duration::from_secs(10),
+                        Instant::now() + PATIENCE,
                         &Cancel::new(),
                         &mut |piece| match piece {
                             Piece::ToolCall {
@@ -1509,22 +1509,22 @@ mod tests {
 
     #[test]
     fn a_stop_ends_the_wait_for_a_rate_limit() {
-        let stub = Stub::serving(vec![limited(30)]).expect("loopback");
+        let stub = Stub::serving(vec![limited(120)]).expect("loopback");
         let transport = HttpStream::new(Endpoint::parse(&stub.url()).expect("an endpoint"))
             .compatible()
             .with_retries(RetryPolicy {
                 retries: 5,
-                max_wait_seconds: 60,
+                max_wait_seconds: 120,
             });
         let cancel = Cancel::new();
         let began = Instant::now();
         let ended = transport.stream(
             &asking(false),
-            began + Duration::from_secs(120),
+            began + Duration::from_secs(240),
             &cancel,
             &mut |piece| {
                 if let Piece::Retried { wait_ms, .. } = piece {
-                    assert_eq!(wait_ms, 30_000);
+                    assert_eq!(wait_ms, 120_000);
                     let stop = cancel.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(100));
@@ -1534,7 +1534,7 @@ mod tests {
             },
         );
         assert!(matches!(ended, Ok(Ended::Cancelled)), "{ended:?}");
-        assert!(began.elapsed() < Duration::from_secs(15));
+        assert!(began.elapsed() < PATIENCE);
         assert_eq!(stub.received().len(), 1);
     }
 

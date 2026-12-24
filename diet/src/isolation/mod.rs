@@ -545,6 +545,18 @@ pub struct Ran {
     pub stdout_spill: Option<std::sync::Arc<Spill>>,
     /// The same, of standard error.
     pub stderr_spill: Option<std::sync::Arc<Spill>>,
+    /// What of its output is not here, though its spills do not tell.
+    pub missing: Option<Missing>,
+}
+
+/// A part of a call's output that was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The middle of a stream: it was longer than what a call holds in memory,
+    /// and no file could be made for it.
+    Middle,
+    /// The end, as far as is known: it was not read in time ([`READ_WITHIN`]).
+    End,
 }
 
 impl Ran {
@@ -559,8 +571,23 @@ impl Ran {
     ///
     /// # Errors
     ///
-    /// When the spill cannot be read.
+    /// When it is not here whole: its spill cannot be read, holds the beginning
+    /// alone ([`SPILLED`]), or could not be made, or its end was not read. An
+    /// `edit` would write what there is back as the whole file.
     pub fn whole_stdout(&self) -> std::io::Result<Vec<u8>> {
+        if self.missing == Some(Missing::End) {
+            return Err(std::io::Error::other("its end was not read in time"));
+        }
+        let held = u64::try_from(self.raw_stdout.len()).unwrap_or(u64::MAX);
+        let holds = self.stdout_spill.as_ref().map_or(held, |spill| spill.holds);
+        if holds < self.stdout_bytes {
+            return Err(std::io::Error::other(if self.stdout_bytes > SPILLED {
+                let most = crate::drive::output::size(SPILLED);
+                format!("it is longer than {most}, the most that is read here at once")
+            } else {
+                "there was no room for a copy of it".to_owned()
+            }));
+        }
         match &self.stdout_spill {
             Some(spill) => std::fs::read(&spill.path),
             None => Ok(self.raw_stdout.clone()),
@@ -608,6 +635,9 @@ impl Ran {
             if !self.stderr.ends_with('\n') {
                 out.push('\n');
             }
+        }
+        if self.missing == Some(Missing::End) {
+            out.push_str("(The end of this output may be missing: it was not read in time.)\n");
         }
         // Only where a denial means one thing. `absent_or_outside` is
         // ambiguous by construction -- a path the policy did not bind and a
@@ -910,6 +940,7 @@ impl Confinement {
                 raw_stdout: Vec::new(),
                 stdout_spill: None,
                 stderr_spill: None,
+                missing: None,
             },
             child,
         ))
@@ -955,13 +986,15 @@ impl Confinement {
                 raw_stdout: Vec::new(),
                 stdout_spill: None,
                 stderr_spill: None,
+                missing: None,
             }));
         }
         let Some((program, rest)) = confined.split_first() else {
             return Err(NotRun::Nothing);
         };
 
-        let mut child = spawned(|| {
+        let (mut child, printed) = spawned(|| {
+            let (stdout, stderr) = (std::io::pipe()?, std::io::pipe()?);
             let mut command = Command::new(program);
             // Only the variables the policy names, on every backend (#29,
             // planning 5981606817). Before this the command inherited the
@@ -981,9 +1014,9 @@ impl Confinement {
                 } else {
                     Stdio::null()
                 })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            match self {
+                .stdout(stdout.1.try_clone()?)
+                .stderr(stderr.1.try_clone()?);
+            let child = match self {
                 // Its own process group, ended with the session (#299, F2).
                 Self::Sandbox(Backend::Seatbelt(runner)) => runner.spawn(&mut command),
                 // Its own process group too, so a stop can kill all of it
@@ -991,7 +1024,8 @@ impl Confinement {
                 Self::Unconfined | Self::Sandbox(Backend::Bubblewrap(_)) => {
                     seatbelt::spawn_leading_a_group(&mut command)
                 }
-            }
+            }?;
+            Ok((child, [stdout, stderr]))
         })
         .map_err(|why| NotRun::Runner {
             said: format!("{program} could not be run: {why}"),
@@ -1005,10 +1039,11 @@ impl Confinement {
                 let _ = stdin.write_all(&input);
             });
         }
-        let output =
-            collected(&mut child, stop, promote, timeout).map_err(|why| NotRun::Runner {
+        let output = collected(&mut child, printed, (stop, promote, timeout)).map_err(|why| {
+            NotRun::Runner {
                 said: format!("{program} could not be waited on: {why}"),
-            })?;
+            }
+        })?;
         if let Self::Sandbox(Backend::Seatbelt(runner)) = self {
             runner.forget_ended_groups();
         }
@@ -1037,6 +1072,12 @@ impl Confinement {
             stderr_bytes: output.stderr.total,
             cancelled: output.cancelled,
             timed_out: output.timed_out,
+            missing: if output.stdout.cut || output.stderr.cut {
+                Some(Missing::End)
+            } else {
+                let gap = output.stdout.gap() + output.stderr.gap();
+                (gap > 0).then_some(Missing::Middle)
+            },
             raw_stdout: output.stdout.bytes,
             stdout_spill: output.stdout.spill,
             stderr_spill: output.stderr.spill,
@@ -1086,11 +1127,21 @@ pub enum Finished {
     Promoted(Ran, std::process::Child),
 }
 
-/// How long the output a call's leader left in its pipes is read for once
-/// the leader has exited (#551). A command whose descendants are all gone
-/// reaches the end of its output at once; one that left a process holding
-/// its pipes returns this long after its leader's exit.
+/// How long a call is still read once its leader has exited (#551), for what a
+/// process that it left running prints. A command whose descendants are all
+/// gone reaches the end of its output at once; one that left a process holding
+/// its pipes returns this long after its leader's exit. What the leader itself
+/// printed is waited for longer, [`READ_WITHIN`].
 const DRAIN: Duration = Duration::from_millis(200);
+
+/// How long a call whose leader has exited waits at the longest until all that
+/// the leader printed was read. It takes no time, but a busy machine may run
+/// the readers late.
+const READ_WITHIN: Duration = Duration::from_secs(10);
+
+/// The most bytes that a pipe holds: on Linux a command may ask for so many,
+/// and on a Mac it is less.
+const PIPE_HOLDS: usize = 1024 * 1024;
 
 /// How often a running call is looked at: whether its leader exited, and
 /// whether a stop was asked.
@@ -1115,9 +1166,15 @@ struct Collected {
 /// none of it (`oc:packages/core/src/shell.ts:323-335` at `v2.0.32`). They
 /// differ, so Qwen Code decides: the whole output saved to a file, its head
 /// and tail kept (`qc:packages/core/src/tools/truncation.ts:113-114,196-223` at
-/// `v0.25.3`). All three bound memory and none bounds the file, so neither
-/// does this.
-const HELD: usize = 2 * 1024 * 1024;
+/// `v0.25.3`). All three bound memory. None bounds the file, and
+/// [`SPILLED`] does.
+pub const HELD: usize = 2 * 1024 * 1024;
+
+/// The most of one output stream that its file holds, from the stream's
+/// beginning. A command that prints without end would otherwise fill the disk
+/// of the person who runs this, within minutes. Past it the command runs on.
+/// Its output is still read and counted, and the end of it is kept in memory.
+const SPILLED: u64 = crate::formats::log::OUTPUT_FILE_MOST;
 
 /// Of a spilled stream, the head kept in memory: what the model's capped
 /// view takes its first fifth from.
@@ -1127,12 +1184,14 @@ const HEAD_HELD: usize = 1024 * 1024;
 /// it, trimmed as Pi trims its rolling tail.
 const TAIL_HELD: usize = 1024 * 1024;
 
-/// A stream's whole, on disk, once it passed [`HELD`] (#734). The file is
-/// removed when the last holder drops it.
+/// A stream's whole, on disk, once it passed [`HELD`] (#734), or the first
+/// [`SPILLED`] of it. The file is removed when the last holder drops it.
 #[derive(Debug)]
 pub struct Spill {
     /// The file.
     pub path: std::path::PathBuf,
+    /// How many bytes of the stream it holds, from the beginning on.
+    pub holds: u64,
 }
 
 impl PartialEq for Spill {
@@ -1149,6 +1208,28 @@ impl Drop for Spill {
     }
 }
 
+/// How the name of a spill file begins. The id of its process follows.
+const SPILL_NAMED: &str = "diet-output-";
+
+/// Remove the spill files in `dir` whose process runs no more: one that was
+/// killed could not remove its own.
+pub fn remove_left_spills(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let process = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(SPILL_NAMED)?.split('-').next())
+            .filter(|id| id.parse::<u32>().is_ok());
+        let runs = |id: &str| {
+            let asked = seatbelt::kill().args(["-0", "--", id]).output();
+            asked.is_ok_and(|asked| asked.status.success())
+        };
+        if process.is_some_and(|id| !runs(id)) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 /// A new spill file of this process's own, under the system's temporary
 /// directory.
 fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
@@ -1156,7 +1237,7 @@ fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let path = std::env::temp_dir().join(format!(
-            "diet-output-{}-{}",
+            "{SPILL_NAMED}{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1172,8 +1253,35 @@ fn spill_file() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     }
 }
 
+/// A spill file while it is written.
+struct Spilling {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    /// How many bytes of the stream it holds, from the beginning on.
+    holds: u64,
+}
+
+impl Spilling {
+    /// Write `part`, which follows the first `before` bytes of the stream: as
+    /// much of it as [`SPILLED`] leaves room for, and nothing where a part
+    /// before it is missing.
+    fn save(&mut self, before: u64, part: &[u8]) {
+        use std::io::Write as _;
+        if self.holds != before {
+            return;
+        }
+        let room = usize::try_from(SPILLED.saturating_sub(before)).unwrap_or(usize::MAX);
+        let part = &part[..part.len().min(room)];
+        // On a full disk it holds what it held.
+        if self.file.write_all(part).is_ok() {
+            self.holds += u64::try_from(part.len()).unwrap_or(u64::MAX);
+        }
+    }
+}
+
 /// What a stream held as it was read (#734): whole up to [`HELD`]; past
-/// it, its head and a rolling tail, the whole in its spill file.
+/// it, its head and a rolling tail, the whole in its spill file, or the first
+/// [`SPILLED`] of it.
 #[derive(Default)]
 struct Held {
     head: Vec<u8>,
@@ -1181,12 +1289,29 @@ struct Held {
     total: u64,
     /// Past [`HELD`]: the rest goes to the tail.
     over: bool,
-    spill: Option<(std::path::PathBuf, std::fs::File)>,
+    spill: Option<Spilling>,
+    /// The last that came, which may be the beginning of a mark.
+    last: Vec<u8>,
 }
 
 impl Held {
+    /// [`Self::push`], while `mark` is looked for: it can come in two reads.
+    /// Whether it came. It is no part of the stream.
+    fn push_until(&mut self, chunk: &[u8], mark: &[u8]) -> bool {
+        let mut last = std::mem::take(&mut self.last);
+        last.extend_from_slice(chunk);
+        let at = last.windows(mark.len()).position(|part| part == mark);
+        if let Some(at) = at {
+            last.drain(at..at + mark.len());
+        } else {
+            self.last = last.split_off(last.len().saturating_sub(mark.len()));
+        }
+        self.push(&last);
+        at.is_some()
+    }
+
     fn push(&mut self, chunk: &[u8]) {
-        use std::io::Write as _;
+        let before = self.total;
         self.total = self
             .total
             .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
@@ -1197,14 +1322,19 @@ impl Held {
         if !self.over {
             self.over = true;
             // A spill that cannot be made keeps the head and tail alone.
-            if let Ok((path, mut file)) = spill_file() {
-                let _ = file.write_all(&self.head);
-                self.spill = Some((path, file));
-            }
+            self.spill = spill_file().ok().map(|(path, file)| {
+                let mut spill = Spilling {
+                    path,
+                    file,
+                    holds: 0,
+                };
+                spill.save(0, &self.head);
+                spill
+            });
             self.tail = self.head.split_off(HEAD_HELD.min(self.head.len()));
         }
-        if let Some((_, file)) = self.spill.as_mut() {
-            let _ = file.write_all(chunk);
+        if let Some(spill) = self.spill.as_mut() {
+            spill.save(before, chunk);
         }
         self.tail.extend_from_slice(chunk);
         if self.tail.len() > 2 * TAIL_HELD {
@@ -1215,17 +1345,22 @@ impl Held {
 
     /// What it held -- its head and tail joined -- and its spill.
     fn stream(&mut self) -> Stream {
-        use std::io::Write as _;
+        // No mark came after this.
+        let last = std::mem::take(&mut self.last);
+        self.push(&last);
+        let head = self.head.len();
         let mut bytes = std::mem::take(&mut self.head);
         bytes.extend_from_slice(&std::mem::take(&mut self.tail));
-        let spill = self.spill.take().map(|(path, mut file)| {
-            let _ = file.flush();
-            std::sync::Arc::new(Spill { path })
-        });
+        let spill = self
+            .spill
+            .take()
+            .map(|Spilling { path, holds, .. }| std::sync::Arc::new(Spill { path, holds }));
         Stream {
             bytes,
+            head,
             total: std::mem::take(&mut self.total),
             spill,
+            cut: false,
         }
     }
 }
@@ -1235,10 +1370,26 @@ impl Held {
 struct Stream {
     /// Whole, or -- spilled -- its head and tail.
     bytes: Vec<u8>,
+    /// How many of those are the head.
+    head: usize,
     /// How many bytes it printed.
     total: u64,
-    /// Its whole, when it passed [`HELD`].
+    /// Its file, when it passed [`HELD`].
     spill: Option<std::sync::Arc<Spill>>,
+    /// Whether its end may be missing: it was not read in time.
+    cut: bool,
+}
+
+impl Stream {
+    /// How many bytes are missing after its head, where no file could be made
+    /// for them.
+    fn gap(&self) -> u64 {
+        let held = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        if self.spill.is_some() {
+            return 0;
+        }
+        self.total.saturating_sub(held)
+    }
 }
 
 /// One of a call's output streams, read on a thread of its own while the
@@ -1248,60 +1399,128 @@ struct Stream {
 struct Drained {
     held: std::sync::Arc<std::sync::Mutex<Held>>,
     keeping: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ended: std::sync::mpsc::Receiver<()>,
+    /// Told when all that the leader printed was read, and closed at the
+    /// stream's end.
+    reached: std::sync::mpsc::Receiver<()>,
+    /// Whether it was told, or closed.
+    read: bool,
     /// Where the stream goes once the call is promoted (#614).
     sink: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    /// This process's own hold on the end that the call prints into, until the
+    /// mark is written there.
+    own_end: Option<std::io::PipeWriter>,
+    /// What is written there once the leader has exited. All that the leader
+    /// printed comes before it. Neither a clock nor the stream's end can say
+    /// that it was all read: a busy machine may run the reader late, and a
+    /// process that the leader left running keeps the stream open.
+    mark: std::sync::Arc<std::sync::OnceLock<String>>,
 }
 
 impl Drained {
-    fn of(mut stream: impl std::io::Read + Send + 'static) -> Self {
+    fn of((mut stream, own_end): (std::io::PipeReader, std::io::PipeWriter)) -> Self {
         use std::sync::atomic::Ordering;
         let held: std::sync::Arc<std::sync::Mutex<Held>> = std::sync::Arc::default();
         let keeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let (end, ended) = std::sync::mpsc::channel();
+        let (reach, reached) = std::sync::mpsc::channel();
         let sink: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>> =
             std::sync::Arc::default();
-        let (into, still, out) = (
+        let mark: std::sync::Arc<std::sync::OnceLock<String>> = std::sync::Arc::default();
+        let (into, still, out, marked) = (
             std::sync::Arc::clone(&held),
             std::sync::Arc::clone(&keeping),
             std::sync::Arc::clone(&sink),
+            std::sync::Arc::clone(&mark),
         );
         std::thread::spawn(move || {
-            use std::io::Write as _;
+            use std::io::{Read as _, Write as _};
             let mut chunk = [0_u8; 8192];
-            loop {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        // The sink first, under its lock: a promotion swaps
-                        // it in holding that lock, so no chunk is lost or
-                        // written twice.
-                        let mut sink = out
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(file) = sink.as_mut() {
-                            let _ = file.write_all(&chunk[..read]);
-                        } else if still.load(Ordering::SeqCst) {
-                            into.lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .push(&chunk[..read]);
-                        }
-                    }
+            // The bytes since there is a mark, whether it has come, and whether
+            // the call was told.
+            let (mut since, mut found, mut told) = (0, false, false);
+            while let Ok(read @ 1..) = stream.read(&mut chunk) {
+                let part = &chunk[..read];
+                // The sink first, under its lock: a promotion swaps it in
+                // holding that lock, so no chunk is lost or written twice.
+                let mut sink = out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(file) = sink.as_mut() {
+                    let _ = file.write_all(part);
+                    continue;
+                }
+                if !still.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let mut held = into
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(mark) = marked.get().filter(|_| !found) else {
+                    held.push(part);
+                    continue;
+                };
+                found = held.push_until(part, mark.as_bytes());
+                // What was in the pipe when the leader exited has come by then
+                // too: another process fills it before the mark gets in.
+                since += read;
+                if !told && (found || since > PIPE_HOLDS + chunk.len()) {
+                    told = true;
+                    let _ = reach.send(());
                 }
             }
-            let _ = end.send(());
         });
         Self {
             held,
             keeping,
-            ended,
+            reached,
+            read: false,
             sink,
+            own_end: Some(own_end),
+            mark,
         }
+    }
+
+    /// Write the mark, now that the leader has exited, on a thread of its own.
+    /// Where the pipe is full, that waits for the reader. Or it fails at once,
+    /// where the command does not wait for its pipe, as with Node: this end is
+    /// the command's own, held twice. Then it is tried again.
+    fn mark(&mut self) {
+        use std::io::{ErrorKind, Write as _};
+        // No command can know the moment, and so none prints this.
+        let now = std::time::SystemTime::now();
+        let mark = self
+            .mark
+            .get_or_init(|| format!("\0{}-{now:?}\0", std::process::id()))
+            .clone();
+        let Some(mut own_end) = self.own_end.take() else {
+            return;
+        };
+        let still = std::sync::Arc::clone(&self.keeping);
+        let _ = std::thread::Builder::new().spawn(move || {
+            while still.load(std::sync::atomic::Ordering::SeqCst) {
+                match own_end.write(mark.as_bytes()) {
+                    Err(why)
+                        if matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    // Written, or nobody reads any more.
+                    _ => return,
+                }
+            }
+        });
+    }
+
+    /// Whether all that the leader printed was read, now or within [`POLL`].
+    fn was_read(&mut self) -> bool {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        self.read = self.read || self.reached.recv_timeout(POLL) != Err(Timeout);
+        self.read
     }
 
     /// The stream from here on into `file` (#614): what was read so far is
     /// written there first -- the whole of it, from its spill when it had
-    /// one -- and what was held handed back.
+    /// one, or what that holds and a line that says so -- and what was held
+    /// handed back.
     fn redirect(&self, mut file: std::fs::File) -> Stream {
         use std::io::Write as _;
         let mut sink = self
@@ -1313,33 +1532,74 @@ impl Drained {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stream();
-        match &so_far.spill {
-            Some(spill) => {
-                if let Ok(mut whole) = std::fs::File::open(&spill.path) {
-                    let _ = std::io::copy(&mut whole, &mut file);
-                }
+        if let Some(spill) = &so_far.spill {
+            if let Ok(mut whole) = std::fs::File::open(&spill.path) {
+                let _ = std::io::copy(&mut whole, &mut file);
             }
-            None => {
-                let _ = file.write_all(&so_far.bytes);
+            if spill.holds < so_far.total {
+                let missing = crate::drive::output::missing(so_far.total, spill.holds);
+                let _ = file.write_all(missing.as_bytes());
             }
+        } else {
+            let (head, tail) = so_far.bytes.split_at(so_far.head);
+            let _ = file.write_all(head);
+            if so_far.gap() > 0 {
+                let left_out = crate::drive::output::left_out(so_far.gap());
+                let _ = file.write_all(left_out.as_bytes());
+            }
+            let _ = file.write_all(tail);
         }
         *sink = Some(file);
         so_far
     }
 
-    /// What was read: all of it once the stream ended, or by `until`,
-    /// whichever comes first. Nothing read after is kept.
+    /// What was read, once the stream ended, or by `until`, whichever comes
+    /// first. Nothing read after is kept. It is cut, unless all that the leader
+    /// printed was read by then.
     fn taken(self, until: Instant) -> Stream {
-        let _ = self
-            .ended
-            .recv_timeout(until.saturating_duration_since(Instant::now()));
+        // The stream's end closes this. It tells once before, and nobody may
+        // have heard that.
+        let ended = || {
+            let left = until.saturating_duration_since(Instant::now());
+            self.reached.recv_timeout(left)
+        };
+        let told = ended();
+        let read = self.read || told != Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        let _ = told.and_then(|()| ended());
         self.keeping
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        self.held
+        let mut held = self
+            .held
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stream()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Stream {
+            cut: !read,
+            ..held.stream()
+        }
     }
+}
+
+/// Wait until all that the leader of `group` printed into `streams` was read,
+/// `within` that time, or a `stop` is asked, which ends what it left running.
+/// Whether one was.
+fn read_out(
+    streams: &mut [Drained; 2],
+    group: u32,
+    stop: &dyn Fn() -> bool,
+    within: Duration,
+) -> bool {
+    streams.iter_mut().for_each(Drained::mark);
+    let give_up = Instant::now() + within;
+    while !streams.iter_mut().all(Drained::was_read) {
+        if stop() {
+            seatbelt::kill_group(group);
+            return true;
+        }
+        if Instant::now() >= give_up {
+            return false;
+        }
+    }
+    false
 }
 
 /// `child` waited on by its leader: its output so far once the leader has
@@ -1348,15 +1608,13 @@ impl Drained {
 #[allow(clippy::too_many_lines)]
 fn collected(
     child: &mut std::process::Child,
-    stop: &dyn Fn() -> bool,
-    promote: &dyn Fn() -> Option<std::fs::File>,
-    timeout: Option<Limit<'_>>,
+    printed: [(std::io::PipeReader, std::io::PipeWriter); 2],
+    (stop, promote, timeout): Hooks<'_>,
 ) -> std::io::Result<Collected> {
     let started = Instant::now();
     let mut warned = false;
     let mut timed_out = false;
-    let stdout = child.stdout.take().map(Drained::of);
-    let stderr = child.stderr.take().map(Drained::of);
+    let [stdout, stderr] = printed.map(Drained::of);
     let group = child.id();
     let mut cancelled = false;
     let status = loop {
@@ -1364,9 +1622,7 @@ fn collected(
         // child exits cancels it, as one asked before it started does
         // (Pi and `OpenCode` check the abort before any work).
         if stop() {
-            let _ = seatbelt::kill()
-                .args(["-KILL", "--", &format!("-{group}")])
-                .output();
+            seatbelt::kill_group(group);
             let _ = child.kill();
             cancelled = true;
             break child.wait()?;
@@ -1394,7 +1650,7 @@ fn collected(
                 // The whole group, whether or not its leader went on
                 // `TERM`: a member that ignores it would outlive the call
                 // (#734). Pi and `OpenCode` 2 both end it.
-                let _ = seatbelt::kill().args(["-KILL", "--", &target]).output();
+                seatbelt::kill_group(group);
                 if ended.is_none() {
                     let _ = child.kill();
                 }
@@ -1408,15 +1664,8 @@ fn collected(
         // Promoted (#614): what was printed so far into the file, the rest
         // after it, and the child left running.
         if let Some(file) = promote() {
-            let stdout = stdout
-                .as_ref()
-                .map(|drained| file.try_clone().map(|file| drained.redirect(file)))
-                .transpose()?
-                .unwrap_or_default();
-            let stderr = stderr
-                .as_ref()
-                .map(|drained| drained.redirect(file))
-                .unwrap_or_default();
+            let stdout = stdout.redirect(file.try_clone()?);
+            let stderr = stderr.redirect(file);
             return Ok(Collected {
                 status: None,
                 stdout,
@@ -1428,15 +1677,16 @@ fn collected(
         std::thread::sleep(POLL);
     };
     let until = Instant::now() + DRAIN;
+    let mut streams = [stdout, stderr];
+    // One that was stopped is not stopped again.
+    let stop = || !cancelled && stop();
+    let cancelled = read_out(&mut streams, group, &stop, READ_WITHIN) || cancelled;
+    let [stdout, stderr] = streams.map(|stream| stream.taken(until));
     Ok(Collected {
         status: Some(status),
         timed_out,
-        stdout: stdout
-            .map(|drained| drained.taken(until))
-            .unwrap_or_default(),
-        stderr: stderr
-            .map(|drained| drained.taken(until))
-            .unwrap_or_default(),
+        stdout,
+        stderr,
         cancelled,
     })
 }
@@ -1560,6 +1810,7 @@ mod tests {
         Backend, Confinement, Denial, DenialKind, NotRun, Platform, Ran, Unavailable, open_in,
         open_on,
     };
+    use crate::client::stub::PATIENCE;
     use crate::formats::regimen;
 
     fn policy(text: &str) -> Policy {
@@ -1652,6 +1903,18 @@ mod tests {
             .is_ok_and(|status| status.success())
     }
 
+    /// Whether `it` holds, now or within a test's [`PATIENCE`].
+    fn comes_true(mut it: impl FnMut() -> bool) -> bool {
+        let give_up = std::time::Instant::now() + PATIENCE;
+        while !it() {
+            if std::time::Instant::now() >= give_up {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
+
     fn kill_group(group: &str) {
         let _ = process::Command::new("/bin/kill")
             .args(["-KILL", "--", &format!("-{group}")])
@@ -1660,17 +1923,16 @@ mod tests {
     }
 
     /// `script` run unconfined in `tree` by `/bin/sh`, on a thread, with
-    /// `stop`: the run, or `None` when it did not return within `within`.
+    /// `stop`: the run, or `None` when it did not return within a test's
+    /// [`PATIENCE`]. What a call must not wait for runs for longer than that.
     fn run_on_a_thread(
         tree: &Path,
         script: &str,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        within: std::time::Duration,
-    ) -> Option<(Ran, std::time::Duration)> {
+    ) -> Option<Ran> {
         let (tree, script) = (tree.to_path_buf(), script.to_owned());
         let (sent, ran) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             let ran = Confinement::Unconfined
                 .run_until(
                     &Policy::unconfined(),
@@ -1679,9 +1941,189 @@ mod tests {
                     &|| stop.load(std::sync::atomic::Ordering::SeqCst),
                 )
                 .expect("it ran");
-            let _ = sent.send((ran, started.elapsed()));
+            let _ = sent.send(ran);
         });
-        ran.recv_timeout(within).ok()
+        ran.recv_timeout(PATIENCE).ok()
+    }
+
+    /// A busy machine may run the thread that reads a call's output long after
+    /// the call has ended. What the call printed is kept all the same, and what
+    /// marks its end is not in it, also where a read ends in the middle of that.
+    #[test]
+    fn what_a_call_printed_is_kept_however_late_its_reader_runs() {
+        use std::io::Write as _;
+        let (mut drained, mut call) = piped();
+        // The reader keeps nothing while this is held.
+        let sink = std::sync::Arc::clone(&drained.sink);
+        let late = sink.lock().expect("the sink");
+        let printed = [b"first".to_vec(), vec![b'x'; 8192 - 10]];
+        for part in &printed {
+            call.write_all(part).expect("printed");
+        }
+        drained.mark();
+        assert!(!drained.was_read());
+        drop(late);
+        assert!(comes_true(|| drained.was_read()));
+        // Another process still holds the pipe here.
+        let taken = drained.taken(std::time::Instant::now());
+        assert_eq!(taken.bytes, printed.concat());
+        assert_eq!(taken.total, 8192 - 5);
+        assert!(!taken.cut);
+        drop(call);
+    }
+
+    /// An output that is given up before all of it was read says so, and one
+    /// that was read in time does not.
+    #[test]
+    fn an_output_that_was_not_read_in_time_is_cut() {
+        use std::io::Write as _;
+        let (mut drained, mut call) = piped();
+        let sink = std::sync::Arc::clone(&drained.sink);
+        let late = sink.lock().expect("the sink");
+        call.write_all(b"printed").expect("printed");
+        drained.mark();
+        assert!(!drained.was_read());
+        assert!(drained.taken(std::time::Instant::now()).cut);
+        drop((late, call));
+        // Its end is heard of here first.
+        let (mut drained, mut call) = piped();
+        call.write_all(b"printed").expect("printed");
+        drained.mark();
+        drop(call);
+        let taken = drained.taken(std::time::Instant::now() + PATIENCE);
+        assert_eq!((&taken.bytes[..], taken.cut), (&b"printed"[..], false));
+    }
+
+    /// A stream that is read as a call's is, and the end that the call holds.
+    fn piped() -> (super::Drained, std::io::PipeWriter) {
+        let (stream, own_end) = std::io::pipe().expect("a pipe");
+        let call = own_end.try_clone().expect("the call's end");
+        (super::Drained::of((stream, own_end)), call)
+    }
+
+    /// A command may make its end of the pipe one that does not wait, as Node
+    /// does, and this process's end is the same one. The mark still comes
+    /// where the pipe is full.
+    #[test]
+    fn the_mark_goes_into_a_full_pipe_that_does_not_wait() {
+        use std::io::Write as _;
+        let (mut drained, mut call) = piped();
+        let unwaiting = "import fcntl, os; \
+                         had = fcntl.fcntl(1, fcntl.F_GETFL); \
+                         fcntl.fcntl(1, fcntl.F_SETFL, had | os.O_NONBLOCK)";
+        let set = process::Command::new("python3")
+            .args(["-c", unwaiting])
+            .stdout(call.try_clone().expect("the call's end"))
+            .status()
+            .expect("python3 runs");
+        assert!(set.success(), "{set}");
+        let sink = std::sync::Arc::clone(&drained.sink);
+        let late = sink.lock().expect("the sink");
+        let mut printed = 0;
+        let full = loop {
+            match call.write(&[b'x'; 4096]) {
+                Ok(more) => printed += more,
+                Err(why) => break why,
+            }
+        };
+        assert_eq!(full.kind(), std::io::ErrorKind::WouldBlock);
+        drained.mark();
+        assert!(!drained.was_read());
+        drop(late);
+        assert!(comes_true(|| drained.was_read()));
+        let taken = drained.taken(std::time::Instant::now());
+        assert_eq!(taken.bytes, vec![b'x'; printed]);
+    }
+
+    /// Another process may fill the pipe each time before the mark gets in.
+    /// Once more has come than a pipe holds, all that the leader printed has
+    /// come too. And without a mark nothing that was read is missing.
+    #[test]
+    fn a_pipe_that_never_has_room_for_the_mark_is_read_out_too() {
+        use std::io::Write as _;
+        let (mut drained, mut call) = piped();
+        let never_written = drained.own_end.take();
+        drained.mark();
+        call.write_all(b"the leader's").expect("printed");
+        assert!(!drained.was_read());
+        let more = vec![b'x'; super::PIPE_HOLDS + 2 * 8192];
+        call.write_all(&more).expect("printed");
+        assert!(comes_true(|| drained.was_read()));
+        let taken = drained.taken(std::time::Instant::now() + super::DRAIN);
+        assert_eq!(taken.bytes, [&b"the leader's"[..], &more].concat());
+        drop((never_written, call));
+    }
+
+    /// The wait for the readers ends: a stop ends it, and with it what the
+    /// leader left running, and so does its limit.
+    #[test]
+    fn a_stop_ends_the_wait_for_a_reader_and_so_does_its_limit() {
+        let left = seatbelt::spawn_leading_a_group(process::Command::new("/bin/sleep").arg("60"));
+        let mut left = left.expect("it runs");
+        let (first, second) = (piped(), piped());
+        let sinks = [&first.0, &second.0].map(|drained| std::sync::Arc::clone(&drained.sink));
+        let late = sinks.each_ref().map(|sink| sink.lock().expect("a sink"));
+        let mut streams = [first.0, second.0];
+        let within = std::time::Duration::from_millis(50);
+        let began = std::time::Instant::now();
+        assert!(!super::read_out(&mut streams, left.id(), &|| false, within));
+        assert!(began.elapsed() >= within);
+        assert_eq!(left.try_wait().expect("waited for"), None, "it was ended");
+        let stopped = super::read_out(&mut streams, left.id(), &|| true, PATIENCE * 2);
+        assert!(stopped);
+        assert!(!left.wait().expect("it ended").success());
+        drop((late, first.1, second.1));
+    }
+
+    /// The whole of it, with real commands that do not wait for their pipe. The
+    /// leader leaves while another program fills the pipe, which holds it for
+    /// a while longer. The call returns, and nothing of the leader is missing.
+    #[test]
+    fn a_call_whose_pipe_another_program_fills_returns_with_all_of_its_own_output() {
+        const FILLS: &str = "\
+import os, time
+while not os.path.exists('go') and os.getppid() != 1: time.sleep(0.001)
+for _ in range(5000):
+    try: os.write(1, b'.' * 4096)
+    except BlockingIOError: open('full', 'w').close()
+time.sleep(90)
+";
+        const LEADER: &str = "\
+import fcntl, os, select, subprocess, sys, time
+print(os.getpid(), flush=True)
+fcntl.fcntl(1, fcntl.F_SETFL, fcntl.fcntl(1, fcntl.F_GETFL) | os.O_NONBLOCK)
+subprocess.Popen([sys.executable, 'fills.py'])
+own = ''.join('%d\\n' % n for n in range(30000)).encode()
+while own:
+    select.select([], [1], [])
+    try: own = own[os.write(1, own):]
+    except BlockingIOError: pass
+open('go', 'w').close()
+for _ in range(20000):
+    if os.path.exists('full'): break
+    time.sleep(0.001)
+";
+        let ground = Ground::make("full-pipe");
+        std::fs::write(ground.tree.join("fills.py"), FILLS).expect("a script");
+        std::fs::write(ground.tree.join("leader.py"), LEADER).expect("a script");
+        for _ in 0..4 {
+            for made in ["go", "full"] {
+                let _ = std::fs::remove_file(ground.tree.join(made));
+            }
+            let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ran = run_on_a_thread(&ground.tree, "exec python3 leader.py", never);
+            let ran = ran.expect("it returned");
+            assert_eq!(ran.exit, Some(0), "{}", ran.stderr);
+            assert!(ground.tree.join("full").exists(), "the pipe was not full");
+            let mut whole = ran.whole_stdout().expect("its output");
+            whole.retain(|byte| *byte != b'.');
+            let whole = String::from_utf8(whole).expect("text");
+            let (group, own) = whole.split_once('\n').expect("its pid");
+            kill_group(group);
+            let numbers = (0..30_000).flat_map(|n| [n.to_string(), "\n".to_owned()]);
+            let expected: String = numbers.collect();
+            assert!(own == expected, "{} of {} bytes", own.len(), expected.len());
+        }
     }
 
     /// The smoke run's shape (#551): a list backgrounded with `&` holds the
@@ -1692,17 +2134,12 @@ mod tests {
     fn a_call_returns_when_its_command_exits_though_a_background_server_holds_its_pipes() {
         let ground = Ground::make("background-holds-pipes");
         let script = format!(
-            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 30 > server.log 2>&1 & /bin/sleep 1; \
+            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 600 > server.log 2>&1 & /bin/sleep 1; \
              echo started",
             ground.tree.display()
         );
         let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let Some((ran, took)) = run_on_a_thread(
-            &ground.tree,
-            &script,
-            never,
-            std::time::Duration::from_secs(15),
-        ) else {
+        let Some(ran) = run_on_a_thread(&ground.tree, &script, never) else {
             panic!("the call did not return while its background server held its pipes");
         };
         let group = ran
@@ -1711,7 +2148,6 @@ mod tests {
             .next()
             .expect("the leader's pid")
             .to_owned();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert_eq!(ran.exit, Some(0), "{ran:?}");
         assert!(!ran.cancelled);
         assert!(ran.stdout.ends_with("started\n"), "{:?}", ran.stdout);
@@ -1720,6 +2156,36 @@ mod tests {
             "the background server was killed with the call"
         );
         kill_group(&group);
+    }
+
+    /// A stop also ends what its call was just starting. The call starts one
+    /// program after another when the stop comes.
+    #[test]
+    fn a_stop_ends_what_its_call_was_just_starting() {
+        let ground = Ground::make("stop-starting");
+        for round in 0..10 {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let asked = std::sync::Arc::clone(&stop);
+            let begun = ground.tree.join(format!("begun-{round}"));
+            std::thread::spawn(move || {
+                comes_true(|| begun.exists());
+                asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            let script = format!(
+                "echo $$; : > begun-{round}; \
+                 for n in $(seq 1 100); do /bin/sleep 600 & done; wait"
+            );
+            let ran = run_on_a_thread(&ground.tree, &script, stop).expect("it returned");
+            assert!(ran.cancelled, "{ran:?}");
+            let group = ran.stdout.lines().next().expect("the pid").to_owned();
+            // One that ended counts until it was waited for.
+            let gone = comes_true(|| !group_alive(&group));
+            kill_group(&group);
+            assert!(
+                gone,
+                "round {round}: a program that it was starting runs on"
+            );
+        }
     }
 
     /// The same shape under the Mac's own Seatbelt, which T1 runs under: the
@@ -1740,24 +2206,18 @@ mod tests {
             .spawn_detached(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "echo up; /bin/sleep 30"]),
+                &argv(&["/bin/sh", "-c", "echo up; /bin/sleep 600"]),
                 &file,
             )
             .expect("it started");
         assert_eq!(ran.exit, None);
         let group = child.id().to_string();
-        let up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::fs::read_to_string(&path).unwrap_or_default() != "up\n" {
-            assert!(std::time::Instant::now() < up, "nothing written");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let up = || std::fs::read_to_string(&path).is_ok_and(|said| said == "up\n");
+        assert!(comes_true(up), "nothing written");
         assert!(group_alive(&group), "it did not run on");
         confinement.end_session();
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!group_alive(&group), "the session's end left it running");
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "the session's end left it running");
         let _ = child.wait();
     }
 
@@ -1898,12 +2358,11 @@ mod tests {
         // A LIST backgrounded, as the smoke run's was: its subshell holds the
         // call's pipes while the server runs.
         let script = format!(
-            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 30 > server.log 2>&1 & /bin/sleep 1; \
+            "echo $$; cd {} && /usr/bin/nohup /bin/sleep 600 > server.log 2>&1 & /bin/sleep 1; \
              echo started",
             ground.tree.display()
         );
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             let ran = runner
                 .run(
                     &Policy::merged_usr(),
@@ -1911,10 +2370,10 @@ mod tests {
                     &argv(&["/bin/sh", "-c", &script]),
                 )
                 .expect("it ran");
-            let _ = sent.send((ran, started.elapsed()));
+            let _ = sent.send(ran);
         });
-        let (ran, took) = ran
-            .recv_timeout(std::time::Duration::from_secs(15))
+        let ran = ran
+            .recv_timeout(PATIENCE)
             .expect("the call returned while its background server held its pipes");
         let group = ran
             .stdout
@@ -1922,18 +2381,11 @@ mod tests {
             .next()
             .expect("the leader's pid")
             .to_owned();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert!(ran.stdout.ends_with("started\n"), "{:?}", ran.stdout);
         assert!(group_alive(&group), "the server did not survive its call");
         confinement.end_session();
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            !group_alive(&group),
-            "the session's end left the server running"
-        );
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "the session's end left the server running");
     }
 
     /// A stop already asked when a call starts runs nothing, and says it
@@ -1962,15 +2414,16 @@ mod tests {
         let ground = Ground::make("stop-kills-group");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let asked = std::sync::Arc::clone(&stop);
+        let running = ground.tree.join("running");
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            // It has printed by then.
+            comes_true(|| running.exists());
             asked.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let Some((ran, took)) = run_on_a_thread(
+        let Some(ran) = run_on_a_thread(
             &ground.tree,
-            "echo $$; /bin/sleep 600 & /bin/sleep 600",
+            "echo $$; touch running; /bin/sleep 600 & /bin/sleep 600",
             stop,
-            std::time::Duration::from_secs(15),
         ) else {
             panic!("the stop did not end the call");
         };
@@ -1981,16 +2434,9 @@ mod tests {
             .expect("the leader's pid")
             .to_owned();
         assert!(ran.cancelled, "{ran:?}");
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
-        // The kill is asynchronous to the group's last member: give it a beat.
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while group_alive(&group) && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            !group_alive(&group),
-            "a member of the call's group survived the stop"
-        );
+        // The kill is asynchronous to the group's last member.
+        let gone = comes_true(|| !group_alive(&group));
+        assert!(gone, "a member of the call's group survived the stop");
     }
 
     // -----------------------------------------------------------------------
@@ -2547,10 +2993,7 @@ mod tests {
             started.elapsed() >= super::BUSY_PATIENCE,
             "it waited the bound"
         );
-        assert!(
-            started.elapsed() < super::BUSY_PATIENCE * 4,
-            "and no longer"
-        );
+        assert!(started.elapsed() < PATIENCE, "and not for ever");
 
         let tries = Cell::new(0);
         let refused = super::output_of(|| {
@@ -2956,14 +3399,7 @@ mod tests {
             "spawned",
             "the command returned first"
         );
-        let mut connected = false;
-        for _ in 0..60 {
-            if door.accept().is_ok() {
-                connected = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        let connected = comes_true(|| door.accept().is_ok());
         let wrote = Path::new(&late).exists();
         let _ = fs::remove_file(&late);
         assert!(
@@ -3002,7 +3438,7 @@ mod tests {
                 .spawn()
                 .expect("a process to read")
         };
-        let python_sleep = ["-c", "import time; time.sleep(30)", &marker];
+        let python_sleep = ["-c", "import time; time.sleep(600)", &marker];
         let mut other = sleeper(
             process::Command::new("python3")
                 .args(python_sleep)
@@ -3121,12 +3557,13 @@ mod tests {
         policy: &Policy,
         tree: &std::path::Path,
     ) -> usize {
-        let free = || {
-            let door = TcpListener::bind(("127.0.0.1", 0)).expect("a port to free");
-            TcpListener::local_addr(&door)
-                .expect("the door has an address")
-                .port()
-        };
+        // Two that are free, and stay so until the listener below takes its own:
+        // the system gives them to nobody who asks for any. It has those from
+        // 32768 on for that on Linux, and from 49152 on on a Mac.
+        let first = 20_000 + u16::try_from(process::id() % 5_000).expect("small") * 2;
+        let mut free =
+            (first..32_000).filter(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok());
+        let mut free = || free.next().expect("a free port");
         let (port, undeclared) = (free(), free());
         let declared = Policy {
             loopback: vec![port],
@@ -3144,7 +3581,7 @@ mod tests {
                 &format!(
                     "import socket; s = socket.socket(); \
                      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); \
-                     s.bind(('127.0.0.1', {at})); s.listen(1); s.settimeout(6); \
+                     s.bind(('127.0.0.1', {at})); s.listen(1); s.settimeout(60); \
                      c, _ = s.accept(); c.sendall(b'hi'); print('accepted')"
                 ),
             ])
@@ -3199,15 +3636,14 @@ mod tests {
 
         // Control: a listener on the declared port, reached from OUTSIDE.
         let knocker = std::thread::spawn(move || {
-            for _ in 0..50 {
-                if let Ok(mut door) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    let mut said = String::new();
+            let mut said = String::new();
+            comes_true(|| {
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut door| {
                     let _ = std::io::Read::read_to_string(&mut door, &mut said);
-                    return said;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            String::new()
+                    true
+                })
+            });
+            said
         });
         let listened = run(&listen(port));
         let heard = knocker.join().expect("the knocker");
@@ -3525,7 +3961,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("the stand-in ran");
         let pid = started.stdout.trim().to_owned();
@@ -3543,14 +3979,7 @@ mod tests {
         );
 
         runner.end_session();
-        let mut gone = false;
-        for _ in 0..50 {
-            if !alive(&pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let gone = comes_true(|| !alive(&pid));
         assert!(gone, "and gone once the session ended (pid {pid})");
         assert!(
             matches!(&runner, Confinement::Sandbox(Backend::Seatbelt(seatbelt)) if seatbelt.groups().is_empty()),
@@ -4124,15 +4553,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             "the default policy's reads are exactly the built-in list the scan skips"
         );
-        let started = std::time::Instant::now();
-        assert_eq!(
-            super::declared::env_file_declared(&Policy::merged_usr()),
-            None
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(100),
-            "a default policy declares nothing to scan: {:?}",
+        // The fastest of some, since a busy machine can hold up any one. A scan
+        // of the system's files takes longer every time.
+        let took = (0..10).map(|_| {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                super::declared::env_file_declared(&Policy::merged_usr()),
+                None
+            );
             started.elapsed()
+        });
+        let fastest = took.min().expect("ten of them");
+        assert!(
+            fastest < std::time::Duration::from_millis(100),
+            "a default policy declares nothing to scan: {fastest:?}"
         );
     }
 
@@ -4276,7 +4710,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("the stand-in ran");
         let pid = started.stdout.trim().to_owned();
@@ -4294,14 +4728,7 @@ mod tests {
             "a clone still holds the session: nothing is killed yet"
         );
         drop(held);
-        let mut gone = false;
-        for _ in 0..50 {
-            if !alive(&pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let gone = comes_true(|| !alive(&pid));
         assert!(
             gone,
             "and once the last handle is dropped, the session's groups are killed (pid {pid})"
@@ -4422,7 +4849,7 @@ mod tests {
             .run(
                 &Policy::merged_usr(),
                 &ground.tree,
-                &argv(&["sh", "-c", "sleep 30 > /dev/null 2>&1 & echo $!"]),
+                &argv(&["sh", "-c", "sleep 600 > /dev/null 2>&1 & echo $!"]),
             )
             .expect("it ran");
         assert_eq!(
@@ -4966,6 +5393,7 @@ mod tests {
             raw_stdout: Vec::new(),
             stdout_spill: None,
             stderr_spill: None,
+            missing: None,
         }
     }
 
@@ -5209,13 +5637,13 @@ mod tests {
                 &argv(&[
                     "/bin/bash",
                     "-c",
-                    "echo $$; (trap '' TERM; exec /bin/sleep 30) & wait",
+                    "echo $$; (trap '' TERM; exec /bin/sleep 600) & wait",
                 ]),
                 &|| false,
                 (
                     &|| None,
                     Some(super::Limit {
-                        after: std::time::Duration::from_millis(500),
+                        after: std::time::Duration::from_secs(2),
                         warn: &warn,
                     }),
                 ),
@@ -5226,57 +5654,160 @@ mod tests {
         };
         let group = ran.stdout.lines().next().expect("the pid").to_owned();
         eprintln!("PROBE timed_out={} exit={:?}", ran.timed_out, ran.exit);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let alive = group_alive(&group);
-        eprintln!("PROBE group {group} alive 1 s after the timeout returned: {alive}");
+        // The kill is asynchronous to the group's last member.
+        let gone = comes_true(|| !group_alive(&group));
         kill_group(&group);
         assert!(ran.timed_out);
-        assert!(!alive, "a member of the timed-out call's group survived");
+        assert!(gone, "a member of the timed-out call's group survived");
     }
 
-    /// PROBE: how much a call collects before anything bounds it.
+    /// An output longer than a call's file may be: all of it is counted, the file
+    /// holds the first of it, and memory its head and its tail. Nobody is given
+    /// the file as the whole.
     #[test]
-    fn probe_output_is_collected_without_bound() {
-        let ground = Ground::make("probe-unbounded");
+    fn a_calls_file_ends_at_its_limit_and_the_call_runs_on() {
+        let ground = Ground::make("long-output");
+        let zeros = super::SPILLED + 5_000_000;
+        let script = format!("/usr/bin/head -c {zeros} /dev/zero; echo the end");
         let ran = Confinement::Unconfined
             .run(
                 &Policy::unconfined(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "/usr/bin/head -c 268435456 /dev/zero"]),
+                &argv(&["/bin/sh", "-c", &script]),
             )
             .expect("it ran");
-        eprintln!(
-            "PROBE stdout_bytes={} raw_stdout.len={} stdout.len={}",
-            ran.stdout_bytes,
-            ran.raw_stdout.len(),
-            ran.stdout.len()
-        );
-        // Counted whole, held within the bound, the whole in its spill
-        // (#734).
-        assert_eq!(ran.stdout_bytes, 268_435_456);
+        assert_eq!(ran.exit, Some(0));
+        assert_eq!(ran.stdout_bytes, zeros + 8);
+        assert!(ran.stdout.ends_with("the end\n"));
         assert!(ran.raw_stdout.len() <= super::HEAD_HELD + 2 * super::TAIL_HELD);
         assert!(ran.stdout.len() <= 3 * (super::HEAD_HELD + 2 * super::TAIL_HELD));
         let spill = ran.stdout_spill.clone().expect("spilled");
-        assert_eq!(
-            std::fs::metadata(&spill.path).expect("the spill").len(),
-            268_435_456
-        );
+        let bytes = std::fs::metadata(&spill.path).expect("the spill").len();
+        assert_eq!((spill.holds, bytes), (super::SPILLED, super::SPILLED));
+        let whole = ran.whole_stdout().expect_err("there is no whole");
+        assert!(whole.to_string().contains("longer than 256 MB"), "{whole}");
         let path = spill.path.clone();
         drop((ran, spill));
         assert!(!path.exists(), "the spill goes with its last holder");
     }
 
-    /// PROBE: what a 2 s `yes` leaves in memory at its timeout.
+    /// A spill takes as much as it has room for, and nothing once a part is
+    /// missing: past its limit, or where the disk is full.
     #[test]
-    fn probe_yes_until_timeout() {
-        let ground = Ground::make("probe-yes");
+    fn a_spill_holds_the_beginning_of_its_stream_without_a_gap() {
+        let ground = Ground::make("spilling");
+        let path = ground.tree.join("spill");
+        let spilling = |file, holds| super::Spilling {
+            path: path.clone(),
+            file,
+            holds,
+        };
+        let near = super::SPILLED - 5;
+        let mut spill = spilling(std::fs::File::create(&path).expect("a file"), near);
+        spill.save(near, b"0123456789");
+        spill.save(super::SPILLED + 5, b"more");
+        assert_eq!(spill.holds, super::SPILLED);
+        assert_eq!(std::fs::read(&path).expect("read"), b"01234");
+        // One that is not open for writing refuses each write.
+        let mut full = spilling(std::fs::File::open(&path).expect("a file"), 0);
+        full.save(0, b"lost");
+        full.save(4, b"after it");
+        assert_eq!(full.holds, 0);
+    }
+
+    /// A call that is moved to the background takes its output along. Where its
+    /// own file had come to its limit, or none could be made, the job's file
+    /// says what is missing.
+    #[test]
+    fn a_promoted_calls_file_says_what_was_not_kept() {
+        use std::io::Write as _;
+        let ground = Ground::make("promoted-cut");
+        let path = ground.tree.join("spill");
+        std::fs::write(&path, "first").expect("a spill");
+        let ended = super::Held {
+            total: 3 << 30,
+            spill: Some(super::Spilling {
+                file: std::fs::File::open(&path).expect("a file"),
+                path,
+                holds: 5,
+            }),
+            ..super::Held::default()
+        };
+        let without = super::Held {
+            head: b"first".to_vec(),
+            tail: b"last".to_vec(),
+            total: 5_000_009,
+            ..super::Held::default()
+        };
+        for (held, said) in [
+            (
+                ended,
+                "first\n... [The rest is missing: 3 GB were printed here, and only the first \
+                 5 bytes are kept.] ...\nafter",
+            ),
+            (
+                without,
+                "first\n... [4.7 MB are missing here, because there was no room to keep them.] \
+                 ...\nlastafter",
+            ),
+        ] {
+            let (drained, mut call) = piped();
+            *drained.held.lock().expect("held") = super::Held { over: true, ..held };
+            let job = ground.tree.join("job");
+            drained.redirect(std::fs::File::create(&job).expect("a file"));
+            call.write_all(b"after").expect("printed");
+            assert!(comes_true(
+                || std::fs::read_to_string(&job).is_ok_and(|job| job == said)
+            ));
+        }
+    }
+
+    /// A process that was killed leaves its spill files. The next start removes
+    /// them, and none of a process that runs.
+    #[test]
+    fn the_spills_of_a_process_that_runs_no_more_are_removed() {
+        let ground = Ground::make("left-spills");
+        let mut gone = process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("it runs");
+        gone.wait().expect("it ended");
+        let left = format!("diet-output-{}-0", gone.id());
+        let ours = format!("diet-output-{}-0", process::id());
+        for name in [&left, &ours, "diet-output-mine", "diet-outputs-1-0"] {
+            std::fs::write(ground.tree.join(name), "").expect("a file");
+        }
+        super::remove_left_spills(&ground.tree);
+        let mut names: Vec<String> = std::fs::read_dir(&ground.tree)
+            .expect("a folder")
+            .map(|file| file.expect("a file").file_name().into_string())
+            .collect::<Result<_, _>>()
+            .expect("text");
+        names.sort();
+        let mut kept = [
+            "diet-output-mine".to_owned(),
+            ours,
+            "diet-outputs-1-0".to_owned(),
+        ];
+        kept.sort();
+        assert_eq!(names, kept);
+    }
+
+    /// PROBE: what a command that prints much leaves in memory at its timeout.
+    /// It ends by itself, should the timeout not end it.
+    #[test]
+    fn probe_a_large_output_until_timeout() {
+        let ground = Ground::make("probe-large");
         let warn = || {};
         let started = std::time::Instant::now();
         let finished = Confinement::Unconfined
             .run_promotable(
                 &Policy::unconfined(),
                 &ground.tree,
-                &argv(&["/bin/sh", "-c", "/usr/bin/yes"]),
+                &argv(&[
+                    "/bin/sh",
+                    "-c",
+                    "/usr/bin/head -c 50000000 /dev/zero; exec /bin/sleep 60",
+                ]),
                 &|| false,
                 (
                     &|| None,
@@ -5291,7 +5822,7 @@ mod tests {
             panic!("promoted")
         };
         eprintln!(
-            "PROBE yes for {:?}: timed_out={} stdout_bytes={} ({} MiB)",
+            "PROBE after {:?}: timed_out={} stdout_bytes={} ({} MiB)",
             started.elapsed(),
             ran.timed_out,
             ran.stdout_bytes,

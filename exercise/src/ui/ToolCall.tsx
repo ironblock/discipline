@@ -9,7 +9,7 @@ import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } fro
 import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
-import { hadBegun } from './plain.ts';
+import { OUTPUT_LIMIT, hadBegun } from './plain.ts';
 import { usePromptOf } from './Approval.tsx';
 import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
@@ -232,6 +232,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {printed.length > 0 && !filework ? <pre className="ex-tool__output">{open ? output : printed.slice(0, PEEK).join('\n')}</pre> : null}
       {node.stderr ? <pre className="ex-tool__output ex-tool__stderr">{node.stderr}</pre> : null}
       {node.files ? <FileResults files={node.files} /> : null}
+      {node.keptInPart ? <p className="ex-pruned">{`it printed ${size(node.keptInPart.printed)} · the file holds the beginning of that, ${size(node.keptInPart.kept)}`}</p> : null}
       {/* What a self-capture call did to working memory (#619): its outcome, and the entries it wrote or why not. */}
       {/* A phase proposal the operator ruled on (#651): how. */}
       {node.ruled ? <p className="ex-ruled">{`ruled · ${node.ruled.choice} → ${node.ruled.to}`}</p> : null}
@@ -252,7 +253,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
       {/* A call run in the background (#614): its job, and how the job ended once it has. */}
       {node.background ? (
         <p className="ex-background" data-status={node.background.status} title="run in the background: the turn went on while it ran">
-          {[`background ${node.background.job}`, node.background.status !== undefined ? callOutcomeOf(node.background.status).label : 'running', ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : [])].join(' · ')}
+          {[`background ${node.background.job}`, node.background.status !== undefined ? callOutcomeOf(node.background.status).label : 'running', ...(node.background.exit !== undefined ? [`exit ${node.background.exit}`] : []), ...(node.background.outgrown ? [`stopped, since it had printed more than ${OUTPUT_LIMIT}`] : [])].join(' · ')}
         </p>
       ) : null}
       {node.capture ? (

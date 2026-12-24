@@ -1594,6 +1594,8 @@ fn serve(args: &[String]) -> ExitCode {
     if let Some(calls) = stop_after {
         session.stop_after(calls);
     }
+    // What a `serve` that was killed could not remove.
+    std::thread::spawn(|| diet::isolation::remove_left_spills(&std::env::temp_dir()));
     // Every session keeps its refills' carries beside its log (#948), and the
     // files that a turn is about to change (#1180).
     if let Some(dir) = &attaching.recording {
@@ -1760,13 +1762,18 @@ fn created(path: &str) -> Result<(std::fs::File, bool), String> {
 /// append returns, so a kill tears at most the line being written (#230,
 /// ruled: no signal handler). Unbuffered, one write per line. A write that
 /// fails stops the process: a log that quietly stopped would be a shorter
-/// log claiming to be the session's.
+/// log claiming to be the session's. The session's commands are ended first,
+/// as at its end: nobody would stop them any more, or limit what they print.
 fn keep_log(
     session: &Session<HttpStream>,
     render: diet::drive::serve::Render,
     file: std::fs::File,
 ) {
-    diet::drive::serve::write_through(session, render, file, |why| {
+    let confinement = session.confinement();
+    diet::drive::serve::write_through(session, render, file, move |why| {
+        if let Some(confinement) = &confinement {
+            confinement.end_session();
+        }
         let _ = fail(EXIT_OUTPUT, &format!("the log could not be written: {why}"));
         std::process::exit(i32::from(EXIT_OUTPUT));
     });

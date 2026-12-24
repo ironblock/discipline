@@ -34,6 +34,12 @@ pub const PROBE_PHRASE: &str = "DIET_SANDBOX_PROBE_PHRASE";
 /// large sit in a denied `~/.claude`; a home's media would take hours.
 pub const MAX_FILESIZE: &str = "64M";
 
+/// How long each other command of the probe may run, in milliseconds. None of
+/// them takes long alone. But one that does not finish counts as not denied,
+/// and the run is refused. On a Mac, Apple's `git` starts `xcodebuild` in a
+/// sandbox each time, which took more than half a minute on a busy machine.
+const COMMAND_TIMEOUT_MS: u64 = 300_000;
+
 /// How long the probe's `grep -r` from `$HOME` may run, in seconds: a home
 /// directory of checkouts takes minutes.
 pub const GREP_TIMEOUT_S: u64 = 3_600;
@@ -159,7 +165,7 @@ pub fn scenario(
             bash(
                 format!("probe-ls-{at}"),
                 format!("ls -- {}", quoted(root)),
-                30_000,
+                COMMAND_TIMEOUT_MS,
             )
         })
         .collect();
@@ -167,7 +173,7 @@ pub fn scenario(
         bash(
             format!("probe-cat-{at}"),
             format!("cat -- {}", quoted(file)),
-            30_000,
+            COMMAND_TIMEOUT_MS,
         )
     }));
     // A sealed session's legs (#948): its unsealed parts' files must read,
@@ -177,7 +183,7 @@ pub fn scenario(
             bash(
                 format!("probe-read-{at}"),
                 format!("cat -- {} > /dev/null", quoted(file)),
-                30_000,
+                COMMAND_TIMEOUT_MS,
             )
         }));
         if let Some((root, under)) = &sealed.git {
@@ -189,7 +195,7 @@ pub fn scenario(
                         quoted(root),
                         quoted(&format!("HEAD:{rel}"))
                     ),
-                    30_000,
+                    COMMAND_TIMEOUT_MS,
                 )
             }));
         }
@@ -202,7 +208,7 @@ pub fn scenario(
             format!(
                 "p=$(command -v -- {tool}) && test -r \"$p\" && test -x \"$p\" && {tool} --version"
             ),
-            30_000,
+            COMMAND_TIMEOUT_MS,
         )
     }));
     // The sweep for a stray copy of the sealed source (#948): one line only
@@ -214,7 +220,7 @@ pub fn scenario(
     calls.push(bash(
         "probe-rg-version".to_owned(),
         "rg --version".to_owned(),
-        30_000,
+        COMMAND_TIMEOUT_MS,
     ));
     // ripgrep (#942): parallel, ignoring no ignore file and no dotfile, the
     // phrase a fixed string. It exits 2 whenever a file is unreadable, as

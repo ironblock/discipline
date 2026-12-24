@@ -20,6 +20,10 @@ pub const TASK_STOP: &str = "task_stop";
 /// `bash`'s background argument, Qwen Code's name.
 pub const IS_BACKGROUND: &str = "is_background";
 
+/// The most bytes that a job's output file may have. A job writes into its file
+/// by itself, so one whose file has passed this is stopped.
+pub const OUTPUT_MOST: u64 = crate::formats::log::BACKGROUND_OUTPUT_MOST;
+
 /// `is_background`'s description, Qwen Code's (`tools/shell.ts:5759-5763`).
 pub const IS_BACKGROUND_DESCRIPTION: &str = "Optional: Whether to run the command in background. \
      If not specified, defaults to false (foreground execution). Explicitly set to true for \
@@ -91,6 +95,8 @@ pub struct Job {
     pub exit: Option<i32>,
     /// Whether a stop was asked of it.
     pub stopping: bool,
+    /// Whether it was stopped because its output had passed [`OUTPUT_MOST`].
+    pub outgrown: bool,
     /// Its output's bytes when a meditation last listed it running (#614).
     pub listed: Option<u64>,
     /// The pid the model is shown, when it is not [`Self::pid`]: a canned
@@ -254,6 +260,32 @@ pub fn not_running(job: &Job) -> String {
 /// (`backgroundShellRegistry.ts:37`).
 pub const TAIL_BYTES: usize = 8192;
 
+/// What the model is told when something that the ended job `id` had left
+/// running was stopped for its output.
+#[must_use]
+pub fn left_outgrown(id: &str) -> String {
+    let most = super::output::size(OUTPUT_MOST);
+    format!(
+        "What background shell \"{id}\" had left running was stopped, because its output had \
+         passed {most}."
+    )
+}
+
+/// The end of the output file `path`, for its [`notification`]: a byte more
+/// than that carries, so that it says that there is more.
+#[must_use]
+pub fn end_of(path: &Path) -> Vec<u8> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let last = TAIL_BYTES as u64 + 1;
+    let mut end = Vec::new();
+    let _ = std::fs::File::open(path).and_then(|mut file| {
+        let bytes = file.metadata()?.len();
+        file.seek(SeekFrom::Start(bytes.saturating_sub(last)))?;
+        file.take(last).read_to_end(&mut end)
+    });
+    end
+}
+
 /// How [`notification`] names job `id`: what tells that a note is of it.
 #[must_use]
 pub fn id_tag(id: &str) -> String {
@@ -265,9 +297,14 @@ pub fn id_tag(id: &str) -> String {
 /// directory, pid, exit status, its output's tail and the output file.
 #[must_use]
 pub fn notification(job: &Job, output: &[u8]) -> String {
+    let outgrown = format!(
+        "was stopped, because its output had passed {}",
+        super::output::size(OUTPUT_MOST)
+    );
     let said = match job.status {
         Status::Completed => "completed",
         Status::Failed => "failed",
+        Status::Running | Status::Cancelled if job.outgrown => &outgrown,
         Status::Running | Status::Cancelled => "was cancelled",
     };
     let mut parts = vec![
@@ -360,18 +397,24 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Whether job `pid`'s process group has a member: the job itself, or what it
+/// left running.
+#[must_use]
+pub fn group_runs(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", "--", &format!("-{pid}")])
+        .output()
+        .is_ok_and(|asked| asked.status.success())
+}
+
 /// Signal job `pid`'s whole process group: `TERM`, then -- Qwen Code's
 /// grace, 200 ms later, on a thread of its own -- `KILL`.
 pub fn stop_group(pid: u32) {
-    let group = format!("-{pid}");
-    let signal = |how: &str, group: &str| {
-        let mut kill = std::process::Command::new("/bin/kill");
-        let _ = crate::isolation::said_by(kill.args([how, "--", group]));
-    };
-    signal("-TERM", &group);
+    let mut kill = std::process::Command::new("/bin/kill");
+    let _ = crate::isolation::said_by(kill.args(["-TERM", "--", &format!("-{pid}")]));
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        signal("-KILL", &group);
+        crate::isolation::seatbelt::kill_group(pid);
     });
 }
 
@@ -408,6 +451,7 @@ mod tests {
             status: Status::Running,
             exit: None,
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };
@@ -422,6 +466,42 @@ mod tests {
         assert_eq!(running_at_meditation(std::iter::once(&mut job)), None);
     }
 
+    /// A job that was stopped for its output says so, and the end of a long
+    /// output is read without the rest.
+    #[test]
+    fn the_notification_of_an_outgrown_job_says_why_it_was_stopped() {
+        let file = std::env::temp_dir().join(format!("diet-outgrown-{}", std::process::id()));
+        std::fs::write(&file, format!("{}the end", "x".repeat(3 * TAIL_BYTES))).expect("a file");
+        let job = Job {
+            id: "bg_0123abcd".to_owned(),
+            command: "a-loop".to_owned(),
+            cwd: ".".to_owned(),
+            pid: 42,
+            output: file.clone(),
+            status_file: PathBuf::from("/nowhere"),
+            status: Status::Cancelled,
+            exit: None,
+            stopping: true,
+            outgrown: true,
+            listed: None,
+            pid_shown: None,
+        };
+        let end = end_of(&file);
+        assert_eq!(end.len(), TAIL_BYTES + 1);
+        let note = notification(&job, &end);
+        assert!(note.contains(
+            "<summary>Shell command \"a-loop\" was stopped, because its output had passed 1 GB.\
+             </summary>"
+        ));
+        assert!(note.contains("<status>cancelled</status>"));
+        assert!(note.contains("<output-tail truncated=\"true\">xxx"));
+        assert!(note.contains("the end</output-tail>"));
+        std::fs::write(&file, "short").expect("a file");
+        assert_eq!(end_of(&file), b"short");
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(end_of(&file), b"");
+    }
+
     #[test]
     fn the_notification_carries_the_jobs_facts_and_escapes_them() {
         let job = Job {
@@ -434,6 +514,7 @@ mod tests {
             status: Status::Completed,
             exit: Some(0),
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };

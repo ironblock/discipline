@@ -646,7 +646,7 @@ fn what_was_said_after_a_cut_answer_stays_when_the_turn_fails() {
     let acts = vec![first, second, vec![gone]];
     let session = at_work(&tree, &dir, acts, None);
     session.ask("write it", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    assert!(gate.wait_for_a_waiter(), "no step");
     session.steer(Attached::plain("in parts")).expect("held");
     gate.open();
     let log = wait_until(&session, "the turn", settled);
@@ -682,7 +682,7 @@ fn what_no_answer_but_a_cut_one_followed_may_be_refused_by_the_server() {
         });
         let say = |session: &Session<Canned>, nth: usize, text: &str| {
             let gate = &gates[nth];
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+            assert!(gate.wait_for_a_waiter(), "no answer");
             let _ = held(session, text);
             gate.open();
         };
@@ -754,7 +754,7 @@ fn what_a_tangent_had_answered_after_a_cut_answer_stays_when_the_server_refuses(
         session.ask(text, None).expect("accepted");
         if let Some((nth, said)) = meanwhile {
             let gate = &gates[nth];
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+            assert!(gate.wait_for_a_waiter(), "no answer");
             let _ = held(&session, said);
             gate.open();
         }
@@ -913,7 +913,7 @@ fn a_message_stays_whose_steps_that_ran_were_compacted_before_a_cut_answer() {
         for (turn, text) in (1..).zip(["look", "write it", "go on"]) {
             session.ask(text, None).expect("accepted");
             if cancelled && turn == 2 {
-                assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+                assert!(gate.wait_for_a_waiter(), "no answer");
                 session.cancel(2, None).expect("it is cancelled");
             }
             let log = wait_until(&session, "the turn", |log| {
@@ -1061,7 +1061,7 @@ fn a_turn_cut_short_goes_on_with_what_it_ran() {
     ];
     let session = at_work(&tree, &dir, acts, None);
     session.ask("read the note", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    assert!(gate.wait_for_a_waiter(), "no step");
     session.steer(Attached::plain("use pnpm")).expect("held");
     let in_flight = text_of(&session.events_from(0));
     gate.open();
@@ -1184,7 +1184,7 @@ fn stepped(
     step.insert(0, Step::Hold(gate.clone()));
     let session = at_work(tree, dir, [vec![step], then].concat(), None);
     session.ask("look", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    assert!(gate.wait_for_a_waiter(), "a step");
     meanwhile(&session);
     gate.open();
     wait_until(&session, "the turn", settled);
@@ -1463,7 +1463,7 @@ fn a_closed_tangent_is_in_no_list_that_may_be_refused_by_the_server() {
         settles(&session, 1);
         session.open_tangent("t/1").expect("opened");
         session.ask("an aside", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        assert!(gate.wait_for_a_waiter(), "a step");
         let _ = held(&session, "see that?");
         gate.open();
         settles(&session, 2);
@@ -1599,7 +1599,7 @@ fn a_call_goes_on_once_whatever_its_later_pieces_name() {
         let acts = vec![whole, vec![Step::Hold(gate.clone())]];
         let session = at_work(&tree, &dir, acts, None);
         session.ask("read the note", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+        assert!(gate.wait_for_a_waiter(), "no step");
         let read = left_by(&session, &dir);
         gate.open();
         wait_until(&session, "the turn", settled);
@@ -1768,7 +1768,7 @@ fn a_last_turn_that_left_nothing_comes_back() {
         wait_until(&session, "the first turn", settled);
         session.ask("build it", None).expect("accepted");
         if let Some(gate) = gate {
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no answer");
+            assert!(gate.wait_for_a_waiter(), "no answer");
             session.cancel(2, None).expect("stop asked");
             gate.open();
         }
@@ -1842,6 +1842,52 @@ fn what_ran_in_the_background_is_told_with_the_first_message() {
     tidy(&[&tree, &dir, &second]);
 }
 
+/// A background command that was stopped for the size of its output is told of
+/// so in the next session too: the log names its file, which is as large.
+#[test]
+fn a_command_that_outgrew_its_file_is_told_of_so_in_the_next_session() {
+    let (tree, dir) = (scratch("outgrown-tree"), scratch("outgrown-recording"));
+    let acts = vec![
+        vec![in_the_background("call-1", "echo built")],
+        deltas(&["It is started."]),
+    ];
+    let session = backgrounding(&tree, Some(&dir), acts);
+    session.ask("start it", None).expect("accepted");
+    let mut log = wait_until(&session, "the turn and the command", |log| {
+        turns_settled(log) == 1 && ended_jobs(log).len() == 1
+    });
+    for logged in &mut log {
+        if let Event::BackgroundEnded {
+            status,
+            exit,
+            files,
+            ..
+        } = &mut logged.event
+        {
+            (*status, *exit) = (log::BackgroundStatus::Cancelled, None);
+            files[0].bytes = log::BACKGROUND_OUTPUT_MOST + 1;
+        }
+    }
+    let read = read_as(&text_of(&log), &dir).expect("it can be gone on from");
+    let next = Session::open(Canned::new([deltas(&["ok"])]), looping())
+        .going_on_from(read)
+        .expect("it goes on");
+    let second = scratch("outgrown-second");
+    next.keep_recording_in(second.clone());
+    next.ask("and now?", None).expect("accepted");
+    wait_until(&next, "the turn", settled);
+    let sent = next.shared.transport.sent();
+    let ask = sent[0].messages.last().expect("the ask");
+    let note = ask.notes.last().expect("the end of a command");
+    assert!(
+        note.contains("was stopped, because its output had passed 1 GB.</summary>"),
+        "{note}"
+    );
+    assert!(note.contains("built"), "{note}");
+    session.end(None).expect("ended");
+    tidy(&[&tree, &dir, &second]);
+}
+
 /// What is to be told of the earlier session's end is told by the first
 /// session after it that takes a message: one that was started and asked
 /// nothing, or whose only message never joined the conversation, hands it on.
@@ -1857,7 +1903,7 @@ fn what_no_session_has_told_yet_is_handed_on() {
     let session = backgrounding(&tree, Some(&dir), acts);
     session.keep_recording_in(dir.clone());
     session.ask("start it", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    assert!(gate.wait_for_a_waiter(), "no step");
     let mut from = left_by(&session, &dir);
     gate.open();
     wait_until(&session, "the turn", settled);
@@ -1963,7 +2009,7 @@ fn what_was_told_in_a_tangent_that_was_closed_is_told_again() {
     let acts = vec![vec![bash("call-1", "true")], vec![Step::Hold(gate.clone())]];
     let session = at_work(&tree, &dirs[0], acts, None);
     session.ask("find it", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "no step");
+    assert!(gate.wait_for_a_waiter(), "no step");
     let from = left_by(&session, &dirs[0]);
     gate.open();
     wait_until(&session, "the turn", settled);
@@ -2702,7 +2748,7 @@ fn an_output_before_a_cut_call_stays_when_the_server_refuses_the_first_message()
         let acts = vec![reads(&tree, 1, 2_000), cut, refuses(503)];
         let first = at_work(&tree, &dirs[0], acts, None);
         first.ask("look", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "an answer");
+        assert!(gate.wait_for_a_waiter(), "an answer");
         let _ = held(&first, "see that?");
         gate.open();
         wait_until(&first, "the turn", settled);
@@ -2891,7 +2937,7 @@ fn cut_with_words(dir: &Path, busy: bool) -> (Vec<Logged>, usize) {
     let session = build(acts);
     session.keep_recording_in(dir.to_path_buf());
     session.ask("build it", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(60)), "the step");
+    assert!(gate.wait_for_a_waiter(), "the step");
     let _ = held(&session, "see that?");
     gate.open();
     let log = wait_until(&session, "the long turn", settled);
@@ -2974,7 +3020,7 @@ fn words_alone_behind_a_rebuild_go_at_the_second_refusal_in_a_row() {
         first.keep_recording_in(dirs[0].clone());
         first.pin("the port is 5182").expect("pinned");
         first.ask("look", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        assert!(gate.wait_for_a_waiter(), "a step");
         let _ = held(&first, "see that?");
         gate.open();
         wait_until(&first, "the turn", settled);
@@ -3060,7 +3106,7 @@ fn what_was_said_in_a_cut_turn_comes_back_with_its_message() {
     first.keep_recording_in(dirs[0].clone());
     asked(&first, "look");
     first.ask("write it", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    assert!(gate.wait_for_a_waiter(), "a step");
     let picture = picture_in(&dirs[0], 90);
     held_with(&first, "see that?", &picture);
     gate.open();
@@ -3102,7 +3148,7 @@ fn a_carried_session_gives_back_what_had_joined_a_cut_turn_with_no_answer() {
     first.pin("the port is 5182").expect("pinned");
     asked(&first, "hello");
     first.ask("look", None).expect("accepted");
-    assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+    assert!(gate.wait_for_a_waiter(), "a step");
     let _ = shelled(&first, "echo printed by hand");
     let _ = held(&first, "see that?");
     gate.open();
@@ -3157,7 +3203,7 @@ fn pictures_that_were_sent_alone_in_a_cut_turn_each_come_back() {
         asked(&first, "hello");
         first.ask("look", None).expect("accepted");
         for (gate, picture) in gates.iter().zip(&pictures) {
-            let waits = gate.wait_for_a_waiter(Duration::from_secs(10));
+            let waits = gate.wait_for_a_waiter();
             assert!(waits, "a request");
             held_with(&first, "", picture);
             gate.open();
@@ -3352,7 +3398,7 @@ fn a_clear_does_not_reach_a_later_call_under_the_same_id() {
         acts.extend([cut_off("a"), deltas(&["Yes."]), deltas(&["Yes."])]);
         let session = at_work(&tree, &dir, acts, None);
         session.ask("write it", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "an answer");
+        assert!(gate.wait_for_a_waiter(), "an answer");
         let call = call_seq(&session.events_from(0), "a");
         session.wrap_without_span(call).expect("cleared");
         gate.open();

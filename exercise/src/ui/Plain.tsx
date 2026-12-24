@@ -424,6 +424,11 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
         <pre className="ex-under ex-output">{lastOf(said, FAILURE_SHOWN)}</pre>
       ) : null}
       {node.files ? <Files files={node.files} /> : null}
+      {node.keptInPart ? (
+        <p className="ex-mark">
+          It printed {size(node.keptInPart.printed)}. The session keeps the beginning of that, {size(node.keptInPart.kept)}.
+        </p>
+      ) : null}
       {node.leftOut ? (
         <p className="ex-mark" data-lost="">
           The model does not have what this gave, because the server refused it.

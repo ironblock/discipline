@@ -583,9 +583,7 @@ impl Groups {
     fn end(&self) {
         let groups = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
         for group in groups {
-            // A group whose members are all gone answers "no such process",
-            // which is the outcome wanted; nothing to report.
-            let _ = kill().args(["-KILL", "--", &format!("-{group}")]).output();
+            kill_group(group);
         }
     }
 }
@@ -608,6 +606,21 @@ const KILL: &str = "/bin/kill";
 /// A `kill` command, by absolute path.
 pub(super) fn kill() -> Command {
     Command::new(KILL)
+}
+
+/// Kill every process of `group`.
+///
+/// On a Mac a signal to a group misses a process that a member is just
+/// starting, and that one would run on. So the group is killed again until
+/// nobody is left in it. Not for ever: on Linux, where nothing is missed, a
+/// process that has ended still counts until its parent has waited for it.
+pub(crate) fn kill_group(group: u32) {
+    for _ in 0..20 {
+        let killed = super::said_by(kill().args(["-KILL", "--", &format!("-{group}")]));
+        if !killed.is_ok_and(|killed| killed.status.success()) {
+            return;
+        }
+    }
 }
 
 /// `command` spawned leading a process group of its own.
