@@ -559,6 +559,9 @@ export function leftOut(why: OffTrunk): string {
 export const picturesRefused = (count: number): string =>
   count === 1 ? 'The model did not get this picture, because the model server refused it.' : 'The model did not get these pictures, because the model server refused them.';
 
+/** What is said under the message that found it out, where the model has none of the pictures from before it. */
+export const OLDER_REFUSED = 'The model does not have the older pictures, because the model server refused them.';
+
 /** What the box says of COUNT pictures in it that an earlier session gave back, where no words of that session stand with them. */
 export const picturesGiven = (count: number): string =>
   count === 1 ? 'The picture is from the earlier session, and the model does not have it.' : 'The pictures are from the earlier session, and the model does not have them.';

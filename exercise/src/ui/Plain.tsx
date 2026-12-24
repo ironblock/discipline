@@ -14,7 +14,7 @@ import { said, useChangedLines, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, FROM_THE_NOTES, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, NO_NOTES, NOT_LOOKED_AT, OLDER_REFUSED, picturesRefused, serverGone, STAYS_SHOWN, staysBecause, staysElsewhere, titleOf, toldOf, underAnswer, withoutNotice } from './plain.ts';
 import type { Next, TurnChanges } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
@@ -199,16 +199,16 @@ function Said({ node, onPutBack }: { readonly node: Folded<UserNode>; readonly o
           ) : null}
         </p>
       ) : node.unseen !== undefined ? (
-        <Unseen files={node.files} said={node.unseen} />
+        <Unseen says={picturesRefused(picturesIn(node.files))} said={node.unseen} />
       ) : null}
+      {node.olderUnseen !== undefined ? <Unseen says={OLDER_REFUSED} said={node.olderUnseen} /> : null}
     </div>
   );
 }
 
-/** Under a message, or a call, that the model has without the pictures among its FILES. It opens to what the server SAID as it refused them. */
-function Unseen({ files, said }: { readonly files: readonly FileRef[] | undefined; readonly said: string }) {
+/** Which pictures the model does not have, as the line SAYS it. It opens to what the server SAID as it refused them. */
+function Unseen({ says, said }: { readonly says: string; readonly said: string }) {
   const [open, setOpen] = useState(false);
-  const says = picturesRefused(picturesIn(files));
   if (said === '')
     return (
       <p className="ex-mark" data-lost="">
@@ -563,7 +563,7 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
           The model does not have what this gave, because the server refused it.
         </p>
       ) : node.unseen !== undefined ? (
-        <Unseen files={node.files} said={node.unseen} />
+        <Unseen says={picturesRefused(picturesIn(node.files))} said={node.unseen} />
       ) : null}
     </div>
   );

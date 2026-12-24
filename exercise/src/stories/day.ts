@@ -171,6 +171,13 @@ export function picturesRefused(...files: readonly FileRef[]): Day {
   return day.ends('failed');
 }
 
+/** Another model of the server refuses the pictures, FILES, that the one before it had taken. */
+export function olderPicturesRefused(...files: readonly FileRef[]): Day {
+  const day = new Day().asks('Make the scene look like this.', { files }).step({ says: 'The light has to come from the left.' }).ends();
+  day.put({ kind: 'model.changed', from: 'my-model', to: 'small-model', window: 65_536, window_by: 'reported' });
+  return day.asks('And how long is the shadow?').step({ refuses: NO_PICTURES, says: 'I cannot see the picture.' }).ends();
+}
+
 /** A command that printed more than the session keeps, and one in the background that was stopped for how much it printed. */
 export function muchPrinted(): Day {
   const kept = (bytes: number) => ({ files: [{ path: `files/${'c'.repeat(64)}`, sha256: 'c'.repeat(64), media_type: 'text/plain', bytes }] });

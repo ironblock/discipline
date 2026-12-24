@@ -31,7 +31,7 @@ import { SessionView } from '../ui/SessionView.tsx';
 import type { SessionViewProps } from '../ui/SessionView.tsx';
 import { Titlebar } from '../ui/titlebar.ts';
 import { CONFIRM_AFTER_MS } from '../ui/typing.ts';
-import { Day, flag, muchPrinted, NO_PICTURES, picturesRefused } from './day.ts';
+import { Day, flag, muchPrinted, NO_PICTURES, olderPicturesRefused, picturesRefused } from './day.ts';
 import { plainly } from './plainly.ts';
 
 /** What the page asked the drive for, in order. */
@@ -835,6 +835,21 @@ export const PictureRefused: Story = {
     canvasElement.style.width = '380px';
     for (const mark of marks) await expect(mark.scrollWidth).toBeLessThanOrEqual(mark.clientWidth);
     canvasElement.style.width = '';
+    await plainly(canvasElement);
+  },
+};
+
+/** A model that takes no pictures meets a conversation that has one. The person sees it under the message that found it out. */
+export const OlderPictureRefused: Story = {
+  name: 'pictures from before that another model does not get',
+  args: { session: () => olderPicturesRefused(SCENE_REF).session(), files },
+  play: async ({ canvasElement }) => {
+    const [first, second] = [...canvasElement.querySelectorAll<HTMLElement>('.ex-said')];
+    await expect(first!.querySelector('[data-lost]')).toBeNull();
+    const mark = second!.querySelector<HTMLElement>('[data-lost]')!;
+    await expect(mark.textContent).toBe('The model does not have the older pictures, because the model server refused them.');
+    await userEvent.click(mark);
+    await expect(mark.nextElementSibling?.textContent).toBe(`The server said: ${NO_PICTURES}`);
     await plainly(canvasElement);
   },
 };

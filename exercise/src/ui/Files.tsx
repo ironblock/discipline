@@ -35,9 +35,14 @@ export function FileResults({ files, label = 'the files it wrote', unseen }: { r
           </li>
         ))}
       </ul>
-      {unseen !== undefined ? <p className="ex-files__unseen">{`${picturesRefused(picturesIn(files))}${unseen === '' ? '' : ` The server said: ${unseen}`}`}</p> : null}
+      {unseen !== undefined ? <Unseen says={picturesRefused(picturesIn(files))} said={unseen} /> : null}
     </>
   );
+}
+
+/** Which pictures the model does not have, as the line SAYS it, and what the server SAID as it refused them. */
+export function Unseen({ says, said }: { readonly says: string; readonly said: string }) {
+  return <p className="ex-files__unseen">{said === '' ? says : `${says} The server said: ${said}`}</p>;
 }
 
 export type Reading = { readonly kind: 'reading' } | { readonly kind: 'unreadable' } | { readonly kind: 'unopened' } | Checked;

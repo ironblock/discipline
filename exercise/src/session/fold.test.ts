@@ -309,6 +309,30 @@ describe('the pictures that the model did not get (log v60)', () => {
     expect(unseen(day.asks('And this?', picture(6)).step({ refuses: '', says: 'I cannot see it.' }).ends())).toEqual(['2 one too many', '3 one too many', '6 ']);
   });
 
+  /** Each message under which the older pictures have a mark, and what the server said. */
+  const older = (day: Day) =>
+    day.session().eras.flatMap(({ nodes }) => nodes).flatMap((node) => (node.kind === 'user' && node.olderUnseen !== undefined ? [`${node.text} ${node.olderUnseen}`] : []));
+
+  it('are the older ones where none had come, or where the request is refused again without the new ones', () => {
+    const day = new Day().asks('Look.', picture(1)).step({ says: 'I see it.' }).ends();
+    day.put({ kind: 'model.changed', from: 'my-model', to: 'small-model', window: 65_536, window_by: 'reported' });
+    day.asks('And the shadow?').step({ refuses: 'none', says: 'I cannot see it.' }).ends();
+    expect([unseen(day), older(day)]).toEqual([[], ['And the shadow? none']]);
+    // The next model of the server takes no new one either, and says it again of the others.
+    day.put({ kind: 'model.changed', from: 'small-model', to: 'a-third', window: 65_536, window_by: 'reported' });
+    day.asks('And this?', picture(2));
+    const request = day.put({ kind: 'request', lane: 'trunk', turn: 3 });
+    for (const attempt of [1, 2]) day.put({ kind: 'request.retried', request, status: 400, attempt, wait_ms: 0, image_refused: `no ${attempt}` });
+    expect([unseen(day), older(day)]).toEqual([['2 no 1'], ['And the shadow? none', 'And this? no 2']]);
+  });
+
+  it('are the older ones for a message with none, though the one before it had one and was not answered', () => {
+    const day = new Day({ resumed_from: { opened: 1789990000000, turns: 2 } }).asks('Look.', picture(1)).fails('server', 'The model server failed (HTTP 503).', { status: 503 }).ends('failed');
+    expect([unseen(day), older(day)]).toEqual([[], []]);
+    day.asks('Go on.').step({ refuses: 'none', says: 'I cannot see any.' }).ends();
+    expect([unseen(day), older(day)]).toEqual([[], ['Go on. none']]);
+  });
+
   it('have none from a side call, whose picture the turn’s own request tries again', () => {
     const day = new Day().asks('Look.', picture(1));
     const fork = day.put({ kind: 'fork', lane: 'interview', of_turn: 1, at: 1, ask: 'generic', question: 'What stands only in your thinking?', why: 'meditation', offered: [] });
@@ -323,5 +347,18 @@ describe('the pictures that the model did not get (log v60)', () => {
     day.adds('At this.', true, picture(2)).fails('server', 'The model server failed (HTTP 503).', { status: 503 }).ends('failed');
     expect(unseen(day)).toEqual([]);
     expect(unseen(day.asks('Go on.').step({ refuses: 'none', says: 'I cannot see it.' }).ends())).toEqual(['2 none']);
+    // The request after a failure tries it again, and that is no refusal of older ones.
+    day.adds('And this.', true, picture(3));
+    for (const turn of [2, 3]) {
+      const request = day.put({ kind: 'request', lane: 'trunk', turn });
+      day.put({ kind: 'request.retried', request, status: 400, attempt: 1, wait_ms: 0, image_refused: `turn ${turn}` });
+      day.put({ kind: 'request.failed', request, reason: 'server', message: 'The model server failed (HTTP 503).', status: 503, partial: '' });
+      day.ends('failed');
+      if (turn === 2) day.asks('Go on.');
+    }
+    expect([unseen(day), older(day)]).toEqual([['2 none', '3 turn 2'], []]);
+    // Another model of the server takes it.
+    day.put({ kind: 'model.changed', from: 'my-model', to: 'one-that-sees', window: 65_536, window_by: 'reported' });
+    expect(unseen(day.asks('And you?').step({ says: 'I see it.' }).ends())).toEqual(['2 none']);
   });
 });

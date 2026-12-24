@@ -12,7 +12,7 @@ import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import type { TurnChanges } from './plain.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, picturesRefused, roomMade, serverGone, serverOffers, serversThere, staysElsewhere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, OLDER_REFUSED, picturesGiven, picturesRefused, roomMade, serverGone, serverOffers, serversThere, staysElsewhere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 import { refusalOf } from './sets.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
@@ -505,6 +505,7 @@ describe('what a person must know, as a sentence', () => {
 
   it('is there for the pictures that the model did not get', () => {
     expect([1, 2].map(picturesRefused)).toEqual(['The model did not get this picture, because the model server refused it.', 'The model did not get these pictures, because the model server refused them.']);
+    isSentence(OLDER_REFUSED);
   });
 
   it('is there where the server keeps refusing what came from an earlier session', () => {

@@ -10,7 +10,7 @@ import { SCENE_PNG, SCENE_REF, SCENE_SHA256, SCREENSHOT } from '../drive/screens
 import { fold } from '../session/fold.ts';
 import { useSession } from '../session/useSession.ts';
 import { SessionView } from '../ui/SessionView.tsx';
-import { NO_PICTURES, picturesRefused } from './day.ts';
+import { NO_PICTURES, olderPicturesRefused, picturesRefused } from './day.ts';
 
 /**
  * A tool call whose result is a file (#372): T1's screenshot, carried in the
@@ -141,6 +141,16 @@ export const Refused: StoryObj = {
       ['user', one],
     ]);
     await drawn(canvasElement, 'user');
+  },
+};
+
+export const OlderRefused: StoryObj = {
+  name: 'pictures from before that another model does not get: said under the message that found it out',
+  render: () => <SessionView session={olderPicturesRefused(SCENE_REF).session()} surface={surface} composer={{ phases: PHASES }} files={() => Promise.resolve({ kind: 'bytes', bytes: SCENE_PNG })} />,
+  play: async ({ canvasElement }) => {
+    const says = [...canvasElement.querySelectorAll('.ex-files__unseen')];
+    await expect(says.map((one) => one.textContent)).toEqual([`The model does not have the older pictures, because the model server refused them. The server said: ${NO_PICTURES}`]);
+    await expect(says[0]!.closest('[data-tone]')?.textContent).toContain('And how long is the shadow?');
   },
 };
 

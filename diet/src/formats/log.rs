@@ -301,11 +301,13 @@
 //! come since. An image that was refused is words in every later request to that
 //! model, and a new one is tried. The `request.retried` line of the refusal carries
 //! `image_refused`: what the server said, or an empty text where nothing of it can
-//! be read. On the trunk, such a line is about the images that came since the
-//! trunk's last answer, with an ask, with a message that joined the turn or out of a
-//! call. The model never got those. The key is refused in a log that declares an
-//! earlier version, and beside a status that only limits the rate. For a reader of
-//! earlier logs: an image that went as words is not told from one that went.
+//! be read. On the trunk, the first such line of a request is about the images that
+//! came since the trunk's last answer, with an ask, with a message that joined the
+//! turn or out of a call. The model never got those. A second one is about the
+//! images from before, and so is the first where none had come. Another model had
+//! them, or an earlier session has them. The key is refused in a log that declares
+//! an earlier version, and beside a status that only limits the rate. For a reader
+//! of earlier logs: an image that went as words is not told from one that went.
 //!
 //! v59 (#1180) says which files each turn changed, and lets a turn be taken
 //! back. A `files.changed` line follows a turn that ran a call, once the state
