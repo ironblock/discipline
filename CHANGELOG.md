@@ -43,6 +43,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - When you open something at the end of the page, it stays where you pressed it. Before, the page went on to its new end, and what you had pressed moved away, sometimes out of view.
 - The page stays fast in a session with more than 300 edits. Before, it counted the lines of every edit again each time the model wrote something. ([#1219](https://github.com/ironblock/discipline/pull/1219))
 - When you stop a command on a Mac, what the command was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running.
+- On a Mac, a session no longer hangs when a server starts in the same moment as one of the session's own helpers, for example the `git` that reads your aliases. Before, the session waited until that server had ended.
 - The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
 - A command that prints without end does not fill your disk any more. The session keeps the first 256 MB of an output, and the command runs on. In the background, a command is stopped once it has printed 1 GB. The page and the model say so.
 - An edit of a large file no longer loses a part of it when the disk is full or hangs. Before, a file of more than 3 MB could lose a part, and the model was told that the edit had worked. Now such an edit is refused.

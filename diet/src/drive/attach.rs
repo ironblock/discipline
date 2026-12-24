@@ -677,7 +677,7 @@ const STDERR_KEPT: u64 = 4096;
 /// `confinement` in `tree` reads them: the environment the policy passes,
 /// no standard input, and killed past `patience` or once it has printed more
 /// than the cap.
-fn confined(
+pub(crate) fn confined(
     confinement: &Confinement,
     policy: &Policy,
     tree: &Path,
@@ -694,7 +694,8 @@ fn confined(
     let Some((program, rest)) = composed.split_first() else {
         return Err(unreadable("the confinement composed no command".to_owned()));
     };
-    let mut child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .env_clear()
         .envs(crate::isolation::passed(
             &policy.environment,
@@ -704,8 +705,8 @@ fn confined(
         .current_dir(tree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = crate::isolation::started(&mut command)
         .map_err(|why| unreadable(format!("{program} could not be run: {why}")))?;
     let deadline = Instant::now() + patience;
     // Each stream on a thread of its own, so a reader that never ends is
