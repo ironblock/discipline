@@ -36,7 +36,7 @@
 //! session's own confinement ([`crate::isolation::Confinement::run_with_input`]), so the
 //! kernel judges each path as it judges a `bash` command's. No approval
 //! gate decides them (the approval layer is frozen); a cancel stops them as
-//! it stops `bash`.
+//! it stops `bash`, but for a write that has begun ([`write_text`]).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use crate::client::shape::ToolDefinition;
 use crate::client::vocabulary;
+use crate::digest::sha256_hex;
 use crate::formats::record::json::Value;
 
 /// A call's arguments: the model's output, a foreign format, read with
@@ -592,27 +593,79 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Puts the text that comes in, of `$3` bytes, in place of the text of the file
+/// `$1`: all of it, or none. The text is written beside the file, under the name
+/// `$2`, and takes its place once it is whole. This is Qwen Code's way
+/// (`qc:packages/core/src/utils/atomicFileWrite.ts` at `c0c697c8`). Pi and
+/// `OpenCode` 2 write in place, and then a full disk leaves a part of the text,
+/// and nothing of the old one.
+///
+/// What takes the file's place is a copy of it with the new text, so it is all
+/// that the file is besides. Where no copy can be that, nothing is changed, and
+/// it ends with [`IN_PLACE`]. So it does for a file of another owner, for one with
+/// a second name or mounted by itself, and in a folder that takes no new file.
+const REPLACE: &str = r#"
+set -f
+# The size of a file, then its rights, its names, its owner and its group.
+is() { set -- $(ls -ldn -- "$1" 2>/dev/null); is="$5 ${1%[@+.]} $2 $3 $4"; }
+# On a Mac, a file's access list may forbid to remove it, and then its copy's does.
+gone() { rm -f -- "$t" 2>/dev/null || { chmod -N "$t"; rm -f -- "$t"; } 2>/dev/null; }
+in_place() { gone; exit 9; }
+refuse() {
+    gone; why=${why##*: }; [ -e "$f" ] && now=unchanged || now='not there'
+    echo "${why:-Not all of the text came}. The file is $now." >&2; exit 1
+}
+f=$1 t= why= was=
+# The file that a link leads to. The x keeps a line break at the end of its name.
+if [ -L "$f" ]; then f=$(readlink -f -- "$f" 2>/dev/null && echo x) || in_place; f=${f%?x}; fi
+[ -n "${f##*/}" ] || in_place
+d=${f%/*}
+if [ -e "$f" ]; then
+    [ -f "$f" ] && [ -r "$f" ] && [ -w "$f" ] && [ -w "$d" ] || in_place
+    is "$f"; was=$is t=$d/$2
+    # Without room the copy is shorter. Else it lacks something that is no text.
+    why=$(cp -a -- "$f" "$t" 2>&1) || { is "$t"; [ "${is%% *}" = "${was%% *}" ] && in_place; refuse; }
+else
+    mkdir -p -- "$d" 2>/dev/null && [ -w "$d" ] || in_place
+    t=$d/$2
+fi
+why=$({ cat > "$t"; } 2>&1); is "$t"
+[ "${is%% *}" = "$3" ] || refuse
+[ -z "$was" ] || [ "${is#* }" = "${was#* }" ] || in_place
+mv -f -- "$t" "$f" 2>/dev/null || in_place
+[ -z "$was" ] || echo existed
+"#;
+
+/// How [`REPLACE`] ends where only a write in place keeps what the file is.
+const IN_PLACE: i32 = 9;
+
 /// `content` written to `at` through a confined helper: whether the file
-/// existed before.
+/// existed before. The file has all of it, or is as it was ([`REPLACE`]).
+///
+/// A stop does not end a write that has begun, as it does not in Pi,
+/// `OpenCode` 2 and Qwen Code: it takes an instant, and the turn stops after it.
 fn write_text(
     tools: &Tools,
     at: &Path,
     content: &[u8],
     stop: &dyn Fn() -> bool,
 ) -> Result<bool, Option<String>> {
-    let ran = confined(
-        tools,
-        &[
-            "/bin/sh",
-            "-c",
-            "if [ -e \"$1\" ]; then echo existed; fi; mkdir -p -- \"$(dirname -- \"$1\")\" && \
-             cat > \"$1\"",
-            "sh",
-            &at.to_string_lossy(),
-        ],
-        Some(content),
-        stop,
-    )?;
+    if stop() {
+        return Err(None);
+    }
+    // Hidden, and with a `~` at its end, as editors name such a copy: watchers,
+    // builds and lists of ignored files pass over it.
+    let moment = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
+    let beside = format!(".diet-{}~", &sha256_hex(moment.as_bytes())[..12]);
+    let (at, bytes) = (at.to_string_lossy(), content.len().to_string());
+    let replaced = ["/bin/sh", "-c", REPLACE, "sh", &at, &beside, &bytes];
+    let mut ran = confined(tools, &replaced, Some(content), &|| false)?;
+    if ran.exit == Some(IN_PLACE) {
+        let in_place = "if [ -e \"$1\" ]; then echo existed; fi; \
+                        mkdir -p -- \"$(dirname -- \"$1\")\" && cat > \"$1\"";
+        let in_place = ["/bin/sh", "-c", in_place, "sh", &at];
+        ran = confined(tools, &in_place, Some(content), stop)?;
+    }
     if ran.exit != Some(0) {
         return Err(Some(said(&ran)));
     }
@@ -1898,6 +1951,208 @@ mod tests {
         assert!(found.contains("in.txt:1:ok"), "{found}");
         let _ = std::fs::remove_dir_all(&tree);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// `tree` with no confinement, and in the sandbox that this host has.
+    fn confined_here(tree: &Path) -> Vec<Tools> {
+        let mut all = vec![unconfined(tree)];
+        let policy = crate::isolation::Policy::merged_usr();
+        match crate::isolation::open(&policy) {
+            Ok(confinement) => {
+                let tools = unconfined(tree);
+                all.push(Tools {
+                    confinement,
+                    policy,
+                    ..tools
+                });
+            }
+            Err(why) => {
+                let must = std::env::var_os("DIET_REQUIRE_SANDBOX").is_some();
+                assert!(!must, "the sandbox must open here: {why}");
+            }
+        }
+        all
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let files = std::fs::read_dir(folder).expect("a folder");
+        let mut names: Vec<String> = files
+            .map(|file| file.expect("a file").file_name().into_string())
+            .collect::<Result<_, _>>()
+            .expect("text");
+        names.sort();
+        names
+    }
+
+    fn write_call(path: &str, content: &str) -> String {
+        serde_json::json!({"path": path, "content": content}).to_string()
+    }
+
+    /// A write changes a file's text and nothing else of it: not its rights, nor
+    /// a link to it, nor its second name. It takes the file's place in one step
+    /// where it can, and leaves nothing beside it.
+    #[test]
+    fn a_write_changes_the_text_of_a_file_and_nothing_else_of_it() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let tree = scratch("std-whole");
+        for tools in confined_here(&tree) {
+            for (kind, rights, in_place) in [
+                ("plain", 0o644, false),
+                ("a program", 0o755, false),
+                ("private", 0o600, false),
+                ("linked", 0o644, false),
+                ("with a second name", 0o644, true),
+                ("in a shut folder", 0o644, true),
+            ] {
+                let folder = tree.join(kind);
+                std::fs::create_dir_all(&folder).expect("a folder");
+                let (file, other) = (folder.join("the file"), folder.join("other"));
+                std::fs::write(&file, "one\n").expect("written");
+                let mode = std::fs::Permissions::from_mode;
+                std::fs::set_permissions(&file, mode(rights)).expect("its rights");
+                let mut named = &file;
+                if kind == "linked" {
+                    std::os::unix::fs::symlink("the file", &other).expect("a link");
+                    named = &other;
+                }
+                if in_place {
+                    std::fs::hard_link(&file, &other).expect("a second name");
+                }
+                if kind == "in a shut folder" {
+                    std::fs::remove_file(&other).expect("removed");
+                    std::fs::set_permissions(&folder, mode(0o555)).expect("shut");
+                }
+                let is = || {
+                    let is = std::fs::metadata(&file).expect("the file");
+                    ((is.mode(), is.nlink(), is.uid(), is.gid()), is.ino())
+                };
+                let beside = names_in(&folder);
+                let edit = serde_json::json!({
+                    "path": named, "old_string": "two", "new_string": "three"
+                });
+                let write = write_call(&named.to_string_lossy(), "two\n");
+                for (tool, args, text) in
+                    [(WRITE, write, "two\n"), (EDIT, edit.to_string(), "three\n")]
+                {
+                    let (was, inode) = is();
+                    let said = shown(run(tool, &args, &tools, &|| false));
+                    assert!(!said.starts_with("Error"), "{kind}: {said}");
+                    assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
+                    assert_eq!(names_in(&folder), beside, "{kind}");
+                    let (now, new_inode) = is();
+                    assert_eq!(now, was, "{kind}");
+                    // The file and its copy are there together, so their inodes
+                    // differ. The copy of a later write may get that of a file
+                    // that is gone. To root every folder is open.
+                    if kind != "in a shut folder" {
+                        assert_eq!(new_inode == inode, in_place, "{kind}, {tool}");
+                    }
+                }
+                if named == &other {
+                    let link = std::fs::symlink_metadata(&other).expect("the link");
+                    assert!(link.is_symlink(), "the link gave way to a file");
+                }
+                std::fs::set_permissions(&folder, mode(0o755)).expect("open");
+                std::fs::remove_dir_all(&folder).expect("removed");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// A write that finds no room leaves the file as it was, says so, and leaves
+    /// nothing beside it. Here no file may get longer than 64 KB, or 32: `ulimit`
+    /// counts in blocks of either size.
+    #[test]
+    fn a_write_that_finds_no_room_leaves_the_file_as_it_was() {
+        let (tree, runner) = (scratch("std-no-room"), scratch("std-no-room-runner"));
+        let mut tools = unconfined(&tree);
+        let small = "ulimit -f 64; trap '' XFSZ; exec \"$@\"";
+        tools.confinement = crate::drive::session::tests::stand_in(&runner, small);
+        let long = lines_of(1, 20_000, "line ");
+        for (name, was, text) in [
+            ("long", Some(&*long), &*long),
+            ("long", Some(&*long), "one\n"),
+            ("short", Some("one\n"), &*long),
+            ("new", None, &*long),
+        ] {
+            let file = tree.join(name);
+            if let Some(was) = was {
+                std::fs::write(&file, was).expect("written");
+            }
+            let names = names_in(&tree);
+            let said = shown(run(WRITE, &write_call(name, text), &tools, &|| false));
+            let is = if was.is_some() {
+                "unchanged"
+            } else {
+                "not there"
+            };
+            assert_eq!(
+                said,
+                format!("Error writing to file: File too large. The file is {is}.")
+            );
+            assert!(
+                std::fs::read_to_string(&file).ok().as_deref() == was,
+                "{name}"
+            );
+            assert_eq!(names_in(&tree), names);
+        }
+        let edit =
+            serde_json::json!({"path": "long", "old_string": "line 7\n", "new_string": "x\n"});
+        assert_eq!(
+            call(EDIT, &edit, &tools),
+            "Error executing edit: File too large. The file is unchanged."
+        );
+        assert!(std::fs::read_to_string(tree.join("long")).expect("read") == long);
+        for dir in [&tree, &runner] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A stop that comes in the middle of a write lets it come to its end, and one
+    /// that came before it writes nothing.
+    #[test]
+    fn a_stop_leaves_no_part_of_a_file() {
+        let tree = scratch("std-stopped");
+        let file = tree.join("f.txt");
+        let (old, new) = ("old\n".repeat(1_000_000), "new\n".repeat(4_000_000));
+        for tools in confined_here(&tree) {
+            std::fs::write(&file, &old).expect("written");
+            let bytes = || std::fs::metadata(&file).map_or(0, |file| file.len());
+            let begun = || bytes() != 4_000_000 || names_in(&tree).len() > 1;
+            let args = write_call("f.txt", &new);
+            let before = run(WRITE, &args, &tools, &|| true);
+            assert!(matches!(before, Done::Cancelled(_)), "{before:?}");
+            assert!(std::fs::read_to_string(&file).expect("read") == old);
+            let Done::Shown(said) = run(WRITE, &args, &tools, &begun) else {
+                panic!("it was stopped with {} bytes", bytes());
+            };
+            assert_eq!(said, "Successfully overwrote file: f.txt.");
+            assert!(std::fs::read_to_string(&file).expect("read") == new);
+            assert_eq!(names_in(&tree), ["f.txt"]);
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+
+    /// Where the drive ends in the middle of a write, its helper gets a part of the
+    /// text alone. The file stays as it was, and nothing is left beside it.
+    #[test]
+    fn a_text_that_comes_in_part_is_not_written() {
+        let tree = scratch("std-in-part");
+        std::fs::write(tree.join("there"), "one\n").expect("written");
+        for tools in confined_here(&tree) {
+            for (name, is) in [("there", "unchanged"), ("new", "not there")] {
+                let at = tree.join(name).to_string_lossy().into_owned();
+                let replace = ["/bin/sh", "-c", REPLACE, "sh", &at, ".diet-1~", "2000"];
+                let ran = confined(&tools, &replace, Some(b"half a te"), &|| false);
+                let ran = ran.expect("it ran");
+                let said = format!("Not all of the text came. The file is {is}.\n");
+                assert_eq!((ran.exit, ran.stderr), (Some(1), said));
+            }
+            assert_eq!(names_in(&tree), ["there"]);
+            let text = std::fs::read_to_string(tree.join("there")).expect("read");
+            assert_eq!(text, "one\n");
+        }
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     /// PROBE: an edit of one line of a file that is not UTF-8 everywhere
