@@ -273,16 +273,17 @@
 //! names: its `name`, as the operator named it, and the `program` and the
 //! `program_version` that it gives for itself. One that started has the names
 //! of its `tools`, which stand in the start's `tools` after every other, and
-//! about how many tokens their definitions add to each request,
-//! `tools_tokens`. Its `titles` are what it calls each of them for a person, as
-//! many as they are and in their order. The definitions as they were offered
-//! are kept in the recording by `tools_sha256`, which every head here rebuilds
-//! from. One that did not start says why it `failed`, and what it `said`: the
-//! last lines that it wrote to its standard error. A call of such a tool is a
-//! `tool_call` like any other. An `mcp.ended` line says that a server stopped
-//! while the session ran, with its `exit` and what it `said`, and a call to it
-//! after that is refused `server_gone`. No line has a place for a server's
-//! arguments or its environment. Where a server repeats a key of them,
+//! about how many tokens their definitions add to each request, `tools_tokens`.
+//! Its `titles` are what it calls each of them for a person, as many as they
+//! are and in their order. The definitions as they were offered are kept in the
+//! recording by `tools_sha256`, which every head here rebuilds from. One that
+//! did not start says why it `failed`, and what it `said`: the last lines that
+//! it wrote to its standard error. A call of such a tool is a `tool_call` like
+//! any other. An `mcp.ended` line says that a server stopped while the session
+//! ran, with its `exit` and what it `said`, and a call to it after that is
+//! refused `server_gone`. That line `stays` where the turn is taken back that
+//! it came in, since nothing starts the server again. No line has a place for a
+//! server's arguments or its environment. Where a server repeats a key of them,
 //! `[hidden]` stands in its place. A rebuild of the context that keeps a step
 //! collapsed never sends the model to a call of such a tool again, since the
 //! call may do more than show something. The line in the place of its result
@@ -294,27 +295,27 @@
 //! no session offered such a tool.
 //!
 //! v59 (#1180) says which files each turn changed, and lets a turn be taken
-//! back. A `files.changed` line follows a turn that ran a call, once the state of
-//! the project's files after it has been compared with the state before it. It
-//! names each file, whether it is new or gone, and the lines that came in and went
-//! out, whoever wrote them. `more` counts the files that it does not name, and
-//! `lines_sha256` names a text beside the log that gives the changed lines. A file
-//! is `by_command` that changed while a command ran, also where an `edit` or a
-//! `write` wrote it too: the operator may have saved it then, and an undo takes
-//! that back as well. A file that git does not list, or that stands outside the
-//! project folder, is named when an `edit` or a `write` wrote it, and nothing
-//! more is said of it. A turn with no such line says nothing about its files. A
-//! `files.awaited` line says that a call waits for the first copy of the
-//! project's files, and a second one, with `wait_ms`, that it waits no more. A
-//! `turn.undone` line takes the last turn back, between turns: its `turn`, with
-//! the `ask` line `from` that it began on. No line from that one on holds any
-//! more, and the next turn has its number. Two kinds of lines are left out of
-//! that: the ones after this one, and the ones that it says `stays`, which are
-//! the operator's own and what a turn before it began ([`may_stay`]). And one
-//! kind of line before it leaves too: the `steer` of a message that was held
-//! until this turn took it ([`took`]). [`holding`] gives the lines that hold,
-//! and every rule that spans lines is about those, here and wherever an undo
-//! came.
+//! back. A `files.changed` line follows a turn that ran a call, once the state
+//! of the project's files after it has been compared with the state before it.
+//! It names each file, whether it is new or gone, and the lines that came in
+//! and went out, whoever wrote them. `more` counts the files that it does not
+//! name, and `lines_sha256` names a text beside the log that gives the changed
+//! lines. A file is `by_command` that changed while a command ran, or a tool of
+//! an MCP server, also where an `edit` or a `write` wrote it too: the operator
+//! may have saved it then, and an undo takes that back as well. A file that git
+//! does not list, or that stands outside the project folder, is named when an
+//! `edit` or a `write` wrote it, and nothing more is said of it. A turn with no
+//! such line says nothing about its files. A `files.awaited` line says that a
+//! call waits for the first copy of the project's files, and a second one, with
+//! `wait_ms`, that it waits no more. A `turn.undone` line takes the last turn
+//! back, between turns: its `turn`, with the `ask` line `from` that it began
+//! on. No line from that one on holds any more, and the next turn has its
+//! number. Two kinds of lines are left out of that: the ones after this one,
+//! and the ones that it says `stays`, which are the operator's own and what a
+//! turn before it began ([`may_stay`]). And one kind of line before it leaves
+//! too: the `steer` of a message that was held until this turn took it
+//! ([`took`]). [`holding`] gives the lines that hold, and every rule that spans
+//! lines is about those, here and wherever an undo came.
 //! The line names each file that went `back`, each that is `left` as it is and
 //! why, the `commit` that stays, and the folder that they are `kept_in` as the
 //! turn had left them; or it says why `all_stay` as they are, and `left` names
@@ -1002,8 +1003,8 @@ vocabulary! {
         Ignored => "ignored",
         /// The same, of a file outside the project folder.
         Outside => "outside",
-        /// It changed while a command of the turn ran, and the operator wanted it to
-        /// stay.
+        /// It changed while a command of the turn ran, or a tool of an MCP server, and
+        /// the operator wanted it to stay.
         AsAsked => "as-asked",
     }
 }
@@ -1855,9 +1856,9 @@ pub struct ChangedFile {
     /// that is no text.
     pub added: Option<u64>,
     pub removed: Option<u64>,
-    /// Whether it changed while a command ran, also where an `edit` or a `write`
-    /// wrote it too: then the operator may have saved it, and an undo takes that back
-    /// as well.
+    /// Whether it changed while a command ran, or a tool of an MCP server, also
+    /// where an `edit` or a `write` wrote it too: then the operator may have saved
+    /// it, and an undo takes that back as well.
     pub by_command: Option<bool>,
 }
 
@@ -5140,8 +5141,8 @@ pub fn took(event: &Event) -> Option<u64> {
 
 /// Whether a line like `event` can hold on when the turn that it came after is
 /// taken back (v59, #1180): what the operator did with their own hand to working
-/// memory and to an earlier output, the commands that they ran, and the end of
-/// what an earlier turn began.
+/// memory and to an earlier output, the commands that they ran, the end of what
+/// an earlier turn began, and the end of an MCP server, which nothing starts again.
 #[must_use]
 pub fn may_stay(event: &Event) -> bool {
     match event {
@@ -5152,6 +5153,7 @@ pub fn may_stay(event: &Event) -> bool {
         | Event::Shell { .. }
         | Event::ShellEnded { .. }
         | Event::BackgroundEnded { .. }
+        | Event::McpEnded { .. }
         | Event::FilesChanged { .. } => true,
         _ => false,
     }
@@ -14974,7 +14976,8 @@ mod tests {
             },
         ]);
         // v59 (#1180): a call that waited for the files; the ones that turn 6
-        // changed; and turn 7 stopped, then taken back, but for the commands.
+        // changed; and turn 7 stopped, then taken back, but for the commands and the
+        // end of the server.
         events.extend([
             Event::FilesAwaited {
                 request: asked + 11,
@@ -15004,7 +15007,7 @@ mod tests {
             Event::TurnUndone {
                 turn: 7,
                 from: asked + 10,
-                stays: (ran..ran + 6).chain([ran + 9]).collect(),
+                stays: (ran..ran + 6).chain([ran + 7, ran + 9]).collect(),
                 stopped: vec!["npm run dev".to_owned()],
                 files: Box::new(UndoneFiles {
                     back: vec!["docs/page.md".to_owned()],
@@ -15086,8 +15089,6 @@ mod tests {
             (Holds::Counts, Value::Array(counts)) => {
                 !counts.is_empty() && counts.iter().all(|n| written_as(Holds::Count, n))
             }
-            // A turn can have changed no file.
-            (Holds::ChangedFiles, Value::Array(files)) if files.is_empty() => true,
             (
                 Holds::Files
                 | Holds::ChangedFiles
@@ -15103,7 +15104,8 @@ mod tests {
                 Value::Array(entries),
             ) => {
                 let declared = object_fields(holds).expect("a list of objects");
-                !entries.is_empty()
+                // A turn can have changed no file.
+                (!entries.is_empty() || holds == Holds::ChangedFiles)
                     && entries.iter().all(|entry| match entry {
                         Value::Object(entry) => {
                             entry.iter().all(|(key, value)| {

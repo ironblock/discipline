@@ -90,7 +90,7 @@ export type Command =
   | { readonly kind: 'retire-entry'; readonly id: string }
   /**
    * The operator takes the last turn back (#1180), by its number, with the files that it changed. FILES answers what the
-   * drive asks first ({@link AsksFirst}): the files that changed while a command ran go back like the others, or stay.
+   * drive asks first ({@link AsksFirst}): the files that changed while a command or a tool ran go back like the others, or stay.
    */
   | { readonly kind: 'undo'; readonly turn: number; readonly files?: 'back' | 'leave' }
   /** The operator picks another of the server's models (#1182): the next message goes to it. */
@@ -226,9 +226,9 @@ export type Refusal = Open<
 >;
 
 /**
- * What a person has to know before an undo (#1180). These files would go back, and they changed while a command ran, so the
- * person may have saved one of them then. Or no file can go back: `allStay` says why, where that is one reason for all, and
- * otherwise each file has its own. MORE of them have no name here.
+ * What a person has to know before an undo (#1180). These files would go back, and they changed while a command or a tool
+ * ran, so the person may have saved one of them then. Or no file can go back: `allStay` says why, where that is one reason for
+ * all, and otherwise each file has its own. MORE of them have no name here.
  */
 export type AsksFirst =
   | { readonly byCommand: readonly string[]; readonly more: number }

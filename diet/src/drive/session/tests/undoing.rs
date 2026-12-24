@@ -381,6 +381,36 @@ fn waits_for(at: &Path) -> String {
     format!("for n in $(seq 12000); do [ -e '{at}' ] && break; sleep 0.01; done")
 }
 
+/// A session that has the tools of the stand-in MCP server
+/// (`tests/fixtures/mcp-server.py`), which adds each message that it reads to the file
+/// `heard`. Its model plays `acts`.
+fn beside_a_server(
+    (tree, dir): (&Path, &Path),
+    heard: &Path,
+    acts: impl IntoIterator<Item = Vec<Step>>,
+) -> Session<Canned> {
+    use crate::drive::mcp_servers::{Servers, named};
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.py");
+    let notes = serde_json::json!(
+        {"command": "python3", "args": ["-I", script], "env": {"HEARD": heard}}
+    );
+    let block = serde_json::json!({"mcpServers": {"notes": notes}}).to_string();
+    let guard = || std::process::Command::new("/usr/bin/env");
+    let servers = Servers::start(&named(&block).expect("a block"), &guard, (tree, dir));
+    let (mut shape, tools, interview) = fitted((tree, dir));
+    shape.tools.extend(servers.definitions());
+    let (model, tools, interview) = (Canned::new(acts), Some(tools), Some(interview));
+    let session = Session::open_with(model, shape, None, tools, None, interview);
+    let session = session.with_mcp_servers(servers, None);
+    session.keep_recording_in(dir.to_path_buf());
+    session
+}
+
+/// A call to the tool `tool` of that server.
+fn asks_a_server(id: &str, tool: &str) -> Step {
+    Step::call(0, id, &format!("mcp__notes__{tool}"), r#"{"text": "so"}"#)
+}
+
 /// `session` keeps copies of the files. Its calls wait for them, however slow the disk
 /// is that the test runs on.
 fn keeps_copies<S: Streaming + 'static>(session: &Session<S>) {
@@ -1026,6 +1056,101 @@ fn a_call_waits_for_the_copies_and_can_be_stopped() {
     assert_eq!(stores(&dir), 1);
     session.end_commands();
     assert_eq!(stores(&dir), 0);
+    tidy(&[&tree, &dir]);
+}
+
+/// A tool of an MCP server can change a file as a command can, and nobody can tell
+/// either who wrote it. So the turn says so of the file, and an undo asks first. A
+/// server that stopped in the turn is gone all the same. Its line holds on, and the
+/// next call to it is told.
+#[test]
+fn a_tool_of_a_server_counts_as_a_command() {
+    let (tree, dir) = (scratch("undo-server-tree"), scratch("undo-server"));
+    furnished(&tree);
+    let acts = [
+        deltas(&["Hello."]),
+        vec![asks_a_server("call-1", "echo")],
+        vec![asks_a_server("call-2", "leave")],
+        deltas(&["It is noted."]),
+        vec![asks_a_server("call-3", "echo")],
+        deltas(&["It is gone."]),
+    ];
+    let session = beside_a_server((&tree, &dir), &tree.join("heard.txt"), acts);
+    keeps_copies(&session);
+    let before = files_in(&tree);
+    let asks = |text: &str| {
+        session.ask(text, None).expect("accepted");
+        rested(&session);
+    };
+    asks("hello");
+    asks("note it");
+    let of_it = |logged: Logged| match logged.event {
+        Event::FilesChanged { changes, .. } => Some(changes),
+        _ => None,
+    };
+    let changes = session.events_from(0).into_iter().find_map(of_it);
+    let file = |file: &log::ChangedFile| (file.path.clone(), file.by_command);
+    let changes: Vec<_> = changes.expect("its files").iter().map(file).collect();
+    assert_eq!(changes, [("heard.txt".to_owned(), Some(true))]);
+    let first = InTheWay::ByCommand(vec!["heard.txt".to_owned()], None);
+    assert_eq!(refused_undo(&session, 2), (Refusal::AsksFirst, Some(first)));
+    session.undo(2, Some(Wants::Back)).expect("undone");
+    assert_eq!(undone(&session).back, ["heard.txt"]);
+    assert_eq!(files_in(&tree), before);
+    let lines: Vec<log::Line> = session.events_from(0).iter().map(line_of).collect();
+    let gone = |line: &log::Line| matches!(line.event, log::Event::McpEnded { .. });
+    assert!(log::holding(&lines).iter().any(gone), "{lines:#?}");
+    asks("and now?");
+    let refused = |logged: &Logged| match &logged.event {
+        Event::ToolCalled(line) => line.reason,
+        _ => None,
+    };
+    let refused: Vec<_> = session.events_from(0).iter().filter_map(refused).collect();
+    assert_eq!(refused, [log::ToolRefusal::ServerGone]);
+    let sent = session.shared.transport.sent();
+    let said = |at: usize| sent[at].messages[1..].iter().map(|said| &*said.content);
+    assert_eq!(said(4).collect::<Vec<_>>(), ["hello", "Hello.", "and now?"]);
+    reads_whole(&session);
+    projects(&session.events_from(0), &dir);
+    session.end_commands();
+    tidy(&[&tree, &dir]);
+}
+
+/// A call to a server waits for the copies too. Where a stop reaches it there, the
+/// server is asked nothing: what its tool does may be done elsewhere, and no undo
+/// takes that back.
+#[test]
+fn a_call_to_a_server_waits_for_the_copies_and_can_be_stopped() {
+    let (tree, dir) = (scratch("undo-asks-one-tree"), scratch("undo-asks-one"));
+    furnished(&tree);
+    let heard = dir.join("heard");
+    let acts = [vec![asks_a_server("call-1", "echo")]];
+    let session = beside_a_server((&tree, &dir), &heard, acts);
+    keeps_copies(&session);
+    let state = session.shared.lock();
+    let copies = Arc::clone(&state.files.as_ref().expect("copies").copies);
+    drop(state);
+    let kept = copies.lock().expect("no panic");
+    session.ask("note it", None).expect("accepted");
+    wait_until(&session, "the call", |log| {
+        log.iter()
+            .any(|logged| matches!(logged.event, Event::Called { .. }))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    session.cancel(1, None).expect("stopped");
+    wait_until(&session, "the turn's end", |log| {
+        log.iter()
+            .any(|logged| matches!(logged.event, Event::TurnSettled { .. }))
+    });
+    drop(kept);
+    rested(&session);
+    session.end(None).expect("ended");
+    session.until_mcp_servers_end();
+    let heard = std::fs::read_to_string(&heard).expect("what it read");
+    assert!(
+        heard.contains("the end") && !heard.contains("tools/call"),
+        "{heard}"
+    );
     tidy(&[&tree, &dir]);
 }
 
@@ -1773,30 +1898,25 @@ fn an_undo_without_copies_leaves_the_files_and_says_so() {
     let fails = serde_json::json!(
         {"file_path": "notes.md", "old_string": "no such text", "new_string": ""}
     );
-    let (shape, tools, interview) = fitted((&tree, &dir));
-    let session = Session::open_with(
-        Canned::new([
-            vec![call(0, "write", &plan)],
-            deltas(&["It is planned."]),
-            vec![call(2, "bash", &serde_json::json!({"command": "ls"}))],
-            deltas(&["Some files."]),
-            vec![
-                call(3, "read", &serde_json::json!({"path": "notes.md"})),
-                call(4, "edit", &fails),
-            ],
-            deltas(&["One line."]),
-        ]),
-        shape,
-        None,
-        Some(tools),
-        None,
-        Some(interview),
-    );
-    for text in ["plan it", "what is there?", "edit it"] {
+    let acts = [
+        vec![call(0, "write", &plan)],
+        deltas(&["It is planned."]),
+        vec![call(2, "bash", &serde_json::json!({"command": "ls"}))],
+        deltas(&["Some files."]),
+        vec![asks_a_server("call-3", "echo")],
+        deltas(&["It says so."]),
+        vec![
+            call(4, "read", &serde_json::json!({"path": "notes.md"})),
+            call(5, "edit", &fails),
+        ],
+        deltas(&["One line."]),
+    ];
+    let session = beside_a_server((&tree, &dir), &dir.join("heard"), acts);
+    for text in ["plan it", "what is there?", "ask it", "edit it"] {
         session.ask(text, None).expect("accepted");
         rested(&session);
     }
-    session.undo(3, None).expect("undone");
+    session.undo(4, None).expect("undone");
     let none = log::UndoneFiles::default();
     assert_eq!(undone(&session), none, "its edit failed");
     let why = "This session keeps no copies of the project's files.";
@@ -1804,7 +1924,7 @@ fn an_undo_without_copies_leaves_the_files_and_says_so() {
         path: "plan.md".to_owned(),
         why: None,
     };
-    for (turn, left) in [2, 1].into_iter().zip([Vec::new(), vec![plan]]) {
+    for (turn, left) in [(3, Vec::new()), (2, Vec::new()), (1, vec![plan])] {
         let all_stay = log::UndoneFiles {
             left,
             all_stay: Some(why.to_owned()),

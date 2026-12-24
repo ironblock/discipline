@@ -419,7 +419,7 @@ export interface UndoneNode extends Provenance {
   readonly files?: readonly FileRef[];
   /** The last thing that the model said in it, as far as it came. Empty where it said nothing. */
   readonly answer: string;
-  /** Whether a command of the model's ran in it: git's ignored files that it changed are not known. */
+  /** Whether a command of the model's or a server's tool ran in it: git's ignored files that it changed are not known. */
   readonly ran: boolean;
   /** The files that are again as they were before it, and the ones that stay as they are, each with why; and how many more of each. */
   readonly back: readonly string[];
@@ -430,7 +430,7 @@ export interface UndoneNode extends Provenance {
   readonly commit?: string;
   /** The folder that holds what the turn had written, where the undo changed it or took it away. */
   readonly keptIn?: string;
-  /** Whether it holds something that the person may have saved, while a command of the turn ran. They were told of the folder then. */
+  /** Whether it holds something that the person may have saved, while a command or a server's tool ran. They were told of the folder then. */
   readonly mayBeTheirs: boolean;
   /** Why every file stays as it is, where none went back. */
   readonly allStay?: string;

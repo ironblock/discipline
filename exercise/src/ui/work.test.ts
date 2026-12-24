@@ -9,7 +9,7 @@ vi.mock(import('./diff.ts'), { spy: true });
 const EDITED = (path: string) => `The file: ${path} has been updated. Here is the relevant snippet…`;
 
 /** A tool node as far as these functions read one. */
-function call(id: string, tool: 'edit' | 'write' | 'bash', args: Record<string, unknown>, output: string | undefined, outcome: string | undefined = 'ran') {
+function call(id: string, tool: 'edit' | 'write' | 'bash' | 'mcp__notes__add', args: Record<string, unknown>, output: string | undefined, outcome: string | undefined = 'ran') {
   return { kind: 'tool', id, turn: 1, tool, args, output, outcome, running: false } as never;
 }
 
@@ -146,7 +146,7 @@ describe('the files that the log names of a turn', () => {
     ]);
   });
 
-  it('are counted where there are too many to name, and a command’s are left out where the log says nothing of its turn', () => {
+  it('are counted where there are too many to name, and a command’s or a server’s tool’s are left out where the log says nothing of its turn', () => {
     const [ran, runs] = [make('t/1', 1), make('t/2', 2)];
     const nodes = (...of: unknown[]) => of as never;
     const { filesChanged } = logged({ 1: [{ path: 'a.ts', added: 1, removed: 0 }] }, [], { more: 1_004 });
@@ -154,5 +154,6 @@ describe('the files that the log names of a turn', () => {
     expect(unnamedIn(nodes(runs), filesChanged)).toBe(0);
     expect([leavesOut(nodes(ran), filesChanged), leavesOut(nodes(ran, runs), filesChanged)]).toEqual([false, true]);
     expect(leavesOut(nodes(edit('t/3', 'a.ts', 2)), filesChanged)).toBe(false);
+    expect(leavesOut(nodes(at(2, call('t/4', 'mcp__notes__add', {}, ''))), filesChanged)).toBe(true);
   });
 });

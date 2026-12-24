@@ -496,9 +496,9 @@ export interface TakenBack {
   readonly said: readonly (Ask | Steer)[];
   /** The last thing that the model said in it, as far as it came. */
   readonly answer: string;
-  /** Whether a command of the model's ran in it. */
+  /** Whether a command of the model's or a server's tool ran in it. */
   readonly ran: boolean;
-  /** Whether a file went back that changed while a command ran. The person may have saved it then, and was asked first. */
+  /** Whether a file went back that changed while a command or a server's tool ran. The person may have saved it then, and was asked first. */
   readonly mayBeTheirs: boolean;
 }
 
@@ -511,6 +511,12 @@ function answerIn(turn: readonly LogLine[]): string {
   }
   return '';
 }
+
+/**
+ * Whether a call to TOOL can change files that it does not name: a command, or a tool of an MCP server (`is_a_servers` in
+ * `diet/src/drive/mcp_servers.rs`).
+ */
+export const changesAnyFile = (tool: string): boolean => tool === 'bash' || tool.startsWith('mcp__');
 
 /**
  * The lines of LINES that hold (log v59, #1180): each one but those that an undo took back, as `holding` in
@@ -542,7 +548,7 @@ export function heldAndTakenBack(lines: readonly LogLine[]): { readonly held: re
         held.splice(i, 1);
         if (own.kind === 'steer' && joined.has(own.seq)) steers.unshift(own);
       }
-      const ran = turn.some((own) => own.kind === 'tool_call' && own.name === 'bash' && own.outcome !== 'refused');
+      const ran = turn.some((own) => own.kind === 'tool_call' && changesAnyFile(own.name) && own.outcome !== 'refused');
       const byCommand = new Set(turn.flatMap((own) => (own.kind === 'files.changed' ? own.changes.filter((file) => file.by_command).map(({ path }) => path) : [])));
       const mayBeTheirs = line.back?.some((path) => byCommand.has(path)) === true;
       takenBack.push({ undone: line, said: [...(ask ? [ask] : []), ...steers], answer: answerIn(turn), ran, mayBeTheirs });

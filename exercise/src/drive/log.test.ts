@@ -906,6 +906,15 @@ describe('a turn that was taken back (#1180)', () => {
     expect(session.eras.flatMap((era) => era.nodes).at(-1)).toMatchObject({ kind: 'undone', text: 'On port 5182.\n\nAnd open the page.' });
   });
 
+  it('leaves an MCP server stopped that had stopped in it, since nothing starts that again', () => {
+    const { servers, eras } = fold(logOf('a-server-that-stopped-in-a-turn-that-was-taken-back.jsonl'));
+    expect(servers).toMatchObject([{ name: 'notes', stopped: true }]);
+    const nodes = eras.flatMap((era) => era.nodes);
+    expect(nodes.map((node) => node.kind)).toEqual(['undone', 'server', 'user', 'assistant', 'tool', 'assistant']);
+    expect(nodes[0]).toMatchObject({ ran: true, mayBeTheirs: true, back: ['notes.txt'] });
+    expect(nodes[4]).toMatchObject({ outcome: 'refused', refusal: 'server_gone' });
+  });
+
   it('is one line where it stood, with what they had said in it; and the operator’s own is there', () => {
     const nodes = (until: number) => fold(log.slice(0, until)).eras.flatMap((era) => era.nodes);
     const drawn = (until: number) => nodes(until).map((node) => node.kind);

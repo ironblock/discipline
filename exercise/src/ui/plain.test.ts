@@ -324,13 +324,15 @@ describe('what an undo takes back', () => {
     expect(undoableIn(day.undoes().undoes().session()), 'all of it is taken back').toBeUndefined();
   });
 
-  it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command ran', () => {
+  it('is told of afterwards with the last thing that the model said, as far as it came, and whether a command or a server’s tool ran', () => {
     const undone = (day: Day) => nodes(day.undoes().session()).findLast((node) => node.kind === 'undone')!;
     const bash = { name: 'bash', args: { command: 'npm test' }, gave: '12 passed' };
     const day = new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] });
     expect(undone(new Day().asks('Test it.').step({ says: 'I run them.', calls: [bash] }).step({ says: 'They pass.' }).ends())).toMatchObject({ answer: 'They pass.', ran: true });
     day.put({ kind: 'cancelled', request: day.put({ kind: 'request', lane: 'trunk', turn: 1 }), partial: 'They all' });
     expect(undone(day.ends('cancelled'))).toMatchObject({ answer: 'They all', ran: true });
+    const add = { name: 'mcp__notes__add', args: { text: 'Buy milk.' }, gave: 'It is noted.' };
+    expect(undone(new Day(SERVERS).asks('Note it.').step({ calls: [add] }).step({ says: 'It is noted.' }).ends())).toMatchObject({ ran: true });
     expect(undone(new Day().asks('Test it.').fails('http', 'It is busy.').ends('failed'))).toMatchObject({ answer: '', ran: false });
   });
 

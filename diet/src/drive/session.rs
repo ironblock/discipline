@@ -11255,7 +11255,14 @@ fn mcp_call<S>(
         line.reason = Some(reason);
         (line, Some(why))
     };
-    let called = servers.call(&call.name, &call.arguments, &|| cancel.is_asked());
+    // It can change a file as a command can (#1180). A stop may have come while it
+    // waited for the copies of them, and then the server is asked nothing.
+    let _runs = undoing::runs(shared, (request, &call.id), None, cancel);
+    let called = if cancel.is_asked() {
+        Some(Called::Stopped)
+    } else {
+        servers.call(&call.name, &call.arguments, &|| cancel.is_asked())
+    };
     // The end of its server is in the log before a call that tells of it.
     if let Some(gone) = servers.stopped(&call.name) {
         mcp_ended(shared, gone);

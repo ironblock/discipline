@@ -374,7 +374,7 @@ export function undoableIn(session: Pick<Session, 'state' | 'eras'>): Undoable |
   };
 }
 
-/** What an undo passes over, where a command ran: the page has to say it, since it cannot say which files these were. */
+/** What an undo passes over, where a command or a server's tool ran: the page has to say it, since it cannot say which files these were. */
 export const NOT_LOOKED_AT = 'Files that git ignores, such as .env or node_modules, are not looked at. They stay as they are.';
 
 /** Why a file stays as it is though the turn that changed it is taken back. */

@@ -120,7 +120,7 @@ function SessionChanged({ changes, more, partly }: { readonly changes: readonly 
         <div className="ex-top__panel">
           <ChangedList changes={changes} />
           {more ? <p>A turn that changed more than 200 files has only 200 of them in this list.</p> : null}
-          {partly ? <p>This list can leave out files that a command changed.</p> : null}
+          {partly ? <p>This list can leave out files that a command or a tool changed.</p> : null}
         </div>
       ) : null}
     </div>

@@ -611,7 +611,7 @@ test('what the drive asks before an undo stands over the box, and Cancel and Esc
   const { sent, at, undone, press, question } = await asking(day);
   await press({ byCommand: Array.from({ length: 7 }, (_, i) => `b-${i}.ts`), more: 2 });
   await expect.element(question).toHaveAccessibleName('undo the last turn');
-  await expect.element(question).toHaveAccessibleDescription(/^These files changed while a command ran: b-0\.ts .* and 4 more If you saved something in one of them then, .* Files that git ignores, such as \.env or node_modules, are not looked at\. They stay as they are\.$/);
+  await expect.element(question).toHaveAccessibleDescription(/^These files changed while a command or a tool ran: b-0\.ts .* and 4 more If you saved something in one of them then, .* Files that git ignores, such as \.env or node_modules, are not looked at\. They stay as they are\.$/);
   expect([...document.querySelectorAll('.ex-question li')].map((file) => file.textContent)).toEqual(['b-0.ts', 'b-1.ts', 'b-2.ts', 'b-3.ts', 'b-4.ts', 'and 4 more']);
   expect([...document.querySelectorAll('.ex-question button')].map((answer) => answer.textContent)).toEqual(['Undo the turn', 'Undo, but leave these files', 'Cancel']);
   await userEvent.click(page.getByRole('button', { name: 'Cancel' }));

@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::super::call_changes::{Keys, Stat};
+use super::super::mcp_servers::is_a_servers;
 use super::super::resume::{self, Before};
 use super::super::shown::ShownRoots;
 use super::super::undo::{self, Change, Copies, NoState, Span, Stays, Turn, Wrote};
@@ -330,10 +331,11 @@ impl<S> Drop for Runs<'_, S> {
     }
 }
 
-/// The call `call` of `request` begins, which can change a file: a command, or an
-/// `edit` or a `write` that names the `one` that it writes. It begins once the
-/// state of the files before the turn is taken, or a stop has reached it, or it has
-/// waited too long. And it notes which files somebody changed since the last one.
+/// The call `call` of `request` begins, which can change a file: a command, a tool
+/// of an MCP server, or an `edit` or a `write` that names the `one` that it writes.
+/// It begins once the state of the files before the turn is taken, or a stop has
+/// reached it, or it has waited too long. And it notes which files somebody changed
+/// since the last one.
 pub(super) fn runs<'a, S>(
     shared: &'a Shared<S>,
     (request, call): (u64, &str),
@@ -574,7 +576,8 @@ fn left(files: Vec<(String, Stays)>, shown: &ShownRoots) -> log::UndoneFiles {
 /// The lines that hold on when a turn is taken back, of `since`: its `ask`, and
 /// every line after it that holds until then. They are what the operator did with
 /// their own hand, unless it was done to something that leaves; the end of a
-/// program that an earlier turn started; and the files that one had changed.
+/// program that an earlier turn started; the files that one had changed; and the
+/// end of an MCP server, which the session does not start again.
 pub(super) fn staying(since: &[log::Line]) -> Vec<u64> {
     use log::Event as Line;
     let Some((from, turn)) = since.first().and_then(|line| match line.event {
@@ -610,7 +613,7 @@ pub(super) fn staying(since: &[log::Line]) -> Vec<u64> {
             Line::WrapAccepted {
                 call, from: source, ..
             } => *call < from && *source < from,
-            Line::Shell { .. } | Line::ShellEnded { .. } => true,
+            Line::Shell { .. } | Line::ShellEnded { .. } | Line::McpEnded { .. } => true,
             Line::BackgroundEnded { job, .. } => !programs.contains(job.as_str()),
             Line::FilesChanged { turn: of, .. } => *of != turn,
             _ => false,
@@ -747,7 +750,8 @@ impl State {
     }
 
     /// The files that the `edit`s and `write`s since line `from` wrote, as the log says
-    /// it. None where no call since then can have changed a file: no command ran either.
+    /// it. None where no call since then can have changed a file: no command ran either,
+    /// and no tool of an MCP server.
     fn could_change(&self, from: u64) -> Option<BTreeSet<String>> {
         let (mut wrote, mut any) = (BTreeSet::new(), false);
         for logged in self.log.iter().rev().take_while(|logged| logged.seq > from) {
@@ -755,7 +759,7 @@ impl State {
                 continue;
             };
             let began = line.outcome != log::ToolOutcome::Refused;
-            if began && line.name == tool_loop::BASH {
+            if began && (line.name == tool_loop::BASH || is_a_servers(&line.name)) {
                 any = true;
             } else if began
                 && !line.failed

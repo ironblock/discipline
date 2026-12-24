@@ -1854,7 +1854,7 @@ mod tests {
     /// open, and the session would wait for as long.
     #[test]
     fn programs_start_one_at_a_time() {
-        use crate::drive::{attach, background, tool_loop};
+        use crate::drive::{attach, background, mcp_link, tool_loop};
         let ground = Ground::make("one-at-a-time");
         let (tree, file) = (&ground.tree, ground.outside.join("secret"));
         let (open, policy) = (Confinement::Unconfined, Policy::unconfined());
@@ -1864,7 +1864,7 @@ mod tests {
         let group = ended.id();
         let left = tree.join(format!("diet-output-{group}-0"));
         fs::write(&left, "").expect("a file");
-        let places: [(&str, &dyn Fn()); 10] = [
+        let places: [(&str, &dyn Fn()); 11] = [
             // The next one waits for its pipes already, whether this waits or not.
             ("a command's start", &|| {
                 let mut leads = process::Command::new("true");
@@ -1893,6 +1893,10 @@ mod tests {
             ("a killed process", &|| {
                 super::remove_left_behind(tree);
                 assert!(!left.exists());
+            }),
+            ("an MCP server", &|| {
+                let server = mcp_link::Link::open(process::Command::new("true"));
+                server.expect("it starts").until_ended();
             }),
             ("an attachment", &|| {
                 let read = attach::confined(&open, &policy, tree, &file, PATIENCE);

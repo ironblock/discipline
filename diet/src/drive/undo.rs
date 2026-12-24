@@ -35,11 +35,11 @@
 //! did not make that itself, every file stays, since what differs there is the
 //! branch's ([`NoState::Elsewhere`]).
 //!
-//! **What nobody can tell** is who wrote a file while a command ran. A person
-//! may have saved it then. So the turn says which files these are
-//! ([`Change::by_command`]), and a person can be asked before they go back
-//! ([`Copies::ahead`]). And an undo loses none of them: it first puts each file
-//! that it changes or takes away into a folder, as the turn had left it
+//! **What nobody can tell** is who wrote a file while a command ran, or a tool of an
+//! MCP server. A person may have saved it then. So the turn says which files these
+//! are ([`Change::by_command`]), and a person can be asked before they go back
+//! ([`Copies::ahead`]). And an undo loses none of them: it first puts each file that
+//! it changes or takes away into a folder, as the turn had left it
 //! ([`Copies::undo`]).
 //!
 //! **All of a file goes back, or nothing.** What each file was is written beside the

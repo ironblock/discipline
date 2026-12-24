@@ -173,7 +173,7 @@ export function UndoQuestion({ first, opened, out, onUndo, onCancel }: {
       opened={opened}
       answers={[{ says: out ? 'Undoing the turn…' : 'Undo the turn', disabled: out, onPick: () => onUndo('back') }, { says: `Undo, but leave ${these}`, disabled: out, onPick: () => onUndo('leave') }, cancel]}
     >
-      <p>{file} changed while a command ran:</p>
+      <p>{file} changed while a command or a tool ran:</p>
       <Named files={first.byCommand.map((path) => ({ path }))} more={first.more} />
       <p>If you saved something in {one} then, that goes back too. The page names a folder afterwards that still has it.</p>
       <p>{NOT_LOOKED_AT}</p>

@@ -224,23 +224,24 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   `Undo` counts from half a second after the button came, since it comes
   under the turn before as soon as one is gone.
   - **The drive can ask first,** and the question stands over the box. Where
-    files changed while a command ran, it names them: the person may have
-    saved one of them then, and nobody can tell. They can take the turn back
-    with these files or without them. It says too that nobody looks at the
-    files which git ignores, and so does the opened line of such a turn.
+    files changed while a command or a tool of an MCP server ran, it names
+    them: the person may have saved one of them then, and nobody can tell.
+    They can take the turn back with these files or without them. It says too
+    that nobody looks at the files which git ignores, and so does the opened
+    line of such a turn.
     Where no file can go back, it names them, says why, and asks whether to
     take back only the conversation. The keyboard is at the question and at
     none of its answers, so that nobody answers it with the next word that
     they type. Tab and Enter answer. `Cancel` and Esc leave everything.
-  - **The first command or edit of a session can wait** for the first copy of
-    the project's files, which takes seconds in a large project. After one
+  - **The first command, edit or tool of a server can wait** for the first copy
+    of the project's files, which takes seconds in a large project. After one
     second the page says so. After twenty it goes on, and then the files of
     that turn cannot go back.
 - **The files that a turn changed** are the ones that the log names once the
-  turn is over, whoever wrote them: an edit or a command. Each opens to its
-  changed lines. While a turn runs, and in a log from before v59, only the
-  model's edits are known, and the list on top says that it can leave files
-  out.
+  turn is over, whoever wrote them: an edit, a command or a tool of a server.
+  Each opens to its changed lines. While a turn runs, and in a log from before
+  v59, only the model's edits are known, and the list on top says that it can
+  leave files out.
 - **With the details open, the trunk is a conversation of blocks.** One block
   per message, role by fill, prose proportional, chain-of-thought italic. Each
   block's header says what went in -- its role, and what it read -- and its

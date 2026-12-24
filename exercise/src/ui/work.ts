@@ -2,8 +2,8 @@
  * What the model did to files: pure, so it is tested without a layout engine.
  * The log names the files that a turn changed once it is over, whoever wrote
  * them (`files.changed`, log v59). Of a turn that runs, and of one in an older
- * log, the calls of `edit` and `write` say what they changed. A `bash` call
- * changes files too, and nothing here guesses at them.
+ * log, the calls of `edit` and `write` say what they changed. A `bash` call or a
+ * server's tool changes files too, and nothing here guesses at them.
  *
  * The log does not say whether a standard tool's call failed: its result is
  * the text the tool wrote (`diet/src/drive/standard.rs`), a failure's error
@@ -13,6 +13,7 @@
  * that did not happen.
  */
 
+import { changesAnyFile } from '../drive/log.ts';
 import type { LineOf } from '../drive/log.ts';
 import type { Folded, Session, ToolNode, TrunkNode } from '../session/fold.ts';
 import { diffLines, tally } from './diff.ts';
@@ -162,9 +163,9 @@ export function unnamedIn(nodes: readonly TrunkNode[], said: Said): number {
   return [...byTurn(nodes).keys()].reduce((n, turn) => n + (said.get(turn)?.more ?? 0), 0);
 }
 
-/** Whether a command ran in one of NODES whose changes SAID does not name: the turn runs still, or its log says nothing of its files. */
+/** Whether a command or a server's tool ran in one of NODES whose changes SAID does not name: the turn runs still, or its log says nothing of its files. */
 export function leavesOut(nodes: readonly TrunkNode[], said: Said): boolean {
-  return nodes.some((node) => node.kind === 'tool' && node.tool === 'bash' && node.outcome !== undefined && node.outcome !== 'refused' && !said.has(node.turn));
+  return nodes.some((node) => node.kind === 'tool' && changesAnyFile(node.tool) && node.outcome !== undefined && node.outcome !== 'refused' && !said.has(node.turn));
 }
 
 /**
