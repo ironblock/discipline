@@ -13,6 +13,7 @@ import { earlierGone, serverGone } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { alarmOf, failOf, settleOf, stopOf } from './sets.ts';
 import { elapsed, useNow } from './surface.tsx';
+import { Words } from './Words.tsx';
 import './message.css';
 
 /**
@@ -394,6 +395,7 @@ export function EffortChange({ node }: { readonly node: Folded<EffortNode> }) {
 /** An MCP server that did not start, or that stopped (#1184): its last lines are there to open. */
 export function ServerEnd({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
   const [what, more] = serverGone(server);
+  const exit = 'exit' in server && server.exit !== undefined ? `It ended with the exit status ${server.exit}. ` : '';
   const place = 'id' in server ? { id: server.id, 'data-id': server.id, 'data-from': server.from.join(' '), 'data-needs': server.needs.join(' ') } : {};
   return (
     <div className="ex-model-change" role="note" data-server={server.name} {...place}>
@@ -402,7 +404,10 @@ export function ServerEnd({ server }: { readonly server: Folded<ServerNode> | (S
         <span>{what}</span>
         <span className="ex-turnend__rule" aria-hidden="true" />
       </div>
-      <p className="ex-model-change__cost">{more}</p>
+      <p className="ex-model-change__cost">
+        {exit}
+        <Words text={more} />
+      </p>
       {server.said !== undefined ? (
         <details className="ex-model-change__cost">
           <summary>what it wrote last</summary>

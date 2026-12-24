@@ -163,8 +163,10 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   asked, what the model said, one line for each thing that it did, and the
   box. A line opens to the output of a command, or to the lines that an edit
   changed. A call to a tool of an MCP server names the tool, as its server calls
-  it for a person, and the server, and it opens to what it was given and what it
-  gave. Under a finished turn stands which files it changed. `Details`, at
+  it for a person, the server, and the first short text that it was given. It
+  opens to all that it was given and what it gave. The first page of a session
+  says whose tools the model can use beside its own.
+  Under a finished turn stands which files it changed. `Details`, at
   the top, opens the page that shows how all of it was done, and
   `close details` goes back. The block that the person reads stays where it
   stood. The browser keeps the choice, and `?details=on` in the address makes
@@ -177,7 +179,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     room when the conversation is too long. A rebuild of the context is one
     line that says whether the model still has all of the conversation. An MCP
     server that did not start is named at the top, and one that stops is named
-    where that happened, each with what it wrote last. How
+    where that happened, each with the last lines that it wrote. How
     full the context is stands at the top from three quarters on. While the
     page has no connection, it says why. The box keeps what is typed then, also
     before the first connection. It keeps its words and its pictures when the
@@ -196,8 +198,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     takes no answer in its first half second. After a press, the keyboard is
     in the box.
   - **Forks, keeps, wraps, working memory, the numbers and the levers** are
-    with the details. So is what the tools of each MCP server take of every
-    request, under `servers`.
+    with the details. So are the tools of each MCP server, with what they take
+    of every request, under `servers`.
 - **With the details open, the trunk is a conversation of blocks.** One block
   per message, role by fill, prose proportional, chain-of-thought italic. Each
   block's header says what went in -- its role, and what it read -- and its

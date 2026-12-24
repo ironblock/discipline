@@ -12,13 +12,14 @@ import { said, useImage } from './Files.tsx';
 import { count, size } from './format.ts';
 import { holds } from './Message.tsx';
 import { press } from './PlainBox.tsx';
-import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, fullness, gaveOf, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, serverGone, titleOf, toldOf, underAnswer } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, earlierGone, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, lasted, leftOut, linesOf, linkSays, modelChanged, nextOf, serverGone, titleOf, toldOf, underAnswer } from './plain.ts';
 import type { Next } from './plain.ts';
 import { Prose } from './Prose.tsx';
 import { projectOf } from './sessions.ts';
 import { callOf, refusalOf } from './sets.ts';
 import { useNow, useTarget } from './surface.tsx';
 import { Titlebar } from './titlebar.ts';
+import { Words } from './Words.tsx';
 import { changesIn, changesOf, editOf, landing, writeOf } from './work.ts';
 import type { Change } from './work.ts';
 import './plain.css';
@@ -119,12 +120,13 @@ function SessionChanged({ changes }: { readonly changes: readonly Change[] }) {
 }
 
 /** Before anything is said: what to type, and what the box knows beside words. */
-export function First({ files, commands, shell }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean }) {
+export function First({ files, commands, shell, servers }: { readonly files: boolean; readonly commands: boolean; readonly shell: boolean; readonly servers: readonly string[] }) {
   const signs = [files ? '@ names a file' : undefined, commands ? '/ lists commands' : undefined, shell ? '! runs a command in the project folder' : undefined].filter((sign) => sign !== undefined);
   return (
     <div className="ex-first">
       <p>What should we work on?</p>
       {signs.length > 0 ? <p>In the box, {new Intl.ListFormat('en').format(signs)}.</p> : null}
+      {servers.length > 0 ? <p>The model can also use the tools of {new Intl.ListFormat('en').format(servers)}.</p> : null}
     </div>
   );
 }
@@ -292,24 +294,27 @@ function Changed({ node, says: [what, costs] }: { readonly node: Folded<ModelNod
   );
 }
 
-/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why, and is there to open. */
+/** How many of the last lines that a server wrote stand under the word that it is gone, before all of them are asked for. */
+const WROTE_SHOWN = 3;
+
+/** An MCP server that did not start, or that stopped: its tools are not there. What it wrote last often says why. */
 export function ServerGone({ server }: { readonly server: Folded<ServerNode> | (Session['servers'][number] & { readonly failed: string }) }) {
-  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
   const [what, more] = serverGone(server);
   const place = 'id' in server ? { id: server.id, 'data-id': server.id } : {};
+  const wrote = server.said?.split('\n') ?? [];
   return (
     <div className="ex-changed-to" role="note" data-server={server.name} {...place}>
       <p className="ex-between">
         <span>{what}</span>
       </p>
-      <p>{more}</p>
-      {server.said !== undefined ? (
-        <div className="ex-wrote">
-          <button type="button" className="ex-line" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Arrow />
-            <span>What it wrote last</span>
-          </button>
-          {open ? <pre className="ex-under ex-output">{server.said}</pre> : null}
+      <p>
+        <Words text={more} />
+      </p>
+      {wrote.length > 0 ? (
+        <div className="ex-under">
+          <pre className="ex-output">{(all ? wrote : wrote.slice(-WROTE_SHOWN)).join('\n')}</pre>
+          {wrote.length > WROTE_SHOWN ? <All lines={wrote.length} open={all} onAll={setAll} /> : null}
         </div>
       ) : null}
     </div>
@@ -327,9 +332,8 @@ export function PlainRefill({ node, says }: { readonly node: Folded<MeditationNo
 
 // ------------------------------------------------------------------ what was done
 
-/** How many lines a thing shows once it is opened, before all of it is asked for; and how many of a failure stand under its line. */
+/** How many lines a thing shows once it is opened, before all of it is asked for. */
 const SHOWN = 12;
-const FAILURE_SHOWN = 3;
 
 /** One thing that the model did, as one line. Opened, it shows the command and what came of it, or the lines that it changed. */
 function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly onBackground?: () => void }) {
@@ -343,14 +347,19 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
   const open = chosen ?? target;
   const lines = linesOf(changesIn([node]));
   const time = node.running ? Math.max(0, now - node.startedAt) : (node.ms ?? 0);
-  // What went wrong stands in the error stream as often as not, and that comes last.
-  const said = deed.failed ? gaveOf(node) : '';
+  const wrong = deed.failed ? failureOf(node) : '';
   return (
     <div className="ex-did" id={node.id} data-id={node.id} data-target={target ? '' : undefined} data-state={asks ? 'asks' : node.running ? 'runs' : deed.failed ? 'failed' : 'done'}>
       <button type="button" className="ex-line" aria-expanded={open} onClick={() => choose(!open)}>
         <Arrow />
         <span>{deed.did}</span>
-        <code className="ex-line__what">{deed.what.split('\n')[0]}</code>
+        {deed.tool ? (
+          <>
+            <code className="ex-line__what">{deed.tool.title}</code>
+            <span className="ex-line__what">in {deed.tool.server}</span>
+          </>
+        ) : null}
+        {deed.what !== '' ? <code className="ex-line__what">{deed.what.split('\n')[0]}</code> : null}
         {lines && lines.added + lines.removed > 0 ? <Counted {...lines} /> : null}
         {deed.ended !== undefined ? <span data-bad={deed.failed ? '' : undefined}>{deed.ended}</span> : null}
         {time >= 1000 && !asks ? <span className="ex-line__time">{lasted(time)}</span> : null}
@@ -374,8 +383,8 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
             </p>
           ) : null}
         </div>
-      ) : said !== '' ? (
-        <pre className="ex-under ex-output">{lastOf(said, FAILURE_SHOWN)}</pre>
+      ) : wrong !== '' ? (
+        <pre className="ex-under ex-output">{wrong}</pre>
       ) : null}
       {node.files ? <Files files={node.files} /> : null}
       {node.leftOut ? (
@@ -386,14 +395,6 @@ function Did({ node, onBackground }: { readonly node: Folded<ToolNode>; readonly
     </div>
   );
 }
-
-/** The last LINES lines of TEXT that hold something: where a command says what went wrong. */
-const lastOf = (text: string, lines: number): string =>
-  text
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .slice(-lines)
-    .join('\n');
 
 /** How many lines went in, and how many went out. */
 function Counted({ added, removed }: { readonly added: number; readonly removed: number }) {

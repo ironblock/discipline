@@ -14,6 +14,7 @@ import { serverOffers } from './plain.ts';
 import { Settings } from './Prefs.tsx';
 import { Segments } from './Segments.tsx';
 import { laneStyle } from './sets.ts';
+import { Words } from './Words.tsx';
 import { capturingOf, stateWord } from './stateWords.ts';
 import { Titlebar } from './titlebar.ts';
 import type { Room, Surface } from './surface.tsx';
@@ -102,7 +103,20 @@ export function SessionHeader({ session, link = 'live', linkWhy, onReconnect, su
             {session.servers.map((server) => (
               <div key={server.name} data-server={server.name}>
                 <dt>{server.name}</dt>
-                <dd>{serverOffers(server)}</dd>
+                <dd>
+                  {server.titles && server.titles.length > 0 ? (
+                    <details>
+                      <summary>{serverOffers(server)}</summary>
+                      <ul>
+                        {server.titles.map((title, at) => (
+                          <li key={at}>{title}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : (
+                    <Words text={serverOffers(server)} />
+                  )}
+                </dd>
               </div>
             ))}
           </dl>

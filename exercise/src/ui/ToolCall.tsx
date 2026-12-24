@@ -9,7 +9,7 @@ import { alarmOf, approvalOf, callOf, callOutcomeOf, callRefusalOf, heldOf } fro
 import { diffLines, newlineOnly, tally, withContext } from './diff.ts';
 import { AROUND, Diff, FILE_PEEK, Written } from './FileWork.tsx';
 import { editOf, landing, overwrote, writeOf } from './work.ts';
-import { hadBegun } from './plain.ts';
+import { hadBegun, servedBadly } from './plain.ts';
 import { usePromptOf } from './Approval.tsx';
 import { JudgedSegments } from './GateSegments.tsx';
 import { writingOf, writtenApart } from './flow.ts';
@@ -126,6 +126,16 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
     ),
     title: `the tool changed nothing: ${edit ? 'the file is as it was' : 'the file was not written'}; its error is under the call`,
   };
+  // A tool of an MCP server that failed: only what it gave says so (#1184).
+  const wrong = servedBadly(node);
+  const wrongChip = wrong !== undefined && {
+    value: (
+      <span className="ex-call-outcome" data-outcome="failed" data-level="bad">
+        {wrong}
+      </span>
+    ),
+    title: 'the tool of an MCP server; what it said is under the call',
+  };
   // What it ran under: the operator's decision and why the gate held it, or the pre-seeded set.
   const approval = node.approval && approvalOf(node.approval.scope);
   const approved = node.approval &&
@@ -166,7 +176,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           }
         : {})}
       live={node.running}
-      alarm={prompt ? 'warn' : refused || policyFailed || capped ? alarmOf(outcome!.level) : landed === 'failed' || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
+      alarm={prompt ? 'warn' : refused || policyFailed || capped ? alarmOf(outcome!.level) : landed === 'failed' || wrong !== undefined || (node.exit !== undefined && node.exit !== 0) ? 'bad' : undefined}
       output={
         prompt ? (
           <span className="ex-elapsed" data-level="slow">
@@ -197,7 +207,7 @@ export function ToolBlock({ node, caller, first = false }: { readonly node: Fold
           `${said} in ${took(node.ms ?? 0)}`
         )
       }
-      stats={[became, failedChip, approved, confined, exit]}
+      stats={[became, failedChip, wrongChip, approved, confined, exit]}
       provenance={node}
       id={node.id}
       actions={
