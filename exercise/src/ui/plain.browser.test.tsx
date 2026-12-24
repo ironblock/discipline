@@ -451,6 +451,15 @@ test('the box says what Enter does with a command, and why one was not taken', a
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'meditation' });
 });
 
+test('no field checks the spelling, on either page: the app’s WebKit would make other quotes and dashes of what is typed', async () => {
+  await session(flag().log);
+  const fields = () => [...document.querySelectorAll<HTMLElement>('textarea, input[type="text"]')].map((one) => [one.getAttribute('aria-label') ?? one.id, one.spellcheck]);
+  expect(fields()).toEqual([['your ask', false]]);
+  await userEvent.click(page.getByRole('button', { name: 'Details' }));
+  expect(fields().length).toBeGreaterThan(1);
+  expect(fields().filter(([, checked]) => checked)).toEqual([]);
+});
+
 test('a message that names a picture where there is none stays in the box, and the box says why', async () => {
   const sent = await box('awaiting', { refuses: () => 'missing' });
   await userEvent.keyboard('Make it like mock.png.{Enter}');
