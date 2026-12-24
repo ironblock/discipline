@@ -11,7 +11,7 @@ import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
-import { asSentence, noPicture, picturesGiven } from './plain.ts';
+import { asSentence, noPicture, noSuchFile, picturesGiven } from './plain.ts';
 import type { Undoable } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen, UndoQuestion } from './PlainBox.tsx';
@@ -51,7 +51,7 @@ export interface ComposerProps {
   /** A line under the input, for a transport that has something to say. */
   readonly hint?: string | undefined;
   /** Where the operator's PNGs go ahead of the ask that names them. Absent: nothing can be attached. */
-  readonly upload?: (bytes: Uint8Array) => Promise<Uploaded>;
+  readonly upload?: (bytes: Uint8Array, signal?: AbortSignal) => Promise<Uploaded>;
   /** The project's files and folders like what was typed after `@`. Absent: `@` is a letter like any other. */
   readonly paths?: ((typed: string, signal?: AbortSignal) => Promise<Paths | undefined>) | undefined;
   /** The person's own slash commands, read now. Absent: `/` is a letter like any other. */
@@ -214,6 +214,9 @@ function storePictures(pictures: readonly Named[]): void {
   }
 }
 
+/** How long an upload may take, also a large picture on a slow line. Then the box says that it did not come, and the message can go without it. */
+const UPLOAD_WITHIN_MS = 60_000;
+
 /** How long a message waits for the pictures that are read back from the drive. Then the box says that they are missing, and it can go without them. */
 const READ_BACK_WITHIN_MS = 5_000;
 
@@ -311,6 +314,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const head = useRef('');
   // What the plain page says of the box until the person writes on: why a text stands in it, or what became of one.
   const [note, setNote] = useState<string>();
+  // The words of the last message that name no picture, though each ends as one does: until the person writes on.
+  const [noFile, setNoFile] = useState<readonly string[]>([]);
   useEffect(() => {
     const back = returned.filter(({ steer, text, given }) => (given ? takeGiven(given.session, steer) : letGo(steer, text)));
     if (back.length === 0) return;
@@ -372,11 +377,14 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const attach = async (files: readonly File[]) => {
     if (!attachable) return;
     setUploading((n) => n + files.length);
+    let answers = true;
     for (const file of files) {
       try {
-        const taken = await upload(new Uint8Array(await file.arrayBuffer()));
-        if (!taken.ok) {
-          answer(taken);
+        // Where one had no answer, the next is not waited for.
+        const taken: Uploaded | undefined = answers ? await within(UPLOAD_WITHIN_MS, new AbortController(), async (signal) => upload(new Uint8Array(await file.arrayBuffer()), signal)) : undefined;
+        if (!taken?.ok) {
+          answers = taken !== undefined;
+          answer(taken ?? { ok: false, refused: 'upload-late' });
           continue;
         }
         const url = URL.createObjectURL(file);
@@ -433,6 +441,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     flushSync(() => {
       setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
       setNote(undefined);
+      setNoFile([]);
     });
   const runInShell = async () => {
     if (!dispatch || !runnable || sending.current) return;
@@ -474,6 +483,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       taken();
       setUnshown([]);
       setScoping(false);
+      const words = ack.answer?.['no_such_file'];
+      if (Array.isArray(words)) setNoFile(words.filter((word) => typeof word === 'string'));
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
       if (typeof steer === 'number') {
@@ -703,6 +714,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     onChange: (e: ChangeEvent<HTMLTextAreaElement>) => {
       setDraft(e.target.value);
       setNote(undefined);
+      setNoFile([]);
       // Why something else was not taken must not hide that Enter runs this.
       if (isCommand(e.target.value)) setRefusal(undefined);
       list.typed();
@@ -748,6 +760,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (shell) return 'Enter runs this in the project folder.';
       if (command) return PLAINLY[command.does](command.name);
       if (note !== undefined) return note;
+      if (noFile.length > 0) return noSuchFile(noFile);
       if (headed) return 'The first part is from the earlier session, and the model does not have it.';
       if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
       return pictures > 0 ? picturesGiven(pictures) : undefined;
@@ -960,6 +973,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                     : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : copying ? COPYING_LINE : steering ? STEER_LINE : STATE_LINE[state]))}
           {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
           {pictures > 0 && !headed && !allGiven(draft, given) ? ` · ${inLine(picturesGiven(pictures))}` : null}
+          {noFile.length > 0 ? ` · ${inLine(noSuchFile(noFile))}` : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />

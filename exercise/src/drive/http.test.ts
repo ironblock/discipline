@@ -264,7 +264,7 @@ describe('HttpTransport: commands', () => {
   it('posts an ask as serve.rs takes it', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"seq":1,"turn":1}', { status: 200 })) });
-    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true });
+    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true, answer: { seq: 1, turn: 1 } });
     expect(posted).toEqual([{ kind: 'ask', text: 'hi' }]);
   });
 
@@ -723,11 +723,17 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     expect(sent[0]!.init?.method).toBe('POST');
     expect(new Headers(sent[0]!.init?.headers).get('Content-Type')).toBe('image/png');
     expect(sent[0]!.init?.body).toBe(bytes);
+    const { signal } = new AbortController();
+    await transport.upload(bytes, signal);
+    expect(sent.map(({ init }) => init?.signal)).toEqual([undefined, signal]);
   });
 
   it('answers serve’s 400 as not a PNG, its 413 as over the cap, and no answer as unreachable', async () => {
     await expect(answering(400).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'not-a-png' });
     await expect(answering(413).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'too-large' });
+    // One that the drive could not keep, by its check; and one that says no more than its status.
+    await expect(answering(500, JSON.stringify({ check: 'copy-failed', reason: 'no space left on device' })).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'copy-failed' });
+    await expect(answering(500).transport.upload(bytes)).resolves.toEqual({ ok: false, refused: 'http-500' });
     const down = new HttpTransport('', { EventSource: class extends FakeSource {}, fetch: () => Promise.reject(new TypeError('down')) });
     await expect(down.upload(bytes)).resolves.toEqual({ ok: false, refused: 'unreachable' });
   });
@@ -738,6 +744,14 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     await transport.dispatch({ kind: 'ask', text: 'this is wrong', files: [sha] });
     await transport.dispatch({ kind: 'ask', text: 'hi', files: [] });
     expect(posted).toEqual([{ kind: 'ask', text: 'this is wrong', files: [sha] }, { kind: 'ask', text: 'hi' }]);
+  });
+
+  it('answers which words of an ask name no file, also when the ask had to go again without its gap', async () => {
+    const answer = { seq: 1, turn: 1, no_such_file: ['icon.png'] };
+    const { transport } = stand({ commands: (body) => ('idle_gap' in body ? new Response('{}', { status: 400 }) : new Response(JSON.stringify(answer), { status: 200 })) });
+    const ask = { kind: 'ask', text: 'save it as icon.png' } as const;
+    await expect(transport.dispatch(ask)).resolves.toEqual({ ok: true, answer });
+    await expect(transport.dispatch(ask, { idle_gap: { opened_by: 7, notice: 100, read: 2000, compose: 900, away: 0, blocked: 0, ended_by: 'ask' } })).resolves.toEqual({ ok: true, answer });
   });
 });
 

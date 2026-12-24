@@ -10738,7 +10738,7 @@ fn begin_turn<S: Streaming + 'static>(
     attached: super::attach::Attached,
     (scoping, task, steer): (bool, Option<String>, Option<u64>),
 ) -> Admitted {
-    let super::attach::Attached { message, files } = attached;
+    let super::attach::Attached { message, files, .. } = attached;
     let mark = undoing::Mark::of(&state, &shared.template);
     state.turns += 1;
     // A new turn's outputs are its own to cover, and its gap's forks
@@ -11922,11 +11922,12 @@ fn reaper<S: Streaming + 'static>(
             if bytes_in(output) <= super::background::OUTPUT_MOST {
                 return true;
             }
-            super::background::stop_group(*group);
+            // The note first, so that no message goes without it once it has ended.
             if let Some(shared) = shared.upgrade() {
                 let note = super::background::left_outgrown(id);
                 shared.lock().notices.push(note);
             }
+            super::background::stop_group(*group);
             false
         });
     }
@@ -22439,6 +22440,7 @@ pub(in crate::drive) mod tests {
             )
             .expect("attached"),
             files: vec![file.clone()],
+            no_such_file: Vec::new(),
         };
         let blind = Session::open_with(
             Canned::new([deltas(&["just the words"])]),

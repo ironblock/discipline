@@ -30,7 +30,9 @@
  *                             PNG, 413 over the cap, 415 for another type. An
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
- *                             {path, check, reason}}`, nothing logged.
+ *                             {path, check, reason}}`, nothing logged. A word
+ *                             of the ask that ends in `.png` and names no file
+ *                             is in its answer, `"no_such_file": [<word>]`.
  *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
  *                             `{"ok": true, "models": [{"id", "context", "session"}]}`, or `{"ok": false, "error"}`. 404 where
  *                             the session keeps the model it started with.
@@ -213,17 +215,18 @@ export class HttpTransport implements DriveTransport {
   };
 
   /** The operator's PNG, sent ahead of the ask that names it (`POST /files`). */
-  async upload(bytes: Uint8Array): Promise<Uploaded> {
+  async upload(bytes: Uint8Array, signal?: AbortSignal): Promise<Uploaded> {
     let reply: Response;
     try {
-      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer> });
+      reply = await this.#web.fetch(`${this.#base}files`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes as Uint8Array<ArrayBuffer>, ...(signal ? { signal } : {}) });
     } catch {
       return { ok: false, refused: 'unreachable' };
     }
     if (reply.status === 400 || reply.status === 415) return { ok: false, refused: 'not-a-png' };
     if (reply.status === 413) return { ok: false, refused: 'too-large' };
-    if (!reply.ok) return { ok: false, refused: `http-${reply.status}` };
-    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown };
+    const said = (await reply.json().catch(() => ({}))) as { readonly sha256?: unknown; readonly bytes?: unknown; readonly check?: unknown };
+    // The drive could not keep it, and says why.
+    if (!reply.ok) return { ok: false, refused: typeof said.check === 'string' ? said.check : `http-${reply.status}` };
     return typeof said.sha256 === 'string' && typeof said.bytes === 'number' ? { ok: true, sha256: said.sha256, bytes: said.bytes } : { ok: false, refused: 'http-200' };
   }
 
@@ -266,13 +269,15 @@ export class HttpTransport implements DriveTransport {
     }
     const plain = this.#body(command);
     if (typeof plain['refused'] === 'string') return { ok: false, refused: plain['refused'] };
-    // What the drive answered rides back only for the operator's gestures (#1021): a fork's seq, a keep's or a pin's entry,
+    // What the drive answered rides back for the operator's gestures (#1021), and for an ask (below): a fork's seq, a keep's or a pin's entry,
     // and an accepted suggestion's fork (#1031).
     if (command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry') return (await this.#post(plain, 'commands', true)).ack;
     const gap = extras?.idle_gap;
-    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain);
+    // An ask's answer may say that a word of it names no picture.
+    const answered = command.kind === 'ask';
+    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain, 'commands', answered);
     // An ask whose attachment the drive refused is refused for that, gap or none: it does not go again.
-    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain)).ack : first.ack;
+    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain, 'commands', answered)).ack : first.ack;
   }
 
   /** One post, and what it came to: its status (0 when nothing answered), and the ack. */
@@ -297,7 +302,7 @@ export class HttpTransport implements DriveTransport {
       return { status: 409, ack: { ok: false, refused, ...(typeof said.entry === 'string' ? { entry: said.entry } : {}), ...(asks ? { asks } : {}) } };
     }
     if (reply.status === 400) {
-      // An attachment the drive would not take (#372): an upload it never had, or a named path it refused -- by its check.
+      // An attachment the drive would not take (#372): a digest it has no picture under, or a named path it refused -- by its check.
       const said = (await reply.json().catch(() => ({}))) as { readonly unattachable?: { readonly check?: unknown } };
       const check = said.unattachable?.check;
       if (typeof check === 'string') return { status: 400, ack: { ok: false, refused: check }, unattachable: true };
