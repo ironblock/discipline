@@ -86,8 +86,9 @@
   color: var(--warn);
 }
 
-/* A compaction tail that kept no turn (#693). */
-.ex-meditation__zero {
+/* A compaction tail that kept no turn (#693). And one from the notes alone (#1223). */
+.ex-meditation__zero,
+.ex-meditation__alone {
   color: var(--warn);
 }
 

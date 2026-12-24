@@ -621,6 +621,13 @@ fn kept_text(recording: &Path, sha256: &str) -> Option<String> {
 /// at hand has them itself, as the model was sent them.
 type Said = (String, Vec<(log::RecordedFile, Option<Vec<u8>>)>);
 
+/// `text` with the `files` that its line names.
+fn as_logged(text: &str, files: Option<&Vec<log::RecordedFile>>) -> Said {
+    let files = files.into_iter().flatten().cloned();
+    let files = files.map(|file| (file, None)).collect();
+    (text.to_owned(), files)
+}
+
 /// `message`, of which no line is at hand.
 fn as_sent(message: &Message) -> Said {
     let pictures = super::attach::pictures(message).into_iter();
@@ -691,15 +698,10 @@ impl Words {
     /// One line of the log, whose conversation is `standing`.
     fn line(&mut self, line: &log::Line, standing: &Standing, recording: &Path) {
         let gone = standing.gone;
-        let with = |text: &str, files: Option<&Vec<log::RecordedFile>>| -> Said {
-            let files = files.into_iter().flatten().cloned();
-            let files = files.map(|file| (file, None)).collect();
-            (text.to_owned(), files)
-        };
         match &line.event {
             Event::SessionStart { version, .. } => self.kept_whole = *version < 56,
             Event::AskReturned { text, files } => {
-                self.given_back.push(with(text, files.as_ref()));
+                self.given_back.push(as_logged(text, files.as_ref()));
             }
             Event::EarlierLeftOut {
                 said: Some(said),
@@ -714,7 +716,7 @@ impl Words {
                 }
                 // The line does not say which of them had which file.
                 let mut files = files.as_ref();
-                let said = said.iter().map(|text| with(text, files.take()));
+                let said = said.iter().map(|text| as_logged(text, files.take()));
                 self.given_back.extend(said);
             }
             Event::Ask {
@@ -742,7 +744,7 @@ impl Words {
                 let rode = rode.filter(|message| message.role == crate::client::shape::Role::User);
                 if gone == Some(*turn) {
                     let at = steer.unwrap_or(line.seq);
-                    self.unsaid.insert(at, with(text, files.as_ref()));
+                    self.unsaid.insert(at, as_logged(text, files.as_ref()));
                     self.rode = rode.map(|message| as_sent(&message)).collect();
                     return;
                 }
@@ -759,7 +761,7 @@ impl Words {
             }
             Event::Steer { text, files, .. } => {
                 self.said_since();
-                self.held.insert(line.seq, with(text, files.as_ref()));
+                self.held.insert(line.seq, as_logged(text, files.as_ref()));
             }
             Event::Steered { turn, steer } => {
                 if let Some(said) = self.held.remove(steer) {
@@ -791,6 +793,10 @@ impl Words {
                 self.refused = log::not_taken(&line.event);
             }
             Event::TurnSettled { .. } => self.settled(),
+            Event::Meditation {
+                earlier_left_out: Some(true),
+                ..
+            } => self.said.clear(),
             Event::TangentOpen { at_turn, .. } => self.opened = Some((*at_turn, line.seq)),
             Event::TangentClose { .. } => self.closed(),
             _ => {}
