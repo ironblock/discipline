@@ -36,8 +36,9 @@ pub const MAX_FILESIZE: &str = "64M";
 
 /// How long each other command of the probe may run, in milliseconds. None of
 /// them takes long alone. But one that does not finish counts as not denied,
-/// and the run is refused. On a Mac, Apple's `git` starts `xcodebuild` in a
-/// sandbox each time, which took more than half a minute on a busy machine.
+/// and the run is refused. On a Mac, Apple's `git` can start `xcodebuild` first
+/// ([`crate::isolation::xcode`]), which took more than half a minute on a busy
+/// machine.
 const COMMAND_TIMEOUT_MS: u64 = 300_000;
 
 /// How long the probe's `grep -r` from `$HOME` may run, in seconds: a home

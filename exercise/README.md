@@ -180,7 +180,7 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     that was stopped for that says so. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. When the server keeps refusing
-    in a session that goes on from an earlier one, a last button lets the
+    in a session that goes on from an earlier one, another button lets the
     model go on from its notes alone, which can be read first. A rebuild of
     the context is one
     line that says whether the model still has all of the conversation. An MCP
@@ -210,26 +210,30 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     with the details. So are the tools of each MCP server, with what they take
     of every request, under `servers`.
 - **The last turn can be taken back.** `Undo` stands under it, beside the
-  files that it changed, and `/undo` in the box does the same. The model then
-  has nothing of the turn, and each file that it changed is as it was before.
-  What the person had said is in the box again, so that they can change it and
-  send it. Another undo takes the turn before that: the button there says
-  `Undo this turn too`, until something new is asked. The page keeps a line
-  where the turn stood, which opens to what they had said, to the model's
-  answer, to what became of the files, and to the folder that holds what the
-  turn had written. Under the line stands each file that is not as it was
-  before, with the reason: the person changed it since, for example, or git
-  ignores it. So does a command that the undo stopped. So does the folder,
-  where a file went back that the person may have saved. While the model
-  works, nothing is taken back, and the box says to stop it first. A press on
-  `Undo` counts from half a second after the button came, since it comes
-  under the turn before as soon as one is gone.
+  files that it changed. Under a turn that ended short and changed none, it
+  stands in the row of the next step. `/undo` in the box does the same. The
+  model then has nothing of the turn, and each file that it changed is as it
+  was before. What the person had said is in the box again, so that they can
+  change it and send it. Another undo takes the turn before that: the button
+  there says `Undo this turn too`, until something new is asked. The page
+  keeps a line where the turn stood, which opens to what they had said, to the
+  model's answer, to what became of the files, and to the folder that holds
+  what the turn had written. Under the line stands each file that is not as it
+  was before, with the reason: the person changed it since, for example, or
+  git ignores it. So does a command that the undo stopped. So does the folder,
+  where a file went back that the person may have saved. Where the tool of an
+  MCP server ran, it says that what the tool did outside the project folder
+  stays, such as a ticket that it made. While the model works, nothing is
+  taken back, and the box says to stop it first. A press on `Undo` counts from
+  half a second after the button came, since it comes under the turn before as
+  soon as one is gone.
   - **The drive can ask first,** and the question stands over the box. Where
     files changed while a command or a tool of an MCP server ran, it names
     them: the person may have saved one of them then, and nobody can tell.
     They can take the turn back with these files or without them. It says too
     that nobody looks at the files which git ignores, and so does the opened
-    line of such a turn.
+    line of such a turn. What a server's tool did elsewhere stays, and the
+    question says that as well.
     Where no file can go back, it names them, says why, and asks whether to
     take back only the conversation. The keyboard is at the question and at
     none of its answers, so that nobody answers it with the next word that
@@ -289,17 +293,18 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   says so when files may be missing from it: while a large project is read for
   the first time, and when it was too large to read whole. A replay lists
   nothing, and neither does a session with no project folder.
-- **`/` in an empty box lists commands.** Three are built in. `/refill` rebuilds
-  the context, as the refill button of the details does. `/pin` and a fact
+- **`/` in an empty box lists commands.** Three are built in. `/pin` and a fact
   pins the fact, as the field of working memory does, and also while a turn
-  runs. `/undo` takes the last turn back. The others are the person's own. They are the Markdown files that
-  OpenCode 2 reads: those under `commands/` or `command/` in the project's
-  `.opencode`, and in `~/.config/opencode` or the folder that
-  `OPENCODE_CONFIG_DIR` names. Enter puts a command's text in the box, and the
-  person sends it with Enter as any message, so they see what goes to the
-  model. The words typed after a command's name stand where its text says
-  `$ARGUMENTS`, or `$1` to `$9`, and otherwise after the text. A file that is
-  left out has a line under the list that says why.
+  runs. `/undo` takes the last turn back. `/refill` rebuilds the context, as
+  the refill button of the details does. The others are the person's own, and
+  stand before these. They are the Markdown files that OpenCode 2 reads: those
+  under `commands/` or `command/` in the project's `.opencode`, and in
+  `~/.config/opencode` or the folder that `OPENCODE_CONFIG_DIR` names. Enter
+  puts a command's text in the box, and the person sends it with Enter as any
+  message, so they see what goes to the model. The words typed after a
+  command's name stand where its text says `$ARGUMENTS`, or `$1` to `$9`, and
+  otherwise after the text. A file that is left out has a line under the list
+  that says why.
   - **A project's command was written by whoever wrote the project.** It is
     only text, and a person sees it before they send it. The box grows with
     its text, up to a part of the window, and says when it holds more than it

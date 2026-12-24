@@ -148,7 +148,7 @@ function Entry({
           {session.running ? <strong>running now · </strong> : null}
           {factsOf(session, now).join(' · ')}
         </span>
-        {earlier?.ask != null ? <span className="ex-sessions__facts">It goes on from “{earlier.ask}”.</span> : null}
+        {earlier?.ask != null ? <span className="ex-sessions__facts">{`It goes on from “${earlier.ask}”${/[.!?…]$/.test(earlier.ask) ? '' : '.'}`}</span> : null}
         {session.whyNot !== null && !session.running ? <span className="ex-sessions__facts">It cannot go on. {session.whyNot}</span> : null}
       </button>
       {session.whyNot === null && !session.running ? (

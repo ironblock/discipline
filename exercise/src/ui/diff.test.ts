@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { diffLines, newlineOnly, rowsOf, tally, withContext } from './diff.ts';
+import { diffLines, linesSaid, newlineOnly, rowsOf, tally, withContext } from './diff.ts';
 import type { DiffLine } from './diff.ts';
 
 const signs = (lines: readonly DiffLine[]) => lines.map((l) => `${l.sign}${l.text}`);
@@ -74,6 +74,11 @@ describe('the lines an edit took out and put in', () => {
     expect(tally(rewritten)).toEqual({ added: 5000, removed: 5000 });
     expect(performance.now() - began).toBeLessThan(1500);
   });
+});
+
+it('says how many lines went in and out to someone who hears the page, and one line is one line', () => {
+  expect(linesSaid(1, 0)).toBe('1 line added, 0 lines taken out');
+  expect(linesSaid(12, 1)).toBe('12 lines added, 1 line taken out');
 });
 
 describe('the changed lines of a file as the session keeps them', () => {

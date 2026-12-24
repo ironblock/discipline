@@ -421,6 +421,8 @@ export interface UndoneNode extends Provenance {
   readonly answer: string;
   /** Whether a command of the model's or a server's tool ran in it: git's ignored files that it changed are not known. */
   readonly ran: boolean;
+  /** The MCP servers whose tools ran in it, by their names. What such a tool did outside the project folder, no undo takes back. */
+  readonly servers: readonly string[];
   /** The files that are again as they were before it, and the ones that stay as they are, each with why; and how many more of each. */
   readonly back: readonly string[];
   readonly backMore: number;
@@ -2000,7 +2002,8 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             text: said.map(({ text }) => text).join('\n\n'),
             ...(files.length > 0 ? { files } : {}),
             answer,
-            ran,
+            ran: ran.length > 0,
+            servers: [...new Set(ran.flatMap((tool) => served.get(tool)?.server ?? []))],
             mayBeTheirs,
             back: undone.back ?? [],
             backMore: undone.back_more ?? 0,

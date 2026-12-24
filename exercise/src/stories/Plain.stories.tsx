@@ -1119,14 +1119,14 @@ export const KeepsRefusing: Story = {
   play: async ({ canvasElement }) => {
     const page = within(canvasElement);
     await expect(page.getByText(/^The server keeps refusing\./).textContent).toBe(
-      'The server keeps refusing. It may refuse your message itself, or something from the earlier session. If it is the earlier session, /refill lets the model go on from its 2 notes alone, without the rest of it. You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and /refill does not help.',
+      'The server keeps refusing. It may refuse your message itself, or something from the earlier session. If it is the earlier session, “Go on from the notes” lets the model go on from its 2 notes alone, without the rest of it. You can still read the earlier session. If the server’s words above speak of a quota or a key, that is the reason, and “Go on from the notes” does not help.',
     );
     const notes = page.getByRole('button', { name: 'The 2 notes that the model would go on from' });
     await userEvent.click(notes);
     await expect([...canvasElement.querySelectorAll('.ex-under > pre')].map((note) => note.textContent)).toEqual(['The port is 5182.', 'found = the parser drops a trailing comma\nsee = none\nthen = none']);
     await plainly(canvasElement);
-    // The way that leaves the earlier session behind comes last.
-    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first', 'Go on from the notes']);
+    // The way that leaves the earlier session behind comes last of the ways on.
+    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first', 'Go on from the notes', 'Undo']);
     sent.length = 0;
     await userEvent.click(page.getByRole('button', { name: 'Go on from the notes' }));
     await expect(sent).toEqual([{ kind: 'meditation' }]);
@@ -1151,7 +1151,7 @@ export const RefusesTheNotesToo: Story = {
     );
     await userEvent.click(page.getByRole('button', { name: 'The 2 notes that the model has' }));
     await expect(canvasElement.querySelectorAll('.ex-under > pre')).toHaveLength(2);
-    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first']);
+    await expect([...canvasElement.querySelectorAll('.ex-next button')].map((button) => button.textContent)).toEqual(['Ask again', 'Change it first', 'Undo']);
     await plainly(canvasElement);
   },
 };

@@ -167,6 +167,19 @@
   background: var(--page);
 }
 
+/* From its button on it would run over the edge of a narrower window, since another one stands beside that: there it is placed
+   against the row, as the gauge's sentence is. */
+@media (max-width: 51rem) {
+  .ex-top__changed {
+    position: static;
+  }
+
+  .ex-top__panel {
+    top: calc(100% - 0.1rem);
+    right: 1rem;
+  }
+}
+
 /* ------------------------------------------------------------------ one column */
 
 .ex-session[data-plain] .ex-session__main {
@@ -497,6 +510,11 @@ pre.ex-under {
   flex-wrap: wrap;
   gap: 0.6rem;
   margin: 0.5rem 0;
+}
+
+/* Under a call it begins where the words of the line do, as its marks. */
+.ex-did > .ex-kept {
+  margin-left: calc(10px + 0.45rem);
 }
 
 .ex-kept > li {
