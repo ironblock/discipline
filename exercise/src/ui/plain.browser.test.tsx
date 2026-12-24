@@ -1188,6 +1188,28 @@ test.each([900, 480])('in a window %i pixels wide nothing runs over its edge, an
   for (const el of row) expect(el.classList.contains('ex-top__space') || el.getBoundingClientRect().height < 36, `${el.textContent}`).toBe(true);
 });
 
+test.each([360, 720, 820, 1280])('in a window %i pixels wide each list of the row on top opens inside it, on either page', async (width) => {
+  await page.viewport(width, 700);
+  const tickets = { name: 'tickets', tools: ['mcp__tickets__find'], titles: ['Find a ticket'], tools_sha256: 'a'.repeat(64), tools_tokens: 240 };
+  const made = { name: 'write', args: { path: `src/${'a-long-folder-name/'.repeat(4)}a.ts`, content: 'x\n' }, gave: MADE('a.ts') };
+  await session(new Day({ version: 60, mcp_servers: [tickets] }).asks('Make it.').step({ calls: [made] }).ends().log);
+  const stands = (list: Element) => {
+    const { left, right } = list.getBoundingClientRect();
+    return left >= 0 && right <= width ? 'inside' : `from ${left} to ${right}`;
+  };
+  await userEvent.click(page.getByRole('button', { name: '1 file changed' }));
+  expect(stands(document.querySelector('.ex-top__panel')!)).toBe('inside');
+  await userEvent.click(page.getByRole('button', { name: 'Details' }));
+  await expect.poll(focused).toBe('close details');
+  const lists = [...document.querySelectorAll('.ex-header__levers')].map((list) => [list.querySelector('summary')!, list.querySelector('dl')!] as const);
+  for (const [word, list] of lists) {
+    await userEvent.click(word);
+    expect(stands(list), word.textContent).toBe('inside');
+    await userEvent.click(word);
+  }
+  expect(lists.map(([word]) => word.textContent)).toEqual(['levers', 'servers']);
+});
+
 test('someone who reads further up is left there as new text comes in, and someone at the end stays at the end', async () => {
   const day = flag(5);
   await session(day.log);
