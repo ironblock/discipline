@@ -2293,11 +2293,13 @@ impl Driver {
         let give_up = std::time::Instant::now() + patience;
         loop {
             // Each wait asks no longer than the patience left, so a short
-            // patience is not outlasted by one long wait.
+            // patience is not outlasted by one long wait. A question does not
+            // end one, so where a question can come each is short.
+            let most = if approvals.is_empty() { 30 } else { 1 };
             let left = give_up
                 .saturating_duration_since(std::time::Instant::now())
                 .as_secs()
-                .clamp(1, 30);
+                .clamp(1, most);
             let state = self.get(&format!("/wait?until=idle&timeout={left}"))?;
             if state["idle"] == true {
                 return Ok(state);

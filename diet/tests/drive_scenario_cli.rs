@@ -222,6 +222,54 @@ fn a_gesture_serve_refuses_fails_its_step_naming_the_refusal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Each question before a call gets the scenario's own answer to it, and the
+/// last one where it names no more (#1251). It gets it as it comes: a wait for
+/// the turn's end does not end at a question, so none of these is long.
+#[test]
+fn each_question_before_a_call_has_its_own_answer_as_it_comes() {
+    let dir = scratch("asks");
+    let root = root();
+    let regimen = std::fs::read_to_string(root.join("diet/scenarios/background-wait.toml"))
+        .expect("the regimen")
+        .replace("approval = \"none\"", "approval = \"ask\"");
+    std::fs::write(dir.join("asks.toml"), regimen).expect("its copy");
+    let header = serde_json::json!({
+        "scenario": "asks",
+        "regimen": "asks.toml",
+        "head": root.join("diet/drive/heads/floor.md"),
+        "approvals": ["decline", "once"],
+    });
+    let calls = |when: &str, id: &str, command: &str| {
+        let arguments = serde_json::json!({ "command": command }).to_string();
+        let calls = serde_json::json!([{"id": id, "name": "bash", "arguments": arguments}]);
+        serde_json::json!({"reply": {"when": when, "text": "", "calls": calls}}).to_string()
+    };
+    let lines = [
+        header.to_string(),
+        calls("Say them", "call-1", "echo first"),
+        calls("the user declined it", "call-2", "echo second"),
+        calls("second", "call-3", "echo third"),
+        r#"{"reply":{"when":"third","text":"Said."}}"#.to_owned(),
+        r#"{"step":"ask","text":"Say them."}"#.to_owned(),
+        r#"{"step":"end"}"#.to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-1","outcome":"refused","reason":"declined"}}"#
+            .to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-2","approval.scope":"once"}}"#.to_owned(),
+        r#"{"expect":"tool_call","where":{"id":"call-3","approval.scope":"once"}}"#.to_owned(),
+    ];
+    let file = dir.join("asks.jsonl");
+    std::fs::write(&file, lines.join("\n") + "\n").expect("the scenario");
+    let out = dir.join("out");
+    let (code, said) = run(&file, &out);
+    assert_eq!((code, &said["ok"]), (Some(0), &true.into()), "{said}");
+    let log = std::fs::read_to_string(out.join("session.log")).expect("the log");
+    let last: serde_json::Value =
+        serde_json::from_str(log.lines().last().expect("a line")).expect("a log line");
+    let took = last["t"].as_u64().expect("its time");
+    assert!(took < 20_000, "three questions took {took} ms");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #798: on `canned-scenario-windowed`, whose registry entry declares a
 /// context window, a reply reporting a large prompt fires the budget
 /// meditation at its turn's end, and a large tool result fires the window
@@ -535,7 +583,8 @@ fn an_assembled_run_keeps_the_files_its_asks_attached() {
 
 /// A run's log with what may differ between two runs of one scenario
 /// taken out -- when each line was written (`t`, `opened`, `queued_at`, and a
-/// warrant gate's `latency_ms`), its place (`seq`: a background job's end lands
+/// warrant gate's `latency_ms`), when the operator said yes to a call (its
+/// approval's `decided_at`), its place (`seq`: a background job's end lands
 /// where its timing puts it, and a gate's call or an audit's chunks beside
 /// each other interleave as they finish, #862), so each reference to a line
 /// by its `seq` is read as that line's kind, where a command really ran
@@ -583,6 +632,12 @@ fn run_of(out: &Path) -> (Vec<String>, std::collections::BTreeMap<String, Vec<u8
                 "wait_ms",
             ] {
                 object.remove(key);
+            }
+            if let Some(yes) = object
+                .get_mut("approval")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                yes.remove("decided_at");
             }
             for key in REFERENCES {
                 if let Some(seq) = object.get(key).and_then(serde_json::Value::as_u64) {
