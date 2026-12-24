@@ -22,3 +22,16 @@ export function GoesOn({ from, onRead }: { readonly from: NonNullable<Session['g
     </div>
   );
 }
+
+/** The way from a page on which nothing is said yet to the sessions that the desktop app has kept. */
+export function EarlierSessions({ onOpen }: { readonly onOpen: () => Promise<void> }) {
+  const [refused, setRefused] = useState<string>();
+  return (
+    <div className="ex-earlier-sessions">
+      <button type="button" className="ex-push" onClick={() => void onOpen().catch((why: unknown) => setRefused(sentenceOf(why)))}>
+        Earlier sessions
+      </button>
+      {refused !== undefined ? <p role="alert">{refused}</p> : null}
+    </div>
+  );
+}

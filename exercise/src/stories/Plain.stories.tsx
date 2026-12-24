@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
 import changedEffort from '../../../diet/formats/log/fixtures/valid/a-change-of-effort-and-a-refused-one.jsonl?raw';
 import changedModel from '../../../diet/formats/log/fixtures/valid/a-change-of-model-and-back.jsonl?raw';
@@ -106,7 +106,41 @@ export const Nothing: Story = {
     await expect(document.activeElement).toBe(within(canvasElement).getByRole('textbox', { name: 'your ask' }));
     await expect(canvasElement.querySelector('.ex-top')?.textContent).toBe('New sessiontallyDetails');
     await expect(canvasElement.textContent).toContain('In the box, @ names a file, / lists commands, and ! runs a command in the project folder.');
+    // Nothing leads to other sessions here: a browser keeps none.
+    await expect(within(canvasElement).queryByRole('button', { name: 'Earlier sessions' })).toBeNull();
     await plainly(canvasElement);
+  },
+};
+
+const openSessions = fn(async () => {});
+
+/** In the desktop app, where it has kept sessions, the first page leads to them: a launch begins with an empty one. */
+export const EarlierOnes: Story = {
+  name: 'nothing yet, in the app: the way to the sessions before this one',
+  args: { session: () => new Day().session(), onSessions: openSessions },
+  play: async ({ canvasElement }) => {
+    openSessions.mockClear();
+    const page = within(canvasElement);
+    // The box has the keyboard all the same, since most people come to ask something.
+    await expect(document.activeElement).toBe(page.getByRole('textbox', { name: 'your ask' }));
+    await plainly(canvasElement);
+    await userEvent.click(page.getByRole('button', { name: 'Earlier sessions' }));
+    await expect(openSessions).toHaveBeenCalledOnce();
+    openSessions.mockImplementationOnce(async () => Promise.reject('The app does not show this page any more.'));
+    await userEvent.click(page.getByRole('button', { name: 'Earlier sessions' }));
+    await expect(await page.findByRole('alert')).toHaveTextContent('The app does not show this page any more.');
+    // With the details open it is there too.
+    await userEvent.click(page.getByRole('button', { name: 'Details' }));
+    await expect(page.getByRole('button', { name: 'Earlier sessions' })).toBeVisible();
+  },
+};
+
+/** Once something is said the way there is gone, and the menu has it. */
+export const NoEarlierOnesInATurn: Story = {
+  name: 'the way to the earlier sessions is gone once something is said',
+  args: { onSessions: openSessions },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).queryByRole('button', { name: 'Earlier sessions' })).toBeNull();
   },
 };
 

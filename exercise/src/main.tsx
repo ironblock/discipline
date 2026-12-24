@@ -6,7 +6,7 @@ import { driveBase } from './drive/base.ts';
 import { credentialedWeb, shellCredential } from './drive/credential.ts';
 import type { Recording } from './drive/recorded.ts';
 import type { SessionName } from './drive/sessions.ts';
-import { nativeShell } from './drive/shell.ts';
+import { nativeShell, toSessions } from './drive/shell.ts';
 import { shellPage } from './drive/shellPage.ts';
 import type { ShellPage } from './drive/shellPage.ts';
 import './theme/tokens.css';
@@ -73,13 +73,14 @@ async function mount(): Promise<void> {
     return;
   }
 
+  const onSessions = toSessions(window.location.search);
   createRoot(root!).render(
     <StrictMode>
       <Preferred overrides={overrides}>
         {/* The macOS shell's overlay title bar: the traffic lights' edge it measured (`?titlebar=`); none in a browser. */}
         <Titlebar.Provider value={titlebarInset(window.location.search)}>
           {/* A shell that holds the credential keeps the session, and the one that it goes on from. */}
-          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(recording ? { recording } : {})} />
+          <App speed={speed} drive={drive} base={base} {...(web ? { web, onReadEarlier: () => nativeShell().readEarlier() } : {})} {...(onSessions ? { onSessions } : {})} {...(recording ? { recording } : {})} />
         </Titlebar.Provider>
       </Preferred>
     </StrictMode>,

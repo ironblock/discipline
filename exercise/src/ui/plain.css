@@ -215,6 +215,15 @@
   font: 22px / 1.4 var(--face-sans);
 }
 
+/* The way to the sessions before this one, apart from what is said of this one. */
+.ex-earlier-sessions {
+  margin-top: 1.4rem;
+}
+
+.ex-earlier-sessions > p {
+  margin: 0.5rem 0 0;
+}
+
 .ex-earlier {
   display: block;
   margin: 0 auto 1rem;

@@ -27,7 +27,10 @@
 //! session from its log (`serve --resume`), in its own project folder, with the
 //! server and the model that the settings hold. The page of an old session draws
 //! what a model wrote, as a session's does. So it is given that session's log and
-//! pictures, and it can ask to go on with that session and with no other.
+//! pictures, and it can ask to go on with that session and with no other. The page
+//! of the session that runs can have the list shown ([`open_sessions`]), which its
+//! first page offers when something is kept (`?sessions=yes`). It is told nothing
+//! of what is in it.
 //!
 //! The page names no path. The project folder is the one that the person picks
 //! in the system's own panel, which the shell opens, and every file that the
@@ -609,6 +612,10 @@ const QUIT_WAIT: Duration = Duration::from_secs(10);
 /// that is over. `diet-drive` gives them four seconds to end.
 const SERVERS_WAIT: Duration = Duration::from_secs(6);
 
+/// How long the page of a session that has started waits for the kept sessions to
+/// be looked through. It has no way to them when that takes longer.
+const EARLIER_WAIT: Duration = Duration::from_secs(1);
+
 /// The `Authorization` value for the drive, when it asks for one: held once
 /// the drive's start has read it, after the window opened.
 struct Credential(Mutex<Option<String>>);
@@ -937,15 +944,7 @@ fn go_back(app: AppHandle) {
 /// A sentence for the page to show, when the sessions cannot be listed.
 #[tauri::command]
 async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Value>, String> {
-    let dir = sessions_dir(&app)?;
-    let printed = if dir.is_dir() {
-        // The person's shell is asked first, away from the thread that others await on.
-        let _ = spawn_blocking(login_shell::env).await;
-        printed(diet_drive(&app, sessions::args(&dir))?.0).await
-    } else {
-        Vec::new()
-    };
-    let listed = sessions::listed(&dir, &printed)?;
+    let listed = kept_sessions(&app).await?;
     let mut now = page.now(&app)?;
     now.sessions = listed;
     let running = now.running();
@@ -954,6 +953,39 @@ async fn list_sessions(app: AppHandle, page: Page) -> Result<Vec<serde_json::Val
         .iter()
         .map(|old| old.told(running == Some(&old.folder)));
     Ok(told.collect())
+}
+
+/// The kept sessions, newest first, as `diet-drive` lists them.
+async fn kept_sessions(app: &AppHandle) -> Result<Vec<Old>, String> {
+    let dir = sessions_dir(app)?;
+    let printed = if dir.is_dir() {
+        // The person's shell is asked first, away from the thread that others await on.
+        let _ = spawn_blocking(login_shell::env).await;
+        printed(diet_drive(app, sessions::args(&dir))?.0).await
+    } else {
+        Vec::new()
+    };
+    sessions::listed(&dir, &printed)
+}
+
+/// Whether the app has kept a session to go back to, found out while another one
+/// starts.
+fn look_for_earlier(app: &AppHandle) -> std::sync::mpsc::Receiver<bool> {
+    let (told, has) = channel();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let kept = kept_sessions(&app).await.unwrap_or_default();
+        let _ = told.send(kept.iter().any(Old::was_asked));
+    });
+    has
+}
+
+/// The list of the kept sessions, as the menu opens it. The page of the session that
+/// runs draws what a model wrote, so it is told nothing of them.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // a command takes its arguments by value
+fn open_sessions(app: AppHandle) {
+    show(&app, Now::open_sessions);
 }
 
 /// The kept session that the list names ID, opened to read.
@@ -1102,6 +1134,7 @@ fn main() {
             open_settings,
             try_again,
             go_back,
+            open_sessions,
             list_sessions,
             read_session,
             show_session,
@@ -1489,6 +1522,8 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         })
         .transpose()?;
     let titlebar = now(app).titlebar;
+    let earlier = look_for_earlier(app);
+    let has_earlier = || earlier.recv_timeout(EARLIER_WAIT).unwrap_or(false);
     // Before the handover, since the person's shell may take a while to answer.
     if !matches!(drive, Drive::Remote(_)) {
         login_shell::env();
@@ -1510,7 +1545,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         }
         locked(&app.state::<Credential>().inner().0).clone_from(&authorization);
         let args = match &drive {
-            Drive::Remote(url) => return page(url, titlebar),
+            Drive::Remote(url) => return page(url, titlebar, has_earlier()),
             Drive::Profile(profile) => profile_args(profile, auth.as_ref()),
             Drive::Own(setup) => {
                 let folder = own_folder(app, setup)?;
@@ -1529,7 +1564,7 @@ fn drive_page(app: &AppHandle, mine: u64, setup: Option<Setup>) -> Result<String
         let stdin = pair.filter(|_| args.iter().any(|arg| arg == "--auth-stdin"));
         spawn(app, mine, args, stdin.as_deref(), authorization)?
     };
-    page(&sidecar(app, mine, events)?, titlebar)
+    page(&sidecar(app, mine, events)?, titlebar, has_earlier())
 }
 
 /// A new folder for the log and the record of the session that SETUP starts.
@@ -2111,11 +2146,13 @@ fn csp_admits(listening: &str) -> bool {
     })
 }
 
-/// The bundle's page, told its drive by `?drive=<url>`.
-fn page(drive: &str, titlebar: Option<f64>) -> Result<String, String> {
+/// The bundle's page, told its drive by `?drive=<url>`, and whether there are EARLIER
+/// sessions for its first page to lead to.
+fn page(drive: &str, titlebar: Option<f64>, earlier: bool) -> Result<String, String> {
     let edge = edge(titlebar);
     let mut said = vec![("drive", drive)];
     said.extend(edge.as_deref().map(|edge| ("titlebar", edge)));
+    said.extend(earlier.then_some(("sessions", "yes")));
     page_with(&said)
 }
 
@@ -3226,16 +3263,21 @@ mod tests {
     fn the_drive_page_names_the_traffic_lights_edge_for_the_header() {
         let drive = "http://127.0.0.1:7801";
         assert_eq!(
-            page(drive, Some(77.2)).as_deref(),
+            page(drive, Some(77.2), false).as_deref(),
             Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801&titlebar=78")
         );
         for none in [None, Some(0.0), Some(f64::NAN)] {
             assert_eq!(
-                page(drive, none).as_deref(),
+                page(drive, none, false).as_deref(),
                 Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801"),
                 "{none:?}"
             );
         }
+        // Where something is kept, the first page has a way to it.
+        assert_eq!(
+            page(drive, None, true).as_deref(),
+            Ok("index.html?drive=http%3A%2F%2F127.0.0.1%3A7801&sessions=yes")
+        );
     }
 
     /// The page's window is granted the shell's own commands, and the two of
@@ -3266,6 +3308,7 @@ mod tests {
                 "allow-open-settings",
                 "allow-try-again",
                 "allow-go-back",
+                "allow-open-sessions",
                 "allow-list-sessions",
                 "allow-read-session",
                 "allow-show-session",

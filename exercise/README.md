@@ -165,7 +165,8 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   changed. A call to a tool of an MCP server names the tool, as its server calls
   it for a person, the server, and the first short text that it was given. It
   opens to all that it was given and what it gave. The first page of a session
-  says whose tools the model can use beside its own.
+  says whose tools the model can use beside its own. In the desktop app it leads
+  to the sessions that the app has kept.
   Under a finished turn stands which files it changed. `Details`, at
   the top, opens the page that shows how all of it was done, and
   `close details` goes back. The block that the person reads stays where it

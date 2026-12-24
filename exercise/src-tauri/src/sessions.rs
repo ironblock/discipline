@@ -92,6 +92,12 @@ fn stuck_in(project: Option<&str>) -> Option<String> {
 }
 
 impl Old {
+    /// Whether anything was asked in it. The list shows no other, but for the one
+    /// that runs (`src/ui/Sessions.tsx`).
+    pub fn was_asked(&self) -> bool {
+        self.ask.is_some()
+    }
+
     /// The project folder that a session which goes on from this one works in: its
     /// own.
     ///
