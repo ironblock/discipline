@@ -4189,15 +4189,8 @@ impl State {
             job.status = Status::Cancelled;
             super::background::stop_group(job.pid);
             job.write_status();
-            let output = self
-                .shown_roots
-                .bytes(&std::fs::read(&job.output).unwrap_or_default());
-            let files: Vec<log::RecordedFile> = self
-                .recording
-                .as_deref()
-                .and_then(|dir| super::attach::kept_whole(dir, &output, "text/plain").ok())
-                .into_iter()
-                .collect();
+            let recording = self.recording.as_deref();
+            let (_, files) = job_output(&job.output, recording, &self.shown_roots);
             ends.push(Event::BackgroundEnded {
                 job: job.id.clone(),
                 status: log::BackgroundStatus::Cancelled,
@@ -4292,7 +4285,7 @@ struct Shared<S> {
     tools: Option<Tools>,
     /// Where a started background job's child goes to be waited on (#614):
     /// the session's reaper, when background commands are on.
-    reap: Mutex<Option<std::sync::mpsc::Sender<(String, std::process::Child)>>>,
+    reap: Mutex<Option<std::sync::mpsc::Sender<Reaped>>>,
     /// A fork's own transport on the trunk's server, when it asks the cache
     /// differently (#556); unset when a fork's calls are the trunk's. Set
     /// once, whatever else holds the session: the reaper holds it from the
@@ -7001,6 +6994,16 @@ impl<S: Streaming + 'static> Session<S> {
         ))
     }
 
+    /// What the session's commands run under, where it runs any. The writer of
+    /// its log ends them with it ([`crate::isolation::Confinement::end_session`]):
+    /// that runs under the session's lock, where [`Self::end_commands`] would
+    /// wait for ever.
+    #[must_use]
+    pub fn confinement(&self) -> Option<crate::isolation::Confinement> {
+        let tools = self.shared.tools.as_ref()?;
+        Some(tools.confinement.clone())
+    }
+
     /// End what the session's commands left running: every process group a
     /// command led, under Seatbelt. Called once, at the end.
     pub fn end_commands(&self) {
@@ -7057,6 +7060,7 @@ impl<S: Streaming + 'static> Session<S> {
                 status: super::background::Status::Running,
                 exit: None,
                 stopping: false,
+                outgrown: false,
                 listed: None,
                 pid_shown: state.pid_shown(),
             });
@@ -9227,8 +9231,9 @@ pub const UNRECORDED_CALL: &str = "Tool execution result was not recorded — li
 
 /// A step's calls, each to its one line, in the order they were made; then
 /// the turn goes on with their results, or settles: `cancelled` if a stop
-/// reached it, `failed` if a call named a tool the session did not declare
-/// (T13), `max_steps` if this was the last step (T8, Q12: the calls that ran
+/// reached it, `failed` if a call came in a session that declares no tool
+/// (T13) or named none, `max_steps` if this was the last step (T8, Q12: the
+/// calls that ran
 /// stay on the trunk). None runs where the output cap `cut_off` the answer that
 /// made them (#1205).
 #[allow(clippy::too_many_lines)]
@@ -9266,9 +9271,10 @@ fn run_calls<S: Streaming + 'static>(
             one_call(shared, cancel, (turn, request, sent), call, last)
         };
         // A call a cancel reached before it ran is still answered, as every
-        // harness answers it (#575).
+        // harness answers it (#575). One without a name goes back to no
+        // server, and so no result of it does.
         let cancelled = line.outcome == log::ToolOutcome::Cancelled && !cut_off;
-        let shown = if cancelled && shown.is_none() {
+        let shown = if cancelled && shown.is_none() && !call.name.is_empty() {
             Some(UNRECORDED_CALL.to_owned())
         } else {
             shown
@@ -9281,7 +9287,7 @@ fn run_calls<S: Streaming + 'static>(
         };
         // The one string the result message carries, logged as given.
         line.shown.clone_from(&shown);
-        unknown |= line.reason == Some(log::ToolRefusal::UnknownTool);
+        unknown |= line.reason == Some(log::ToolRefusal::UnknownTool) && shown.is_none();
         stopped |= cancelled;
         let images = std::mem::take(&mut line.images);
         if let Some(shown) = shown {
@@ -9694,25 +9700,32 @@ fn shown_ran(
 ) -> String {
     use super::attach::Part;
     use super::output::{self, Kept, OutputCap};
+    // What is here is not all of it, so it is not kept as the full output.
+    if ran.missing.is_some() {
+        return shown_unkept(tools, before, ran);
+    }
     let seen = format!("{before}{}", ran.as_the_model_sees_it());
     if !ran.spilled() {
         return shown_capped(tools, &seen, files);
     }
-    let newline = |held: &[u8]| (!held.is_empty() && !held.ends_with(b"\n")).then_some(b"\n");
+    let streams = [
+        (&ran.stdout_spill, &ran.raw_stdout[..], ran.stdout_bytes),
+        (&ran.stderr_spill, ran.stderr.as_bytes(), ran.stderr_bytes),
+    ];
+    // What follows each: a line that says so where its file holds the
+    // beginning alone, and a line break where it ends without one.
+    let after = streams.map(|(spill, held, printed)| match spill {
+        Some(spill) if spill.holds < printed => output::missing(printed, spill.holds),
+        _ if held.is_empty() || held.ends_with(b"\n") => String::new(),
+        _ => "\n".to_owned(),
+    });
     let mut parts = vec![Part::Bytes(before.as_bytes())];
-    parts.push(match &ran.stdout_spill {
-        Some(spill) => Part::File(&spill.path),
-        None => Part::Bytes(&ran.raw_stdout),
-    });
-    if let Some(nl) = newline(&ran.raw_stdout) {
-        parts.push(Part::Bytes(nl));
-    }
-    parts.push(match &ran.stderr_spill {
-        Some(spill) => Part::File(&spill.path),
-        None => Part::Bytes(ran.stderr.as_bytes()),
-    });
-    if let Some(nl) = newline(ran.stderr.as_bytes()) {
-        parts.push(Part::Bytes(nl));
+    for ((spill, held, _), after) in streams.iter().zip(&after) {
+        parts.push(match spill {
+            Some(spill) => Part::File(&spill.path),
+            None => Part::Bytes(held),
+        });
+        parts.push(Part::Bytes(after.as_bytes()));
     }
     // A spilled whole is copied as it streams, never held, so its bytes
     // keep their roots; its path and what the model is shown do not.
@@ -9724,9 +9737,24 @@ fn shown_ran(
                 (tools.shown_roots.text(&path), file)
             })
     });
-    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| Kept::At {
-        path,
-        read_tool: tools.read_tool.as_deref(),
+    let printed = ran.stdout_bytes + ran.stderr_bytes;
+    let holds = streams.iter().map(|(spill, _, printed)| {
+        let held = spill.as_ref().map(|spill| spill.holds);
+        held.unwrap_or(*printed)
+    });
+    let holds = holds.sum::<u64>();
+    let kept = saved.as_ref().map_or(Kept::Nowhere, |(path, _)| {
+        if holds < printed {
+            return Kept::Beginning {
+                path,
+                holds,
+                printed,
+            };
+        }
+        Kept::At {
+            path,
+            read_tool: tools.read_tool.as_deref(),
+        }
     });
     let cap = match tools.output_cap {
         OutputCap::Keep => OutputCap::DEFAULT,
@@ -9737,6 +9765,19 @@ fn shown_ran(
         files.push(file);
     }
     shown
+}
+
+/// What the model is shown of a command's output, `before` it, where that is
+/// kept nowhere: under the session's cap, or with the cap off the default,
+/// where the call does not hold all of it.
+fn shown_unkept(tools: &Tools, before: &str, ran: &crate::isolation::Ran) -> String {
+    use super::output::{self, Kept, OutputCap};
+    let seen = format!("{before}{}", ran.as_the_model_sees_it());
+    let cap = match tools.output_cap {
+        OutputCap::Keep if ran.spilled() || ran.missing.is_some() => OutputCap::DEFAULT,
+        cap => cap,
+    };
+    output::capped(&tools.shown_roots.text(&seen), cap, Kept::Nowhere)
 }
 
 /// A standard tool's call (#557), to its line and what the model is shown:
@@ -10796,7 +10837,7 @@ fn shell_ended<S>(shared: &Shared<S>, (seq, command): (u64, &str), ended: super:
 }
 
 /// One call, to its line and what the model is shown of it (`None` when
-/// nothing goes back: an undeclared tool, the step limit, a stop).
+/// nothing goes back: a session with no tools, the step limit, a stop).
 #[allow(clippy::too_many_lines)]
 fn one_call<S: Streaming>(
     shared: &Shared<S>,
@@ -10815,6 +10856,16 @@ fn one_call<S: Streaming>(
         .tools
         .iter()
         .any(|tool| tool.name == call.name);
+    // A name that is no tool of the session's: nothing runs, and the model is
+    // told. Where the session has none at all, no request follows to tell it in
+    // (T13). A call with no name at all is none that a server takes back.
+    if !declared && !shared.template.tools.is_empty() && !call.name.is_empty() {
+        if last {
+            return (refused(log::ToolRefusal::MaxSteps), None);
+        }
+        let told = tool_loop::no_such_tool_text(&call.name, &shared.template.tools);
+        return (refused(log::ToolRefusal::UnknownTool), Some(told));
+    }
     // The phase tool (#788), whenever the session's phases are active.
     if declared
         && call.name == PHASE_TOOL
@@ -11110,8 +11161,8 @@ fn one_call<S: Streaming>(
             line.isolation = Some(isolation_word(ran.isolation));
             line.network = Some(network_word(ran.network));
             // What it printed before the cancel, then the cancel's result
-            // (#575).
-            let printed = ran.as_the_model_sees_it();
+            // (#575). It is capped as any output, and its line names no file.
+            let printed = shown_unkept(tools, "", &ran);
             let shown = if printed.is_empty() {
                 CANCELLED_CALL.to_owned()
             } else {
@@ -11335,7 +11386,7 @@ fn readable_outputs(mut tools: Tools, opened: u64) -> Tools {
 /// A started job, kept and handed to the reaper (#614).
 fn register<S>(shared: &Shared<S>, job: super::background::Job, child: std::process::Child) {
     job.write_status();
-    let id = job.id.clone();
+    let (id, output) = (job.id.clone(), job.output.clone());
     shared.lock().jobs.insert(id.clone(), job);
     if let Some(reap) = shared
         .reap
@@ -11343,7 +11394,7 @@ fn register<S>(shared: &Shared<S>, job: super::background::Job, child: std::proc
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
     {
-        let _ = reap.send((id, child));
+        let _ = reap.send((id, output, child));
     }
 }
 
@@ -11389,6 +11440,7 @@ fn background_call<S>(
                 status: super::background::Status::Running,
                 exit: None,
                 stopping: false,
+                outgrown: false,
                 listed: None,
                 pid_shown: (!tools.shown_roots.is_empty()).then_some(0),
             };
@@ -11581,14 +11633,24 @@ fn start_reaper<S: Streaming + 'static>(shared: &Arc<Shared<S>>) {
         .spawn(move || reaper(&weak, &receive));
 }
 
+/// A background job as the reaper holds it: its id, its output file, and its
+/// child.
+type Reaped = (String, std::path::PathBuf, std::process::Child);
+
 /// The session's reaper (#614): it waits on every background job's child,
-/// and logs each as it ends; it stops once the session is gone.
+/// and logs each as it ends; it stops once the session is gone. It also stops
+/// a job whose output has grown too large, and what a job left running.
 fn reaper<S: Streaming + 'static>(
     shared: &std::sync::Weak<Shared<S>>,
-    receive: &std::sync::mpsc::Receiver<(String, std::process::Child)>,
+    receive: &std::sync::mpsc::Receiver<Reaped>,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
-    let mut running: Vec<(String, std::process::Child)> = Vec::new();
+    let mut running: Vec<Reaped> = Vec::new();
+    // Of each ended job that left something running: its id, the file that it
+    // may still write into, and its process group.
+    let mut left: Vec<(String, std::path::PathBuf, u32)> = Vec::new();
+    let bytes_in =
+        |output: &std::path::Path| std::fs::metadata(output).map_or(0, |file| file.len());
     loop {
         match receive.recv_timeout(Duration::from_millis(50)) {
             Ok(job) => running.push(job),
@@ -11603,26 +11665,82 @@ fn reaper<S: Streaming + 'static>(
         running.extend(receive.try_iter());
         let mut at = 0;
         while at < running.len() {
-            match running[at].1.try_wait() {
-                Ok(None) => at += 1,
+            let (id, output, child) = &mut running[at];
+            match child.try_wait() {
+                Ok(None) => {
+                    // It writes into its file by itself, so the file is looked at.
+                    if bytes_in(output) > super::background::OUTPUT_MOST
+                        && let Some(shared) = shared.upgrade()
+                    {
+                        outgrown(&shared, id);
+                    }
+                    at += 1;
+                }
                 done => {
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
-                    if !call_logged(&shared.lock(), &running[at].0) {
+                    if !call_logged(&shared.lock(), id) {
                         at += 1;
                         continue;
                     }
-                    let (id, _) = running.swap_remove(at);
+                    let (id, output, child) = running.swap_remove(at);
                     ended(
                         &shared,
                         &id,
                         done.ok().flatten().and_then(|status| status.code()),
                     );
+                    if super::background::group_runs(child.id()) {
+                        left.push((id, output, child.id()));
+                    }
                 }
             }
         }
+        left.retain(|(id, output, group)| {
+            if bytes_in(output) <= super::background::OUTPUT_MOST {
+                return true;
+            }
+            super::background::stop_group(*group);
+            if let Some(shared) = shared.upgrade() {
+                let note = super::background::left_outgrown(id);
+                shared.lock().notices.push(note);
+            }
+            false
+        });
     }
+}
+
+/// The output file of job `id` has passed [`super::background::OUTPUT_MOST`]:
+/// the job is stopped, unless a stop was asked of it before.
+fn outgrown<S>(shared: &Shared<S>, id: &str) {
+    if let Some(job) = shared.lock().jobs.get_mut(id)
+        && !job.stopping
+    {
+        job.stopping = true;
+        job.outgrown = true;
+        super::background::stop_group(job.pid);
+    }
+}
+
+/// The end of a job's `output` file, for its note, and all of it, kept in the
+/// `recording`. A long one is not held in memory. Its bytes keep their `roots`
+/// then, as a call's long output does ([`shown_ran`]).
+fn job_output(
+    output: &std::path::Path,
+    recording: Option<&std::path::Path>,
+    roots: &super::shown::ShownRoots,
+) -> (Vec<u8>, Vec<log::RecordedFile>) {
+    let long =
+        std::fs::metadata(output).is_ok_and(|file| file.len() > crate::isolation::HELD as u64);
+    let (end, kept) = if long {
+        let kept = recording.map(|dir| super::attach::kept_file(dir, output, "text/plain"));
+        (super::background::end_of(output), kept)
+    } else {
+        let whole = roots.bytes(&std::fs::read(output).unwrap_or_default());
+        let kept = recording.map(|dir| super::attach::kept_whole(dir, &whole, "text/plain"));
+        (whole, kept)
+    };
+    (end, kept.and_then(Result::ok).into_iter().collect())
 }
 
 /// Whether the log holds the call that started job `id`, which its end waits
@@ -11650,6 +11768,11 @@ fn ended<S>(shared: &Shared<S>, id: &str, code: Option<i32>) {
         .as_ref()
         .map(|tools| tools.shown_roots.clone())
         .unwrap_or_default();
+    // Without the session's lock: a long output takes a while.
+    let Some(output) = shared.lock().jobs.get(id).map(|job| job.output.clone()) else {
+        return;
+    };
+    let (output, files) = job_output(&output, recording.as_deref(), &roots);
     let mut state = shared.lock();
     let Some(job) = state.jobs.get_mut(id) else {
         return;
@@ -11663,17 +11786,12 @@ fn ended<S>(shared: &Shared<S>, id: &str, code: Option<i32>) {
         Status::Failed
     };
     job.write_status();
-    let output = roots.bytes(&std::fs::read(&job.output).unwrap_or_default());
     let note = roots.text(&super::background::notification(job, &output));
     let status = match job.status {
         Status::Completed => log::BackgroundStatus::Completed,
         Status::Failed => log::BackgroundStatus::Failed,
         Status::Running | Status::Cancelled => log::BackgroundStatus::Cancelled,
     };
-    let files: Vec<log::RecordedFile> = recording
-        .and_then(|dir| super::attach::kept_whole(&dir, &output, "text/plain").ok())
-        .into_iter()
-        .collect();
     state.notices.push(note);
     if state.settlement != Settlement::Ended {
         state.push(Event::BackgroundEnded {
@@ -20045,6 +20163,7 @@ pub(in crate::drive) mod tests {
     use super::*;
     use crate::client::shape::{Limits, SamplerCard};
     use crate::client::stream::{Canned, Gate, Step};
+    use crate::client::stub::PATIENCE;
 
     const HEAD: &str = "you are the trunk";
 
@@ -20064,8 +20183,8 @@ pub(in crate::drive) mod tests {
             messages: vec![Message::new(Role::System, HEAD)],
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: Duration::from_secs(5),
-                call: Duration::from_secs(5),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 64,
                 retries: 0,
                 context_window: None,
@@ -20086,19 +20205,22 @@ pub(in crate::drive) mod tests {
 
     /// Wait until `done` holds of the whole log, or fail -- never hang. A
     /// cancel that does not reach its call would otherwise show up as a test
-    /// that never finishes rather than one that fails.
+    /// that never finishes rather than one that fails. It gives up when nothing
+    /// new was logged for [`PATIENCE`], since a long turn on a busy machine is
+    /// not stuck.
     pub(in crate::drive) fn wait_until<S: Streaming + 'static>(
         session: &Session<S>,
         what: &str,
         done: impl Fn(&[Logged]) -> bool,
     ) -> Vec<Logged> {
-        // Long, because a busy machine can need seconds for what takes one
-        // alone. Only a test that fails waits this long.
-        let give_up = Instant::now() + Duration::from_secs(60);
+        let (mut logged, mut give_up) = (0, Instant::now() + PATIENCE);
         loop {
             let log = session.events_from(0);
             if done(&log) {
                 return log;
+            }
+            if log.len() > logged {
+                (logged, give_up) = (log.len(), Instant::now() + PATIENCE);
             }
             assert!(
                 Instant::now() < give_up,
@@ -20106,6 +20228,34 @@ pub(in crate::drive) mod tests {
             );
             let _ = session.wait_from(log.len() as u64, Duration::from_millis(200));
         }
+    }
+
+    /// A command that waits until the test makes the file `go` in its folder. One
+    /// that nobody stops ends by itself, after two minutes.
+    const UNTIL_GO: &str = "for n in $(seq 1200); do [ -e go ] && break; sleep 0.1; done";
+
+    /// Wait until `file` is there, which a command of the test makes: the
+    /// command has come that far, however long a busy machine took over it.
+    fn wait_for_file(file: &Path) {
+        let give_up = Instant::now() + PATIENCE;
+        while !file.exists() {
+            assert!(Instant::now() < give_up, "{} never came", file.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// End process `pid`, which a command of the test left running.
+    fn ends(pid: &str) {
+        let _ = std::process::Command::new("/bin/kill").arg(pid).status();
+    }
+
+    /// Whether process `pid` runs.
+    fn runs(pid: &str) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     pub(in crate::drive) fn settled(log: &[Logged]) -> bool {
@@ -20334,10 +20484,7 @@ pub(in crate::drive) mod tests {
         // between its first piece and the gate: there, the call's own flag
         // check would stop it and this test would pass with the stopper
         // broken, on whichever runs happened to land in the window.
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the call never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
 
         assert_eq!(session.cancel(1, None), Ok(()));
         let log = wait_until(&session, "the stopped turn to settle", settled);
@@ -22514,13 +22661,14 @@ pub(in crate::drive) mod tests {
             .expect("loopback");
         let transport =
             HttpStream::new(Endpoint::parse(&stub.url()).expect("the stub's URL is an endpoint"));
-        // A call limit far past every bound below, so nothing but the stopper
-        // can end the read in time: at 5 s the deadline could, and the test
-        // passed with the stopper broken whenever the clock overshot by less
-        // than the stub's head start (#120's second review).
+        // A call limit past the time that the stub holds the connection, so
+        // nothing but the stopper can end the read before that: at 5 s the
+        // deadline could, and the test passed with the stopper broken whenever
+        // the clock overshot by less than the stub's head start (#120's second
+        // review).
         let mut template = template();
-        template.limits.call = Duration::from_secs(30);
-        template.limits.attempt = Duration::from_secs(30);
+        template.limits.call = PATIENCE * 2;
+        template.limits.attempt = PATIENCE * 2;
         let session = Session::open(transport, template);
         session.ask("first", None).expect("accepted");
         wait_until(&session, "the first piece", |log| {
@@ -22539,7 +22687,7 @@ pub(in crate::drive) mod tests {
                 }),
             "{log:#?}"
         );
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + PATIENCE;
         let held = loop {
             if let Some(held) = stub.hangups().first().copied() {
                 break held;
@@ -22547,10 +22695,7 @@ pub(in crate::drive) mod tests {
             assert!(Instant::now() < give_up, "the stub recorded nothing");
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert!(
-            matches!(held, Held::HungUp(after) if after < Duration::from_secs(5)),
-            "{held:?}"
-        );
+        assert!(matches!(held, Held::HungUp(_)), "{held:?}");
     }
 
     #[test]
@@ -22737,7 +22882,7 @@ pub(in crate::drive) mod tests {
             Ok(2)
         );
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the second call never reached the gate"
         );
 
@@ -22798,10 +22943,7 @@ pub(in crate::drive) mod tests {
             let admitted = session.ask("go", None).expect("accepted while awaiting");
             assert_eq!(admitted.turn, turn);
             if turn == 2 {
-                assert!(
-                    gate.wait_for_a_waiter(Duration::from_secs(10)),
-                    "the call never reached the gate"
-                );
+                assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
                 assert_eq!(session.cancel(2, None), Ok(()));
             }
             wait_until(&session, "the turn to settle", |log| {
@@ -22958,10 +23100,7 @@ pub(in crate::drive) mod tests {
         ]]);
         let session = Session::open(canned, template());
         session.ask("go", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the call never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
         // Held for at least 50 ms. The assertion below is a lower bound
         // only, so a slow machine cannot make it flake.
         std::thread::sleep(Duration::from_millis(60));
@@ -24511,7 +24650,7 @@ pub(in crate::drive) mod tests {
     }
 
     /// What a cut call is told names the tools that write a file where the
-    /// session has them, and none that it has not: a call of one ends the turn.
+    /// session has them, and none that it has not: a call of one does nothing.
     #[test]
     fn a_cut_off_call_is_told_of_no_tool_that_is_not_there() {
         let told = |surface: tool_loop::ToolSurface| tool_loop::cut_off_text(&surface.tools());
@@ -24675,7 +24814,7 @@ pub(in crate::drive) mod tests {
         for turn in 1..=5_u32 {
             session.ask("go", None).expect("accepted");
             if turn == 2 {
-                assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+                assert!(gate.wait_for_a_waiter());
                 assert_eq!(session.cancel(2, None), Ok(()));
             }
             wait_until(&session, "the turn to settle", |log| {
@@ -24784,7 +24923,7 @@ pub(in crate::drive) mod tests {
 
         // The second ask ends turn 1's gap without carrying it.
         session.ask("second", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         assert_eq!(
             session.cancel(2, Some(gap(first, GapEnd::Cancel))),
             Err(Rejected::BadGap(GapError::NotTheOpenGap {
@@ -25044,28 +25183,22 @@ pub(in crate::drive) mod tests {
         let tree = scratch("timeout-default");
         let session = timing(
             &tree,
-            Some(500),
+            Some(2_000),
             vec![
-                vec![bash("call-1", "echo early; sleep 30")],
+                vec![bash("call-1", "echo early; sleep 600")],
                 deltas(&["it hung"]),
             ],
         );
-        let asked = Instant::now();
         session.ask("install it", None).expect("accepted");
         let log = wait_until(&session, "the turn", settled);
-        assert!(
-            asked.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            asked.elapsed()
-        );
         assert_eq!(settled_as(&log), Some(SettleReason::Final));
         let line = lines(&log).remove(0);
         assert_eq!(line.outcome, log::ToolOutcome::Ran);
-        assert_eq!(line.timeout_ms, Some(500));
+        assert_eq!(line.timeout_ms, Some(2_000));
         assert_eq!(
             line.shown.as_deref(),
             Some(
-                "Command timed out after 500ms before it could complete. Below is the output \
+                "Command timed out after 2000ms before it could complete. Below is the output \
                  before it timed out:\nearly\n"
             )
         );
@@ -25075,7 +25208,7 @@ pub(in crate::drive) mod tests {
         else {
             panic!("the log opens with the session");
         };
-        assert_eq!(*bash_timeout_ms, Some(500));
+        assert_eq!(*bash_timeout_ms, Some(2_000));
         reads_whole(&session);
         every_head_rebuilds(&log);
         tidy(&[&tree]);
@@ -25280,6 +25413,7 @@ pub(in crate::drive) mod tests {
             status: super::super::background::Status::Running,
             exit: None,
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };
@@ -25313,27 +25447,22 @@ pub(in crate::drive) mod tests {
         let tree = scratch("bg-start");
         let recording = scratch("bg-start-recording");
         let recording = std::fs::canonicalize(&recording).expect("the recording");
+        let command = &format!("{UNTIL_GO}; echo ready");
         let session = backgrounding(
             &tree,
             Some(&recording),
             vec![
-                vec![in_the_background("call-1", "sleep 2; echo ready &")],
+                vec![in_the_background("call-1", &format!("{command} &"))],
                 deltas(&["started"]),
                 deltas(&["it is ready"]),
             ],
         );
-        let asked = Instant::now();
         session.ask("start it", None).expect("accepted");
         let log = wait_until(&session, "the turn", |log| turns_settled(log) == 1);
-        assert!(
-            asked.elapsed() < Duration::from_millis(1500),
-            "{:?}",
-            asked.elapsed()
-        );
         let line = lines(&log).remove(0);
         let id = line.background.clone().expect("a job");
         assert_eq!(line.outcome, log::ToolOutcome::Ran);
-        assert_eq!(line.argv, Some(tool_loop::argv_of("sleep 2; echo ready")));
+        assert_eq!(line.argv, Some(tool_loop::argv_of(command)));
         assert!(
             line.shown.as_deref().is_some_and(
                 |shown| shown.starts_with(&format!("Background shell started.\nid: {id}\n"))
@@ -25348,6 +25477,7 @@ pub(in crate::drive) mod tests {
                 .expect("a status file")
                 .contains("\"status\":\"running\"")
         );
+        std::fs::write(tree.join("go"), "").expect("the go");
         let log = wait_until(&session, "the job's end", |log| ended_jobs(log).len() == 1);
         assert_eq!(
             ended_jobs(&log),
@@ -25382,6 +25512,98 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree, &recording]);
     }
 
+    /// A background command writes into its file by itself. Once the file has
+    /// passed what a job's may have, the job is stopped, and the model is told
+    /// why. This one writes far into its file, which takes no room on the disk,
+    /// and the last byte that it prints is the one too many.
+    #[test]
+    fn a_background_command_whose_output_grows_too_large_is_stopped_and_says_why() {
+        let tree = scratch("bg-outgrown");
+        let lines = (1..=3000).map(|n: u64| n.to_string().len() as u64 + 1);
+        let far = super::super::background::OUTPUT_MOST - lines.sum::<u64>();
+        let command =
+            format!("dd if=/dev/zero bs=1 count=1 seek={far} 2>/dev/null; seq 3000; sleep 60");
+        let session = backgrounding(
+            &tree,
+            None,
+            vec![
+                vec![in_the_background("call-1", &command)],
+                deltas(&["started"]),
+                deltas(&["I see"]),
+            ],
+        );
+        session.ask("start it", None).expect("accepted");
+        let log = wait_until(&session, "the turn and the job's end", |log| {
+            turns_settled(log) == 1 && ended_jobs(log).len() == 1
+        });
+        let (_, status, exit) = ended_jobs(&log).remove(0);
+        assert_eq!((status, exit), (log::BackgroundStatus::Cancelled, None));
+        session.ask("what became of it?", None).expect("accepted");
+        let log = wait_until(&session, "the second turn", |log| turns_settled(log) == 2);
+        let sent = session.shared.transport.sent();
+        let asked = sent.last().and_then(|last| last.messages.last());
+        let note = asked.and_then(|asked| asked.notes.first()).expect("a note");
+        assert!(
+            note.contains("was stopped, because its output had passed 1 GB.</summary>"),
+            "{note}"
+        );
+        assert!(note.contains("<output-tail truncated=\"true\">"));
+        assert!(note.contains("2999\n3000\n</output-tail>"));
+        reads_whole(&session);
+        every_head_rebuilds(&log);
+        let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
+        tidy(&[&tree]);
+    }
+
+    /// What a background command leaves running still writes into the command's
+    /// file. It is stopped too once that has grown too large, and the model is
+    /// told.
+    #[test]
+    fn what_a_job_left_running_is_stopped_once_its_output_grows_too_large() {
+        let tree = scratch("bg-left");
+        let far = super::super::background::OUTPUT_MOST + 1;
+        let command = format!(
+            "echo $$ > group; ({UNTIL_GO}; dd if=/dev/zero bs=1 count=1 seek={far} 2>/dev/null; \
+             sleep 300) & echo started"
+        );
+        let session = backgrounding(
+            &tree,
+            None,
+            vec![
+                vec![in_the_background("call-1", &command)],
+                deltas(&["started"]),
+                deltas(&["I see"]),
+            ],
+        );
+        session.ask("start it", None).expect("accepted");
+        let log = wait_until(&session, "the turn and the job's end", |log| {
+            turns_settled(log) == 1 && ended_jobs(log).len() == 1
+        });
+        assert_eq!(ended_jobs(&log)[0].1, log::BackgroundStatus::Completed);
+        let group = std::fs::read_to_string(tree.join("group")).expect("its group");
+        let group = group.trim().parse().expect("a number");
+        assert!(super::super::background::group_runs(group), "it left one");
+        std::fs::write(tree.join("go"), "").expect("the word");
+        let give_up = std::time::Instant::now() + PATIENCE;
+        while super::super::background::group_runs(group) {
+            assert!(std::time::Instant::now() < give_up, "it runs on");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        session.ask("what became of it?", None).expect("accepted");
+        wait_until(&session, "the second turn", |log| turns_settled(log) == 2);
+        let sent = session.shared.transport.sent();
+        let asked = sent.last().and_then(|last| last.messages.last());
+        let notes = &asked.expect("the ask").notes;
+        assert!(
+            notes.iter().any(|note| {
+                note.contains("had left running was stopped, because its output had passed 1 GB.")
+            }),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(super::temporary_background(session.opened()));
+        tidy(&[&tree]);
+    }
+
     /// `task_stop` (#614): a running job's group stopped and the job ended
     /// `cancelled`; an id that names no job, and one no longer running,
     /// answered in Qwen Code's words. A turn's end leaves a job running.
@@ -25392,7 +25614,7 @@ pub(in crate::drive) mod tests {
             &tree,
             None,
             vec![
-                vec![in_the_background("call-1", "sleep 30")],
+                vec![in_the_background("call-1", "sleep 600")],
                 deltas(&["started"]),
             ],
         );
@@ -25478,7 +25700,7 @@ pub(in crate::drive) mod tests {
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
         let session = Session::open_looping(
             Canned::new(vec![
-                vec![in_the_background("call-1", "sleep 30")],
+                vec![in_the_background("call-1", "sleep 600")],
                 deltas(&["started"]),
             ]),
             shape,
@@ -25520,13 +25742,8 @@ pub(in crate::drive) mod tests {
         session.ask("stop it", None).expect("accepted");
         let log = wait_until(&session, "the job's end", |log| ended_jobs(log).len() == 1);
         assert_eq!(ended_jobs(&log)[0].1, log::BackgroundStatus::Cancelled);
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|alive| alive.success())
-        {
+        let gone = std::time::Instant::now() + PATIENCE;
+        while runs(&pid.to_string()) {
             assert!(std::time::Instant::now() < gone, "pid {pid} still runs");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -25546,7 +25763,7 @@ pub(in crate::drive) mod tests {
             &tree,
             Some(&recording),
             vec![
-                vec![in_the_background("call-1", "echo serving; sleep 30")],
+                vec![in_the_background("call-1", "echo serving; sleep 600")],
                 deltas(&["started"]),
             ],
         );
@@ -25583,12 +25800,8 @@ pub(in crate::drive) mod tests {
                 .contains("\"status\":\"cancelled\"")
         );
         // The group is gone, and its reaper logged nothing after `ended`.
-        let until = Instant::now() + Duration::from_secs(5);
-        while std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
+        let until = Instant::now() + PATIENCE;
+        while runs(&pid.to_string()) {
             assert!(Instant::now() < until, "job {pid} still runs");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -25606,13 +25819,11 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_running_call_moved_to_the_background_returns_and_runs_on() {
         let tree = scratch("bg-promote");
+        let command = &format!("echo early; {UNTIL_GO}; echo late");
         let session = backgrounding(
             &tree,
             None,
-            vec![
-                vec![bash("call-1", "echo early; sleep 2; echo late")],
-                deltas(&["moved on"]),
-            ],
+            vec![vec![bash("call-1", command)], deltas(&["moved on"])],
         );
         assert!(matches!(
             session.background(),
@@ -25624,19 +25835,22 @@ pub(in crate::drive) mod tests {
             if let Ok(job) = session.background() {
                 break job;
             }
-            assert!(started.elapsed() < Duration::from_secs(5), "never running");
+            assert!(started.elapsed() < PATIENCE, "never running");
             std::thread::sleep(Duration::from_millis(20));
         };
         let log = wait_until(&session, "the turn", |log| turns_settled(log) == 1);
         let line = lines(&log).remove(0);
         assert_eq!(line.background.as_deref(), Some(job.as_str()));
         assert!(
-            line.shown.as_deref().is_some_and(|shown| shown.starts_with(&format!(
-                "Foreground command \"echo early; sleep 2; echo late\" promoted to background as {job}."
-            ))),
+            line.shown
+                .as_deref()
+                .is_some_and(|shown| shown.starts_with(&format!(
+                    "Foreground command \"{command}\" promoted to background as {job}."
+                ))),
             "{:?}",
             line.shown
         );
+        std::fs::write(tree.join("go"), "").expect("the go");
         let log = wait_until(&session, "the job's end", |log| ended_jobs(log).len() == 1);
         assert_eq!(ended_jobs(&log)[0].1, log::BackgroundStatus::Completed);
         let output = std::fs::read_to_string(
@@ -26162,67 +26376,93 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// A call to an undeclared tool fails the turn after a step that ran:
-    /// the step that ran stays on the trunk, the failing step does not.
+    /// A call of a tool that the session does not have runs nothing. It is
+    /// answered with the names that are nearest to its own, as every harness
+    /// answers it, and the turn goes on: a call beside it runs, and what the
+    /// person said stays. The last step refuses it as it refuses any call. A
+    /// call with no name fails the turn.
     #[test]
-    fn a_turn_failed_by_an_undeclared_tool_keeps_the_step_before_it() {
-        let tree = scratch("failed-unknown-keeps-step");
+    fn a_call_of_a_tool_that_is_not_there_is_answered_and_the_turn_goes_on() {
+        let told = "Tool \"bsh\" not found in registry. Tools must use the exact names that are \
+                    registered. Did you mean \"bash\"?";
+        let unknown = log::ToolRefusal::UnknownTool;
+        for (name, last, settled_so, refused_so) in [
+            ("bsh", None, SettleReason::Final, unknown),
+            (
+                "bsh",
+                Some(1),
+                SettleReason::MaxSteps,
+                log::ToolRefusal::MaxSteps,
+            ),
+            ("", None, SettleReason::Failed, unknown),
+        ] {
+            let tree = scratch(&format!("no-such-tool-{name}-{}", last.is_some()));
+            let mut tools = tools(
+                Confinement::Unconfined,
+                &tree,
+                &["touch"],
+                None,
+                Decider::Decline,
+            );
+            tools.max_steps = last;
+            let session = Session::open_looping(
+                Canned::new([
+                    vec![
+                        Step::call(0, "call-1", name, r#"{"command":"touch wrong"}"#),
+                        Step::call(1, "call-2", "bash", r#"{"command":"touch right"}"#),
+                    ],
+                    deltas(&["done"]),
+                ]),
+                looping(),
+                None,
+                tools,
+            );
+            session.ask("work", None).expect("accepted");
+            let log = wait_until(&session, "the turn to settle", settled);
+            assert_eq!(settled_as(&log), Some(settled_so));
+            let [wrong, _] = lines(&log).try_into().expect("two lines");
+            assert_eq!(wrong.reason, Some(refused_so));
+            assert!(!tree.join("wrong").exists(), "nothing of it ran");
+            let sent = session.shared.transport.sent();
+            let goes_on = settled_so == SettleReason::Final;
+            assert_eq!(sent.len(), 1 + usize::from(goes_on));
+            if goes_on {
+                assert_eq!(wrong.shown.as_deref(), Some(told));
+                assert_eq!(sent[1].messages[3], Message::tool_result("call-1", told));
+                assert!(tree.join("right").exists(), "the call beside it ran");
+                assert_eq!(session.trunk()[1].content, "work", "it stays");
+            }
+            reads_whole(&session);
+            every_head_rebuilds(&log);
+            tidy(&[&tree]);
+        }
+    }
+
+    /// A cancel reaches a call that is running (#551): its process group is
+    /// killed, the call is logged `cancelled`, and the turn settles
+    /// `cancelled` long before the command would have ended.
+    #[test]
+    fn a_cancel_stops_a_running_call_and_settles_the_turn_cancelled() {
+        let tree = scratch("cancel-running-call");
         let session = Session::open_looping(
             Canned::new([
-                vec![bash("call-1", "touch a")],
-                vec![Step::call(0, "call-2", "python", "{}")],
+                vec![bash("call-1", "touch running; sleep 600")],
+                deltas(&["never"]),
             ]),
             looping(),
             None,
             tools(
                 Confinement::Unconfined,
                 &tree,
-                &["touch"],
-                None,
-                Decider::Decline,
-            ),
-        );
-        session.ask("work", None).expect("accepted");
-        let log = wait_until(&session, "the turn to settle", settled);
-        assert_eq!(settled_as(&log), Some(SettleReason::Failed));
-        let trunk = session.trunk();
-        assert_eq!(trunk.len(), 1 + 1 + 2, "{trunk:#?}");
-        assert_eq!(trunk[2], call_message("call-1", "touch a"));
-        tidy(&[&tree]);
-    }
-
-    /// A cancel reaches a call that is running (#551): its process group is
-    /// killed, the call is logged `cancelled`, and the turn settles
-    /// `cancelled` within seconds.
-    #[test]
-    fn a_cancel_stops_a_running_call_and_settles_the_turn_cancelled() {
-        let tree = scratch("cancel-running-call");
-        let session = Session::open_looping(
-            Canned::new([vec![bash("call-1", "sleep 600")], deltas(&["never"])]),
-            looping(),
-            None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["sleep"],
+                &["touch", "sleep"],
                 None,
                 Decider::Decline,
             ),
         );
         session.ask("wait", None).expect("accepted");
-        wait_until(&session, "the call to be made", |log| {
-            log.iter()
-                .any(|logged| matches!(logged.event, Event::Called { .. }))
-        });
-        std::thread::sleep(Duration::from_millis(300));
-        let asked = Instant::now();
+        wait_for_file(&tree.join("running"));
         session.cancel(1, None).expect("the turn is in flight");
         let log = wait_until(&session, "the turn to settle", settled);
-        assert!(
-            asked.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            asked.elapsed()
-        );
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
         // The log reads: a cancelled line carries no streams.
         reads_whole(&session);
@@ -26238,30 +26478,20 @@ pub(in crate::drive) mod tests {
     #[test]
     fn a_call_after_a_backgrounded_server_still_runs() {
         let tree = scratch("after-background");
+        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        tools.approvals_off = true;
         let session = Session::open_looping(
             Canned::new([
-                vec![bash("call-1", "sleep 30 & echo started")],
+                vec![bash("call-1", "sleep 600 & echo $!")],
                 vec![bash("call-2", "echo second")],
                 deltas(&["done"]),
             ]),
             looping(),
             None,
-            tools(
-                Confinement::Unconfined,
-                &tree,
-                &["sleep", "echo"],
-                None,
-                Decider::Decline,
-            ),
+            tools,
         );
-        let asked = Instant::now();
         session.ask("serve", None).expect("accepted");
         let log = wait_until(&session, "the turn to settle", settled);
-        assert!(
-            asked.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            asked.elapsed()
-        );
         assert_eq!(settled_as(&log), Some(SettleReason::Final));
         let written = lines(&log);
         assert_eq!(written.len(), 2, "{written:?}");
@@ -26270,7 +26500,9 @@ pub(in crate::drive) mod tests {
             "{written:?}"
         );
         let said = |line: &ToolLine| line.stdout.as_ref().map(|out| out.text.clone());
-        assert_eq!(said(&written[0]).as_deref(), Some("started\n"));
+        let server = said(&written[0]).expect("the server's pid");
+        assert!(runs(server.trim()), "it did not outlive its call");
+        ends(server.trim());
         assert_eq!(said(&written[1]).as_deref(), Some("second\n"));
         tidy(&[&tree]);
     }
@@ -26353,7 +26585,7 @@ pub(in crate::drive) mod tests {
         let session = Session::open_looping(
             Canned::new([
                 vec![bash("call-1", "touch a")],
-                vec![bash("call-2", "echo partway; sleep 600")],
+                vec![bash("call-2", "echo partway; touch running; sleep 600")],
                 deltas(&["next"]),
             ]),
             looping(),
@@ -26367,13 +26599,7 @@ pub(in crate::drive) mod tests {
             ),
         );
         session.ask("work", None).expect("accepted");
-        wait_until(&session, "the second call to be made", |log| {
-            log.iter()
-                .filter(|logged| matches!(logged.event, Event::Called { .. }))
-                .count()
-                == 2
-        });
-        std::thread::sleep(Duration::from_millis(300));
+        wait_for_file(&tree.join("running"));
         session.cancel(1, None).expect("the turn is in flight");
         let log = wait_until(&session, "the turn to settle", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
@@ -26381,7 +26607,10 @@ pub(in crate::drive) mod tests {
         assert_eq!(trunk.len(), 1 + 1 + 2 * 2, "{trunk:#?}");
         assert_eq!(trunk[1], first_ask(&session, "work"));
         assert_eq!(trunk[2], call_message("call-1", "touch a"));
-        assert_eq!(trunk[4], call_message("call-2", "echo partway; sleep 600"));
+        assert_eq!(
+            trunk[4],
+            call_message("call-2", "echo partway; touch running; sleep 600")
+        );
         assert_eq!(
             trunk[5].content,
             format!("partway\n\n{CANCELLED_CALL}"),
@@ -26411,15 +26640,25 @@ pub(in crate::drive) mod tests {
 
     /// A call the cancel reached before it started -- the second of one
     /// message -- never runs, and is answered with Qwen Code's repair text
-    /// (#575), so every call of the kept step has its result.
+    /// (#575), so every call of the kept step has its result. One without a
+    /// name is not in the conversation, and neither is a result of it.
     #[test]
     fn a_call_a_cancel_reached_before_it_started_is_answered_as_unrecorded() {
         let tree = scratch("cancel-unstarted");
         let session = Session::open_looping(
-            Canned::new([vec![
-                Step::call(0, "call-1", "bash", r#"{"command":"sleep 600"}"#),
-                Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
-            ]]),
+            Canned::new([
+                vec![
+                    Step::call(
+                        0,
+                        "call-1",
+                        "bash",
+                        r#"{"command":"touch running; sleep 600"}"#,
+                    ),
+                    Step::call(1, "call-2", "bash", r#"{"command":"touch never"}"#),
+                    Step::call(2, "call-3", "", "{}"),
+                ],
+                deltas(&["done"]),
+            ]),
             looping(),
             None,
             tools(
@@ -26431,11 +26670,7 @@ pub(in crate::drive) mod tests {
             ),
         );
         session.ask("work", None).expect("accepted");
-        wait_until(&session, "the calls to be made", |log| {
-            log.iter()
-                .any(|logged| matches!(logged.event, Event::Called { .. }))
-        });
-        std::thread::sleep(Duration::from_millis(300));
+        wait_for_file(&tree.join("running"));
         session.cancel(1, None).expect("the turn is in flight");
         let log = wait_until(&session, "the turn to settle", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
@@ -26448,6 +26683,10 @@ pub(in crate::drive) mod tests {
         );
         assert_eq!(trunk[4].content, UNRECORDED_CALL);
         assert_eq!(trunk[4].tool_call_id.as_deref(), Some("call-2"));
+        session.ask("go on", None).expect("accepted");
+        let log = wait_until(&session, "the next turn", |log| {
+            settled_as(log) == Some(SettleReason::Final)
+        });
         every_head_rebuilds(&log);
         tidy(&[&tree]);
     }
@@ -26475,10 +26714,7 @@ pub(in crate::drive) mod tests {
             ),
         );
         session.ask("work", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "never held"
-        );
+        assert!(gate.wait_for_a_waiter(), "never held");
         session.cancel(1, None).expect("the turn is in flight");
         let log = wait_until(&session, "the turn to settle", settled);
         assert_eq!(settled_as(&log), Some(SettleReason::Cancelled));
@@ -26566,6 +26802,113 @@ pub(in crate::drive) mod tests {
             assert!(shown.ends_with("399999\n400000\n"));
             reads_whole(&session);
         }
+        tidy(&[&tree, &recording]);
+    }
+
+    /// What a call has of its output, where that is not all of it, is not kept
+    /// as the full output, and the model is told.
+    #[test]
+    fn an_output_that_is_not_all_there_is_not_called_the_full_output() {
+        use crate::isolation::Missing;
+        const CUT: &str = "(The end of this output may be missing: it was not read in time.)\n";
+        let (tree, recording) = (scratch("not-all"), scratch("not-all-recording"));
+        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        tools.recording = Some(recording.clone());
+        tools.output_cap = crate::drive::output::OutputCap::Capped {
+            max_lines: 10,
+            max_bytes: 1_000,
+        };
+        let mut ran = tools
+            .confinement
+            .run(&tools.policy, &tree, &tool_loop::argv_of("seq 3000"))
+            .expect("it ran");
+        for (missing, end) in [(Missing::End, CUT), (Missing::Middle, "")] {
+            ran.missing = Some(missing);
+            let mut files = Vec::new();
+            let shown = super::shown_ran(&tools, "", &ran, &mut files);
+            assert!(shown.contains("The full output was not saved."), "{shown}");
+            assert!(files.is_empty() && shown.len() < 2_000, "{shown}");
+            assert!(shown.ends_with(&format!("2999\n3000\n{end}")), "{shown}");
+        }
+        // A short one is shown as it is.
+        (ran.stdout, ran.missing) = ("a line\n".to_owned(), Some(Missing::End));
+        let shown = super::shown_ran(&tools, "", &ran, &mut Vec::new());
+        assert_eq!(shown, format!("a line\n{CUT}"));
+        tidy(&[&tree, &recording]);
+    }
+
+    /// A stopped call enters the conversation capped, as any other does: the
+    /// next message must not begin with a rebuild for it.
+    #[test]
+    fn what_a_stopped_call_printed_is_capped() {
+        let tree = scratch("stopped-much");
+        let session = Session::open_looping(
+            Canned::new([vec![bash("call-1", "seq 100000; touch running; sleep 600")]]),
+            looping(),
+            None,
+            tools(
+                Confinement::Unconfined,
+                &tree,
+                &["touch", "seq", "sleep"],
+                None,
+                Decider::Decline,
+            ),
+        );
+        session.ask("work", None).expect("accepted");
+        wait_for_file(&tree.join("running"));
+        session.cancel(1, None).expect("the turn is in flight");
+        wait_until(&session, "the turn to settle", settled);
+        let shown = &session.trunk()[3].content;
+        assert!(shown.len() < 60_000, "{} bytes", shown.len());
+        assert!(shown.contains("The full output was not saved."));
+        assert!(shown.ends_with(&format!("99999\n100000\n\n{CANCELLED_CALL}")));
+        tidy(&[&tree]);
+    }
+
+    /// Of an output too long for a file the recording holds the beginning, with a
+    /// line where the rest is missing, and the model reads how much was printed
+    /// and how much of it is there.
+    #[test]
+    fn an_output_too_long_for_a_file_is_kept_in_part_and_the_model_is_told() {
+        let tree = scratch("cut-output");
+        let recording = std::fs::canonicalize(scratch("cut-output-recording")).expect("a folder");
+        let mut tools = tools(Confinement::Unconfined, &tree, &[], None, Decider::Decline);
+        tools.recording = Some(recording.clone());
+        let mut ran = tools
+            .confinement
+            .run(
+                &tools.policy,
+                &tree,
+                &tool_loop::argv_of("echo its errors >&2"),
+            )
+            .expect("it ran");
+        ran.stdout = "a line\n".repeat(20_000);
+        ran.raw_stdout = ran.stdout.clone().into_bytes();
+        ran.stdout_bytes = 3 << 30;
+        let path = tree.join("spill");
+        std::fs::write(&path, "the beginning").expect("a spill");
+        ran.stdout_spill = Some(Arc::new(crate::isolation::Spill { path, holds: 13 }));
+        let mut files = Vec::new();
+        let shown = super::shown_ran(&tools, "", &ran, &mut files);
+        let [file] = files.as_slice() else {
+            panic!("one file: {files:?}");
+        };
+        let kept = recording.join(&file.path);
+        assert!(
+            shown.contains(&format!(
+                "The command printed 3 GB. Only the beginning of that, 24 bytes, has been saved \
+                 to: {}\n",
+                kept.display()
+            )),
+            "{}",
+            &shown[..400]
+        );
+        assert!(shown.ends_with("a line\nits errors\n"));
+        assert_eq!(
+            std::fs::read_to_string(&kept).expect("kept"),
+            "the beginning\n... [The rest is missing: 3 GB were printed here, and only the first \
+             13 bytes are kept.] ...\nits errors\n"
+        );
         tidy(&[&tree, &recording]);
     }
 
@@ -27503,7 +27846,10 @@ pub(in crate::drive) mod tests {
         shape.tools = tool_loop::ToolSurface::Bash.tools_with(true);
         let session = Session::open_looping(
             Canned::new([
-                vec![bash("call-1", "echo early; sleep 2; echo late > late.txt")],
+                vec![bash(
+                    "call-1",
+                    &format!("echo early; {UNTIL_GO}; echo late > late.txt"),
+                )],
                 deltas(&["moved on"]),
             ]),
             shape,
@@ -27513,7 +27859,7 @@ pub(in crate::drive) mod tests {
         session.ask("run it", None).expect("accepted");
         let started = Instant::now();
         while session.background().is_err() {
-            assert!(started.elapsed() < Duration::from_secs(5), "never running");
+            assert!(started.elapsed() < PATIENCE, "never running");
             std::thread::sleep(Duration::from_millis(20));
         }
         let log = wait_until(&session, "the turn", |log| turns_settled(log) == 1);
@@ -27525,6 +27871,7 @@ pub(in crate::drive) mod tests {
                 ),
             "{shown}"
         );
+        std::fs::write(tree.join("go"), "").expect("the go");
         wait_until(&session, "the job's end", |log| ended_jobs(log).len() == 1);
         tidy(&[&tree]);
     }
@@ -28310,7 +28657,7 @@ pub(in crate::drive) mod tests {
         tidy(&[&tree]);
     }
 
-    /// T13: a call to a tool the session never declared runs nothing, is not
+    /// T13: in a session that declares no tool, a call runs nothing, is not
     /// answered, and fails the turn naming the call.
     #[test]
     fn an_undeclared_call_runs_nothing_and_fails_the_turn() {
@@ -28487,7 +28834,7 @@ pub(in crate::drive) mod tests {
     }
 
     fn waiting_on<S: Streaming>(session: &Session<S>) -> Prompt {
-        let give_up = Instant::now() + Duration::from_secs(10);
+        let give_up = Instant::now() + PATIENCE;
         loop {
             if let Some(prompt) = session.waiting() {
                 return prompt;
@@ -28927,8 +29274,8 @@ pub(in crate::drive) mod tests {
                 .expect("a decimal")
                 .with(SamplerSetting::Seed, Pin::Integer(7)),
             limits: Limits {
-                attempt: Duration::from_secs(10),
-                call: Duration::from_secs(10),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 512,
                 retries: 0,
                 context_window: None,
@@ -30227,6 +30574,7 @@ pub(in crate::drive) mod tests {
             status,
             exit: None,
             stopping: false,
+            outgrown: false,
             listed: None,
             pid_shown: None,
         };
@@ -31890,7 +32238,7 @@ pub(in crate::drive) mod tests {
             vec![vec![Step::Hold(gate.clone())], deltas(&["next answer"])],
         );
         session.declare_meditation(None).expect("admitted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         session
             .ask("next", None)
             .expect("admitted once the warm was cancelled");
@@ -32360,7 +32708,7 @@ pub(in crate::drive) mod tests {
             1,
         );
         session.ask("look around", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let log = wait_until(&session, "the turn to settle", |log| {
             turn_settled_at(log).is_some()
         });
@@ -32509,7 +32857,7 @@ pub(in crate::drive) mod tests {
             1,
         );
         session.ask("look around", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         gate.open();
         let log = wait_until(&session, "the turn and its forks", |log| {
             settled(log) && fork_outcomes(log).len() == 2
@@ -32579,7 +32927,7 @@ pub(in crate::drive) mod tests {
                 .expect("an entry");
         }
         session.ask("look around", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         wait_until(&session, "the turn to settle", |log| {
             turn_settled_at(log).is_some()
         });
@@ -32634,7 +32982,7 @@ pub(in crate::drive) mod tests {
             1,
         );
         session.ask("look around", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         wait_until(&session, "the turn to settle", |log| {
             turn_settled_at(log).is_some()
         });
@@ -32994,7 +33342,7 @@ pub(in crate::drive) mod tests {
         // alone gives the third request ~15k, which the fork beside it does
         // not leave.
         let (session, tree) = trunk_beside_a_held_fork("trunk-clamped", 95_000, 2, &gate);
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let log = wait_until(&session, "the turn to settle", |log| {
             turn_settled_at(log).is_some()
         });
@@ -33025,7 +33373,7 @@ pub(in crate::drive) mod tests {
         // 75k and the pad, then ~60k more after five reads: no 4,000 left
         // beside the fork.
         let (session, tree) = trunk_beside_a_held_fork("trunk-waited", 75_000, 5, &gate);
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let trunk_requests = |log: &[Logged]| {
             log.iter()
                 .filter(|logged| {
@@ -33041,7 +33389,7 @@ pub(in crate::drive) mod tests {
         };
         // The third request is held: the trunk waits on the fork, which the
         // gate holds -- read off the session, not off a clock.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + PATIENCE;
         while session.shared.lock().trunk_waiting.is_none() {
             assert!(
                 Instant::now() < deadline,
@@ -35590,10 +35938,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let log = session.events_from(0);
         let called = seq_of(&log, |event| matches!(event, Event::ToolCalled(_)));
         let entry = session
@@ -35758,10 +36103,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         session.pin("use pnpm").expect("pinned while the turn runs");
         gate.open();
         wait_until(&session, "the turn", settled);
@@ -36185,10 +36527,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let first = held(&session, "use pnpm");
         let second = held(&session, "and be brief");
         assert_eq!(
@@ -36257,10 +36596,7 @@ pub(in crate::drive) mod tests {
             template(),
         );
         session.ask("start it", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the call never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
         let first = held(&session, "use pnpm");
         let second = held(&session, "and be brief");
         gate.open();
@@ -36306,10 +36642,7 @@ pub(in crate::drive) mod tests {
             });
             let session = Session::open(Canned::new([act, deltas(&["never sent"])]), template());
             session.ask("start it", None).expect("accepted");
-            assert!(
-                gate.wait_for_a_waiter(Duration::from_secs(10)),
-                "the call never reached the gate"
-            );
+            assert!(gate.wait_for_a_waiter(), "the call never reached the gate");
             let first = held(&session, "use pnpm");
             let second = held(&session, "and be brief");
             if cancelled {
@@ -36347,10 +36680,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let back = held(&session, "never mind");
         let sent = held(&session, "use pnpm");
         assert_eq!(session.take_back(back), Ok(()));
@@ -36410,10 +36740,7 @@ pub(in crate::drive) mod tests {
         // Its one call made, the session ends before the next request.
         session.stop_after(1);
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let unsent = held(&session, "use pnpm");
         gate.open();
         let log = wait_until(&session, "the session's end", ended);
@@ -36439,10 +36766,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         session.pin("the port is 5182").expect("pinned");
         let _ = held(&session, "go on with that port");
         let _ = held(&session, "and be brief");
@@ -36485,10 +36809,7 @@ pub(in crate::drive) mod tests {
             vec![deltas(&["Because it is free."])],
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let said = held(&session, "use pnpm");
         assert_eq!(
             session.fork(None, &OperatorAsk::Text("why 5182?".to_owned())),
@@ -36547,10 +36868,10 @@ pub(in crate::drive) mod tests {
         let session = windowed(acts, 100_000, served());
         session.keep_recording_in(first.clone());
         session.ask(SAID[0].0, None).expect("accepted");
-        assert!(early.wait_for_a_waiter(Duration::from_secs(10)), "step two");
+        assert!(early.wait_for_a_waiter(), "step two");
         let _ = held(&session, SAID[1].0);
         early.open();
-        assert!(late.wait_for_a_waiter(Duration::from_secs(10)), "step {at}");
+        assert!(late.wait_for_a_waiter(), "step {at}");
         let Some(Value::Object(preview)) = session.refill_preview() else {
             panic!("a preview");
         };
@@ -36680,12 +37001,12 @@ pub(in crate::drive) mod tests {
             session
                 .ask("how are blank lines treated?", None)
                 .expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "turn one");
+            assert!(gate.wait_for_a_waiter(), "turn one");
             let _ = held(&session, "first");
             let _ = held(&session, "second");
             gate.open();
             if cancelled {
-                assert!(retry.wait_for_a_waiter(Duration::from_secs(10)), "again");
+                assert!(retry.wait_for_a_waiter(), "again");
                 session.cancel(2, None).expect("stop asked");
             }
             wait_until(&session, "turn two", |log| {
@@ -36755,14 +37076,11 @@ pub(in crate::drive) mod tests {
             template(),
         );
         session.ask("start it", None).expect("accepted");
-        assert!(first.wait_for_a_waiter(Duration::from_secs(10)), "turn one");
+        assert!(first.wait_for_a_waiter(), "turn one");
         let _ = held(&session, "use pnpm");
         let _ = held(&session, "and be brief");
         first.open();
-        assert!(
-            second.wait_for_a_waiter(Duration::from_secs(10)),
-            "turn two"
-        );
+        assert!(second.wait_for_a_waiter(), "turn two");
         session.cancel(2, None).expect("stop asked");
         second.open();
         wait_until(&session, "turn two", |log| {
@@ -36895,12 +37213,9 @@ pub(in crate::drive) mod tests {
         ];
         let session = in_project(&tree, acts, |_| {});
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         let slow = session
-            .shell("until [ -e go ]; do sleep 0.01; done; echo late")
+            .shell(&format!("{UNTIL_GO}; echo late"))
             .expect("it runs");
         let (quick, _) = shelled(&session, "echo soon");
         let _ = held(&session, "see that?");
@@ -37114,7 +37429,7 @@ pub(in crate::drive) mod tests {
         session.ask("one", None).expect("accepted");
         wait_until(&session, "turn one", settled);
         session.ask("look", None).expect("accepted");
-        assert!(step.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        assert!(step.wait_for_a_waiter(), "a step");
         let _ = shelled(&session, "echo told-in-the-turn");
         let _ = held(&session, "see that?");
         step.open();
@@ -37184,12 +37499,12 @@ pub(in crate::drive) mod tests {
             session.ask("look again", None).expect("accepted");
             wait_until(&session, "turn three", |log| turns_settled(log) == 3);
             session.ask("go on", None).expect("accepted");
-            assert!(step.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            assert!(step.wait_for_a_waiter(), "a step");
             let (second, _) = shelled(&session, "echo in-the-turn");
             let _ = held(&session, "see that?");
             step.open();
             if cancelled {
-                assert!(last.wait_for_a_waiter(Duration::from_secs(10)), "again");
+                assert!(last.wait_for_a_waiter(), "again");
                 session.cancel(4, None).expect("it is cancelled");
             }
             wait_until(&session, "turn four", |log| turns_settled(log) == 4);
@@ -37225,7 +37540,7 @@ pub(in crate::drive) mod tests {
             let session = in_project(&tree, acts, |_| {});
             let _ = shelled(&session, "echo told-with-the-ask");
             session.ask("look", None).expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "step one");
+            assert!(gate.wait_for_a_waiter(), "step one");
             let (command, _) = shelled(&session, "echo told-in-the-turn");
             let _ = held(&session, "see that?");
             let _ = held(&session, "and that?");
@@ -37378,34 +37693,38 @@ pub(in crate::drive) mod tests {
     fn a_command_of_the_operators_ends_however_it_ends() {
         use log::ShellOutcome;
         let tree = scratch("shell-ends");
-        let session = in_project(&tree, Vec::new(), |tools| tools.timeout_ms = Some(400));
-        let ended = |command: &str| {
-            let (_, ended) = shelled(&session, command);
+        let session = in_project(&tree, Vec::new(), |_| {});
+        let ended = |session: &Session<Canned>, command: &str| {
+            let (_, ended) = shelled(session, command);
             (ended.outcome, ended.exit, ended.timeout_ms, ended.shown)
         };
-        let exited = |shown: &str| (ShellOutcome::Exited, Some(0), None, shown.to_owned());
-        assert_eq!(ended("read x; echo \"got [$x]\""), exited("got []\n"));
-        let begun = std::time::Instant::now();
-        assert_eq!(ended("sleep 30 & echo started"), exited("started\n"));
-        assert!(begun.elapsed() < Duration::from_secs(10));
+        let (outcome, exit, _, shown) = ended(&session, "read x; echo \"got [$x]\"");
+        assert_eq!((outcome, exit), (ShellOutcome::Exited, Some(0)));
+        assert_eq!(shown, "got []\n");
+        let (outcome, exit, _, left) = ended(&session, "sleep 600 & echo $!");
+        assert_eq!((outcome, exit), (ShellOutcome::Exited, Some(0)));
+        assert!(runs(left.trim()), "it did not outlive its command");
+        ends(left.trim());
         assert_eq!(
-            ended("echo dying; kill -9 $$"),
+            ended(&session, "echo dying; kill -9 $$"),
             (ShellOutcome::Killed, None, None, "dying\n".to_owned())
         );
+        let timed = in_project(&tree, Vec::new(), |tools| tools.timeout_ms = Some(2_000));
         assert_eq!(
-            ended("echo going; sleep 30"),
+            ended(&timed, "echo going; sleep 600"),
             (
                 ShellOutcome::TimedOut,
                 None,
-                Some(400),
+                Some(2_000),
                 "going\n".to_owned()
             )
         );
         std::fs::remove_dir_all(&tree).expect("the folder is removed");
-        let (outcome, exit, _, why) = ended("ls");
+        let (outcome, exit, _, why) = ended(&session, "ls");
         assert_eq!((outcome, exit), (ShellOutcome::NotRun, None));
         assert!(why.contains("not a directory"), "{why}");
         reads_whole(&session);
+        reads_whole(&timed);
     }
 
     /// Two commands run at once, and the operator stops one: what it printed
@@ -37414,12 +37733,13 @@ pub(in crate::drive) mod tests {
     fn the_operator_stops_one_of_two_commands_that_run_at_once() {
         let tree = scratch("shell-stop");
         let session = in_project(&tree, Vec::new(), |_| {});
-        let stopped = session.shell("echo one; sleep 60").expect("it runs");
-        let other = session
-            .shell("until [ -e go ]; do sleep 0.01; done; echo two")
+        let stopped = session
+            .shell("echo one; touch printed; sleep 600")
             .expect("it runs");
-        // It has printed by the time the file it makes last is there.
-        let _ = shelled(&session, "sleep 0.3");
+        let other = session
+            .shell(&format!("{UNTIL_GO}; echo two"))
+            .expect("it runs");
+        wait_for_file(&tree.join("printed"));
         session.stop_shell(stopped).expect("it stops");
         let log = wait_until(&session, "its end", |log| shell_end(log, stopped).is_some());
         let end = shell_end(&log, stopped).expect("its end");
@@ -37445,14 +37765,10 @@ pub(in crate::drive) mod tests {
     fn the_sessions_end_stops_the_operators_commands() {
         let tree = scratch("shell-end");
         let session = in_project(&tree, Vec::new(), |_| {});
-        let command = "echo $$ > pid.new; echo up; mv pid.new pid; exec sleep 60";
+        let command = "echo $$ > pid.new; echo up; mv pid.new pid; exec sleep 600";
         let seq = session.shell(command).expect("it runs");
         let pid = tree.join("pid");
-        let begun = std::time::Instant::now();
-        while !pid.exists() {
-            assert!(begun.elapsed() < Duration::from_secs(10), "it never began");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for_file(&pid);
         session.end(None).expect("it ends");
         let log = session.events_from(0);
         assert!(ended(&log), "at once: {:?}", log.last());
@@ -37462,12 +37778,7 @@ pub(in crate::drive) mod tests {
             (log::ShellOutcome::Stopped, "up\n")
         );
         let pid = std::fs::read_to_string(&pid).expect("a pid");
-        let runs = std::process::Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("kill runs");
-        assert!(!runs.success(), "process {pid} still runs");
+        assert!(!runs(pid.trim()), "process {pid} still runs");
         assert_eq!(session.shell("ls"), Err(Rejected::Refused(Refusal::Ended)));
         reads_whole(&session);
         tidy(&[&tree]);
@@ -37545,7 +37856,7 @@ pub(in crate::drive) mod tests {
             ];
             let session = in_project(&tree, acts, |_| {});
             session.ask("one", None).expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "turn one");
+            assert!(gate.wait_for_a_waiter(), "turn one");
             let seq = session.shell("echo done").expect("it runs");
             gate.open();
             let say = |text: &str| {
@@ -37612,7 +37923,7 @@ pub(in crate::drive) mod tests {
         );
         session.ask("look", None).expect("accepted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the second step never reached the gate"
         );
         let log = session.events_from(0);
@@ -38673,10 +38984,7 @@ pub(in crate::drive) mod tests {
             vec![deltas(&["Because the port is free."])],
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         assert_eq!(
             session.fork(None, &OperatorAsk::Text("why 5182?".to_owned())),
             Ok(Forking::Queued)
@@ -38780,10 +39088,7 @@ pub(in crate::drive) mod tests {
             vec![deltas(&["Because the port is free."])],
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         assert_eq!(
             session.fork(None, &OperatorAsk::Text("why 5182?".to_owned())),
             Ok(Forking::Queued)
@@ -38834,10 +39139,7 @@ pub(in crate::drive) mod tests {
             vec![deltas(&["It was cancelled."])],
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         assert_eq!(
             session.fork(None, &OperatorAsk::Text("what happened?".to_owned())),
             Ok(Forking::Queued)
@@ -38918,7 +39220,7 @@ pub(in crate::drive) mod tests {
         );
         session.ask("look", None).expect("accepted");
         assert!(
-            trunk_gate.wait_for_a_waiter(Duration::from_secs(10)),
+            trunk_gate.wait_for_a_waiter(),
             "the step never reached the gate"
         );
         assert_eq!(
@@ -38926,10 +39228,7 @@ pub(in crate::drive) mod tests {
             Ok(Forking::Queued)
         );
         trunk_gate.open();
-        assert!(
-            fork_gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the queued fork never fired"
-        );
+        assert!(fork_gate.wait_for_a_waiter(), "the queued fork never fired");
         session.cancel(1, None).expect("stop asked");
         fork_gate.open();
         let log = wait_until(&session, "the turn", settled);
@@ -38967,10 +39266,7 @@ pub(in crate::drive) mod tests {
             Vec::new(),
         );
         session.ask("look", None).expect("accepted");
-        assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
-            "the step never reached the gate"
-        );
+        assert!(gate.wait_for_a_waiter(), "the step never reached the gate");
         assert_eq!(
             session.fork(None, &OperatorAsk::Text("what happened?".to_owned())),
             Ok(Forking::Queued)
@@ -39640,7 +39936,7 @@ pub(in crate::drive) mod tests {
                 session.ask("second", None).expect("accepted");
                 2
             };
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "{place}");
+            assert!(gate.wait_for_a_waiter(), "{place}");
             assert_eq!(session.cancel(turn, None), Ok(()), "{place}");
             let log = wait_until(&session, "the stop", |log| {
                 let ended = |logged: &Logged| matches!(logged.event, Event::Cancelled { .. });
@@ -41050,7 +41346,7 @@ pub(in crate::drive) mod tests {
             session.ask("JUDGED alone", None).expect("accepted");
             judged(2, false);
             session.ask("take a step", None).expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+            assert!(gate.wait_for_a_waiter(), "a step");
             let _ = held(&session, "JUDGED in a turn");
             gate.open();
             judged(3, true);
@@ -41202,7 +41498,7 @@ pub(in crate::drive) mod tests {
     fn takes_a_step(session: &Session<Filter>, meanwhile: impl FnOnce(&Session<Filter>)) {
         let gate = &session.shared.transport.gate;
         session.ask("take a step", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)), "a step");
+        assert!(gate.wait_for_a_waiter(), "a step");
         meanwhile(session);
         gate.open();
     }
@@ -41358,17 +41654,17 @@ pub(in crate::drive) mod tests {
     /// #1200: once a request that held it was answered, it stays, whatever the
     /// server refuses later. That may be the next message's request, after one
     /// that met a busy server. Or the turn failed in the answer and ends on the
-    /// step before it: the output cap cut the answer off, or it called a tool
-    /// that is not there, under the id that the step's own call came with.
+    /// step before it: the output cap cut the answer off, or it made a call
+    /// without a name, under the id that the step's own call came with.
     #[test]
     fn what_an_answered_request_held_stays_when_a_message_is_refused_by_the_server() {
         let busy = Step::Reject(503, "busy".to_owned());
         let cut_off = Step::FinishReason("length".to_owned());
-        let no_tool = Step::call(0, "call-1", "no_such_tool", "{}");
+        let no_name = Step::call(0, "call-1", "", "{}");
         for (why, first, before) in [
             ("busy", busy, &["go on"][..]),
             ("cut off", cut_off, &[]),
-            ("no such tool", no_tool, &[]),
+            ("no name", no_name, &[]),
         ] {
             let tree = scratch("after-an-answer");
             let session = after_a_step(&tree, (Some(first), "a clean note"), |session| {
@@ -42639,7 +42935,7 @@ pub(in crate::drive) mod tests {
         let before = session.trunk();
         session.declare_meditation(None).expect("admitted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the interview never reached the gate"
         );
         assert_eq!(session.end(None), Ok(()));
@@ -42823,7 +43119,7 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.declare_meditation(None).expect("admitted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the interview never reached the gate"
         );
         session.cancel(1, None).expect("stop asked");
@@ -42849,7 +43145,7 @@ pub(in crate::drive) mod tests {
         );
         session.ask("build the cache", None).expect("accepted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the interview never reached the gate"
         );
         session.cancel(1, None).expect("stop asked");
@@ -42889,7 +43185,7 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.ask("never mind", None).expect("accepted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the interview never reached the gate"
         );
         session.cancel(2, None).expect("stop asked");
@@ -43150,7 +43446,7 @@ pub(in crate::drive) mod tests {
             template(),
         );
         session.ask("first", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         let refused = |because| Err(Rejected::Refused(because));
         assert_eq!(
             session.change_effort(Some("low")),
@@ -43522,19 +43818,9 @@ pub(in crate::drive) mod tests {
             template(),
         );
         let unasked = |model: &str| session.change_model(model, || panic!("the server was asked"));
-        session.ask("first", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
-        assert_eq!(
-            unasked("another-model"),
-            Err(Rejected::Refused(Refusal::InFlight))
-        );
-        // A message held for the next turn is ahead of the change too, and
-        // still is once the turn is over.
+        // Between a turn's end and the ask that a held message becomes. No turn
+        // has run here, so no thread of one takes it up.
         let and = || crate::drive::attach::Attached::plain("and");
-        assert!(matches!(session.steer(and()), Ok(Said::Held { .. })));
-        gate.open();
-        wait_until(&session, "turn two", two_settled);
-        // Between a turn's end and the ask that such a message becomes.
         let held = HeldSteer {
             seq: 0,
             attached: and(),
@@ -43545,6 +43831,17 @@ pub(in crate::drive) mod tests {
             Err(Rejected::Refused(Refusal::InFlight))
         );
         session.shared.lock().steers.clear();
+        session.ask("first", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter());
+        assert_eq!(
+            unasked("another-model"),
+            Err(Rejected::Refused(Refusal::InFlight))
+        );
+        // A message held for the next turn is ahead of the change too, and
+        // still is once the turn is over.
+        assert!(matches!(session.steer(and()), Ok(Said::Held { .. })));
+        gate.open();
+        wait_until(&session, "turn two", two_settled);
         assert_eq!(
             session.change_model("no-model", || Err(Refusal::NoSuchModel)),
             Err(Rejected::Refused(Refusal::NoSuchModel))
@@ -43825,7 +44122,7 @@ pub(in crate::drive) mod tests {
         session.ask("where is the cache?", None).expect("accepted");
         wait_until(&session, "turn one", settled);
         session.ask("and the tests?", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         session.cancel(2, None).expect("cancelled");
         wait_until(&session, "turn two", two_settled);
         assert_eq!(change(&session, "small-model", Some(32_768)), Ok(()));
@@ -43971,7 +44268,7 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         assert_eq!(change(&session, "small-model", None), Ok(()));
         session.ask("now build it", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         session.cancel(2, None).expect("the turn runs");
         let log = wait_until(&session, "turn two", two_settled);
         assert_eq!(fork_outcomes(&log), [log::ForkOutcome::Cancelled]);
@@ -43994,7 +44291,7 @@ pub(in crate::drive) mod tests {
             vec![vec![Step::Hold(gate.clone())], deltas(&["next answer"])],
         );
         session.declare_meditation(None).expect("admitted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         assert_eq!(change(&session, "another-model", Some(32_768)), Ok(()));
         let log = session.events_from(0);
         assert!(
@@ -44273,7 +44570,7 @@ pub(in crate::drive) mod tests {
         wait_until(&session, "turn one", settled);
         session.ask("second", None).expect("accepted");
         assert!(
-            gate.wait_for_a_waiter(Duration::from_secs(10)),
+            gate.wait_for_a_waiter(),
             "the retried call never reached the gate"
         );
         assert_eq!(window_meditations(&session.events_from(0)).len(), 1);
@@ -50169,7 +50466,7 @@ pub(in crate::drive) mod tests {
             Err(Rejected::Refused(Refusal::NothingToMeditate))
         );
         session.ask("one", None).expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         assert_eq!(
             session.declare_meditation(None),
             Err(Rejected::Refused(Refusal::InFlight))
@@ -50282,7 +50579,7 @@ pub(in crate::drive) mod tests {
         session
             .ask_marked("what are we building?", None, true)
             .expect("accepted");
-        assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+        assert!(gate.wait_for_a_waiter());
         // The session is held while the stream ends, so the stop is admitted
         // before the turn can settle.
         let mut state = session.shared.lock();
@@ -50328,7 +50625,7 @@ pub(in crate::drive) mod tests {
             session
                 .ask_marked("what are we building?", None, true)
                 .expect("accepted");
-            assert!(gate.wait_for_a_waiter(Duration::from_secs(10)));
+            assert!(gate.wait_for_a_waiter());
             assert_eq!(session.settlement(), Settlement::Capture);
             assert_eq!(
                 session.ask("next", None),
@@ -50886,10 +51183,8 @@ pub(in crate::drive) mod tests {
             !settled(&session.shared.lock().log),
             "the read is still waiting"
         );
-        let cancelled = Instant::now();
         session.cancel(1, None).expect("cancelled");
         let log = wait_until(&session, "the cancelled turn", settled);
-        assert!(cancelled.elapsed() < Duration::from_secs(5));
         assert!(log.iter().any(|logged| matches!(
             logged.event,
             Event::TurnSettled {

@@ -24,6 +24,7 @@ This file says what changed in each version for a person who uses it, newest fir
 - When the server refuses a text, the session goes on without it. That holds for a message, for one that you send while the model works, and for the output of a command. The page marks what the model does not have. Before, such a text could block the session for good. ([#1197](https://github.com/ironblock/discipline/pull/1197))
 - When you quit the app after a long session, the session's record is kept. The app closes at once. `diet-drive`, the program that runs the session, goes on until it has written `session.record.jsonl`. Before, the app stopped it after ten seconds, and the file stayed empty. ([#1183](https://github.com/ironblock/discipline/issues/1183))
 - When the server's limit cuts off an answer in the middle of a tool call, the turn goes on. The model is told to write a long file in parts. Before, the turn failed, and a long file could never be written. ([#1205](https://github.com/ironblock/discipline/issues/1205))
+- When the model calls a tool that does not exist, it is told so, with the names that are nearest, and the turn goes on. Before, one wrong letter in a name ended the turn.
 - When the model answers the question before a rebuild with the question's own example, the session keeps no note of it. ([#20](https://github.com/ironblock/discipline/issues/20))
 - When you stop the model while it sums up the older messages for a rebuild (`meditation_carry = "native_summary"`), it stops at once. Before, the stop was refused, or it came only after the summary. ([#936](https://github.com/ironblock/discipline/issues/936))
 - The mark on a wrapped output counts what the server really reads again. Before, it also counted the long output that the wrap had taken away. ([#1035](https://github.com/ironblock/discipline/issues/1035))
@@ -35,7 +36,14 @@ This file says what changed in each version for a person who uses it, newest fir
 - When a picture cannot go with your message, the box says why, and what you can do. An upload that has no answer ends after a minute. Before, the box named some of the reasons by a code, and you could not send anything while an upload had no answer.
 - A session that starts from the last rebuild of an old one (`--carry`) keeps what you had said before that rebuild, and the list of files that had changed by then. Before, both were gone after the next rebuild. ([#1209](https://github.com/ironblock/discipline/issues/1209))
 - When you scroll up while the model writes, you stay there. Before, the page could take you back to its end: on a slow machine, and in the app after the PageUp key. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- When you open something at the end of the page, it stays where you pressed it. Before, the page went on to its new end, and what you had pressed moved away, sometimes out of view.
 - The page stays fast in a session with more than 300 edits. Before, it counted the lines of every edit again each time the model wrote something. ([#1219](https://github.com/ironblock/discipline/pull/1219))
+- When you stop a command on a Mac, what the command was just starting stops too. Before, about every third stop of a command that starts one program after another left one of them running.
+- The model gets everything that a command printed, also on a busy machine. Before, it could be told that the command had printed nothing.
+- A command that prints without end does not fill your disk any more. The session keeps the first 256 MB of an output, and the command runs on. In the background, a command is stopped once it has printed 1 GB. The page and the model say so.
+- An edit of a large file no longer loses a part of it when the disk is full or hangs. Before, a file of more than 3 MB could lose a part, and the model was told that the edit had worked. Now such an edit is refused.
+- When you stop a command that has printed very much, the model gets the beginning and the end of that. Before, it got up to 3 MB, and your next message began with a rebuild of the context.
+- When `diet-drive` cannot write the session's log, for example on a full disk, it ends, and the model's commands end with it. Before, commands in the background ran on, and nothing stopped them.
 
 ## [0.4.0] - 2026-12-22
 

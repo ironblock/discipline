@@ -18,9 +18,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use diet::client::stub::PATIENCE;
 use serde_json::{Value, json};
 
 const DRIVE: &str = env!("CARGO_BIN_EXE_diet-drive");
+
+/// An address where nobody answers. The system gives this port to nobody who
+/// asks for any, so no other test has a server there. One that was bound and
+/// let go could be another's a moment later.
+const NOBODY: &str = "127.0.0.1:9";
 const DIET: &str = env!("CARGO_BIN_EXE_diet");
 
 /// `author:s3cret`, as a browser sends it (base64).
@@ -519,7 +525,7 @@ impl Served {
             let _ = line.send(said);
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
-        let Ok(first) = first.recv_timeout(Duration::from_secs(20)) else {
+        let Ok(first) = first.recv_timeout(PATIENCE) else {
             let _ = child.kill();
             panic!("diet-drive serve did not announce itself");
         };
@@ -596,7 +602,7 @@ impl Served {
     fn end(mut self) -> Option<i32> {
         let reply = self.command(&json!({"kind": "end"}));
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
-        let give_up = Instant::now() + Duration::from_secs(20);
+        let give_up = Instant::now() + PATIENCE;
         while Instant::now() < give_up {
             if let Some(exited) = self.child.try_wait().expect("the child is waited on") {
                 return exited.code();
@@ -609,7 +615,7 @@ impl Served {
 
 /// The log at `path` once `done` says that it holds what is waited for.
 fn logged_once(path: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-    let give_up = Instant::now() + Duration::from_secs(60);
+    let give_up = Instant::now() + PATIENCE;
     loop {
         let lines = logged(path);
         if done(&lines) {
@@ -1501,13 +1507,20 @@ fn a_drive_server_waits_no_longer_than_its_regimen_allows_or_its_operator_wants(
     logged_once(&log, |lines| {
         lines.iter().any(|line| line["kind"] == "request.retried")
     });
-    let stopped = Instant::now();
     let reply = session.command(&json!({"kind": "cancel", "turn": 1}));
     assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
     let lines = logged_once(&log, |lines| {
         lines.iter().any(|line| line["kind"] == "turn.settled")
     });
-    assert!(stopped.elapsed() < Duration::from_secs(30));
+    let at = |kind: &str| {
+        let line = lines.iter().find(|line| line["kind"] == kind);
+        line.and_then(|line| line["t"].as_u64()).expect("its time")
+    };
+    let waited = at("turn.settled") - at("request.retried");
+    assert!(
+        waited < 60_000,
+        "the stop did not end the wait: {waited} ms"
+    );
     assert!(
         lines
             .iter()
@@ -2113,13 +2126,9 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
     if !sandboxed() {
         return;
     }
-    // A port nothing listens on: bound, then let go.
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let desk = Desk::new();
     for scheme in ["http", "https"] {
-        let (code, error) = refused(&desk, &desk.flags(&format!("{scheme}://{gone}/v1"), &[]));
+        let (code, error) = refused(&desk, &desk.flags(&format!("{scheme}://{NOBODY}/v1"), &[]));
         assert_eq!(code, Some(1), "{error}");
         assert!(
             error.contains("did not answer") && error.contains("server is running"),
@@ -2127,7 +2136,7 @@ fn a_drive_server_on_nobodys_server_says_what_is_missing_before_it_starts() {
         );
     }
     let bare: Vec<String> = desk
-        .flags(&format!("http://{gone}/v1"), &[])
+        .flags(&format!("http://{NOBODY}/v1"), &[])
         .into_iter()
         .take(7)
         .collect();
@@ -2213,9 +2222,6 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
         )
     );
 
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let missing = kept.at("no-such-file");
     for (endpoint, more, kind, says) in [
         (
@@ -2238,7 +2244,7 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
             "not a list of models",
         ),
         (
-            &format!("http://{gone}/v1"),
+            &format!("http://{NOBODY}/v1"),
             &[],
             "unreachable",
             "did not answer",
@@ -2281,9 +2287,6 @@ fn a_drive_models_lists_what_a_server_has_or_says_why_not_in_one_line() {
 /// one, and no command repeats it, nor a key in an address's query.
 #[test]
 fn a_drive_command_shows_no_secret_that_an_address_holds() {
-    let gone = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| TcpListener::local_addr(&listener))
-        .expect("loopback");
     let desk = Desk::new();
     let run = |subcommand: &str, endpoint: &str| {
         let mut args = if subcommand == "models" {
@@ -2298,8 +2301,8 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
     let me = "me:hunter2";
     for subcommand in ["models", "serve", "check"] {
         for endpoint in [
-            format!("https://{me}@{gone}/v1"),
-            format!("http://{me}@{gone}"),
+            format!("https://{me}@{NOBODY}/v1"),
+            format!("http://{me}@{NOBODY}"),
         ] {
             let said = run(subcommand, &endpoint);
             assert!(
@@ -2307,7 +2310,7 @@ fn a_drive_command_shows_no_secret_that_an_address_holds() {
                 "{subcommand}: {said}"
             );
         }
-        let said = run(subcommand, &format!("http://{gone}/v1?key=hunter2"));
+        let said = run(subcommand, &format!("http://{NOBODY}/v1?key=hunter2"));
         assert!(
             said.contains("did not answer") && !said.contains("hunter2"),
             "{subcommand}: {said}"
@@ -2516,8 +2519,14 @@ fn a_drive_server_goes_on_with_a_session_that_was_killed_in_a_turn() {
         !lines.iter().any(|line| line["kind"] == "ask.returned"),
         "it stands in the conversation: {lines:#?}"
     );
+    // The log names a request before it is sent, so the one that the killed
+    // session waited on may not be among these.
     let sent = server.chats();
-    let resumed = messages(&sent[2]);
+    let resumed = sent
+        .iter()
+        .map(messages)
+        .find(|all| all.last().is_some_and(|m| m.to_string().contains("go on")))
+        .expect("the message that goes on");
     let roles: Vec<&str> = resumed.iter().filter_map(|m| m["role"].as_str()).collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
     assert!(
@@ -2812,10 +2821,25 @@ fn made_in(messages: &[Value]) -> Vec<Value> {
     calls.flatten().cloned().collect()
 }
 
+/// Why a server that takes a tool's name only as `OpenAI`'s API does refuses
+/// `request`: a call in it, or a tool, has another.
+fn misnamed(request: &Value) -> Option<String> {
+    let tools = request["tools"].as_array().into_iter().flatten().cloned();
+    let named = made_in(&messages(request)).into_iter().chain(tools);
+    let taken = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    named
+        .map(|one| one["function"]["name"].as_str().expect("a name").to_owned())
+        .find(|name| !(1..=64).contains(&name.len()) || !name.chars().all(taken))
+        .map(|name| {
+            format!("Invalid function name {name:?}: it must match ^[a-zA-Z0-9_-]{{1,64}}$")
+        })
+}
+
 /// A server like vLLM that gives `answers` in turn, each the pieces that it
 /// streams and why it stopped, and then says `ok` to whatever it is asked. It
 /// refuses a request with a call whose arguments do not parse, as llama.cpp
-/// does (`common/chat.cpp`, `func_args_not_string`).
+/// does (`common/chat.cpp`, `func_args_not_string`), and one that is
+/// [`misnamed`].
 fn giving(answers: Vec<(Vec<Value>, &'static str)>) -> StandIn {
     let uncounted = |(pieces, stopped)| (pieces, stopped, None);
     counting(answers.into_iter().map(uncounted).collect())
@@ -2838,6 +2862,10 @@ fn counting(answers: Vec<(Vec<Value>, &'static str, Option<u64>)>) -> StandIn {
             let message = format!("Failed to parse tool call arguments as JSON: {why}");
             let error = json!({"code": 500, "message": message, "type": "server_error"});
             return answer_json(500, &json!({"error": error}));
+        }
+        if let Some(message) = misnamed(&request) {
+            let error = json!({"message": message, "type": "invalid_request_error"});
+            return answer_json(400, &json!({"error": error}));
         }
         let next = left.lock().expect("the answers").next();
         let (pieces, stopped, short) =
@@ -3406,4 +3434,70 @@ fn a_drive_servers_calls_with_no_id_or_the_same_one_again_each_get_their_own() {
     session.ask("go on", &second);
     let next = messages(server.chats().last().expect("a request"));
     assert_eq!(next[..sent.len()], sent[..], "the conversation goes on");
+}
+
+/// A call of a tool that is not there, under a name that a strict server
+/// refuses, or a longer one than it takes. The call stays in the conversation,
+/// and its name goes out as every server takes it, the same in each request.
+/// So the next message is answered, also once the context was rebuilt, and in
+/// another session that goes on. The log keeps the name as it was written.
+#[test]
+fn a_drive_server_goes_on_after_a_call_whose_name_a_strict_server_refuses() {
+    if !sandboxed() {
+        return;
+    }
+    let long = "search_the_whole_web_and_".repeat(3);
+    let server = giving(vec![(
+        vec![
+            a_call(
+                0,
+                Some("call-1"),
+                "functions.bash",
+                r#"{"command":"touch no"}"#,
+            ),
+            a_call(1, Some("call-2"), &long, "{}"),
+        ],
+        "tool_calls",
+    )]);
+    let endpoint = format!("http://{}/v1", server.address);
+    let desk = Desk::new();
+    let ((first, record), (second, _)) = (kept_in(&desk, "1"), kept_in(&desk, "2"));
+    let session = Served::start(&desk, &endpoint, &["--log", &first, "--record", &record]);
+    session.ask("look it up", &first);
+    let rebuild = session.command(&json!({"kind": "declare-meditation"}));
+    assert!(rebuild.starts_with("HTTP/1.1 200 "), "{rebuild}");
+    logged_once(&first, |lines| {
+        lines.iter().any(|line| line["kind"] == "meditation")
+    });
+    let lines = session.ask("go on", &first);
+    assert_eq!(session.end(), Some(0));
+    let settled: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "turn.settled")
+        .map(|line| &line["reason"])
+        .collect();
+    assert_eq!(settled, ["final", "final"]);
+    let written: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["kind"] == "tool_call")
+        .map(|line| &line["name"])
+        .collect();
+    assert_eq!(written, [&json!("functions.bash"), &json!(long)]);
+    can_be_gone_on_from(&desk, (&first, &record));
+
+    let session = Served::start(&desk, &endpoint, &["--resume", &first, "--log", &second]);
+    let lines = session.ask("and now?", &second);
+    let over = lines.iter().find(|line| line["kind"] == "turn.settled");
+    assert_eq!(over.expect("it is over")["reason"], "final");
+    let sent = server.chats();
+    let with_it: Vec<Vec<Value>> = sent
+        .iter()
+        .map(|request| made_in(&messages(request)))
+        .filter(|made| !made.is_empty())
+        .collect();
+    assert!(with_it.len() >= 3, "{sent:#?}");
+    for made in with_it {
+        let names: Vec<&Value> = made.iter().map(|call| &call["function"]["name"]).collect();
+        assert_eq!(names, [&json!("functions_bash"), &json!(long[..64])]);
+    }
 }

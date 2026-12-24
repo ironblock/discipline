@@ -1470,14 +1470,13 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process;
-    use std::time::Duration;
 
     use crate::client::Client;
     use crate::client::shape::{
         Concurrency, Dialect, Limits, Message, RequestShape, Role, SamplerCard, SamplerSetting,
         Serving,
     };
-    use crate::client::stub::{Act, Stub};
+    use crate::client::stub::{Act, PATIENCE, Stub};
     use crate::client::transport::{Endpoint, Http};
     use crate::formats::record::json::Value;
     use crate::formats::record::{
@@ -1565,8 +1564,8 @@ mod tests {
             messages: vec![Message::new(Role::User, "replaced per call")],
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: Duration::from_millis(2_000),
-                call: Duration::from_millis(4_000),
+                attempt: PATIENCE,
+                call: PATIENCE * 2,
                 max_output_tokens: 128,
                 // One retry, so `a_retried_call_archives_each_attempt_with_\
                 // what_that_attempt_sent` has a second attempt to archive. The

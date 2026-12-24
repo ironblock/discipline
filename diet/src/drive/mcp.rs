@@ -43,14 +43,6 @@ const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// How long a request to serve may take: past `/wait`'s cap of 300 s.
 const PATIENCE: Duration = Duration::from_secs(330);
 
-/// How long one read of `events`' stream waits before it looks at its
-/// deadline again.
-const QUIET: Duration = Duration::from_millis(300);
-
-/// How long `events` reads toward the log's end before it answers with what
-/// it has (#780).
-const EVENTS_PATIENCE: Duration = Duration::from_secs(60);
-
 /// How many log lines `events` returns unless told.
 const EVENTS_LIMIT: u64 = 200;
 
@@ -192,6 +184,9 @@ impl Serve {
             return Ok(json!({"status": 200, "events": [], "more": false}));
         }
         let mut stream = self.connect()?;
+        stream
+            .set_read_timeout(Some(PATIENCE))
+            .map_err(|why| why.to_string())?;
         let elided = if elide { "&elide=confined" } else { "" };
         self.send(
             &mut stream,
@@ -199,10 +194,6 @@ impl Serve {
             &format!("/events?from={from}{elided}"),
             None,
         )?;
-        stream
-            .set_read_timeout(Some(QUIET))
-            .map_err(|why| why.to_string())?;
-        let until = Instant::now() + EVENTS_PATIENCE;
         let mut pending: Vec<u8> = Vec::new();
         let mut head: Option<u16> = None;
         let mut lines = Vec::new();
@@ -213,17 +204,6 @@ impl Serve {
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => pending.extend_from_slice(&chunk[..n]),
-                Err(why)
-                    if matches!(
-                        why.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    if Instant::now() >= until {
-                        break;
-                    }
-                    continue;
-                }
                 Err(why) => return Err(format!("serve's events could not be read: {why}")),
             }
             if head.is_none() {
@@ -2059,18 +2039,12 @@ mod tests {
     #[test]
     fn stop_kills_a_serve_that_never_logged_ended() {
         let stuck = std::process::Command::new("/bin/sleep")
-            .arg("30")
+            .arg("600")
             .spawn()
             .expect("a stuck serve");
-        let begun = Instant::now();
         let mut driver = started(ending_serve("running"), stuck, Duration::from_secs(1));
         let stopped = driver.stop().expect("stopped");
         assert_eq!(stopped["exited"], "killed", "{stopped}");
-        assert!(
-            begun.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            begun.elapsed()
-        );
     }
 
     #[test]

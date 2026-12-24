@@ -4,6 +4,7 @@
  * a test.
  */
 
+import { BACKGROUND_OUTPUT_MOST } from '../drive/log.ts';
 import type { Command, Link } from '../drive/transport.ts';
 import type { AssistantNode, EffortNode, Folded, ModelNode, OffTrunk, Session, SettledNode, ShellNode, ToolNode, TrunkNode, UserNode } from '../session/fold.ts';
 import { count } from './format.ts';
@@ -78,6 +79,9 @@ const IN_THE_BACKGROUND: Readonly<Record<string, string>> = {
   cut: 'still ran when the session stopped',
 };
 
+/** How much a command may print in the background, as a person reads it. */
+export const OUTPUT_LIMIT = `${BACKGROUND_OUTPUT_MOST / 1024 ** 3} GB`;
+
 /** What a call did, as its one line says it. */
 export interface Deed {
   /** What was done, and what to: a command, a path. */
@@ -121,7 +125,8 @@ export function deedOf(node: ToolNode, asks = false): Deed {
   const { background } = node;
   if (background) {
     const status = background.status;
-    const how = status === undefined ? 'runs in the background' : (IN_THE_BACKGROUND[status] ?? `${status} in the background`);
+    const went = status === undefined ? 'runs in the background' : (IN_THE_BACKGROUND[status] ?? `${status} in the background`);
+    const how = background.outgrown ? `${went}, because it had printed more than ${OUTPUT_LIMIT}` : went;
     const bad = status === 'failed' || (background.exit !== undefined && background.exit !== 0);
     return { did: 'Started', what, ended: bad && background.exit !== undefined ? `${how}, exit ${background.exit}` : how, failed: bad };
   }

@@ -169,7 +169,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
   - **What a person must know or answer is on the plain page.** A question to
     them stands over the box. A message, an answer, a command of their own or
     an output that the model does not have is marked. A call that never began
-    is not said to have run. A request that failed says why,
+    is not said to have run. Where the session keeps only the beginning of an
+    output, the page says how much was printed. A command in the background
+    that was stopped for that says so. A request that failed says why,
     and a button offers the next step: to ask again, to go on, or to make
     room when the conversation is too long. A rebuild of the context is one
     line that says whether the model still has all of the conversation. How
@@ -182,8 +184,9 @@ CI runs the same thing as the repository's `exercise` check (`./verify.sh --only
     file is gone, or it was attached in another session. A message that names
     a picture where there is no file goes without one, and the box says that
     too.
-  - **Nothing on it moves by itself.** What is new comes in at the end, and
-    whoever scrolls up stays where they went, on either page. What
+  - **Nothing on it moves by itself.** What is new comes in at the end.
+    Whoever scrolls up stays where they went, and what a person opens at the
+    end stays where they pressed it, on either page. What
     the model does now, and for how long, stands in a row over the box, and
     the row keeps its height when it is empty. A call has its line once it
     runs. While the model still writes it, the row says so, with the name of

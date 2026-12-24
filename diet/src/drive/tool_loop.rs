@@ -1688,6 +1688,45 @@ pub fn cut_off_text(tools: &[ToolDefinition]) -> String {
     )
 }
 
+/// What a call of `name` is told, a tool that the session does not have beside
+/// its own `tools`. Pi, `OpenCode` 2 and Qwen Code each answer such a call, and
+/// the model goes on (`pi:packages/agent/src/agent-loop.ts:720`,
+/// `oc:packages/core/src/session/runner/publish-llm-event.ts:569`). Their words
+/// differ, so Qwen Code's, with the three names that are nearest to it
+/// (`qc:packages/core/src/core/coreToolScheduler.ts:2778,2846-2880`).
+#[must_use]
+pub fn no_such_tool_text(name: &str, tools: &[ToolDefinition]) -> String {
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    names.sort_by_key(|near| (!name.starts_with(near), letters_between(name, near)));
+    let near: Vec<String> = names
+        .iter()
+        .take(3)
+        .map(|near| format!("\"{near}\""))
+        .collect();
+    let one_of = if near.len() > 1 { "one of: " } else { "" };
+    format!(
+        "Tool \"{name}\" not found in registry. Tools must use the exact names that are \
+         registered. Did you mean {one_of}{}?",
+        near.join(", ")
+    )
+}
+
+/// How many letters are to be put in, taken out or changed to make `one` out
+/// of `other`: Levenshtein's distance.
+fn letters_between(one: &str, other: &str) -> usize {
+    let other: Vec<char> = other.chars().collect();
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (at, letter) in one.chars().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], at + 1);
+        for (to, theirs) in other.iter().enumerate() {
+            let changed = corner + usize::from(letter != *theirs);
+            corner = row[to + 1];
+            row[to + 1] = changed.min(row[to] + 1).min(corner + 1);
+        }
+    }
+    row[other.len()]
+}
+
 /// The working directory a call's line records: `worktree` as a `~` path
 /// when it lies under `home`, never expanded to a user; else as given.
 #[must_use]
@@ -2673,6 +2712,33 @@ pub(in crate::drive) mod tests {
     use super::*;
     use crate::client::shape::{Role, ToolCall};
 
+    /// A tool that is not there is answered with the three names that are nearest
+    /// to it, and first with one that it begins with.
+    #[test]
+    fn a_tool_that_is_not_there_is_told_the_nearest_names() {
+        let tools = ToolSurface::Standard.tools_with(true);
+        let near = |name: &str| {
+            let told = no_such_tool_text(name, &tools);
+            let (_, near) = told.split_once("Did you mean one of: ").expect(name);
+            near.to_owned()
+        };
+        assert_eq!(near("raed"), r#""read", "bash", "grep"?"#);
+        assert!(near("task_stopp").starts_with(r#""task_stop", "#));
+        // `task_stop` has more of its letters.
+        assert!(near("grep_task_stop").starts_with(r#""grep", "task_stop", "#));
+        for (one, other, letters) in [
+            ("", "", 0),
+            ("read", "read", 0),
+            ("", "read", 4),
+            ("raed", "read", 2),
+            ("glob", "globs", 1),
+            ("sitting", "kitten", 3),
+        ] {
+            assert_eq!(letters_between(one, other), letters, "{one}, {other}");
+            assert_eq!(letters_between(other, one), letters, "{other}, {one}");
+        }
+    }
+
     /// `tool_surface` (#557): absent or `bash`, today's single tool;
     /// `standard`, `bash` and the standard set, with `read` as the read tool
     /// a capped output's notice names; anything else refused.
@@ -3365,16 +3431,25 @@ pub(in crate::drive) mod tests {
             .expect("it runs")
     }
 
+    /// A program for git to run, which leaves `marker`.
+    ///
+    /// Another process writes it. Linux runs no file that is open for writing,
+    /// and one that this process had open can still be open in a child that
+    /// another test has just forked, until that child runs its own program
+    /// (#88). Git says so on its standard error, and goes on without the hook.
     fn marker_program(dir: &Path, marker: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let program = dir.join("program.sh");
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-        )
-        .expect("a program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()))
+            .arg(&program)
+            .status()
+            .expect("sh runs");
+        assert!(written.success(), "a program: {written}");
         program
     }
 
@@ -4085,20 +4160,21 @@ pub(in crate::drive) mod tests {
         let (dir, repo) = repo_with_one_commit("git-hooks");
         let marker = dir.join("ran");
         let program = marker_program(&dir, &marker);
-        std::fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
-        std::fs::copy(&program, repo.join(".git/hooks/post-index-change")).expect("a hook");
-        std::fs::create_dir_all(repo.join("hk")).expect("hk");
-        std::fs::copy(&program, repo.join("hk/post-index-change")).expect("a hook");
+        for hooks in [".git/hooks", "hk"] {
+            std::fs::create_dir_all(repo.join(hooks)).expect("hooks");
+            let hook = repo.join(hooks).join("post-index-change");
+            std::fs::hard_link(&program, hook).expect("a hook");
+        }
         for hooks_path in [None, Some("hk")] {
             if let Some(path) = hooks_path {
                 git_in(&repo, &["config", "core.hooksPath", path]);
             }
             let _ = std::fs::remove_file(&marker);
             stat_dirty(&repo);
-            git_in(&repo, &["status"]);
+            let said = git_in(&repo, &["status"]);
             assert!(
                 marker.exists(),
-                "control ({hooks_path:?}): plain `git status` runs the hook"
+                "control ({hooks_path:?}): plain `git status` runs the hook: {said:?}"
             );
             for line in ["git status", "git diff"] {
                 let _ = std::fs::remove_file(&marker);

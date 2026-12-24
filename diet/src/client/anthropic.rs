@@ -365,7 +365,8 @@ fn assistant_blocks(message: &Message) -> Vec<Value> {
         // A `tool_use` input is an object.
         let input: Value = serde_json::from_str(&super::arguments::as_an_object(&call.arguments))
             .unwrap_or_default();
-        blocks.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input}));
+        let name = super::arguments::a_name(&call.name);
+        blocks.push(json!({"type": "tool_use", "id": call.id, "name": name, "input": input}));
     }
     blocks
 }
@@ -595,12 +596,12 @@ fn missing(key: &str, data: &str) -> TransportFailure {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
     use crate::client::shape::{Limits, SamplerCard, SamplerSetting, ToolCall, ToolDefinition};
     use crate::client::stream::{Cancel, HttpStream, Streaming as _};
-    use crate::client::stub::{Act, Stub};
+    use crate::client::stub::{Act, PATIENCE, Stub};
     use crate::client::transport::Endpoint;
 
     fn shape(messages: Vec<Message>) -> RequestShape {
@@ -610,8 +611,8 @@ pub(crate) mod tests {
             messages,
             sampler: SamplerCard::empty(),
             limits: Limits {
-                attempt: Duration::from_secs(5),
-                call: Duration::from_secs(5),
+                attempt: PATIENCE,
+                call: PATIENCE,
                 max_output_tokens: 1024,
                 retries: 0,
                 context_window: None,
@@ -1231,7 +1232,7 @@ pub(crate) mod tests {
         let mut pieces = Vec::new();
         let ended = transport.stream(
             &shape(vec![Message::new(Role::User, "read a.rs")]),
-            Instant::now() + Duration::from_secs(10),
+            Instant::now() + PATIENCE,
             &Cancel::new(),
             &mut |piece| {
                 pieces.push(match piece {
