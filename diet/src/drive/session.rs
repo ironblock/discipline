@@ -243,8 +243,8 @@ vocabulary! {
         NotInSource => "not-in-source",
         /// A keep in a session that keeps no working memory (#1021).
         NoWorkingMemory => "no-working-memory",
-        /// An operator's fork at a line the trunk no longer holds (#1021):
-        /// a meditation replaced it.
+        /// An operator's fork at a line that the trunk no longer holds, or that a
+        /// meditation has followed (#1021).
         NotOnTheTrunk => "not-on-the-trunk",
         /// An operator's fork naming no pinned fork ask (#1021).
         NotAPinnedAsk => "not-a-pinned-ask",
@@ -4345,10 +4345,11 @@ impl State {
         self.push(Event::Settled { from, to });
     }
 
-    /// Each suggestion offered (#1031) whose step left the trunk -- one an
-    /// accept would be refused `not-on-the-trunk` -- withdrawn and logged
-    /// so (v44), so the log offers only what `suggestion` admits. Called
-    /// once a refill or a tangent's close has replaced the trunk.
+    /// Each suggestion offered (#1031) at a step that left the trunk, or that a
+    /// refill has followed -- one an accept would be refused `not-on-the-trunk`
+    /// -- withdrawn and logged so (v44), so the log offers only what
+    /// `suggestion` admits. Called once a refill or a tangent's close has
+    /// replaced the trunk.
     fn withdraw_off_the_trunk(&mut self) {
         let gone: Vec<u64> = self
             .suggestions
@@ -7021,7 +7022,8 @@ impl<S: Streaming + 'static> Session<S> {
     /// in flight; [`Refusal::Empty`] for no words; [`Refusal::NotAPinnedAsk`]
     /// for a name no holeless fork template has; [`Refusal::NotASource`] for
     /// a line that is no step, tool result or trunk answer, or no trunk yet;
-    /// and [`Refusal::NotOnTheTrunk`] for one a meditation replaced.
+    /// and [`Refusal::NotOnTheTrunk`] for one a meditation replaced, or with no
+    /// line where the model has not answered since a meditation.
     pub fn fork(&self, at: Option<u64>, ask: &OperatorAsk) -> Result<Forking, Rejected> {
         let mut state = self.shared.lock();
         // Posted while the turn runs, at the latest step, it waits for the
@@ -13426,7 +13428,9 @@ fn operator_firing(ask: &OperatorAsk) -> Result<Firing, Refusal> {
 /// Where the operator's fork at the logged line `at` is cut (#1021): the
 /// turn, the trunk `request` it is at, the `tool_call` it is cut at when it
 /// names one, and the trunk up to and with that point. With no line, the
-/// latest answered trunk request and the whole trunk.
+/// latest answered trunk request and the whole trunk. Nowhere once a meditation
+/// has followed that request, also where it kept the step: the fork's line would
+/// name a trunk that is gone, and the log's reader takes no such line.
 fn forked_at(
     state: &State,
     at: Option<u64>,
@@ -13440,6 +13444,14 @@ fn forked_at(
             } if logged.seq == request => Some(*turn),
             _ => None,
         })
+    };
+    let replaced = |request: u64| {
+        state
+            .log
+            .iter()
+            .rev()
+            .take_while(|logged| logged.seq > request)
+            .any(|logged| matches!(logged.event, Event::Meditated { .. }))
     };
     let Some(at) = at else {
         let latest = state
@@ -13458,6 +13470,9 @@ fn forked_at(
                 _ => None,
             });
         let (turn, request) = latest.ok_or(Refusal::NotASource)?;
+        if replaced(request) {
+            return Err(Refusal::NotOnTheTrunk);
+        }
         return Ok((turn, request, None, state.trunk.clone()));
     };
     let logged = state
@@ -13508,7 +13523,9 @@ fn forked_at(
         _ => return Err(Refusal::NotASource),
     };
     let turn = trunk_turn(request).ok_or(Refusal::NotASource)?;
-    let place = place.ok_or(Refusal::NotOnTheTrunk)?;
+    let place = place
+        .filter(|_| !replaced(request))
+        .ok_or(Refusal::NotOnTheTrunk)?;
     Ok((turn, request, cut, state.trunk[..=place].to_vec()))
 }
 
@@ -13739,8 +13756,8 @@ fn queued_at_the_gap<S: Streaming + 'static>(shared: &Arc<Shared<S>>) {
         begin_turn(shared, state, attached, (false, None, Some(seq)));
         return;
     };
-    // Refused -- no trunk answer to cut at -- it is logged as a refusal, and
-    // what the operator said goes on without it.
+    // Refused -- no trunk answer to cut at, or a meditation since -- it is logged
+    // as a refusal, and what the operator said goes on without it.
     if fire_operator_fork(
         shared,
         state,
@@ -40285,6 +40302,99 @@ pub(in crate::drive) mod tests {
             unreachable!("an object");
         };
         assert!(!members.contains_key("queued_fork"));
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// Where a turn is stopped after a rebuild in it, and before the model has answered
+    /// again, the question that waited for the turn is refused, and the log says so. Its
+    /// line could name only a request from before the rebuild. No reader takes such a
+    /// log, and no session could go on from it.
+    #[test]
+    fn a_queued_fork_is_refused_where_a_rebuild_followed_the_last_answer() {
+        let tree = scratch("fork-queued-rebuilt");
+        let gate = Gate::new();
+        let session = rebuilding(
+            &tree,
+            true,
+            vec![
+                step_measured("call-1", 1_000),
+                step_measured("call-2", 90_000),
+                deltas(&[ROWS]),
+                vec![Step::Hold(gate.clone()), Step::Delta("later".to_owned())],
+                deltas(&["never"]),
+            ],
+        );
+        session.ask("look", None).expect("accepted");
+        assert!(gate.wait_for_a_waiter(), "no request after the rebuild");
+        assert_eq!(rebuilds(&session.events_from(0)).len(), 1);
+        let question = OperatorAsk::Text("why?".to_owned());
+        assert_eq!(session.fork(None, &question), Ok(Forking::Queued));
+        session.cancel(1, None).expect("stop asked");
+        gate.open();
+        let refused = Event::Refused {
+            command: CommandKind::Fork,
+            because: Refusal::NotOnTheTrunk,
+            during: Settlement::Awaiting,
+        };
+        let log = wait_until(&session, "the question's end", |log| {
+            log.iter().any(|logged| logged.event == refused) || !operator_forks(log).is_empty()
+        });
+        assert!(operator_forks(&log).is_empty(), "it was asked");
+        assert_eq!(session.shared.transport.sent().len(), 4);
+        reads_whole(&session);
+        tidy(&[&tree]);
+    }
+
+    /// A rebuild between turns keeps the last turn, and with it the step that a question
+    /// could be asked at. That step's request is from before the rebuild all the same. So
+    /// the chip at the step is withdrawn, and a question is refused there and at the
+    /// trunk's end, until the model has answered again.
+    #[test]
+    fn a_fork_after_a_rebuild_between_turns_waits_for_an_answer() {
+        let tree = scratch("fork-after-a-rebuild");
+        let session = offering(
+            &tree,
+            vec![
+                vec![bash("call-1", "cat notes.md")],
+                deltas(&["Read it. Next, I will write the schema."]),
+                deltas(&["It is written."]),
+            ],
+            (&[log::Warrant::Read], true),
+            vec![deltas(&["Because."])],
+        );
+        let mut state = session.shared.lock();
+        let memory = state.interview.as_mut().expect("memory");
+        memory.meditations.tail_tokens = 15_000;
+        drop(state);
+        session.ask("look around", None).expect("accepted");
+        let log = wait_until(&session, "the turn", settled);
+        let called = seq_of(&log, |event| matches!(event, Event::ToolCalled(_)));
+        session.keep(called, "a note", None).expect("kept");
+        session.declare_meditation(None).expect("admitted");
+        let log = wait_until(&session, "the rebuild", meditated);
+        let kept = result_in(&session.trunk(), "call-1");
+        assert_eq!(kept.as_deref(), Some("a note\n"), "the step stays");
+        let chips = suggestion_lines(&log).into_iter();
+        let chips: Vec<_> = chips.map(|(_, outcome, _)| outcome).collect();
+        assert_eq!(chips, [log::SuggestionOutcome::Withdrawn]);
+        let question = OperatorAsk::Text("why?".to_owned());
+        for at in [None, Some(called)] {
+            assert_eq!(
+                session.fork(at, &question),
+                Err(Rejected::Refused(Refusal::NotOnTheTrunk)),
+                "at {at:?}"
+            );
+        }
+        session.ask("write it", None).expect("accepted");
+        wait_until(&session, "the next turn", |log| {
+            settled(log) && turns_settled(log) == 2
+        });
+        session.fork(None, &question).expect("asked");
+        let log = wait_until(&session, "its answer", |log| {
+            settled(log) && !fork_outcomes(log).is_empty()
+        });
+        assert_eq!(operator_forks(&log).len(), 1);
         reads_whole(&session);
         tidy(&[&tree]);
     }
