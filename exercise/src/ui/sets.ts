@@ -274,7 +274,6 @@ export const refusalOf = registry<Refusal>({
   'not-a-png': { label: 'not attached: the file is not a PNG', level: 'warn' },
   'too-large': { label: 'not attached: the file is over the drive\'s size cap', level: 'warn' },
   'not-uploaded': { label: 'not taken: an attachment never reached the drive', level: 'bad' },
-  missing: { label: 'not taken: the message names a picture by its path, and there is no such file', level: 'warn' },
   // A tangent's (#608).
   'tangent-open': { label: 'not taken: a tangent is open -- end it first', level: 'warn' },
   'no-tangent': { label: 'not taken: no tangent is open', level: 'quiet' },

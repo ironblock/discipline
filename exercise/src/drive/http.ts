@@ -30,7 +30,9 @@
  *                             PNG, 413 over the cap, 415 for another type. An
  *                             ask names it after by digest, `"files": [<sha>]`;
  *                             one it cannot attach is 400 `{"unattachable":
- *                             {path, check, reason}}`, nothing logged.
+ *                             {path, check, reason}}`, nothing logged. A word
+ *                             of the ask that ends in `.png` and names no file
+ *                             is in its answer, `"no_such_file": [<word>]`.
  *   GET  /models              the models the session's server lists (#1182), what `diet-drive models` prints:
  *                             `{"ok": true, "models": [{"id", "context", "session"}]}`, or `{"ok": false, "error"}`. 404 where
  *                             the session keeps the model it started with.
@@ -253,13 +255,15 @@ export class HttpTransport implements DriveTransport {
     }
     const plain = this.#body(command);
     if (typeof plain['refused'] === 'string') return { ok: false, refused: plain['refused'] };
-    // What the drive answered rides back only for the operator's gestures (#1021): a fork's seq, a keep's or a pin's entry,
+    // What the drive answered rides back for the operator's gestures (#1021), and for an ask (below): a fork's seq, a keep's or a pin's entry,
     // and an accepted suggestion's fork (#1031).
     if (command.kind === 'fork' || command.kind === 'keep' || command.kind === 'pin' || command.kind === 'steer' || command.kind === 'suggestion' || command.kind === 'wrap' || command.kind === 'correction' || command.kind === 'retire-entry') return (await this.#post(plain, 'commands', true)).ack;
     const gap = extras?.idle_gap;
-    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain);
+    // An ask's answer may say that a word of it names no picture.
+    const answered = command.kind === 'ask';
+    const first = await this.#post(gap ? { ...plain, idle_gap: gap } : plain, 'commands', answered);
     // An ask whose attachment the drive refused is refused for that, gap or none: it does not go again.
-    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain)).ack : first.ack;
+    return gap && first.status === 400 && !first.unattachable ? (await this.#post(plain, 'commands', answered)).ack : first.ack;
   }
 
   /** One post, and what it came to: its status (0 when nothing answered), and the ack. */

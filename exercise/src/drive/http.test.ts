@@ -264,7 +264,7 @@ describe('HttpTransport: commands', () => {
   it('posts an ask as serve.rs takes it', async () => {
     const posted: Record<string, unknown>[] = [];
     const { transport } = stand({ commands: (body) => (posted.push(body), new Response('{"seq":1,"turn":1}', { status: 200 })) });
-    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true });
+    await expect(transport.dispatch({ kind: 'ask', text: 'hi' })).resolves.toEqual({ ok: true, answer: { seq: 1, turn: 1 } });
     expect(posted).toEqual([{ kind: 'ask', text: 'hi' }]);
   });
 
@@ -724,6 +724,14 @@ describe('HttpTransport: the operator’s attachment (#372)', () => {
     await transport.dispatch({ kind: 'ask', text: 'this is wrong', files: [sha] });
     await transport.dispatch({ kind: 'ask', text: 'hi', files: [] });
     expect(posted).toEqual([{ kind: 'ask', text: 'this is wrong', files: [sha] }, { kind: 'ask', text: 'hi' }]);
+  });
+
+  it('answers which words of an ask name no file, also when the ask had to go again without its gap', async () => {
+    const answer = { seq: 1, turn: 1, no_such_file: ['icon.png'] };
+    const { transport } = stand({ commands: (body) => ('idle_gap' in body ? new Response('{}', { status: 400 }) : new Response(JSON.stringify(answer), { status: 200 })) });
+    const ask = { kind: 'ask', text: 'save it as icon.png' } as const;
+    await expect(transport.dispatch(ask)).resolves.toEqual({ ok: true, answer });
+    await expect(transport.dispatch(ask, { idle_gap: { opened_by: 7, notice: 100, read: 2000, compose: 900, away: 0, blocked: 0, ended_by: 'ask' } })).resolves.toEqual({ ok: true, answer });
   });
 });
 

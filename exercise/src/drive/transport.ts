@@ -207,7 +207,7 @@ export type Refusal = Open<
 
 /**
  * What a command came to. Taken, with what the drive answered when it says anything -- a fork's seq, a keep's or a pin's entry
- * (#1021); or refused, with the entry a refusal names when it names one (a keep of a span already kept).
+ * (#1021), the words of a message that name no file; or refused, with the entry a refusal names when it names one (a keep of a span already kept).
  */
 export type Ack =
   | { readonly ok: true; readonly answer?: Readonly<Record<string, unknown>> }

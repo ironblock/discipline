@@ -451,12 +451,22 @@ test('the box says what Enter does with a command, and why one was not taken', a
   await expect.poll(() => sent.at(-1)).toEqual({ kind: 'meditation' });
 });
 
-test('a message that names a picture where there is none stays in the box, and the box says why', async () => {
-  const sent = await box('awaiting', { refuses: () => 'missing' });
-  await userEvent.keyboard('Make it like mock.png.{Enter}');
-  await expect.poll(says).toBe('Not taken: the message names a picture by its path, and there is no such file.');
-  await expect.element(field()).toHaveValue('Make it like mock.png.');
-  expect(sent).toEqual([{ kind: 'ask', text: 'Make it like mock.png.' }]);
+test('a message that names no file goes, and the box says on both pages that no picture went along, until the person writes on', async () => {
+  const day = flag();
+  const drive = asDriven(day);
+  const { sent } = await live(day, (command) => (void drive(command), { answer: { seq: 9, turn: 2, no_such_file: ['icon.png'] } }));
+  const line = () => document.querySelector('.ex-composer__state')?.textContent;
+  await userEvent.click(field());
+  await userEvent.keyboard('Save it as icon.png.{Enter}');
+  await expect.poll(says).toBe('No picture went along for “icon.png”, because there is no such file.');
+  await expect.element(field()).toHaveValue('');
+  expect(sent).toEqual([{ kind: 'ask', text: 'Save it as icon.png.' }]);
+  await userEvent.click(page.getByRole('button', { name: 'Details', exact: true }));
+  await expect.poll(line).toContain(' · no picture went along for “icon.png”, because there is no such file');
+  await userEvent.click(page.getByRole('button', { name: 'close details' }));
+  await userEvent.click(field());
+  await userEvent.keyboard('A');
+  await expect.poll(says).toBe('');
 });
 
 test('/pin keeps a fact for the model, and the box says so until the person writes on', async () => {
@@ -844,6 +854,17 @@ test('the box names a missing picture inside a narrow window, however long its n
   await load(flag(), album());
   await expect.poll(missing).toHaveLength(1);
   expect(document.documentElement.scrollWidth).toBe(400);
+});
+
+test('what the box says of a word that names no file stays in its place in a narrow window, however long the word is', async () => {
+  await page.viewport(400, 700);
+  const word = `https://example.com/${'a'.repeat(64)}.png`;
+  await live(flag(), () => ({ answer: { seq: 9, turn: 2, no_such_file: [word] } }));
+  await userEvent.click(field());
+  await userEvent.keyboard('Like the one there.{Enter}');
+  await expect.poll(says).toContain(word);
+  const line = document.querySelector('.ex-box__says')!;
+  expect(line.scrollWidth).toBe(line.clientWidth);
 });
 
 test('a picture stays in its message in a narrow window', async () => {

@@ -11,7 +11,7 @@ import { Choices } from './Choices.tsx';
 import { FilesContext, said } from './Files.tsx';
 import { Phases } from './Phases.tsx';
 import type { PhaseMove } from './Phases.tsx';
-import { asSentence, noPicture, picturesGiven } from './plain.ts';
+import { asSentence, noPicture, noSuchFile, picturesGiven } from './plain.ts';
 import { useKeptFocus } from './keptFocus.ts';
 import { HeldQuestion, PhaseQuestion, press, Round, TangentOpen } from './PlainBox.tsx';
 import { usePlain } from './Prefs.tsx';
@@ -296,6 +296,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
   const head = useRef('');
   // What the plain page says of the box until the person writes on: why a text stands in it, or what became of one.
   const [note, setNote] = useState<string>();
+  // The words of the last message that name no picture, though each ends as one does: until the person writes on.
+  const [noFile, setNoFile] = useState<readonly string[]>([]);
   useEffect(() => {
     const back = returned.filter(({ steer, text, given }) => (given ? takeGiven(given.session, steer) : letGo(steer, text)));
     if (back.length === 0) return;
@@ -418,6 +420,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     flushSync(() => {
       setDraft((now) => (now.startsWith(draft) ? now.slice(draft.length) : now));
       setNote(undefined);
+      setNoFile([]);
     });
   const runInShell = async () => {
     if (!dispatch || !runnable || sending.current) return;
@@ -459,6 +462,8 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       taken();
       setUnshown([]);
       setScoping(false);
+      const words = ack.answer?.['no_such_file'];
+      if (Array.isArray(words)) setNoFile(words.filter((word) => typeof word === 'string'));
       // Only what this ask named: a chip added while it was out rides the next one.
       const steer = ack.answer?.['steer'];
       if (typeof steer === 'number') {
@@ -624,6 +629,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
     onChange: (e: ChangeEvent<HTMLTextAreaElement>) => {
       setDraft(e.target.value);
       setNote(undefined);
+      setNoFile([]);
       // Why something else was not taken must not hide that Enter runs this.
       if (isCommand(e.target.value)) setRefusal(undefined);
       list.typed();
@@ -668,6 +674,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
       if (shell) return 'Enter runs this in the project folder.';
       if (command) return PLAINLY[command.does](command.name);
       if (note !== undefined) return note;
+      if (noFile.length > 0) return noSuchFile(noFile);
       if (headed) return 'The first part is from the earlier session, and the model does not have it.';
       if (allGiven(draft, given)) return 'This is from the earlier session, and the model does not have it.';
       return pictures > 0 ? picturesGiven(pictures) : undefined;
@@ -870,6 +877,7 @@ export function Composer({ ref, state, link = 'live', phase, phases, dispatch, h
                   : (refusal ?? (shell ? SHELL_LINE : command && STATED[command.does](command.name)) ?? (state === 'capture' ? captureLine(capturing, steering) : steering ? STEER_LINE : STATE_LINE[state]))}
           {headed ? ' · the first part is from the earlier session, and the model does not have it' : null}
           {pictures > 0 && !headed && !allGiven(draft, given) ? ` · ${inLine(picturesGiven(pictures))}` : null}
+          {noFile.length > 0 ? ` · ${inLine(noSuchFile(noFile))}` : null}
           {hides ? ' · the box holds more than it shows' : null}
         </span>
         <span className="ex-composer__spacer" />
