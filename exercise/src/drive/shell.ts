@@ -110,6 +110,8 @@ export interface Shell {
   readonly tryAgain: () => Promise<void>;
   /** One page back: from an old session to the list, and else to the session. */
   readonly goBack: () => Promise<void>;
+  /** Show the list of the kept sessions, as the menu does. The page that asks is told nothing of them. */
+  readonly openSessions: () => Promise<void>;
   /** The kept sessions, newest first. */
   readonly sessions: () => Promise<readonly KeptSession[]>;
   /** Open one of them to read, by its `id`. */
@@ -144,6 +146,7 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     openSettings: () => ask('open_settings'),
     tryAgain: () => ask('try_again'),
     goBack: () => ask('go_back'),
+    openSessions: () => ask('open_sessions'),
     sessions: () => ask('list_sessions'),
     read: (id) => ask('read_session', { id }),
     showFolder: (id) => ask('show_session', { id }),
@@ -152,6 +155,15 @@ export function nativeShell(scope: Scope = globalThis as Scope): Shell {
     oldLog: () => ask('old_log'),
     oldFile: (sha256) => ask('old_file', { sha256 }),
   };
+}
+
+/**
+ * What opens the list of the kept sessions, for a session's page: the shell says in the page's query that something is
+ * kept (`sessions=yes`). None in a browser, whatever its address says.
+ */
+export function toSessions(search: string, scope: Scope = globalThis as Scope): (() => Promise<void>) | undefined {
+  const kept = new URLSearchParams(search).get('sessions') === 'yes';
+  return kept && asking(scope) ? () => nativeShell(scope).openSessions() : undefined;
 }
 
 /** A failed command's sentence: the shell's own is a string. */

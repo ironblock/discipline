@@ -5279,6 +5279,7 @@ mod tests {
                 "session": "running",
                 "settlement": "awaiting",
                 "in_flight": {"forks": [], "audits": [], "queued": 0, "warming": false},
+                "shells": 0,
                 "mcp_servers": 0,
                 "meditation": {"state": "none"},
                 "last_seq": state["last_seq"],
@@ -5615,9 +5616,12 @@ mod tests {
         assert_eq!(event["shown"], "a note\n", "{event}");
         let (_, answer) = send(&server, r#"{"kind":"shell","command":"sleep 60"}"#);
         assert_eq!(answer, r#"{"shell":3}"#);
+        let running = || get_json(&server, "/state").1["shells"].clone();
+        assert_eq!(running(), 1);
         let stop = r#"{"kind":"stop-shell","shell":3}"#;
         assert_eq!(send(&server, stop).0, 200);
         assert_eq!(ended(3)["outcome"], "stopped");
+        assert_eq!(running(), 0);
         assert_eq!(
             send(&server, stop),
             (409, r#"{"refused":"nothing-running"}"#.to_owned())
