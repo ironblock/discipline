@@ -87,6 +87,8 @@ export interface UserNode extends Provenance {
   readonly phaseNoted?: string;
   /** The files the operator attached to the ask (log v5's `ask.files`, #372): read by digest, never by path. */
   readonly files?: readonly FileRef[];
+  /** The model did not get the pictures among them: the server refused them, and said this (log v60). Empty where it said nothing that can be read. */
+  readonly unseen?: string;
   /** The operator marked it the scope answer (the `ask` line's `scoping`, log v5, #453): its turn warrants the interview fork. */
   readonly scoping?: true;
   /** The operator sent it while the turn ran (log v53's `steered`): it stands where the model read it, and begins no turn. */
@@ -272,6 +274,8 @@ export interface ToolNode extends Provenance {
   readonly approval?: Approval;
   /** The files its result is, by reference (log v4's `files`, #372): read by digest, never by path. */
   readonly files?: readonly FileRef[];
+  /** The model did not get the picture among them: the server refused it, and said this (log v60). Empty where it said nothing that can be read. */
+  readonly unseen?: string;
   /** It printed more than a file of the recording holds: how many bytes it printed, and how many its file has, the beginning. */
   readonly keptInPart?: { readonly printed: number; readonly kept: number };
   /** What ran, under which mechanism and network: absent where the log does not say. */
@@ -814,6 +818,9 @@ function provenance(...events: readonly (LogLine | undefined)[]): Provenance {
   return { from: present.map((e) => e.seq), needs: needsOfAll(present) };
 }
 
+/** How many of FILES are pictures. */
+export const picturesIn = (files: readonly FileRef[] = []): number => files.filter(({ media_type }) => media_type.startsWith('image/')).length;
+
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 interface GenerationBuilder {
@@ -1066,17 +1073,19 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
   const joinedNotices = new Map<number, string[]>();
   // The person's own commands, by their `shell` line, and by the message whose notice told the model of each.
   const shells = new Map<number, { readonly line: LineOf<'shell'>; end?: LineOf<'shell.ended'>; told?: { readonly message: number; readonly turn: number; refused?: boolean } }>();
-  // What came since the trunk's last answer, which no answered request has carried, each by its line: the messages that
-  // joined a turn, the calls that ran, and the commands that were told of. A turn's end does not empty it: the next turn's
-  // request carries it again. And whether the turn's last request came back as one that the server would not take, now or
-  // again (`not_taken` in `diet/src/formats/log.rs`).
-  const nothing = () => ({ said: [] as number[], calls: [] as LineOf<'tool_call'>[], shells: [] as number[] });
+  // What came since the trunk's last answer, which no answered request has carried, each by its line: the asks, the
+  // messages that joined a turn, the calls that ran, and the commands that were told of. A turn's end does not empty it: the
+  // next turn's request carries it again. And whether the turn's last request came back as one that the server would not
+  // take, now or again (`not_taken` in `diet/src/formats/log.rs`).
+  const nothing = () => ({ asks: [] as LineOf<'ask'>[], said: [] as number[], calls: [] as LineOf<'tool_call'>[], shells: [] as number[] });
   let since = nothing();
   let notTaken = false;
   let tooLong = false;
   // The messages and the calls that `diet` then leaves out of the conversation, though their turn stays in it.
   const leftOut = new Set<number>();
   const toldWith = new Map<number, number[]>();
+  // What the server said as it refused the pictures of a message or of a call, by its line (log v60).
+  const unseen = new Map<number, string>();
 
   type Slot =
     | { kind: 'user'; turn: number; steer?: number }
@@ -1235,6 +1244,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
         if (openTangent !== undefined) tangentTurns.get(openTangent)?.push(e.turn);
         openTurn = e.turn;
         lastAskSeq = e.seq;
+        since.asks.push(e);
         era().slots.push({ kind: 'user', turn: e.turn });
         break;
       case 'request':
@@ -1520,6 +1530,11 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
       case 'request.retried': {
         const g = generations.get(e.request);
         if (g) g.retried = e;
+        // The server refused each picture that had come since the trunk's last answer, and the model never got one of them. A
+        // side call's refusal says nothing here, because the trunk's own request tries them again.
+        if (e.image_refused !== undefined && g?.request.lane === 'trunk')
+          for (const line of [...since.asks, ...since.said.map((seq) => steers.get(seq)), ...since.calls])
+            if (line && picturesIn(line.files) > 0 && !unseen.has(line.seq)) unseen.set(line.seq, e.image_refused);
         break;
       }
       // A scenario runner's grade of an attempt (#942): the operator's verdict, never the model's, drawn on no node yet.
@@ -1783,6 +1798,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
               steered: true,
               ...(out ? { outOfContext: out } : {}),
               ...(said.files && said.files.length > 0 ? { files: said.files } : {}),
+              ...(unseen.has(said.seq) ? { unseen: unseen.get(said.seq)! } : {}),
               ...(joinedNotices.has(said.seq) ? { noticed: joinedNotices.get(said.seq)!.join('\n\n') } : {}),
               ...ranWith(said.seq),
               ...provenance(said),
@@ -1802,6 +1818,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
             ...(timings ? { prefill: { fresh: timings.prompt_n, cached: timings.cache_n } } : {}),
             ...(outOf(slot.turn) ? { outOfContext: outOf(slot.turn)! } : {}),
             ...(ask.files && ask.files.length > 0 ? { files: ask.files } : {}),
+            ...(unseen.has(ask.seq) ? { unseen: unseen.get(ask.seq)! } : {}),
             ...(ask.scoping === true ? { scoping: true as const } : {}),
             ...(deliveries.has(slot.turn)
               ? { delivered: { framing: deliveries.get(slot.turn)!.framing, text: deliveries.get(slot.turn)!.text } }
@@ -1867,6 +1884,7 @@ export function fold(written: readonly LogLine[], { over = false }: { readonly o
                   ...(line.cwd !== undefined ? { cwd: line.cwd } : {}),
                   ...(line.approval ? { approval: line.approval } : {}),
                   ...(line.files && line.files.length > 0 ? { files: line.files } : {}),
+                  ...(unseen.has(line.seq) ? { unseen: unseen.get(line.seq)! } : {}),
                   ...(() => {
                     const printed = (line.stdout_bytes ?? 0) + (line.stderr_bytes ?? 0);
                     const kept = line.files?.[0]?.bytes ?? 0;

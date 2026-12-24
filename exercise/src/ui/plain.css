@@ -328,6 +328,16 @@ button.ex-line {
   color: var(--bad);
 }
 
+/* What the model did not get, in a sentence: as wide as that, and in as many lines as it needs. */
+.ex-line[data-lost] {
+  width: auto;
+  color: var(--bad);
+}
+
+.ex-line[data-lost] > span {
+  flex: 0 1 auto;
+}
+
 .ex-did[data-state='runs'] > .ex-line > span:first-of-type {
   color: var(--ink);
 }
@@ -455,6 +465,7 @@ pre.ex-under {
 
 .ex-output {
   color: var(--ink-muted);
+  overflow-wrap: anywhere;
 }
 
 /* A failure's last lines, under its line and not opened. */

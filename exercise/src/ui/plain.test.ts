@@ -10,7 +10,7 @@ import type { AssistantNode, EffortNode, ModelNode, Session, ShellNode, ToolNode
 import { Day, EDITED, flag, MADE } from '../stories/day.ts';
 import type { Call } from '../stories/day.ts';
 import type { TurnChanges } from './plain.ts';
-import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
+import { asSentence, changedByTurn, deedOf, doingOf, effortChanged, endedBecause, endedOf, failedBecause, failureOf, fullness, gaveOf, heardOf, inTheBackground, keepsRefusing, lasted, leftAsAsked, leftAsItIs, leftOut, linesOf, linkSays, modelChanged, nextOf, noPicture, noSuchFile, picturesGiven, picturesRefused, roomMade, serverGone, serverOffers, serversThere, stoppedBecause, titleOf, toldOf, underAnswer, undoableIn } from './plain.ts';
 import { refusalOf } from './sets.ts';
 
 const nodes = (session: Session) => session.eras.flatMap((era) => era.nodes);
@@ -453,6 +453,10 @@ describe('what a person must know, as a sentence', () => {
     for (const why of ['gone', 'elsewhere', 'unread'] as const) for (const name of [undefined, 'mock.png']) isSentence(noPicture(why, name));
     for (const words of [['icon.png'], ['a.png', 'b.png'], ['a.png', 'b.png', 'c.png']]) isSentence(noSuchFile(words));
     expect(noSuchFile(['a.png', 'b.png', 'c.png'])).toBe('No pictures went along for “a.png”, “b.png” and “c.png”, because there are no such files.');
+  });
+
+  it('is there for the pictures that the model did not get', () => {
+    expect([1, 2].map(picturesRefused)).toEqual(['The model did not get this picture, because the model server refused it.', 'The model did not get these pictures, because the model server refused them.']);
   });
 
   it('is there where the server keeps refusing what came from an earlier session', () => {

@@ -137,7 +137,7 @@ export function UserMessage({ node }: { readonly node: Folded<UserNode> }) {
     >
       <Prose text={node.text} kind="ask" />
       {/* What the operator attached (#372): the screenshot, from its checked bytes, under the words. */}
-      {node.files ? <FileResults files={node.files} label="what the operator attached" /> : null}
+      {node.files ? <FileResults files={node.files} label="what the operator attached" unseen={node.outOfContext === undefined ? node.unseen : undefined} /> : null}
       {/* What the harness sent after the ask (#574), in the order it did (#619): never the operator's words. */}
       {node.phaseNoted ? <HarnessNote note="phase" label="harness · phase ground rules" text={node.phaseNoted} /> : null}
       {node.delivered ? <HarnessNote note="delivered" label={`harness · fork delivery · ${node.delivered.framing}`} text={node.delivered.text} /> : null}

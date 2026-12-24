@@ -10,6 +10,7 @@ import { SCENE_PNG, SCENE_REF, SCENE_SHA256, SCREENSHOT } from '../drive/screens
 import { fold } from '../session/fold.ts';
 import { useSession } from '../session/useSession.ts';
 import { SessionView } from '../ui/SessionView.tsx';
+import { NO_PICTURES, picturesRefused } from './day.ts';
 
 /**
  * A tool call whose result is a file (#372): T1's screenshot, carried in the
@@ -126,6 +127,21 @@ export const AskAttachedReplayed: StoryObj = {
     />
   ),
   play: async ({ canvasElement }) => drawn(canvasElement, 'user'),
+};
+
+/** The model server refused the pictures (log v60): what the plain page says stands here too, in the same words, with what the server said. What the model has nothing of says only that. */
+export const Refused: StoryObj = {
+  name: 'pictures that the model server refused: said under each',
+  render: () => <SessionView session={picturesRefused(SCENE_REF, { ...SCENE_REF, path: 'shots/before.png' }).session()} surface={surface} composer={{ phases: PHASES }} files={() => Promise.resolve({ kind: 'bytes', bytes: SCENE_PNG })} />,
+  play: async ({ canvasElement }) => {
+    const one = `The model did not get this picture, because the model server refused it. The server said: ${NO_PICTURES}`;
+    await expect([...canvasElement.querySelectorAll('.ex-files__unseen')].map((says) => [says.closest<HTMLElement>('[data-tone]')?.dataset['tone'], says.textContent])).toEqual([
+      ['user', `The model did not get these pictures, because the model server refused them. The server said: ${NO_PICTURES}`],
+      ['tool', one],
+      ['user', one],
+    ]);
+    await drawn(canvasElement, 'user');
+  },
 };
 
 /** The kitchen sink's sketch: twelve bytes that begin as a PNG does, and are none. */
